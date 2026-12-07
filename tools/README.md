@@ -1,6 +1,6 @@
 # Tools
 
-Every script runs from the workspace root through `npm run`. All of them are plain Node ES modules.
+Every script runs from the workspace root, most of them through `npm run`. All of them are plain Node ES modules.
 
 | Command | Script | What it does |
 | --- | --- | --- |
@@ -42,11 +42,11 @@ Install Playwright's Chromium once with `npx playwright install chromium`, or po
 `a11y-kit.mjs` holds what this gate shares with the browser gate: the Chromium launch, the axe run (the rules to skip are an argument), the page listeners, the open-state runner, the two keyboard contracts and the summary. Two things in it keep open states reliable on a headless Linux runner:
 
 - It parks the pointer outside the page. Headless Chromium on Linux starts every page with the pointer at 0,0, and a tooltip that opens under the pointer closes itself again.
-- A state that is not reached is tried once more on a freshly opened page before it is reported as `state not reached`, and the state must still show after axe has run. It is one run however many tries it took.
+- A state that is not reached is tried once more on a freshly opened page before it is reported as `state not reached`, and the state must still show after axe has run. It is one run however many tries it took. A state that needed the second try is not a problem, but the gate names it on stderr (`1 state(s) needed a second try:`), so that a state which keeps needing one gets looked at.
 
 ## Browser accessibility gate
 
-`a11y-browser.mjs` tests the window UI itself: the mock build of `projects/browser`, served as a plain page and driven through the mock bridge (`globalThis.__orielMock`).
+`a11y-browser.mjs` tests the window UI itself: the mock build of `projects/browser`, served as a plain page and driven through the mock bridge (`globalThis.__orielMock`). `npm run check:a11y:browser` builds the mock and runs every table. By hand:
 
 ```sh
 npx ng build browser --configuration production,mock   # the build the gate tests

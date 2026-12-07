@@ -31,6 +31,9 @@ const STATE_ATTEMPTS = 2;
 /** Every problem the gate has found, one line each. */
 export const failures = [];
 
+/** The states that were reached on the second try only. They are not problems, but they must not stay hidden. */
+const retried = [];
+
 /** Playwright's Chromium, or the browser at CHROME_PATH. */
 export function launchChromium() {
   return chromium.launch(
@@ -101,7 +104,7 @@ export async function axe(page, label, skip = []) {
  * One open-state run: opens a page, runs the steps, waits for the proof that the state was reached, and runs axe
  * while the state shows. The proof must still be there after axe has run: a state that came and went was not
  * measured. A state that is not reached is tried once more on a freshly opened page before it is a problem, and
- * it is one run however many tries it took.
+ * it is one run however many tries it took. `finish` names the states that needed the second try.
  *
  * `open()` returns a page that is ready (see `settle`); `steps(page)` may be left out; `proof` is a selector.
  */
@@ -119,6 +122,7 @@ export async function checkState({ label, open, steps, proof, skip = [] }) {
         throw new Error(`${proof} was gone again before axe had finished`);
       }
       failures.push(...found.map((violation) => `${label}: ${violation}`));
+      if (attempt > 1) retried.push(`${label} (first try: ${reason})`);
       return;
     } catch (e) {
       reason = e.message.split('\n')[0];
@@ -223,9 +227,15 @@ export async function toolbarContract(page, expect) {
   expect('ArrowRight moves within the toolbar', next.inToolbar && next.label !== first.label);
 }
 
-/** Prints the summary line, then the problems (and exits 1) or "No problems found." */
+/**
+ * Prints the summary line, then the problems (and exits 1) or "No problems found." States that needed a second
+ * try are named on stderr first: the run still passes, and a state that keeps turning up there is worth a look.
+ */
 export function finish(summary) {
   console.log(summary);
+  if (retried.length) {
+    console.error(`${retried.length} state(s) needed a second try:\n- ${retried.join('\n- ')}`);
+  }
   if (failures.length) {
     console.error(`${failures.length} problem(s):\n- ${failures.join('\n- ')}`);
     process.exit(1);

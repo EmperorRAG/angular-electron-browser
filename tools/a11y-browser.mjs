@@ -15,6 +15,7 @@
 // never for the whole gate. The browser, axe, the page listeners, the open-state runner and the keyboard
 // contracts come from tools/a11y-kit.mjs.
 import fs from 'node:fs';
+import path from 'node:path';
 import {
   checkState,
   failures,
@@ -57,7 +58,11 @@ if (!fs.existsSync(`${APP}/index.html`)) {
   process.exit(1);
 }
 
-const only = process.argv.slice(2).map((name) => (name.endsWith('.mjs') ? name : `${name}.mjs`));
+// A table is named as `shell`, `shell.mjs` or its path, tools/a11y-states/shell.mjs.
+const only = process.argv
+  .slice(2)
+  .map((name) => path.basename(name))
+  .map((name) => (name.endsWith('.mjs') ? name : `${name}.mjs`));
 const tables = await loadTables(only);
 const server = await serve(APP, 0, {
   types: {
