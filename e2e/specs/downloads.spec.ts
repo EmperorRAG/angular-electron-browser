@@ -1,9 +1,11 @@
 import type { ElectronApplication, Page } from '@playwright/test';
 import type { DownloadState, NoticeEvent, OrielBridge } from '@oriel/contract';
+import { execFile } from 'node:child_process';
 import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import {
   expect,
   giveFocus,
@@ -65,6 +67,20 @@ async function inState(
     throw new Error(`No download ${id}.`);
   }
   return found;
+}
+
+/** The mark macOS keeps on a file from the internet, as its own tool reads it, or `''` when the file has none. */
+async function quarantineOf(file: string): Promise<string> {
+  try {
+    const { stdout } = await promisify(execFile)('/usr/bin/xattr', [
+      '-p',
+      'com.apple.quarantine',
+      file,
+    ]);
+    return stdout.trim();
+  } catch {
+    return '';
+  }
 }
 
 const received = async (ui: Page, id: string): Promise<number> =>
@@ -393,6 +409,32 @@ test.describe('downloads', () => {
       totalBytes: 0,
     });
     expect((await stat(path.join(folderOf(profile), 'no-length.bin'))).size).toBe(64 * KIB);
+  });
+
+  test('on macOS, a finished download carries the system’s mark for a file from the internet', async ({
+    ui,
+    profile,
+  }) => {
+    test.skip(
+      process.platform !== 'darwin',
+      'Only macOS has a mark that Chromium does not put on by itself.',
+    );
+    await go(ui, SLOW);
+    const { id } = await newest(ui, 1);
+    await expect.poll(() => received(ui, id)).toBeGreaterThan(0);
+    const file = path.join(folderOf(profile), 'slow.bin');
+    // The file is being written, and is nothing to open yet.
+    expect(await quarantineOf(file)).toBe('');
+
+    const before = Math.floor(Date.now() / 1000);
+    await inState(ui, id, 'complete');
+    // Flags that say "a browser downloaded this", the time, the app, and an identifier of the download.
+    await expect
+      .poll(() => quarantineOf(file))
+      .toMatch(/^0081;[0-9a-f]{8};Oriel;[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/);
+    const when = Number.parseInt((await quarantineOf(file)).split(';')[1] ?? '', 16);
+    expect(when).toBeGreaterThanOrEqual(before - 1);
+    expect(when).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
   });
 
   test('removing and clearing change the list and leave the files', async ({ ui, profile }) => {

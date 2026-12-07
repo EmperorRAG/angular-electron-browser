@@ -121,7 +121,15 @@ interface SetupOptions {
   /** Stands in for the disk's own answer to "is anything at this path?". */
   readonly exists?: (file: string) => boolean;
   readonly free?: (folder: string) => number | undefined;
+  /**
+   * How the system's mark for a file from the internet goes on: when the spec says so (`'held'`), never
+   * (`'rejects'`, `'throws'`), or not at all, as on a system that has no such mark.
+   */
+  readonly mark?: 'held' | 'rejects' | 'throws';
 }
+
+/** Lets everything that is ready to run, run. */
+const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve));
 
 function setup(options: SetupOptions = {}) {
   let clock = options.at ?? START;
@@ -132,6 +140,11 @@ function setup(options: SetupOptions = {}) {
   const saves: unknown[] = [];
   const opened: string[] = [];
   const shown: string[] = [];
+  /** The files a mark was asked for, in order. */
+  const marked: string[] = [];
+  /** Puts on the marks that were asked for and held back. */
+  const marks: (() => void)[] = [];
+  const { mark } = options;
   const waiting = new Set<{ readonly run: () => void; readonly at: number }>();
   const timers: Timers = {
     now: () => clock,
@@ -164,6 +177,17 @@ function setup(options: SetupOptions = {}) {
       ? null
       : { read: () => options.saved, write: (value) => saves.push(structuredClone(value)) },
     freeBytes: options.free,
+    mark: mark
+      ? (file) => {
+          marked.push(file);
+          if (mark === 'throws') {
+            throw new Error('no such tool');
+          }
+          return mark === 'rejects'
+            ? Promise.reject(new Error('no'))
+            : new Promise<void>((resolve) => marks.push(resolve));
+        }
+      : undefined,
     now: () => clock,
     timers,
     newId: () => `d${++ids}`,
@@ -181,6 +205,13 @@ function setup(options: SetupOptions = {}) {
     saves,
     opened,
     shown,
+    marked,
+    /** The marks that were held back go on. */
+    putMarksOn() {
+      for (const done of marks.splice(0)) {
+        done();
+      }
+    },
     state,
     told: () => told,
     list: () => downloads.get().items,
@@ -703,6 +734,90 @@ describe('opening and showing a file', () => {
     downloads.show(only().id);
     expect(shown).toHaveLength(1);
     expect(only()).toMatchObject({ state: 'failed', error: 'The file was moved or deleted.' });
+  });
+});
+
+describe('marking a file as one from the internet', () => {
+  it('asks for the mark on a finished download, once, by its path', () => {
+    const { begin, complete, marked, notices } = setup({ mark: 'held' });
+    const item = begin({ name: 'orchard-notes-setup.dmg' });
+    item.receive(1024);
+    expect(marked).toEqual([]);
+    complete(item);
+    expect(marked).toEqual([inFolder('orchard-notes-setup.dmg')]);
+    // A second word from the item changes nothing.
+    item.emit('done', 'completed');
+    expect(marked).toHaveLength(1);
+    expect(notices).toHaveLength(1);
+  });
+
+  it('asks for no mark on a download that failed or was cancelled', () => {
+    const { begin, downloads, list, marked } = setup({ mark: 'held' });
+    begin({ name: 'broken.bin' }).emit('done', 'interrupted');
+    begin({ name: 'stopped.bin' }).emit('updated', 'interrupted');
+    begin({ name: 'cancelled.bin' });
+    downloads.cancel(list()[0]?.id ?? '');
+    expect(list().map((each) => each.state)).toEqual(['cancelled', 'failed', 'failed']);
+    expect(marked).toEqual([]);
+  });
+
+  it('marks the file of a download that was started again', () => {
+    const { begin, complete, downloads, only, session, marked } = setup({ mark: 'held' });
+    begin().emit('done', 'interrupted');
+    downloads.retry(only().id);
+    expect(session.asked).toEqual(['https://files.example/report.txt']);
+    complete(begin());
+    expect(only().state).toBe('complete');
+    expect(marked).toEqual([inFolder('report.txt')]);
+  });
+
+  it('opens a file only once its mark is on', async () => {
+    const { begin, complete, only, downloads, opened, putMarksOn } = setup({ mark: 'held' });
+    complete(begin());
+    expect(only().state).toBe('complete');
+    downloads.open(only().id);
+    await settled();
+    expect(opened).toEqual([]);
+    putMarksOn();
+    await settled();
+    expect(opened).toEqual([inFolder('report.txt')]);
+    // From then on nothing is waited for.
+    downloads.open(only().id);
+    await settled();
+    expect(opened).toHaveLength(2);
+  });
+
+  it('shows a file in its folder without waiting for the mark', () => {
+    const { begin, complete, only, downloads, shown } = setup({ mark: 'held' });
+    complete(begin());
+    downloads.show(only().id);
+    expect(shown).toEqual([inFolder('report.txt')]);
+  });
+
+  it.each(['rejects', 'throws'] as const)(
+    'finishes and opens the file all the same when the mark %s',
+    async (mark) => {
+      const { begin, complete, only, downloads, opened, marked, notices } = setup({ mark });
+      complete(begin());
+      expect(marked).toEqual([inFolder('report.txt')]);
+      expect(only().state).toBe('complete');
+      downloads.open(only().id);
+      await settled();
+      expect(opened).toEqual([inFolder('report.txt')]);
+      expect(notices).toEqual([told('Downloaded “report.txt”')]);
+    },
+  );
+
+  it('says so when the file could not be opened after its mark went on', async () => {
+    const { begin, complete, only, downloads, notices, state, putMarksOn } = setup({
+      mark: 'held',
+    });
+    complete(begin());
+    state.openProblem = 'No application knows how to open this file.';
+    downloads.open(only().id);
+    putMarksOn();
+    await settled();
+    expect(notices.at(-1)).toEqual({ message: 'Could not open “report.txt”' });
   });
 });
 

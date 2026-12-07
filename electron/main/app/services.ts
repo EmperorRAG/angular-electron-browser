@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
 import { createBookmarksStore } from '../bookmarks/bookmarks-store';
 import { createDownloads } from '../downloads/downloads';
-import { existingFolder, fileExists, freeBytes } from '../downloads/files';
+import { existingFolder, fileExists, freeBytes, markAsDownloaded } from '../downloads/files';
 import { createFavicons, type Favicons } from '../favicons/favicons';
 import { createNoHistory } from '../history/history-store';
 import { openHistory } from '../history/open-history';
@@ -60,6 +60,8 @@ export function createServices(deps: ServicesDeps): Services {
       showItemInFolder: (file) => shell.showItemInFolder(file),
       exists: fileExists,
       freeBytes,
+      // A private window's files are marked too. The mark holds no address, and nothing else is recorded.
+      mark: (file) => markAsDownloaded(file, app.getName()),
       notify: deps.notify,
       file: isPrivate ? null : storage.file('downloads'),
     });

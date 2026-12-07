@@ -69,6 +69,11 @@ export interface DownloadsDeps {
    * download stopped, so a full disk is told from a lost connection by looking.
    */
   readonly freeBytes?: (folder: string) => number | undefined;
+  /**
+   * Puts the system's mark for a file from the internet on a finished download, where the system has one: with
+   * it, macOS checks a program before it first runs. Settles when the mark is on, or could not be put on.
+   */
+  readonly mark?: (path: string) => Promise<unknown>;
   /** Milliseconds since the epoch. */
   readonly now?: () => number;
   readonly timers?: Timers;
@@ -136,6 +141,8 @@ interface Entry {
   item?: DownloadItemLike;
   session?: DownloadSessionLike;
   waiting?: Waiting;
+  /** The system's mark going on the finished file. It settles either way, and the file is not opened before. */
+  marking?: Promise<unknown>;
   /** What the list shows for this entry, kept until the entry changes. */
   view?: DownloadState;
 }
@@ -424,6 +431,15 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
     return canContinue ? 'connection' : 'unfinished';
   }
 
+  /** Asks for the system's mark on a finished file. What comes back never rejects. */
+  function marked(file: string): Promise<unknown> | undefined {
+    try {
+      return deps.mark?.(file).catch(() => undefined);
+    } catch {
+      return undefined;
+    }
+  }
+
   function measure(entry: Entry, item: DownloadItemLike): void {
     const received = bytes(item.getReceivedBytes());
     const total = bytes(item.getTotalBytes());
@@ -482,6 +498,8 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
       measure(entry, item);
       if (state === 'completed') {
         settle(entry, 'complete');
+        // Asked for before anybody hears that the file is there.
+        entry.marking = marked(entry.path);
         deps.notify({
           message: `Downloaded ${nameOf(entry)}`,
           action: SHOW_DOWNLOADS,
@@ -717,7 +735,9 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
         return;
       }
       const tell = (): void => deps.notify({ message: `Could not open ${nameOf(entry)}` });
-      deps.openPath(entry.path).then((problem) => {
+      const open = (): Promise<string> => deps.openPath(entry.path);
+      // The system looks for its mark when it is asked to open the file: the mark goes on first.
+      (entry.marking ? entry.marking.then(open) : open()).then((problem) => {
         if (problem) {
           tell();
         }
