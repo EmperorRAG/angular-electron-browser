@@ -276,10 +276,12 @@ function capped(list: readonly Entry[]): readonly Entry[] {
 
 /**
  * One saved download, or `null` when it is not one. The file may have been edited or damaged, so nothing in it
- * is taken on trust: the name must be one this module would give, and the path must end in that name, so that
- * what the list shows is what `open` opens.
+ * is taken on trust: the name must be one this module would give, and the path must be that name in `folder`,
+ * the downloads folder, so that what the list shows is what `open` opens, and it is a file this module saved.
+ * (Should the system's downloads folder change, the downloads saved in the old one leave the list. Their files
+ * stay where they are.)
  */
-function readEntry(raw: unknown, now: number): Entry | null {
+function readEntry(raw: unknown, now: number, folder: string): Entry | null {
   if (typeof raw !== 'object' || raw === null) {
     return null;
   }
@@ -297,7 +299,8 @@ function readEntry(raw: unknown, now: number): Entry | null {
     file.includes('\0') ||
     !path.isAbsolute(file) ||
     path.normalize(file) !== file ||
-    path.basename(file) !== fileName
+    path.basename(file) !== fileName ||
+    path.dirname(file) !== folder
   ) {
     return null;
   }
@@ -331,15 +334,24 @@ function readEntry(raw: unknown, now: number): Entry | null {
   return entry;
 }
 
-/** The list saved last time, newest first. Anything that is not a list of downloads is ignored. */
-function readSaved(value: unknown, now: number): readonly Entry[] {
-  if (!Array.isArray(value)) {
+/**
+ * The list saved last time, newest first. Anything that is not a list of downloads is ignored. The downloads
+ * folder is asked for only when there is something to read: asking makes the folder when it is not there.
+ */
+function readSaved(value: unknown, now: number, folder: () => string): readonly Entry[] {
+  if (!Array.isArray(value) || !value.length) {
     return [];
   }
+  const asked = folder();
+  if (!path.isAbsolute(asked)) {
+    return [];
+  }
+  // As `path.join` writes it: no `.` or `..` in it, and no separator at its end.
+  const inFolder = path.resolve(asked);
   const seen = new Set<string>();
   const entries: Entry[] = [];
   for (const raw of value as readonly unknown[]) {
-    const entry = readEntry(raw, now);
+    const entry = readEntry(raw, now, inFolder);
     if (entry && !seen.has(entry.id)) {
       seen.add(entry.id);
       entries.push(entry);
@@ -355,7 +367,7 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
   const newId = deps.newId ?? defaultId;
 
   /** Newest first. */
-  let entries: readonly Entry[] = readSaved(deps.file?.read(), now());
+  let entries: readonly Entry[] = readSaved(deps.file?.read(), now(), deps.folder);
   /** Downloads that were started again and then cancelled before Electron announced them. */
   let dropped: readonly { readonly url: string; readonly until: number }[] = [];
   const watched = new Set<DownloadSessionLike>();

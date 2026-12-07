@@ -1223,6 +1223,56 @@ describe('what is kept between runs', () => {
     expect(list().map((each) => [each.id, each.fileName])).toEqual([['a', 'report.txt']]);
   });
 
+  it('keeps only saved downloads whose file is in the downloads folder itself', () => {
+    const elsewhere = (file: string, id: string) =>
+      savedDownload({ id, fileName: path.basename(file), path: path.resolve(file) });
+    const { list, downloads, opened, shown, files } = setup({
+      saved: [
+        savedDownload({ id: 'kept' }),
+        // A program somewhere else on the disk, a file in a folder below, and a folder that only starts alike.
+        elsewhere('/usr/local/bin/tool', 'program'),
+        elsewhere(inFolder(path.join('deeper', 'report.txt')), 'below'),
+        elsewhere(`${FOLDER}-other/report.txt`, 'alike'),
+        elsewhere(path.join(path.dirname(FOLDER), 'report.txt'), 'above'),
+      ],
+    });
+    expect(list().map((each) => each.id)).toEqual(['kept']);
+    // What is not in the list cannot be opened or shown, whatever is at its path.
+    for (const file of ['/usr/local/bin/tool', inFolder('report.txt')]) {
+      files.add(path.resolve(file));
+    }
+    for (const id of ['program', 'below', 'alike', 'above']) {
+      downloads.open(id);
+      downloads.show(id);
+    }
+    expect(opened).toEqual([]);
+    expect(shown).toEqual([]);
+    downloads.show('kept');
+    expect(shown).toEqual([inFolder('report.txt')]);
+  });
+
+  it('reads the saved list whether or not the folder is named with a separator at its end', () => {
+    const { list } = setup({
+      saved: [savedDownload()],
+      folder: () => `${FOLDER}${path.sep}`,
+    });
+    expect(list().map((each) => each.fileName)).toEqual(['report.txt']);
+  });
+
+  it('keeps no saved download when the downloads folder is not a full path', () => {
+    expect(setup({ saved: [savedDownload()], folder: () => 'Downloads' }).list()).toEqual([]);
+  });
+
+  it('asks where the downloads folder is only when there is a saved list to read', () => {
+    const folder = vi.fn(() => FOLDER);
+    setup({ folder });
+    setup({ folder, saved: [] });
+    setup({ folder, saved: 'report.txt' });
+    expect(folder).not.toHaveBeenCalled();
+    setup({ folder, saved: [savedDownload()] });
+    expect(folder).toHaveBeenCalledOnce();
+  });
+
   it('puts right what it can in a saved download', () => {
     const { list, downloads, session } = setup({
       saved: [
