@@ -12,6 +12,8 @@ Every script runs from the workspace root, most of them through `npm run`. All o
 | `npm run check:a11y` | `bundle.mjs`, `a11y.mjs` | The accessibility gate (below). Exits 1 on any problem. |
 | `npm run check:a11y:browser` | `a11y-browser.mjs`, `a11y-states/*.mjs` | The accessibility gate of the browser's window UI (below). Exits 1 on any problem. |
 | `npm run check:rules` | `check-rules.mjs` | The static rules gate (below). Exits 1 on any violation. |
+| `npm start` | `dev.mjs` | The browser in development: watch builds of the window UI (`ng build --watch`), the main process and the preload (`electron-build.mjs --dev`). The app loads the UI from `oriel://chrome/` as a packaged app does, reloads it when it is rebuilt, and restarts when the main process or the preload changes. |
+| `npm run build:electron` | `electron-build.mjs` | Bundles the main process into `dist/electron/main.js` (Node 24) and the preload into `dist/electron/preload.js`, each one CommonJS file with `electron` left out. The preload is built for the browser platform, so an import from Node fails the build: a sandboxed preload may require only `electron`. |
 | `npm run package` | `package.mjs` | Packages the production build as a desktop app in `release/`, hardens its Electron fuses, checks the result and starts it once (below). Run `npm run build` first. Exits 1 on any failure. |
 
 ## Theme pipeline
