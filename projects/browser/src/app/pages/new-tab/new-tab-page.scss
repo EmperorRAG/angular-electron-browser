@@ -1,0 +1,120 @@
+// A statement in words: what a private window is, or how to start.
+.new-tab__note {
+  max-width: 640px;
+}
+
+.new-tab__heading {
+  margin: 0 0 12px;
+  font: var(--mat-sys-headline-small);
+  color: var(--mat-sys-on-surface);
+}
+
+.new-tab__keys {
+  padding: 2px 6px;
+  border: 1px solid var(--mat-sys-outline);
+  border-radius: var(--mat-sys-corner-extra-small, 4px);
+  font-family: var(--ori-font-mono);
+  font-size: 0.875em;
+  color: var(--mat-sys-on-surface);
+  white-space: nowrap;
+}
+
+// The title on the left and, where the section has one, its link on the right. Both sections keep the height
+// of the link, so their tiles start at the same distance from their titles.
+.new-tab__section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  min-height: 40px;
+  margin: 0 0 8px;
+
+  .page-section__title {
+    margin: 0;
+  }
+}
+
+// A text button's label starts inside its padding; pushed out, it ends where the tiles end.
+.new-tab__show-all {
+  margin-inline-end: -12px;
+}
+
+.new-tab__tiles {
+  display: grid;
+  // Three across at the page's full measure, so that most titles fit; one across in a narrow window.
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.new-tab__tile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-sizing: border-box;
+  min-height: 72px;
+  padding: 12px 16px;
+  border-radius: var(--mat-sys-corner-large, 16px);
+  background: var(--mat-sys-surface-container-low);
+  color: var(--mat-sys-on-surface);
+  text-decoration: none;
+  // In forced colours the surface is gone; the outline keeps the tile visible.
+  outline: 1px solid transparent;
+
+  &:hover {
+    background: color-mix(
+      in srgb,
+      var(--mat-sys-on-surface) calc(var(--mat-sys-hover-state-layer-opacity) * 100%),
+      var(--mat-sys-surface-container-low)
+    );
+  }
+
+  &:active {
+    background: color-mix(
+      in srgb,
+      var(--mat-sys-on-surface) calc(var(--mat-sys-pressed-state-layer-opacity) * 100%),
+      var(--mat-sys-surface-container-low)
+    );
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--mat-sys-primary);
+    outline-offset: 2px;
+  }
+}
+
+.new-tab__icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--mat-sys-corner-full, 50%);
+  background: var(--mat-sys-surface-container-highest);
+}
+
+.new-tab__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.new-tab__title {
+  overflow: hidden;
+  font: var(--mat-sys-title-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-tab__address {
+  overflow: hidden;
+  font-family: var(--ori-font-mono);
+  font-size: var(--mat-sys-body-small-size);
+  line-height: var(--mat-sys-body-small-line-height);
+  color: var(--mat-sys-on-surface-variant);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
