@@ -28,6 +28,15 @@ import type { ExternalRequest, HistoryStore, TabOwner } from '../services';
 import { type NavigationVerdict, navigationVerdict } from '../sessions/url-policy';
 import type { PageArea } from '../windows/page-area';
 import {
+  arrive,
+  type Awaited,
+  backTargets,
+  forwardTargets,
+  isVisit,
+  withFailed,
+  withoutFailed,
+} from './arrivals';
+import {
   type CertificateGate,
   createCertificateGate,
   isCertificateError,
@@ -96,6 +105,11 @@ export interface TabControllerDeps {
 export interface TabHistory {
   readonly entries: readonly NavigationEntry[];
   readonly index: number;
+  /**
+   * The addresses among them whose page failed to load and has not loaded since, oldest first. Getting to one
+   * of them is a visit, also by a step or in a tab opened again. Kept while the browser runs, never on disk.
+   */
+  readonly failed?: readonly string[];
 }
 
 /** A tab as a saved session keeps it: its history, and how it stood in the strip. */
@@ -214,11 +228,13 @@ interface Tab {
   /** History to load when the tab is first shown: a restored tab costs nothing until then. */
   waiting: TabHistory | null;
   /**
-   * The address a navigation the browser started is going to, where arriving is no visit to record: a step back
-   * or forward through the tab's history, a reload of the page on show, a tab that comes back with its history.
-   * The person has been there, and history has it. `null`: whatever arrives next is a visit.
+   * Where a navigation the browser started may end, and arriving is no visit to record: a step back or forward
+   * through the tab's history, a reload of the page on show, a tab that comes back with its history. The person
+   * has been there, and history has it. `null`: whatever arrives next is a visit.
    */
-  unrecorded: string | null;
+  awaited: Awaited;
+  /** The addresses whose page failed to load in this tab and has not loaded since (see `TabHistory.failed`). */
+  failed: readonly string[];
   /** Its page has the whole screen (HTML full screen). */
   fullscreen: boolean;
   /**
@@ -297,16 +313,6 @@ function withoutFragment(url: string): string {
 /** Only pages on the web or on disk go into history; Oriel's own pages and error pages do not. */
 function isRecorded(url: string): boolean {
   return ['http', 'https', 'file'].includes(schemeOf(url));
-}
-
-/**
- * Whether arriving at `url` is a visit, and not the end of a step or a reload the browser started (see
- * `Tab.unrecorded`). Either way, what arrives after this is a visit again.
- */
-function arrivedAsVisit(tab: { unrecorded: string | null }, url: string): boolean {
-  const visit = tab.unrecorded !== url;
-  tab.unrecorded = null;
-  return visit;
 }
 
 /** One window's tabs: their native views, what each one shows, and which is active. */
@@ -404,9 +410,9 @@ export function createTabController(deps: TabControllerDeps): TabController {
   function sync(): void {
     const tab = active();
     if (tab?.waiting) {
-      const { entries, index } = tab.waiting;
+      const history = tab.waiting;
       tab.waiting = null;
-      restore(tab, { entries, index });
+      restore(tab, history);
     }
     const page = tab?.content.kind === 'web' ? tab : undefined;
     // Only the page on show may have the whole screen: one that is put away gives it back.
@@ -469,7 +475,9 @@ export function createTabController(deps: TabControllerDeps): TabController {
   }
 
   function restore(tab: Tab, history: TabHistory): void {
-    tab.unrecorded = history.entries[history.index]?.url ?? null;
+    const entry = history.entries[history.index];
+    tab.awaited = entry ? new Set([entry.url]) : null;
+    tab.failed = history.failed ?? [];
     tab.view.webContents.navigationHistory
       .restore({ entries: [...history.entries], index: history.index })
       .catch(() => undefined);
@@ -482,8 +490,15 @@ export function createTabController(deps: TabControllerDeps): TabController {
     const history = tab.view.webContents.navigationHistory;
     const entries = history.getAllEntries();
     return entries.length
-      ? { entries, index: history.getActiveIndex() }
-      : { entries: [{ url: tab.url, title: tab.title }], index: 0 };
+      ? { entries, index: history.getActiveIndex(), failed: tab.failed }
+      : { entries: [{ url: tab.url, title: tab.title }], index: 0, failed: tab.failed };
+  }
+
+  /** Has history take a visit to the page the tab has arrived at. */
+  function record(tab: Tab, url: string, typed: boolean): void {
+    if (isRecorded(url)) {
+      deps.history.record({ url, title: tab.title, typed, at: now() });
+    }
   }
 
   function forget(tab: Tab): void {
@@ -547,7 +562,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       tab.loading = false;
       tab.pendingUrl = null;
       // Nothing is on its way any more: what arrives from here on was not started by a step or a reload.
-      tab.unrecorded = null;
+      tab.awaited = null;
       // The find bar stays open across pages: the new one is searched for the same words. Whether the load
       // finished or was stopped, what there is of the page is what there is to search.
       if (tab.findAfterLoad) {
@@ -577,8 +592,12 @@ export function createTabController(deps: TabControllerDeps): TabController {
         };
       }
       void contents.insertCSS(NO_DRAG_REGIONS, { cssOrigin: 'user' }).catch(() => undefined);
-      if (arrivedAsVisit(tab, url) && isRecorded(url)) {
-        deps.history.record({ url, title: tab.title, typed: tab.typed, at: now() });
+      const arrival = arrive(tab.awaited, url, false);
+      const failed = tab.failed.includes(url);
+      tab.awaited = arrival.awaited;
+      tab.failed = withoutFailed(tab.failed, url);
+      if (isVisit(arrival, failed)) {
+        record(tab, url, tab.typed);
       }
       tab.typed = false;
       deps.onPageLeft(tab.id);
@@ -590,24 +609,24 @@ export function createTabController(deps: TabControllerDeps): TabController {
       }
       // A new address within the same document (a single-page app's own navigation) is a visit; a jump to
       // another part of the same page is not, and neither is a step back to where the person was.
-      if (
-        arrivedAsVisit(tab, url) &&
-        isRecorded(url) &&
-        withoutFragment(url) !== withoutFragment(tab.url)
-      ) {
-        deps.history.record({ url, title: tab.title, typed: false, at: now() });
+      const arrival = arrive(tab.awaited, url, true);
+      tab.awaited = arrival.awaited;
+      if (!arrival.returned && withoutFragment(url) !== withoutFragment(tab.url)) {
+        record(tab, url, false);
       }
       tab.url = url;
       changed();
     });
     contents.on('did-fail-load', (_event, code, description, failedUrl, isMainFrame) => {
-      if (isMainFrame && (code !== ABORTED || failedUrl === tab.unrecorded)) {
+      if (isMainFrame && (code !== ABORTED || tab.awaited?.has(failedUrl))) {
         // The step or the reload came to nothing. What arrives next is something else.
-        tab.unrecorded = null;
+        tab.awaited = null;
       }
       if (!isMainFrame || code === ABORTED) {
         return;
       }
+      // The person has not seen this page yet. When a later try gets there, whatever kind it is, that is the visit.
+      tab.failed = withFailed(tab.failed, failedUrl);
       tab.url = failedUrl;
       tab.pendingUrl = null;
       tab.wantsFocus = false;
@@ -723,7 +742,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       // The page stays: what was on its way is off.
       tab.closing = null;
       tab.pendingUrl = null;
-      tab.unrecorded = null;
+      tab.awaited = null;
       tab.typed = false;
       tab.wantsFocus = false;
       changed();
@@ -830,7 +849,8 @@ export function createTabController(deps: TabControllerDeps): TabController {
       blockedPopups: [],
       lastInputAt: 0,
       waiting: null,
-      unrecorded: null,
+      awaited: null,
+      failed: [],
       fullscreen: false,
       leftScreenAt: null,
       closing: null,
@@ -994,11 +1014,8 @@ export function createTabController(deps: TabControllerDeps): TabController {
         return false;
       }
       closed = closed.slice(0, -1);
-      open(undefined, {
-        history: { entries: last.entries, index: last.index },
-        index: last.position,
-        pinned: last.pinned,
-      });
+      const { position, pinned, ...history } = last;
+      open(undefined, { history, index: position, pinned });
       return true;
     },
     navigate(id, url, options = {}) {
@@ -1015,7 +1032,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       const tab = find(id);
       const history = tab?.view.webContents.navigationHistory;
       if (tab && history?.canGoBack()) {
-        tab.unrecorded = history.getEntryAtIndex(history.getActiveIndex() - 1)?.url ?? null;
+        tab.awaited = backTargets(history.getAllEntries(), history.getActiveIndex());
         history.goBack();
       }
     },
@@ -1023,7 +1040,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       const tab = find(id);
       const history = tab?.view.webContents.navigationHistory;
       if (tab && history?.canGoForward()) {
-        tab.unrecorded = history.getEntryAtIndex(history.getActiveIndex() + 1)?.url ?? null;
+        tab.awaited = forwardTargets(history.getAllEntries(), history.getActiveIndex());
         history.goForward();
       }
     },
@@ -1034,7 +1051,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       }
       // The page on show has been visited, also one that crashed since. A page that never loaded has not: when
       // trying again gets there, that is the visit.
-      tab.unrecorded = ['web', 'crashed'].includes(tab.content.kind) ? tab.url : null;
+      tab.awaited = ['web', 'crashed'].includes(tab.content.kind) ? new Set([tab.url]) : null;
       const contents = tab.view.webContents;
       if (options.ignoreCache) {
         contents.reloadIgnoringCache();

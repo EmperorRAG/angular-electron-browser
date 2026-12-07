@@ -2,19 +2,19 @@
 
 Every script runs from the workspace root, most of them through `npm run`. All of them are plain Node ES modules.
 
-| Command | Script | What it does |
-| --- | --- | --- |
-| `npm run theme` | `theme.mjs` | Regenerates the colour theme and re-tunes it for WCAG AAA (below). |
-| `npm run check:contrast` | `contrast.mjs` | Checks every text pair at 7:1 and every non-text pair at 3:1 in all four themes. Exits 1 on a shortfall. |
-| `npm run icons` | `icons.mjs` | Rebuilds the icon set from Material Symbols Outlined 400: `projects/oriel-ui/src/lib/icons/icon-set.ts`, `design-system/assets/Icons/*.svg` and `design-system/icons-manifest.json`. To add an icon, add its Material Symbols name to `ICONS`. |
-| `npm run bundle` | `bundle.mjs` | Builds the previews app and turns it into `dist/design-system/components/bundle.js` and `bundle.css`, the files the design-system artifact loads. Fails if zone.js is in the bundle. |
-| `npm run gallery` | `bundle.mjs`, `site.mjs` | Serves every preview on one page with a theme switch, at http://127.0.0.1:4300. |
-| `npm run check:a11y` | `bundle.mjs`, `a11y.mjs` | The accessibility gate (below). Exits 1 on any problem. |
-| `npm run check:a11y:browser` | `a11y-browser.mjs`, `a11y-states/*.mjs` | The accessibility gate of the browser's window UI (below). Exits 1 on any problem. |
-| `npm run check:rules` | `check-rules.mjs` | The static rules gate (below). Exits 1 on any violation. |
-| `npm start` | `dev.mjs` | The browser in development: watch builds of the window UI (`ng build --watch`), the main process and the preload (`electron-build.mjs --dev`). The app loads the UI from `oriel://chrome/` as a packaged app does, reloads it when it is rebuilt, and restarts when the main process or the preload changes. |
-| `npm run build:electron` | `electron-build.mjs` | Bundles the main process into `dist/electron/main.js` (Node 24) and the preload into `dist/electron/preload.js`, each one CommonJS file with `electron` left out. The preload is built for the browser platform, so an import from Node fails the build: a sandboxed preload may require only `electron`. |
-| `npm run package` | `package.mjs` | Packages the production build as a desktop app in `release/`, hardens its Electron fuses, checks the result and starts it once (below). Run `npm run build` first. Exits 1 on any failure. |
+| Command                      | Script                                  | What it does                                                                                                                                                                                                                                                                                                 |
+| ---------------------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `npm run theme`              | `theme.mjs`                             | Regenerates the colour theme and re-tunes it for WCAG AAA (below).                                                                                                                                                                                                                                           |
+| `npm run check:contrast`     | `contrast.mjs`                          | Checks every text pair at 7:1 and every non-text pair at 3:1 in all four themes. Exits 1 on a shortfall.                                                                                                                                                                                                     |
+| `npm run icons`              | `icons.mjs`                             | Rebuilds the icon set from Material Symbols Outlined 400: `projects/oriel-ui/src/lib/icons/icon-set.ts`, `design-system/assets/Icons/*.svg` and `design-system/icons-manifest.json`. To add an icon, add its Material Symbols name to `ICONS`.                                                               |
+| `npm run bundle`             | `bundle.mjs`                            | Builds the previews app and turns it into `dist/design-system/components/bundle.js` and `bundle.css`, the files the design-system artifact loads. Fails if zone.js is in the bundle.                                                                                                                         |
+| `npm run gallery`            | `bundle.mjs`, `site.mjs`                | Serves every preview on one page with a theme switch, at http://127.0.0.1:4300.                                                                                                                                                                                                                              |
+| `npm run check:a11y`         | `bundle.mjs`, `a11y.mjs`                | The accessibility gate (below). Exits 1 on any problem.                                                                                                                                                                                                                                                      |
+| `npm run check:a11y:browser` | `a11y-browser.mjs`, `a11y-states/*.mjs` | The accessibility gate of the browser's window UI (below). Exits 1 on any problem.                                                                                                                                                                                                                           |
+| `npm run check:rules`        | `check-rules.mjs`                       | The static rules gate (below). Exits 1 on any violation.                                                                                                                                                                                                                                                     |
+| `npm start`                  | `dev.mjs`                               | The browser in development: watch builds of the window UI (`ng build --watch`), the main process and the preload (`electron-build.mjs --dev`). The app loads the UI from `oriel://chrome/` as a packaged app does, reloads it when it is rebuilt, and restarts when the main process or the preload changes. |
+| `npm run build:electron`     | `electron-build.mjs`                    | Bundles the main process into `dist/electron/main.js` (Node 24) and the preload into `dist/electron/preload.js`, each one CommonJS file with `electron` left out. The preload is built for the browser platform, so an import from Node fails the build: a sandboxed preload may require only `electron`.    |
+| `npm run package`            | `package.mjs`                           | Packages the production build as a desktop app in `release/`, hardens its Electron fuses, checks the result and starts it once (below). Run `npm run build` first. Exits 1 on any failure.                                                                                                                   |
 
 ## Theme pipeline
 
@@ -100,19 +100,19 @@ Run one table with `node tools/a11y-browser.mjs tab-menu`, or with `npm run chec
 
 `check-rules.mjs` reads the code without running it and reports what the project's requirements rule out. It prints `path:line  rule-id  message` for each violation, then `Rules: N files checked.` It covers `projects/browser/src`, `contract`, `electron`, `e2e` and `projects/oriel-ui/src`. TypeScript is parsed with the TypeScript compiler API. Templates (`.html` files and inline `template:` strings) are scanned as text, comments left out.
 
-| Rule | What it reports |
-| --- | --- |
-| `no-constructor` | A class with a constructor. Field initialisers and `inject()` do that work. |
-| `no-class` | A class under `electron/` or `contract/`. They hold functions and plain data. |
-| `no-legacy-decorator` | `@Input`, `@Output`, `@ViewChild`, `@ViewChildren`, `@ContentChild`, `@ContentChildren`, `@HostBinding`, `@HostListener`. |
-| `no-standalone`, `no-change-detection` | `standalone:` or `changeDetection:` in `@Component`, `@Directive` or `@Pipe` metadata. Both are the defaults. |
-| `no-provided-in-root` | In `projects/browser`: `@Injectable({ providedIn: 'root' })`, where `@Service()` belongs. |
-| `no-legacy-import` | In `projects/browser`: an import of `CommonModule`, `NgClass`, `NgStyle`, `NgIf`, `NgFor`, `NgForOf`, `NgSwitch`, `FormsModule` or `ReactiveFormsModule`. |
-| `no-legacy-template` | `*ngIf`, `*ngFor`, `*ngSwitch`, `ngClass`, `ngStyle` or `ngModel` in a template. |
-| `no-any` | The `any` type. |
-| `no-zone` | zone.js: an import of it, `provideZoneChangeDetection`, `NgZone`, a mention in `package.json` or `angular.json`, or an installed `node_modules/zone.js`. |
-| `contract-imports` | An import from Electron, Angular or Node under `contract/`. |
-| `no-zone-in-build`, `no-mock-in-build` | A file in `dist/browser/` that holds zone.js or the mock bridge (`__orielMock`). Checked when the folder exists, so run the gate after `npm run build`. |
+| Rule                                   | What it reports                                                                                                                                           |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no-constructor`                       | A class with a constructor. Field initialisers and `inject()` do that work.                                                                               |
+| `no-class`                             | A class under `electron/` or `contract/`. They hold functions and plain data.                                                                             |
+| `no-legacy-decorator`                  | `@Input`, `@Output`, `@ViewChild`, `@ViewChildren`, `@ContentChild`, `@ContentChildren`, `@HostBinding`, `@HostListener`.                                 |
+| `no-standalone`, `no-change-detection` | `standalone:` or `changeDetection:` in `@Component`, `@Directive` or `@Pipe` metadata. Both are the defaults.                                             |
+| `no-provided-in-root`                  | In `projects/browser`: `@Injectable({ providedIn: 'root' })`, where `@Service()` belongs.                                                                 |
+| `no-legacy-import`                     | In `projects/browser`: an import of `CommonModule`, `NgClass`, `NgStyle`, `NgIf`, `NgFor`, `NgForOf`, `NgSwitch`, `FormsModule` or `ReactiveFormsModule`. |
+| `no-legacy-template`                   | `*ngIf`, `*ngFor`, `*ngSwitch`, `ngClass`, `ngStyle` or `ngModel` in a template.                                                                          |
+| `no-any`                               | The `any` type.                                                                                                                                           |
+| `no-zone`                              | zone.js: an import of it, `provideZoneChangeDetection`, `NgZone`, a mention in `package.json` or `angular.json`, or an installed `node_modules/zone.js`.  |
+| `contract-imports`                     | An import from Electron, Angular or Node under `contract/`.                                                                                               |
+| `no-zone-in-build`, `no-mock-in-build` | A file in `dist/browser/` that holds zone.js or the mock bridge (`__orielMock`). Checked when the folder exists, so run the gate after `npm run build`.   |
 
 Ambient declarations (`declare class …`, `.d.ts` files) describe code that lives elsewhere, so `no-class` and `no-constructor` leave them alone. To check other folders, name them: `node tools/check-rules.mjs projects/oriel-ui/src`.
 
@@ -122,15 +122,16 @@ Ambient declarations (`declare class …`, `.d.ts` files) describe code that liv
 
 Every page is a complete document with one `h1`, fictional content and no outside resources. The route table at the top of the file says exactly what each route does.
 
-| Routes | For |
-| --- | --- |
-| `/hello`, `/second`, `/long`, `/form`, `/links`, `/opener`, `/context` | Navigation, find in page (`/long` has the word `lighthouse` exactly 5 times), forms, new tabs and popups (`/links?auto=1` opens one without a user gesture) and context menus. |
-| `/download/report.txt`, `/download/slow.bin`, `/download/no-length.bin` | Downloads: about 2 KiB at once, 256 KiB over about 5 s with a length, and 64 KiB in chunks without one. |
-| `/redirect?to=<path>`, `/slow?ms=<n>`, `/status/404`, `/status/500`, `/auth` | Redirects, slow loads, error statuses and HTTP sign-in (`oriel` / `lighthouse`). |
-| `/permission`, `/beforeunload`, `/fullscreen`, `/keys`, `/drag`, `/audio`, `/icon` | What a page may ask of a browser: permissions, a question before it is left, full screen, every key, a drag region, sound and an icon. |
-| `/cookies/set`, `/cookies/show`, `/third-party`, `/echo/headers` | Cookies as the first party and as a third party, and the request's headers as JSON. |
-| `/tracked-icon?id=<id>`, `/tracked-icon/cookie?id=<id>` | A page whose icon comes from the site's other name and sets a cookie, and the `Cookie` header the request for that icon carried: the browser fetches icons itself, and must send none. |
-| `/bridge`, `/__ready` | The bridge check (a web page must not get `window.oriel`) and Playwright's check that the server is up. |
+| Routes                                                                                         | For                                                                                                                                                                                    |
+| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/hello`, `/second`, `/long`, `/form`, `/links`, `/opener`, `/context`                         | Navigation, find in page (`/long` has the word `lighthouse` exactly 5 times), forms, new tabs and popups (`/links?auto=1` opens one without a user gesture) and context menus.         |
+| `/download/report.txt`, `/download/slow.bin`, `/download/no-length.bin`                        | Downloads: about 2 KiB at once, 256 KiB over about 5 s with a length, and 64 KiB in chunks without one.                                                                                |
+| `/redirect?to=<path>`, `/hop?to=<path>`, `/slow?ms=<n>`, `/status/404`, `/status/500`, `/auth` | Redirects, a page that moves on by itself once it has loaded (a step back passes over it), slow loads, error statuses and HTTP sign-in (`oriel` / `lighthouse`).                       |
+| `/unsteady?id=<id>`, `/unsteady/mend?id=<id>`                                                  | A page that fails to load (the connection is cut) until it has been mended for that id, and loads from then on.                                                                        |
+| `/permission`, `/beforeunload`, `/fullscreen`, `/keys`, `/drag`, `/audio`, `/icon`             | What a page may ask of a browser: permissions, a question before it is left, full screen, every key, a drag region, sound and an icon.                                                 |
+| `/cookies/set`, `/cookies/show`, `/third-party`, `/echo/headers`                               | Cookies as the first party and as a third party, and the request's headers as JSON.                                                                                                    |
+| `/tracked-icon?id=<id>`, `/tracked-icon/cookie?id=<id>`                                        | A page whose icon comes from the site's other name and sets a cookie, and the `Cookie` header the request for that icon carried: the browser fetches icons itself, and must send none. |
+| `/bridge`, `/__ready`                                                                          | The bridge check (a web page must not get `window.oriel`) and Playwright's check that the server is up.                                                                                |
 
 `/permission` writes `granted`, `denied` or the error's name. Its camera button needs a camera: start the app with `--use-fake-device-for-media-stream`, or it writes an error's name such as `NotFoundError`.
 

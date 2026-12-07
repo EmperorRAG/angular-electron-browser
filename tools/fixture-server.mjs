@@ -55,6 +55,8 @@ const KIB = 1024;
 const SLOWEST = 10_000;
 /** The Cookie header that each request for a tracked icon carried, by the icon's id. Both listeners share it. */
 const ICON_COOKIES = new Map();
+/** The ids whose `/unsteady` page has been mended. Until then the page does not load. Both listeners share it. */
+const MENDED = new Set();
 const SIGNED_IN = `Basic ${Buffer.from('oriel:lighthouse').toString('base64')}`;
 
 const page = (title, body = '', head = '') =>
@@ -364,6 +366,40 @@ const ROUTES = {
         page('Bad redirect', '<p>The address after to= must be a path on this site.</p>'),
       );
     }
+  },
+  '/hop': ({ response, url }) => {
+    const to = url.searchParams.get('to') ?? '';
+    // A page that has loaded, and then goes on by itself: nobody touched it. A browser passes over such a page
+    // when the person steps back. Only a plain path on this server, so that it is safe inside the script.
+    if (/^\/[\w/.-]*$/.test(to)) {
+      send(
+        response,
+        200,
+        page(
+          'Hop',
+          '<p>This page moves on by itself.</p>',
+          `<script>addEventListener('load', () => setTimeout(() => { location.href = '${to}'; }, 300));</script>`,
+        ),
+      );
+    } else {
+      send(
+        response,
+        400,
+        page('Bad hop', '<p>The address after to= must be a path on this site.</p>'),
+      );
+    }
+  },
+  '/unsteady': ({ response, url }) => {
+    if (MENDED.has(url.searchParams.get('id') ?? '')) {
+      send(response, 200, page('Unsteady page', '<p>The line to the lighthouse is back.</p>'));
+    } else {
+      // No answer at all: the browser shows its own page for a load that failed.
+      response.socket?.destroy();
+    }
+  },
+  '/unsteady/mend': ({ response, url }) => {
+    MENDED.add(url.searchParams.get('id') ?? '');
+    sendFile(response, 'text/plain; charset=utf-8', 'mended');
   },
   '/late': ({ response, url }) =>
     send(

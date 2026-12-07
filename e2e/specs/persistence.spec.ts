@@ -323,6 +323,93 @@ test.describe('history on disk', () => {
     await expect.poll(() => urlsIn(ui)).toEqual([ICON, SECOND, HELLO]);
   });
 
+  test('a step back that passes over a page nobody touched is no new visit either', async ({
+    app,
+    ui,
+  }) => {
+    const HOP = `${SITE}/hop?to=/second`;
+    await visit(app, ui, HELLO);
+    const id = (await slice(ui, 'tabs')).activeId ?? '';
+    const shown = async (): Promise<string | null> => {
+      const tab = (await slice(ui, 'tabs')).tabs.find((each) => each.id === id);
+      return tab && !tab.loading ? tab.url : null;
+    };
+    // The page goes on to the second page by itself. Nobody touched it, so Chromium steps over it.
+    await invoke(ui, 'nav:go', { id, url: HOP });
+    await expect.poll(shown).toBe(SECOND);
+    await expect.poll(() => urlsIn(ui)).toEqual([SECOND, HOP, HELLO]);
+
+    await invoke(ui, 'nav:back', { id });
+    await expect.poll(shown).toBe(HELLO);
+
+    await visit(app, ui, ICON);
+    await expect.poll(() => urlsIn(ui)).toEqual([ICON, SECOND, HOP, HELLO]);
+  });
+
+  test('a page changing its own address does not turn a step under way into a visit', async ({
+    app,
+    ui,
+  }) => {
+    await visit(app, ui, HELLO);
+    await visit(app, ui, SECOND);
+    const id = (await slice(ui, 'tabs')).activeId ?? '';
+    await expect.poll(() => urlsIn(ui)).toEqual([SECOND, HELLO]);
+
+    // The page being left writes to its own address once the step is on its way, as a single-page app may:
+    // a page is asked before it is left, and the step waits for its answer.
+    const second = await pageByUrl(app, SECOND);
+    await second.evaluate(() =>
+      addEventListener('beforeunload', () => history.replaceState(null, '', '#edited')),
+    );
+    await invoke(ui, 'nav:back', { id });
+    await expect
+      .poll(async () => {
+        const tab = (await slice(ui, 'tabs')).tabs.find((each) => each.id === id);
+        return tab && !tab.loading ? tab.url : null;
+      })
+      .toBe(HELLO);
+
+    // The page did write its address: the entry the step left behind has it.
+    await invoke(ui, 'nav:forward', { id });
+    await pageByUrl(app, `${SECOND}#edited`);
+
+    await visit(app, ui, ICON);
+    await expect.poll(() => urlsIn(ui)).toEqual([ICON, SECOND, HELLO]);
+  });
+
+  test('a page that failed to load is a visit when a step gets to it, and only that once', async ({
+    app,
+    ui,
+  }) => {
+    const key = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const UNSTEADY = `${SITE}/unsteady?id=${key}`;
+    const id = (await slice(ui, 'tabs')).activeId ?? '';
+    /** What the tab holds once it is at rest: the kind of content, then the address. */
+    const shown = async (): Promise<string | null> => {
+      const tab = (await slice(ui, 'tabs')).tabs.find((each) => each.id === id);
+      return tab && !tab.loading ? `${tab.content.kind} ${tab.url}` : null;
+    };
+
+    await invoke(ui, 'nav:go', { id, url: UNSTEADY });
+    await expect.poll(shown).toBe(`error ${UNSTEADY}`);
+    await visit(app, ui, SECOND);
+    await expect.poll(() => urlsIn(ui)).toEqual([SECOND]);
+
+    // The site is back. The step gets to a page the person has not seen yet.
+    expect((await fetch(`${SITE}/unsteady/mend?id=${key}`)).ok).toBe(true);
+    await invoke(ui, 'nav:back', { id });
+    await expect.poll(shown).toBe(`web ${UNSTEADY}`);
+    await expect.poll(() => urlsIn(ui)).toEqual([UNSTEADY, SECOND]);
+
+    // From here on it is a page like any other: stepping away and back is no visit.
+    await invoke(ui, 'nav:forward', { id });
+    await expect.poll(shown).toBe(`web ${SECOND}`);
+    await invoke(ui, 'nav:back', { id });
+    await expect.poll(shown).toBe(`web ${UNSTEADY}`);
+    await visit(app, ui, ICON);
+    await expect.poll(() => urlsIn(ui)).toEqual([ICON, UNSTEADY, SECOND]);
+  });
+
   test('a private window records nothing', async ({ app, ui }) => {
     await invoke(ui, 'command:run', { id: 'window.newPrivate' });
     await expect.poll(() => app.windows().filter((page) => UI.test(page.url())).length).toBe(2);

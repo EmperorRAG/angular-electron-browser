@@ -125,7 +125,15 @@ describe('createSessionKeeper', () => {
         },
         { url: 'https://bank.example/account', title: 'Account', pageState: 'c2Nyb2xsPTEyMA==' },
       ];
-      state.open = [window([{ entries, index: 1, pinned: false, active: true }])];
+      // And as a tab hands itself over: with what it remembers only while the browser runs.
+      const tab = {
+        entries,
+        index: 1,
+        pinned: false,
+        active: true,
+        failed: ['https://bank.example/sign-in'],
+      };
+      state.open = [window([tab])];
       keeper.closing();
       expect(last()?.windows[0]?.tabs[0]).toEqual({
         entries: [
@@ -136,7 +144,7 @@ describe('createSessionKeeper', () => {
         pinned: false,
         active: true,
       });
-      expect(JSON.stringify(last())).not.toMatch(/pageState|cGFzc3dvcmQ|c2Nyb2xs/);
+      expect(JSON.stringify(last())).not.toMatch(/pageState|cGFzc3dvcmQ|c2Nyb2xs|failed/);
     });
 
     it('writes what the next run would read: nothing it would drop', () => {
