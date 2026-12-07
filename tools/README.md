@@ -91,7 +91,7 @@ export const STATES = [
 - `skip` — optional: axe rule ids to skip in this state only. The gate accepts `landmark-one-main` and `page-has-heading-one` (while a web page shows, the page is a native view outside this document) and `region` (an overlay sits outside every landmark). Oriel's own pages and the error, certificate and crashed states skip nothing.
 - `viewport` — optional. The default is 1280 × 800.
 
-Run one table with `node tools/a11y-browser.mjs tab-menu`.
+Run one table with `node tools/a11y-browser.mjs tab-menu`, or with `npm run check:a11y:browser -- tab-menu` to build the mock first. `npm run format:check` covers the tables, so format a new one: `npx prettier --write tools/a11y-states/tab-menu.mjs`.
 
 ## Rules gate
 
