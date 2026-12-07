@@ -1,0 +1,35 @@
+// Lies over the whole page area and takes no presses from it: a press beside the question lands on the page
+// area beneath, which is how the layer hears of it (prompt-layer.ts › onPress).
+:host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+// The question sits at the top of the page area, at the start side, under the start of the address bar: the
+// address bar says which site is asking. The toolbar's back, forward and reload buttons take the first 144px;
+// in a window too narrow for that, the question moves towards the edge instead of being cut off.
+.prompt-layer__stage {
+  display: flex;
+  align-items: flex-start;
+  box-sizing: border-box;
+  height: 100%;
+  padding: 8px;
+  padding-inline-start: clamp(8px, calc(100% - 352px), 144px);
+}
+
+// The section is there for what it means (prompt-layer.html), not for layout: the question is laid out as if it
+// were the stage's own child.
+.prompt-layer__section {
+  display: contents;
+}
+
+.prompt-layer__question {
+  flex: none;
+  // In a short window the question scrolls inside itself; its controls scroll into view as focus reaches them.
+  max-height: 100%;
+  overflow-y: auto;
+  // Shadows are not drawn in forced colours: there the border is what sets the question apart from the page.
+  border: 1px solid transparent;
+  pointer-events: auto;
+}

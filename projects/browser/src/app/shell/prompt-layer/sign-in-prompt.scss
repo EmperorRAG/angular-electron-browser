@@ -1,0 +1,11 @@
+.sign-in__form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  // The first field's label sits on its top edge; this keeps it clear of the words above.
+  margin-block-start: 4px;
+}
+
+.sign-in__field {
+  width: 100%;
+}

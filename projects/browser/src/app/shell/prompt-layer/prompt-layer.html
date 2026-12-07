@@ -1,0 +1,48 @@
+<!--
+  The stage keeps the window UI above the page for as long as a question waits. The question itself is drawn
+  once the UI is there.
+-->
+<div class="prompt-layer__stage" [oriRaise]="asking()">
+  @for (prompt of shown(); track prompt.id) {
+    <!--
+      A section of its own: the header inside the library's permission prompt is then the header of this
+      section, not a second banner landmark inside the page region.
+    -->
+    <section class="prompt-layer__section">
+      @switch (prompt.kind) {
+        @case ('permission') {
+          <ori-permission-prompt
+            #question
+            class="prompt-layer__question"
+            [origin]="prompt.origin"
+            [permission]="prompt.permission"
+            [rememberable]="prompt.rememberable"
+            (decided)="decide(prompt.id, prompt.rememberable, $event)"
+            (dismissed)="putAside(prompt.id)"
+          />
+        }
+        @case ('signIn') {
+          <ori-sign-in-prompt
+            #question
+            class="prompt-layer__question"
+            [server]="prompt.host"
+            [realm]="prompt.realm"
+            [proxy]="prompt.proxy"
+            (answered)="signIn(prompt.id, $event)"
+            (cancelled)="cancel(prompt.id)"
+          />
+        }
+        @case ('external') {
+          <ori-external-prompt
+            #question
+            class="prompt-layer__question"
+            [origin]="prompt.origin"
+            [scheme]="prompt.scheme"
+            [url]="prompt.url"
+            (decided)="openApp(prompt.id, $event)"
+          />
+        }
+      }
+    </section>
+  }
+</div>

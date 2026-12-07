@@ -1,0 +1,7 @@
+// The address that would open, in the mono face as in the address bar. It wraps with the rest of the request.
+.external__address {
+  margin: 0;
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-body-medium);
+  font-family: var(--ori-font-mono);
+}

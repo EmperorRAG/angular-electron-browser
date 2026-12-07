@@ -1,0 +1,39 @@
+<h2 class="prompt-card__title" [id]="titleId">Sign in</h2>
+
+<div class="prompt-card__request" [id]="requestId">
+  <p class="prompt-card__sentence">{{ request() }}</p>
+  @if (said()) {
+    <p class="prompt-card__detail">{{ said() }}</p>
+  }
+</div>
+
+<form class="sign-in__form" [formRoot]="detailsForm">
+  <mat-form-field class="sign-in__field">
+    <mat-label>User name</mat-label>
+    <input
+      #username
+      matInput
+      type="text"
+      autocomplete="username"
+      autocapitalize="none"
+      spellcheck="false"
+      [formField]="detailsForm.username"
+    />
+  </mat-form-field>
+
+  <mat-form-field class="sign-in__field">
+    <mat-label>Password</mat-label>
+    <!-- Always masked: there is no way to show it. -->
+    <input
+      matInput
+      type="password"
+      autocomplete="current-password"
+      [formField]="detailsForm.password"
+    />
+  </mat-form-field>
+
+  <div class="prompt-card__actions">
+    <button matButton type="button" (click)="cancel()">Cancel</button>
+    <button matButton="filled" type="submit">Sign in</button>
+  </div>
+</form>
