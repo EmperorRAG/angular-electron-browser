@@ -49,6 +49,8 @@ export interface HistoryIndexEntry {
   readonly url: string;
   readonly title: string;
   readonly score: number;
+  /** Where the icon of its site is, as the browser has it now. Left out or `null` when none is known. */
+  readonly favicon?: string | null;
 }
 
 /** How many addresses `history:index` returns at most: enough for suggestions and for the new tab page. */

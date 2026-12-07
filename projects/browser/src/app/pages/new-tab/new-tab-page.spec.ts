@@ -72,6 +72,23 @@ describe('NewTabPage', () => {
     ).toEqual(['radio.example/live', 'tides.example/za/hout-bay']);
   });
 
+  it('shows the icon of a most visited site when one is known, and the globe when none is', async () => {
+    const ICON = 'oriel://chrome/_favicon/0123456789abcdef0123456789abcdef';
+    const [radio, tides] = visited(
+      ['https://radio.example/live', 'Harbour Radio', 1],
+      ['https://tides.example/za/hout-bay', 'Hout Bay', 1],
+    );
+    const { element } = await render({
+      history: [{ ...radio!, favicon: ICON }, tides!],
+    });
+
+    const icons = [...element.querySelectorAll<HTMLImageElement>('.new-tab__icon img')].map(
+      (image) => image.getAttribute('src'),
+    );
+    expect(icons[0]).toBe(ICON);
+    expect(icons[1]).toMatch(/^data:image\/svg\+xml/);
+  });
+
   it('shows eight sites at most', async () => {
     const { titles } = await render({
       history: visited(

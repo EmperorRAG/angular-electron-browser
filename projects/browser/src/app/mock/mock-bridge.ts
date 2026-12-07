@@ -601,6 +601,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
           url: entry.url,
           title: known?.title ?? entry.title,
           score: (known?.score ?? 0) + 1,
+          favicon: known?.favicon ?? entry.favicon,
         });
       }
       return [...byUrl.values()].sort((a, b) => b.score - a.score).slice(0, HISTORY_INDEX_SIZE);

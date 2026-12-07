@@ -122,7 +122,12 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
       };
     },
     'history:remove': ({ ids }) => profile.history.remove(ids),
-    'history:index': () => profile.history.index(),
+    'history:index': async () =>
+      // As for a visit: the icon of the site as it is now.
+      (await profile.history.index()).map((entry) => ({
+        ...entry,
+        favicon: profile.favicons.ofPage(entry.url),
+      })),
 
     'data:clear': (request) => clearBrowsingData(request, profile),
 

@@ -40,12 +40,12 @@ export function topSites(index: readonly HistoryIndexEntry[]): readonly Tile[] {
       break;
     }
   }
-  // The history index carries no favicon, so these tiles show the globe.
-  return [...best.values()].map(({ url, title }) => ({
+  return [...best.values()].map(({ url, title, favicon }) => ({
     key: url,
     url,
     title: titleOf(title, url),
-    favicon: null,
+    // A site whose icon is not known shows the globe.
+    favicon: favicon ?? null,
   }));
 }
 
