@@ -107,7 +107,8 @@ function isText(value: unknown, max: number): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= max;
 }
 
-function isCaller(value: unknown): value is Caller {
+/** Whether `value` describes a calling page, every part of it of the right kind. */
+export function isCaller(value: unknown): value is Caller {
   return (
     isRecord(value) &&
     hasOnly(value, ['webContentsId', 'renderProcessId', 'frameToken', 'origin']) &&

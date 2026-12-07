@@ -1,0 +1,655 @@
+/**
+ * The conversations pages hold with the model, and everything they are held to.
+ *
+ * Electron hands the host whatever a page sends, as often and as large as the page likes: it neither queues nor
+ * limits. So this module is where a page meets its limits: how much it may send, how many conversations it may
+ * hold, how much of the engine's time it gets, and whether main lets it in at all. A conversation is plain data
+ * (turns of text and their token counts), so it outlives the model in memory and costs nothing while it rests.
+ *
+ * Nothing a page sent, and nothing the model wrote, is ever logged or put in an error: every error that leaves
+ * this module says which rule was broken and no more.
+ *
+ * Pure: the engine, the line to main and the clock are handed in.
+ */
+import type { Engine, Generated, Turn } from './engine';
+import { createFairQueue, QUEUE_FULL, type QueueLimits } from './fair-queue';
+import { dropToQuestion, turnsToDrop } from './history';
+import { readMessages, wantsTextOnly } from './messages';
+import type { AskOp, Caller, HostModel } from './protocol';
+import { readSchema, withinBounds, type Schema } from './schema';
+
+/** How many conversations one page (one document) may hold at a time. */
+export const MAX_CONVERSATIONS = 8;
+/** How many one site may hold, over all its pages and frames. */
+export const MAX_SITE_CONVERSATIONS = 64;
+/** How many there may be in all. */
+export const MAX_ALL_CONVERSATIONS = 256;
+/** The tokens of the context that what a page sends may never take: they are the answer's. */
+export const ANSWER_RESERVE = 1024;
+/** How long the model stays in memory after the last piece of work. */
+export const IDLE_UNLOAD_MS = 10 * 60_000;
+/**
+ * How much work may wait for the engine. A page may well ask a dozen things at once and wait for them all, so
+ * the line is long enough for that, and no longer.
+ */
+export const QUEUE_LIMITS: QueueLimits = { perSite: 32, total: 128 };
+
+/**
+ * Why a call is turned down. A page never learns which: Electron tells it one and the same error for all of
+ * them. They are for tests, and for whoever reads the host's log.
+ * - `unavailable`: there is no model to answer with.
+ * - `refused`: main said no.
+ * - `input`: what the page sent is not what the model can take.
+ * - `constraint`: the answer was to follow something the engine cannot hold it to.
+ * - `too-large`: what the page sent does not fit in the context, even with every older turn gone.
+ * - `too-many`: the page, or its site, holds as many conversations as it may.
+ * - `busy`: too much work is waiting for the engine already.
+ * - `gone`: the conversation is over.
+ * - `stopped`: the page took its request back, or went away.
+ * - `failed`: the engine could not write the answer.
+ * - `answer`: the answer has a number outside the range its schema gives it.
+ */
+export type Refusal =
+  | 'unavailable'
+  | 'refused'
+  | 'input'
+  | 'constraint'
+  | 'too-large'
+  | 'too-many'
+  | 'busy'
+  | 'gone'
+  | 'stopped'
+  | 'failed'
+  | 'answer';
+
+const REFUSAL = 'Refusal';
+
+/** The error a refused call rejects with. Its message is the refusal and nothing else. */
+export function refusal(why: Refusal): Error {
+  const error = new Error(`ai-host: ${why}`);
+  error.name = REFUSAL;
+  return error;
+}
+
+/** Whether an error is one of this module's own, and so holds nothing of a page's. */
+export function isRefusal(error: unknown): error is Error {
+  return error instanceof Error && error.name === REFUSAL;
+}
+
+export interface SessionsDeps {
+  readonly engine: Engine;
+  /**
+   * Asks main whether a page may. Resolves with main's answer. Rejects when the signal fires first, and then
+   * main is told that no answer is wanted.
+   */
+  readonly ask: (op: AskOp, caller: Caller, signal?: AbortSignal) => Promise<boolean>;
+  /** Tells main which site the engine is about to work for, and `null` once it has finished. */
+  readonly working: (origin: string | null) => void;
+  /** The engine could not put the model in memory. From then on nobody is answered, until main names a model. */
+  readonly modelFailed: () => void;
+  /** Calls `then` once, `ms` from now. Returns a function that calls it off. */
+  readonly after: (ms: number, then: () => void) => () => void;
+}
+
+export interface PromptOptions {
+  /** What the answer must follow, as the page gave it. `undefined` or `null`: any text. */
+  readonly constraint?: unknown;
+  readonly signal?: AbortSignal;
+  /**
+   * Called with each piece of the answer as it is written. An answer that has to be checked once it is whole
+   * (a number with a range) comes in one piece, after the check.
+   */
+  readonly onText?: (text: string) => void;
+}
+
+/** One conversation, as the class that meets Electron uses it. What a page sent goes in as it came. */
+export interface Conversation {
+  /** The tokens of the context that are taken. */
+  usage(): number;
+  /** The tokens the context holds. */
+  window(): number;
+  /** Adds turns without asking for an answer. */
+  append(input: unknown, signal?: AbortSignal): Promise<void>;
+  /** Adds turns and resolves with the model's answer to them. A prompt that does not end well changes nothing. */
+  prompt(input: unknown, options?: PromptOptions): Promise<string>;
+  /** How many tokens these turns would take. */
+  measure(input: unknown, signal?: AbortSignal): Promise<number>;
+  /** A second conversation that starts where this one stands. It counts as one of the page's. */
+  clone(signal?: AbortSignal): Conversation;
+  /** Ends the conversation and stops whatever it is waiting for. */
+  destroy(): void;
+}
+
+export interface Sessions {
+  /** The model to answer with from now on. `null`, or another model: every conversation is over. */
+  configure(model: HostModel | null): void;
+  availability(caller: Caller, options: unknown): Promise<'available' | 'unavailable'>;
+  /** Starts a conversation. `options`: what the page passed to `create`, as Electron hands it over. */
+  create(caller: Caller, options: unknown): Promise<Conversation>;
+  /** The person took this site's permission away: its conversations in these tabs are over. */
+  revoke(origin: string, webContentsIds: readonly number[]): void;
+  /** Lets go of the model in memory. Conversations stay. */
+  unload(): Promise<void>;
+}
+
+interface State {
+  readonly page: Page;
+  readonly system: Turn | null;
+  turns: readonly Turn[];
+  /** The tokens of each of `turns` by itself. */
+  costs: readonly number[];
+  usage: number;
+  over: boolean;
+  /** Stops the work this conversation has in the line or under way. */
+  readonly stops: Set<AbortController>;
+}
+
+interface Page {
+  readonly key: string;
+  readonly caller: Caller;
+  readonly conversations: Set<State>;
+  /**
+   * Conversations that are being made, each with what stops its making. They count towards the limits from the
+   * moment they are asked for.
+   */
+  readonly making: Set<AbortController>;
+}
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const keyOf = (caller: Caller): string => `${caller.renderProcessId}:${caller.frameToken}`;
+
+const sameModel = (a: HostModel | null, b: HostModel | null): boolean =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a.path === b.path &&
+    a.format === b.format &&
+    a.contextTokens === b.contextTokens);
+
+const withSystem = (system: Turn | null, turns: readonly Turn[]): readonly Turn[] =>
+  system ? [system, ...turns] : turns;
+
+/** A signal that fires when the page's does, or when `stop` does. */
+const eitherOf = (page: AbortSignal | undefined, stop: AbortController): AbortSignal =>
+  page ? AbortSignal.any([page, stop.signal]) : stop.signal;
+
+/** What a call that did not end well rejects with: the rule that was broken, whatever was thrown. */
+function reasonOf(error: unknown, signal: AbortSignal): Error {
+  if (isRefusal(error)) {
+    return error;
+  }
+  if (signal.aborted) {
+    // Ended from in here, the reason says why. Anything else is the page's own doing.
+    return isRefusal(signal.reason) ? signal.reason : refusal('stopped');
+  }
+  if (error instanceof Error && error.message === QUEUE_FULL) {
+    return refusal('busy');
+  }
+  return refusal('failed');
+}
+
+/** What a page sent, as turns, or the refusal it gets. */
+function turnsOf(
+  input: unknown,
+  opening: boolean,
+): { readonly turns: readonly Turn[]; readonly prefix: boolean } {
+  const read = readMessages(input, opening);
+  if (!read.ok) {
+    throw refusal('input');
+  }
+  return read;
+}
+
+/** The schema an answer is to follow, and whether the answer must be checked against it once it is whole. */
+function schemaOf(constraint: unknown): {
+  readonly schema: Schema | null;
+  readonly bounded: boolean;
+} {
+  if (constraint === undefined || constraint === null) {
+    return { schema: null, bounded: false };
+  }
+  const read = readSchema(constraint);
+  if (!read.ok) {
+    // A regular expression ends here too: it is no schema.
+    throw refusal('constraint');
+  }
+  return read;
+}
+
+/** Whether a finished answer is JSON whose numbers are inside their ranges. */
+function keepsToRanges(schema: Schema, generated: Generated): boolean {
+  if (generated.stop !== 'done') {
+    return false;
+  }
+  try {
+    return withinBounds(schema, JSON.parse(generated.text));
+  } catch {
+    return false;
+  }
+}
+
+export function createSessions(deps: SessionsDeps): Sessions {
+  const { engine } = deps;
+  const queue = createFairQueue(QUEUE_LIMITS);
+  /** Pages that hold or are making a conversation, by renderer process and frame. */
+  const pages = new Map<string, Page>();
+  /** How many conversations each site holds, those being made included. */
+  const held = new Map<string, number>();
+  let all = 0;
+  /** The question "may this page know?" that is with main, by page: a page that asks again waits for the same answer. */
+  const asking = new Map<string, Promise<boolean>>();
+  let model: HostModel | null = null;
+  let callOffUnload = (): void => undefined;
+
+  function pageOf(caller: Caller): Page {
+    const key = keyOf(caller);
+    let page = pages.get(key);
+    if (!page) {
+      page = { key, caller, conversations: new Set(), making: new Set() };
+      pages.set(key, page);
+    }
+    return page;
+  }
+
+  function forget(page: Page): void {
+    if (!page.conversations.size && !page.making.size) {
+      pages.delete(page.key);
+    }
+  }
+
+  /** Takes a place for one more conversation of a page, or refuses: a page, a site and the host each hold so many. */
+  function takePlace(page: Page): void {
+    const { origin } = page.caller;
+    const ofSite = held.get(origin) ?? 0;
+    if (
+      page.conversations.size + page.making.size >= MAX_CONVERSATIONS ||
+      ofSite >= MAX_SITE_CONVERSATIONS ||
+      all >= MAX_ALL_CONVERSATIONS
+    ) {
+      forget(page);
+      throw refusal('too-many');
+    }
+    held.set(origin, ofSite + 1);
+    all += 1;
+  }
+
+  function givePlace(page: Page): void {
+    const { origin } = page.caller;
+    const ofSite = (held.get(origin) ?? 1) - 1;
+    if (ofSite > 0) {
+      held.set(origin, ofSite);
+    } else {
+      held.delete(origin);
+    }
+    all -= 1;
+  }
+
+  function end(state: State): void {
+    if (state.over) {
+      return;
+    }
+    state.over = true;
+    for (const stop of state.stops) {
+      stop.abort(refusal('gone'));
+    }
+    state.stops.clear();
+    state.page.conversations.delete(state);
+    givePlace(state.page);
+    forget(state.page);
+  }
+
+  /**
+   * Ends a page's conversations, and those it is making: these reject with `why`. (A set and a map may lose
+   * entries while they are gone through.)
+   */
+  function endPage(page: Page, why: Refusal): void {
+    for (const stop of page.making) {
+      stop.abort(refusal(why));
+    }
+    for (const state of page.conversations) {
+      end(state);
+    }
+  }
+
+  function endAll(why: Refusal): void {
+    for (const page of pages.values()) {
+      endPage(page, why);
+    }
+  }
+
+  function letGo(): Promise<void> {
+    callOffUnload();
+    return queue.run('', () => engine.unload());
+  }
+
+  /** The model is let go once nothing has been asked of it for a while. Every piece of work starts the wait anew. */
+  function restAfterWork(): void {
+    callOffUnload();
+    callOffUnload = deps.after(IDLE_UNLOAD_MS, () => {
+      void letGo().catch(() => undefined);
+    });
+  }
+
+  /** The model in memory, or the refusal: a file the engine cannot read answers nobody from then on. */
+  async function loaded(): Promise<HostModel> {
+    const using = model;
+    if (!using) {
+      throw refusal('unavailable');
+    }
+    try {
+      await engine.load(using);
+    } catch {
+      if (model === using) {
+        model = null;
+        endAll('unavailable');
+        deps.modelFailed();
+      }
+      throw refusal('unavailable');
+    }
+    if (model !== using) {
+      // Main named another model, or none, while this one loaded.
+      throw refusal('unavailable');
+    }
+    return using;
+  }
+
+  /**
+   * Does a piece of the engine's work for a site when its turn comes, with the model in memory. Main is told
+   * whose text the engine is about to read, so that it knows whom the host died for should it die. Loading the
+   * model reads no page's text, so it is nobody's.
+   */
+  function work<T>(
+    origin: string,
+    signal: AbortSignal,
+    task: (using: HostModel) => Promise<T>,
+  ): Promise<T> {
+    return queue.run(
+      origin,
+      async () => {
+        signal.throwIfAborted();
+        const using = await loaded();
+        signal.throwIfAborted();
+        deps.working(origin);
+        try {
+          return await task(using);
+        } finally {
+          deps.working(null);
+          restAfterWork();
+        }
+      },
+      signal,
+    );
+  }
+
+  /** The tokens of each turn by itself. One after the other: the engine does one thing at a time. */
+  async function costsOf(turns: readonly Turn[]): Promise<number[]> {
+    const costs: number[] = [];
+    for (const turn of turns) {
+      costs.push(await engine.count([turn]));
+    }
+    return costs;
+  }
+
+  /**
+   * The turns of a conversation that stay when `added` joins them, so that all of it fits and room is left for
+   * an answer. The oldest go first; the system prompt and what was just sent never go.
+   */
+  async function makeRoom(
+    state: State,
+    added: readonly Turn[],
+    using: HostModel,
+  ): Promise<{
+    readonly kept: readonly Turn[];
+    readonly costs: readonly number[];
+    readonly total: number;
+  }> {
+    const budget = using.contextTokens - ANSWER_RESERVE;
+    const fixed = await engine.count(withSystem(state.system, added));
+    const first = turnsToDrop(state.costs, fixed, budget);
+    if (first === null) {
+      throw refusal('too-large');
+    }
+    let drop = dropToQuestion(state.turns, first);
+    // Counted as a whole each time round, since a turn's own count is a little more than it adds to a
+    // conversation: the sum of the counts can say "too much" of what in fact fits, never the other way.
+    for (;;) {
+      const kept = state.turns.slice(drop);
+      const total = await engine.count(withSystem(state.system, [...kept, ...added]));
+      if (total <= budget) {
+        return { kept, costs: state.costs.slice(drop), total };
+      }
+      if (!kept.length) {
+        throw refusal('too-large');
+      }
+      drop = dropToQuestion(state.turns, drop + 1);
+    }
+  }
+
+  function conversationOf(state: State): Conversation {
+    /** Does a piece of work for this conversation: it ends when the page's signal fires, or the conversation does. */
+    async function during<T>(
+      page: AbortSignal | undefined,
+      task: (using: HostModel, signal: AbortSignal) => Promise<T>,
+    ): Promise<T> {
+      if (state.over) {
+        throw refusal('gone');
+      }
+      const stop = new AbortController();
+      const signal = eitherOf(page, stop);
+      state.stops.add(stop);
+      try {
+        return await work(state.page.caller.origin, signal, (using) => task(using, signal));
+      } catch (error) {
+        throw reasonOf(error, signal);
+      } finally {
+        state.stops.delete(stop);
+      }
+    }
+
+    return {
+      usage: () => state.usage,
+      window: () => model?.contextTokens ?? 0,
+
+      async append(input, signal) {
+        const { turns: added, prefix } = turnsOf(input, false);
+        if (prefix) {
+          throw refusal('input');
+        }
+        if (!added.length) {
+          return;
+        }
+        await during(signal, async (using, stop) => {
+          const { kept, costs, total } = await makeRoom(state, added, using);
+          const addedCosts = await costsOf(added);
+          stop.throwIfAborted();
+          state.turns = [...kept, ...added];
+          state.costs = [...costs, ...addedCosts];
+          state.usage = total;
+        });
+      },
+
+      async prompt(input, options = {}) {
+        const read = turnsOf(input, false);
+        if (!read.turns.length) {
+          throw refusal('input');
+        }
+        // The answer goes on from the assistant's last words when the page marked them so.
+        const added = read.prefix ? read.turns.slice(0, -1) : read.turns;
+        const prefix = read.prefix ? (read.turns.at(-1)?.text ?? '') : '';
+        const { schema, bounded } = schemaOf(options.constraint);
+        if (schema && read.prefix) {
+          // JSON that starts in the page's own words cannot be held to a schema from its first letter.
+          throw refusal('constraint');
+        }
+        return during(options.signal, async (using, signal) => {
+          const { kept, costs, total } = await makeRoom(state, added, using);
+          signal.throwIfAborted();
+          const generated = await engine.generate(withSystem(state.system, [...kept, ...added]), {
+            signal,
+            schema,
+            maxTokens: using.contextTokens - total,
+            prefix,
+            onText: (text) => {
+              if (!bounded && !signal.aborted) {
+                options.onText?.(text);
+              }
+            },
+          });
+          // Stopped by the page or from in here: the signal says which.
+          signal.throwIfAborted();
+          if (generated.stop === 'abort') {
+            throw refusal('stopped');
+          }
+          if (schema && bounded && !keepsToRanges(schema, generated)) {
+            throw refusal('answer');
+          }
+          const answer: Turn = { role: 'assistant', text: prefix + generated.text };
+          const turns = [...kept, ...added, answer];
+          const allCosts = [...costs, ...(await costsOf([...added, answer]))];
+          const usage = await engine.count(withSystem(state.system, turns));
+          // Stopped in these last moments, the conversation is still as it was before the page asked.
+          signal.throwIfAborted();
+          state.turns = turns;
+          state.costs = allCosts;
+          state.usage = usage;
+          if (bounded) {
+            options.onText?.(generated.text);
+          }
+          return generated.text;
+        });
+      },
+
+      async measure(input, signal) {
+        const { turns } = turnsOf(input, false);
+        if (!turns.length) {
+          return 0;
+        }
+        return during(signal, () => engine.count(turns));
+      },
+
+      clone(signal) {
+        if (state.over) {
+          throw refusal('gone');
+        }
+        if (signal?.aborted) {
+          throw refusal('stopped');
+        }
+        const { page } = state;
+        takePlace(page);
+        const copy: State = {
+          page,
+          system: state.system,
+          turns: state.turns,
+          costs: state.costs,
+          usage: state.usage,
+          over: false,
+          stops: new Set(),
+        };
+        page.conversations.add(copy);
+        return conversationOf(copy);
+      },
+
+      destroy: () => end(state),
+    };
+  }
+
+  return {
+    configure(next) {
+      if (sameModel(model, next)) {
+        return;
+      }
+      model = next;
+      endAll('unavailable');
+      void letGo().catch(() => undefined);
+    },
+
+    async availability(caller, options) {
+      if (!model || !wantsTextOnly(options)) {
+        return 'unavailable';
+      }
+      const key = keyOf(caller);
+      let asked = asking.get(key);
+      if (!asked) {
+        asked = deps
+          .ask('availability', caller)
+          .catch(() => false)
+          .finally(() => asking.delete(key));
+        asking.set(key, asked);
+      }
+      // The model may have gone while main thought about it.
+      return (await asked) && model ? 'available' : 'unavailable';
+    },
+
+    async create(caller, options) {
+      if (!model) {
+        throw refusal('unavailable');
+      }
+      if (!wantsTextOnly(options)) {
+        throw refusal('input');
+      }
+      const record = isRecord(options) ? options : {};
+      const pageSignal = record['signal'] instanceof AbortSignal ? record['signal'] : undefined;
+      const opening = turnsOf(record['initialPrompts'] ?? [], true);
+      if (opening.prefix) {
+        throw refusal('input');
+      }
+      const system = opening.turns[0]?.role === 'system' ? opening.turns[0] : null;
+      const turns = system ? opening.turns.slice(1) : opening.turns;
+
+      const page = pageOf(caller);
+      takePlace(page);
+      const stop = new AbortController();
+      const signal = eitherOf(pageSignal, stop);
+      page.making.add(stop);
+      try {
+        if (!(await deps.ask('create', caller, signal))) {
+          throw refusal('refused');
+        }
+        const state: State = {
+          page,
+          system,
+          turns,
+          costs: [],
+          usage: 0,
+          over: false,
+          stops: new Set(),
+        };
+        // Also with nothing to count: `create` resolves once the model is in memory, as in Chrome.
+        await work(caller.origin, signal, async (using) => {
+          if (!system && !turns.length) {
+            return;
+          }
+          const total = await engine.count(withSystem(system, turns));
+          if (total > using.contextTokens - ANSWER_RESERVE) {
+            throw refusal('too-large');
+          }
+          state.costs = await costsOf(turns);
+          state.usage = total;
+        });
+        // The person may have taken the permission back, or the model may have gone, while this was made.
+        signal.throwIfAborted();
+        page.conversations.add(state);
+        return conversationOf(state);
+      } catch (error) {
+        givePlace(page);
+        throw reasonOf(error, signal);
+      } finally {
+        page.making.delete(stop);
+        forget(page);
+      }
+    },
+
+    revoke(origin, webContentsIds) {
+      for (const page of pages.values()) {
+        if (page.caller.origin === origin && webContentsIds.includes(page.caller.webContentsId)) {
+          endPage(page, 'refused');
+        }
+      }
+    },
+
+    unload: letGo,
+  };
+}

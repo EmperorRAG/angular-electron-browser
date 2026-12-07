@@ -1,0 +1,252 @@
+import { describe, expect, it } from 'vitest';
+import type { GenerateOptions, Turn } from './engine';
+import { SCRIPTED_DEVICE, createScriptedEngine, sampleOf, scriptedCount } from './engine-scripted';
+import type { HostModel } from './protocol';
+import { readSchema, withinBounds, type Schema } from './schema';
+
+const MODEL: HostModel = { path: '/models/test.gguf', format: 'gemma4', contextTokens: 8192 };
+
+const user = (text: string): Turn => ({ role: 'user', text });
+
+/** An engine that takes no time over a word, with its model in memory. */
+async function loaded(): Promise<ReturnType<typeof createScriptedEngine>> {
+  const engine = createScriptedEngine({ wait: () => Promise.resolve() });
+  await engine.load(MODEL);
+  return engine;
+}
+
+function options(over: Partial<GenerateOptions> = {}): GenerateOptions & { heard: string[] } {
+  const heard: string[] = [];
+  return {
+    signal: new AbortController().signal,
+    schema: null,
+    maxTokens: 1000,
+    prefix: '',
+    onText: (text) => heard.push(text),
+    ...over,
+    heard,
+  };
+}
+
+/** The schema as the host hands it to an engine. */
+function schemaOf(value: unknown): Schema {
+  const read = readSchema(value);
+  if (!read.ok) {
+    throw new Error(`not a schema the host takes: ${read.problem}`);
+  }
+  return read.schema;
+}
+
+describe('the scripted engine', () => {
+  it('says what it computes on, and needs a model before it counts or writes', async () => {
+    const engine = createScriptedEngine();
+    await expect(engine.start()).resolves.toBe(SCRIPTED_DEVICE);
+    await expect(engine.count([user('Hello')])).rejects.toThrow('no model is loaded');
+    await expect(engine.generate([user('Hello')], options())).rejects.toThrow('no model is loaded');
+    await engine.load(MODEL);
+    await expect(engine.count([user('Hello')])).resolves.toBe(4);
+    await engine.unload();
+    await expect(engine.count([user('Hello')])).rejects.toThrow('no model is loaded');
+  });
+
+  it('counts a word as a token, two more for a turn and one more for the conversation', () => {
+    expect(scriptedCount([])).toBe(1);
+    expect(scriptedCount([user('')])).toBe(3);
+    expect(scriptedCount([user('Is the tide in?')])).toBe(7);
+    expect(
+      scriptedCount([
+        { role: 'system', text: 'Answer in one line.' },
+        user('Is the tide in?'),
+        { role: 'assistant', text: 'It  turns\nat four.' },
+      ]),
+    ).toBe(1 + 6 + 6 + 6);
+  });
+
+  it('echoes the last message of the page to the letter, in pieces that are the answer', async () => {
+    const engine = await loaded();
+    const given = options();
+    const said = 'Low  water\n at four ';
+    const answer = await engine.generate(
+      [user('Earlier'), { role: 'assistant', text: 'Echo: Earlier' }, user(said)],
+      given,
+    );
+    expect(answer).toEqual({ text: `Echo: ${said}`, stop: 'done' });
+    expect(given.heard.join('')).toBe(answer.text);
+    expect(given.heard).toEqual(['Echo:', ' Low', '  water', '\n at', ' four', ' ']);
+  });
+
+  it('writes as many words as it is told to', async () => {
+    const engine = await loaded();
+    const given = options();
+    await expect(engine.generate([user('/words 3')], given)).resolves.toEqual({
+      text: 'word 1 word 2 word 3',
+      stop: 'done',
+    });
+    expect(given.heard).toEqual(['word 1', ' word 2', ' word 3']);
+    await expect(engine.generate([user('/words 0')], options())).resolves.toEqual({
+      text: '',
+      stop: 'done',
+    });
+    await expect(engine.generate([user('/words many')], options())).resolves.toEqual({
+      text: '',
+      stop: 'done',
+    });
+  });
+
+  it('shows the system prompt and the number of turns it was given', async () => {
+    const engine = await loaded();
+    const system: Turn = { role: 'system', text: 'Answer in one line.' };
+    await expect(engine.generate([system, user('/system')], options())).resolves.toMatchObject({
+      text: 'Answer in one line.',
+    });
+    await expect(engine.generate([user('/system')], options())).resolves.toMatchObject({
+      text: '(none)',
+    });
+    await expect(
+      engine.generate(
+        [system, user('Hello'), { role: 'assistant', text: 'Echo: Hello' }, user('/turns')],
+        options(),
+      ),
+    ).resolves.toMatchObject({ text: '4' });
+  });
+
+  it('fails when told to, after one word', async () => {
+    const engine = await loaded();
+    const given = options();
+    await expect(engine.generate([user('/fail')], given)).rejects.toThrow('told to fail');
+    expect(given.heard).toEqual(['Almost']);
+  });
+
+  it('stops at the most tokens it may write', async () => {
+    const engine = await loaded();
+    const given = options({ maxTokens: 2 });
+    await expect(engine.generate([user('/words 5')], given)).resolves.toEqual({
+      text: 'word 1 word 2',
+      stop: 'length',
+    });
+    expect(given.heard).toHaveLength(2);
+  });
+
+  it('stops when the signal fires, with what it had written', async () => {
+    const engine = await loaded();
+    const stop = new AbortController();
+    const heard: string[] = [];
+    const answer = await engine.generate(
+      [user('/words 50')],
+      options({
+        signal: stop.signal,
+        onText: (text) => {
+          heard.push(text);
+          if (heard.length === 3) {
+            stop.abort();
+          }
+        },
+      }),
+    );
+    expect(answer).toEqual({ text: 'word 1 word 2 word 3', stop: 'abort' });
+
+    const already = AbortSignal.abort();
+    await expect(
+      engine.generate([user('/words 50')], options({ signal: already })),
+    ).resolves.toEqual({ text: '', stop: 'abort' });
+  });
+
+  it('takes its time over each word', async () => {
+    const waits: number[] = [];
+    const engine = createScriptedEngine({
+      wordMs: 7,
+      wait: (ms) => {
+        waits.push(ms);
+        return Promise.resolve();
+      },
+    });
+    await engine.load(MODEL);
+    await engine.generate([user('/words 3')], options());
+    expect(waits).toEqual([7, 7, 7]);
+  });
+
+  it('writes JSON that follows a schema, in pieces that are the answer', async () => {
+    const engine = await loaded();
+    const schema = schemaOf({
+      type: 'object',
+      properties: {
+        port: { type: 'string' },
+        stars: { type: 'integer', minimum: 1, maximum: 5 },
+        open: { type: 'boolean' },
+      },
+    });
+    const given = options({ schema });
+    const answer = await engine.generate([user('/words 9')], given);
+    expect(answer.stop).toBe('done');
+    expect(JSON.parse(answer.text)).toEqual({ port: 'text', stars: 1, open: true });
+    expect(given.heard.join('')).toBe(answer.text);
+    expect(given.heard.length).toBeGreaterThan(3);
+  });
+});
+
+describe('sampleOf', () => {
+  const cases: readonly (readonly [string, unknown, unknown])[] = [
+    ['a constant', { const: 'north' }, 'north'],
+    ['the first of an enum', { enum: ['low', 'high'] }, 'low'],
+    ['the first of a choice', { oneOf: [{ type: 'null' }, { type: 'string' }] }, null],
+    ['the first of a list of types', { type: ['boolean', 'null'] }, true],
+    ['a string', { type: 'string' }, 'text'],
+    ['a string of a least length', { type: 'string', minLength: 7 }, 'textxxx'],
+    ['a string of a greatest length', { type: 'string', maxLength: 2 }, 'te'],
+    ['a date', { type: 'string', format: 'date' }, '2026-12-07'],
+    ['a time', { type: 'string', format: 'time' }, '09:00:00'],
+    ['a date and time', { type: 'string', format: 'date-time' }, '2026-12-07T09:00:00Z'],
+    ['a number', { type: 'number' }, 0],
+    ['a whole number', { type: 'integer' }, 0],
+    ['a number between two ends', { type: 'number', minimum: 0, maximum: 5 }, 2.5],
+    ['a number above an end it may not reach', { type: 'number', exclusiveMinimum: 0 }, 1],
+    ['a number below an end it may not reach', { type: 'number', exclusiveMaximum: 10 }, 9],
+    ['a number of at least so much', { type: 'number', minimum: 2.5 }, 3.5],
+    ['a whole number of at least so much', { type: 'integer', minimum: 2.5 }, 3],
+    ['a whole number of at most so much', { type: 'integer', maximum: 2.5 }, 2],
+    ['a whole number in a long range', { type: 'integer', minimum: 0, maximum: 1000 }, 500],
+    [
+      'a number with the tighter of two lower ends',
+      { type: 'number', minimum: 0, exclusiveMinimum: 5 },
+      6,
+    ],
+    ['a short range of whole numbers', { type: 'integer', minimum: 3, maximum: 6 }, 3],
+    ['true', { type: 'boolean' }, true],
+    ['null', { type: 'null' }, null],
+    ['an object of no properties', { type: 'object' }, {}],
+    [
+      'an object, every property written',
+      {
+        type: 'object',
+        properties: { name: { type: 'string' }, depth: { type: 'number', minimum: 1 } },
+        required: ['name'],
+      },
+      { name: 'text', depth: 2 },
+    ],
+    ['an array of no items', { type: 'array', items: { type: 'string' } }, []],
+    [
+      'an array of the least it may hold',
+      { type: 'array', items: { type: 'integer' }, minItems: 3 },
+      [0, 0, 0],
+    ],
+    [
+      'an array that starts with given items',
+      {
+        type: 'array',
+        prefixItems: [{ type: 'string' }, { type: 'boolean' }],
+        items: { type: 'null' },
+        minItems: 3,
+      },
+      ['text', true, null],
+    ],
+    ['an array with nothing said about its items', { type: 'array', minItems: 2 }, [null, null]],
+  ];
+
+  for (const [name, schema, sample] of cases) {
+    it(`gives ${name}`, () => {
+      const read = schemaOf(schema);
+      expect(sampleOf(read)).toEqual(sample);
+      expect(withinBounds(read, sampleOf(read))).toBe(true);
+    });
+  }
+});

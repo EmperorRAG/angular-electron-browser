@@ -9,7 +9,8 @@
 // are scanned as text, comments left out. The rules, by id:
 //
 //   no-constructor        a class with a constructor: field initialisers and inject() do that work
-//   no-class              a class under electron/ or contract/: they hold functions and plain data
+//   no-class              a class under electron/ or contract/: they hold functions and plain data. One file
+//                         is let off: Electron's hook for a language model takes a subclass of its own class
 //   no-legacy-decorator   @Input, @Output, @ViewChild, @ViewChildren, @ContentChild, @ContentChildren,
 //                         @HostBinding, @HostListener
 //   no-standalone         `standalone:` in @Component, @Directive or @Pipe metadata (it is the default)
@@ -34,6 +35,11 @@ import ts from 'typescript';
 /** The folders the gate covers. The design system's library keeps the same rules, so it is in. */
 const ROOTS = ['projects/browser/src', 'contract', 'electron', 'e2e', 'projects/oriel-ui/src'];
 const BUILD = 'dist/browser';
+/**
+ * The one file under electron/ that holds a class: Electron's API there is a class to extend. It is held to
+ * no-constructor like every other.
+ */
+const ONE_CLASS = 'electron/ai-host/page-model.ts';
 
 const LEGACY_DECORATORS = {
   Input: 'input()',
@@ -173,7 +179,7 @@ function checkTypeScript(file) {
   const ambient = (node) => source.isDeclarationFile || (node.flags & ts.NodeFlags.Ambient) !== 0;
   const inBrowser = file.startsWith('projects/browser/');
   const inContract = file.startsWith('contract/');
-  const functionsOnly = inContract || file.startsWith('electron/');
+  const functionsOnly = (inContract || file.startsWith('electron/')) && file !== ONE_CLASS;
 
   function checkDecorator(decorator) {
     const name = decoratorName(decorator);

@@ -1,12 +1,16 @@
 // Bundles the Electron side of the browser:
 //   electron/main/main.ts          -> dist/electron/main.js      (main process, Node 24)
 //   electron/preload/ui-preload.ts -> dist/electron/preload.js   (the window UI's preload)
+//   electron/ai-host/main.ts       -> dist/electron/ai-host.js   (the utility process that runs the language model)
 //
 //   npm run build:electron                 production bundles
 //   node tools/electron-build.mjs --dev    source maps and __ORIEL_DEV__ (tools/dev.mjs watches with these)
 //
 // The preload is ONE CommonJS file built for the "browser" platform on purpose: a sandboxed preload may require
 // only `electron`, so an import from Node fails this build instead of failing when the window opens.
+//
+// The AI host leaves the engine's library (`node-llama-cpp`) out of its bundle: that library is an ES module
+// with native files beside it, so the host loads it from node_modules when it runs.
 import { rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { build, context } from 'esbuild';
@@ -40,6 +44,15 @@ export function targets(dev = false) {
       platform: 'browser',
       target: 'chrome156',
       tsconfig: 'electron/tsconfig.preload.json',
+    },
+    aiHost: {
+      ...shared,
+      entryPoints: ['electron/ai-host/main.ts'],
+      outfile: `${OUT}/ai-host.js`,
+      platform: 'node',
+      target: 'node24',
+      tsconfig: 'electron/tsconfig.ai-host.json',
+      external: ['electron', 'node-llama-cpp'],
     },
   };
 }

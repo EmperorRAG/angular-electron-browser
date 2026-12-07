@@ -1,13 +1,13 @@
 // npm start — the browser in development.
 //
-// Three watch builds run side by side: the window UI (ng build --watch, into dist/browser), the main process and
-// the preload (esbuild, into dist/electron). The app starts once all three have built. It loads the UI from
-// oriel://chrome/ exactly as a packaged app does (never from a dev server), reloads the UI when dist/browser
-// changes, and restarts when the main process or the preload changes.
+// Watch builds run side by side: the window UI (ng build --watch, into dist/browser), and the main process, the
+// preload and the AI host (esbuild, into dist/electron). The app starts once all of them have built. It loads the
+// UI from oriel://chrome/ exactly as a packaged app does (never from a dev server), reloads the UI when
+// dist/browser changes, and restarts when the main process, the preload or the AI host changes.
 import { spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { watch } from './electron-build.mjs';
+import { targets, watch } from './electron-build.mjs';
 
 const require = createRequire(import.meta.url);
 const electronBinary = require('electron');
@@ -31,6 +31,7 @@ let app;
 let restarting = false;
 let stopping = false;
 const built = new Set();
+const bundles = Object.keys(targets(true)).length;
 
 function uiIsBuilt() {
   try {
@@ -53,7 +54,7 @@ function launch() {
 }
 
 function startWhenReady() {
-  if (!app && !stopping && built.size === 2 && uiIsBuilt()) {
+  if (!app && !stopping && built.size === bundles && uiIsBuilt()) {
     launch();
   }
 }
