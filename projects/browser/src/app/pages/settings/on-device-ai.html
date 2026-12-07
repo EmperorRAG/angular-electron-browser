@@ -1,0 +1,82 @@
+<!--
+  Always here and empty when the page opens, so that each change of state is announced once, when it happens.
+  It never holds how far a download has got.
+-->
+<p class="visually-hidden" role="status">{{ announcement() }}</p>
+
+<!--
+  A change of state draws other buttons, and a button that leaves takes focus with it (`ListFocus`). This element
+  outlives the model, so that it is there when the model leaves.
+-->
+<div [oriListFocus]="entries()" [listOtherwise]="fallback()">
+  @if (note(); as text) {
+    <p class="note">{{ text }}</p>
+  } @else if (shown(); as view) {
+    <div
+      class="model"
+      role="group"
+      [attr.aria-labelledby]="id + '-name'"
+      [attr.data-ori-entry]="view.model.id"
+    >
+      <div class="model__text">
+        <!-- Focus waits here while the model has no button, as it has none while its file is checked. -->
+        <h3 #name class="model__name" tabindex="-1" [id]="id + '-name'">{{ view.model.name }}</h3>
+        <dl class="model__facts">
+          <div>
+            <dt class="visually-hidden">Publisher</dt>
+            <dd>{{ view.model.publisher }}</dd>
+          </div>
+          <div>
+            <dt class="visually-hidden">Licence</dt>
+            <dd>{{ view.model.licence }}</dd>
+          </div>
+          <div>
+            <dt class="visually-hidden">Size</dt>
+            <dd>{{ view.model.sizeBytes | oriBytes }}</dd>
+          </div>
+        </dl>
+        @if (view.progress; as progress) {
+          <!-- Not a live region: how far it has got is read when the person comes to it, not on every change. -->
+          <mat-progress-bar
+            class="model__progress"
+            [mode]="progress.percent === null ? 'indeterminate' : 'determinate'"
+            [value]="progress.percent ?? 0"
+            [attr.aria-label]="progress.label"
+            [attr.aria-valuetext]="progress.valueText"
+          />
+        }
+        <p
+          class="model__status"
+          [class.model__status--problem]="view.problem"
+          [id]="id + '-status'"
+        >
+          @if (view.problem) {
+            <mat-icon svgIcon="ori:error" aria-hidden="true" />
+          }
+          <span>{{ view.line }}</span>
+        </p>
+      </div>
+      @if (view.actions.length) {
+        <div class="model__actions">
+          <!--
+            Each button is named by its own words and then by the model, and described by the status line. A
+            button that does something else is another button: focus moves to it, and it is announced.
+          -->
+          @for (action of view.actions; track action) {
+            <button
+              type="button"
+              [matButton]="actions[action].part === 'main' ? 'outlined' : 'text'"
+              [attr.data-ori-part]="actions[action].part"
+              [id]="id + '-' + action"
+              [attr.aria-labelledby]="id + '-' + action + ' ' + id + '-name'"
+              [attr.aria-describedby]="id + '-status'"
+              (click)="act(action, view)"
+            >
+              {{ actions[action].label }}
+            </button>
+          }
+        </div>
+      }
+    </div>
+  }
+</div>

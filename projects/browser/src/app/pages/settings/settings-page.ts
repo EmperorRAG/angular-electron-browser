@@ -40,6 +40,7 @@ import {
   saveProblem,
   SETTINGS_SCHEMA,
 } from './settings-form';
+import { OnDeviceAi } from './on-device-ai';
 import { SettingsSwitch } from './settings-switch';
 import { SitePermissionList } from './site-permissions';
 
@@ -53,8 +54,10 @@ const TEXT = {
     'Oriel removes cookies from requests a page makes to other sites and ignores the cookies those sites send back. Some embedded content may stop working.',
   clearData:
     'History and the download list are cleared for the time range you choose. Cookies and site data are cleared for the sites you visited in that range. The cache is always cleared in full.',
+  onDeviceAi:
+    'A site asks before it uses the model. What it sends to the model and what the model writes stay on this computer.',
   reset:
-    'Start-up, home, search, appearance and privacy settings go back to their defaults. Site permissions are not changed.',
+    'Start-up, home, search, appearance, privacy and on-device AI settings go back to their defaults. Site permissions and the AI model’s file are not changed.',
 } as const;
 
 let nextId = 0;
@@ -78,6 +81,7 @@ let nextId = 0;
     MatLabel,
     MatOption,
     MatSelect,
+    OnDeviceAi,
     OpensToChoose,
     OriKeys,
     OriShortcut,
