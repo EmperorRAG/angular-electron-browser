@@ -1,0 +1,112 @@
+<header class="page-header">
+  <h1 class="page-title">History</h1>
+  <form class="history__search" role="search" aria-label="History" [formRoot]="searchForm">
+    <mat-form-field class="history__field">
+      <mat-label>Search history</mat-label>
+      <mat-icon matPrefix svgIcon="ori:search" aria-hidden="true" />
+      <input
+        class="history__input"
+        matInput
+        type="search"
+        autocomplete="off"
+        spellcheck="false"
+        [formField]="searchForm.text"
+      />
+      @if (typed()) {
+        <button
+          matSuffix
+          matIconButton
+          type="button"
+          aria-label="Clear search"
+          matTooltip="Clear search"
+          (click)="clearSearch()"
+        >
+          <mat-icon svgIcon="ori:close" aria-hidden="true" />
+        </button>
+      }
+    </mat-form-field>
+  </form>
+  <div class="page-actions">
+    <button matButton="outlined" type="button" (click)="clearData()">Clear browsing data</button>
+  </div>
+</header>
+
+<!-- Always here, so that a screen reader hears it change: how a search went, or why the list is empty. -->
+<p class="history__message" [class.page-empty]="empty()" role="status">{{ message() }}</p>
+
+@if (waiting()) {
+  <p class="page-empty">Loading history…</p>
+}
+
+@for (day of days(); track day.key) {
+  <section class="page-section">
+    <h2 class="page-section__title">{{ day.label }}</h2>
+    <ul class="page-list history__list">
+      @for (visit of day.visits; track visit.id) {
+        <li class="page-row history__row">
+          <mat-checkbox
+            [checked]="selected().has(visit.id)"
+            [aria-label]="'Select ' + visit.title"
+            (change)="select(visit.id, $event.checked)"
+          />
+          <time class="history__time" [attr.datetime]="visit.iso">{{ visit.time }}</time>
+          <img [oriFavicon]="visit.favicon" />
+          <span class="page-row__text history__text">
+            <a class="page-row__title history__link" [oriPageLink]="visit.url" [tabId]="tab().id">{{
+              visit.title
+            }}</a>
+            <span class="page-row__detail history__address">{{ visit.url | oriDisplayUrl }}</span>
+          </span>
+          <span class="page-row__actions">
+            <button
+              #remove
+              matIconButton
+              type="button"
+              matTooltip="Remove from history"
+              [attr.aria-label]="'Remove ' + visit.title + ' from history'"
+              (click)="removeOne(visit)"
+            >
+              <mat-icon svgIcon="ori:close" aria-hidden="true" />
+            </button>
+          </span>
+        </li>
+      }
+    </ul>
+  </section>
+}
+
+<p class="visually-hidden" role="status">{{ added() }}</p>
+
+@if (failed()) {
+  <p class="history__failure" role="alert">
+    Your history could not be loaded. Try again, or restart Oriel if it keeps happening.
+  </p>
+}
+@if (failed() || more()) {
+  <!-- One button for both, so that focus stays on it when "Load more" fails and when "Try again" works. -->
+  <div class="history__more">
+    <button
+      matButton="tonal"
+      type="button"
+      [disabled]="loading()"
+      (click)="failed() ? retry() : loadMore()"
+    >
+      {{ failed() ? 'Try again' : 'Load more' }}
+    </button>
+  </div>
+}
+
+<!-- The count is always here, empty when nothing is ticked, so that a screen reader hears it change. -->
+<div
+  #selectionBar
+  class="history__selection"
+  [class.history__selection--shown]="selected().size > 0"
+>
+  <p class="history__selected" role="status">{{ selectedLabel() }}</p>
+  @if (selected().size > 0) {
+    <div class="page-actions">
+      <button matButton="filled" type="button" (click)="removeSelected()">Remove selected</button>
+      <button matButton type="button" (click)="cancelSelection()">Cancel</button>
+    </div>
+  }
+</div>
