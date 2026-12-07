@@ -1,0 +1,128 @@
+<div #bar class="ori-tab-strip__bar">
+  <div ngTabs class="ori-tab-strip__tabs">
+    <div
+      ngTabList
+      class="ori-tab-strip__list"
+      selectionMode="explicit"
+      [attr.aria-label]="label()"
+      [(selectedTab)]="selected"
+      [oriShortcut]="'Mod+W'"
+      [oriShortcutScope]="shortcutScope()"
+      (oriShortcutTriggered)="closeSelected()"
+      cdkDropList
+      cdkDropListOrientation="horizontal"
+      [cdkDropListData]="tabs()"
+      (cdkDropListDropped)="drop($event)"
+    >
+      @for (item of view(); track item.tab.id) {
+        <div
+          ngTab
+          class="ori-tab"
+          [class.ori-tab--pinned]="item.tab.pinned"
+          [class.ori-tab--crashed]="item.tab.crashed"
+          [value]="item.tab.id"
+          [attr.aria-label]="item.name"
+          aria-keyshortcuts="Delete Control+Shift+PageUp Control+Shift+PageDown"
+          [style.anchor-name]="item.anchor"
+          [matTooltip]="item.title + ' — ' + (item.tab.url | oriDisplayUrl: 'host')"
+          matTooltipPosition="below"
+          matTooltipShowDelay="700"
+          [matContextMenuTriggerFor]="tabMenu"
+          [matContextMenuTriggerData]="{ $implicit: item }"
+          cdkDrag
+          cdkDragLockAxis="x"
+          cdkDragBoundary=".ori-tab-strip__list"
+          [cdkDragData]="item.tab"
+          (keydown)="onTabKeydown($event, item.tab.id, item.index)"
+        >
+          <span class="ori-tab__icon">
+            @if (item.tab.loading) {
+              <!-- Decorative CSS ring: mat-progress-spinner carries tabindex="-1", which would nest a focusable
+                   element inside role="tab" (children presentational). The state is in the tab's name. -->
+              <span class="ori-tab__spinner" aria-hidden="true"></span>
+              <mat-icon class="ori-tab__static-loading" svgIcon="ori:hourglass_top" aria-hidden="true" />
+            } @else if (item.tab.crashed) {
+              <mat-icon svgIcon="ori:error" aria-hidden="true" />
+            } @else {
+              <img [oriFavicon]="item.tab.favicon" />
+            }
+          </span>
+          @if (!item.tab.pinned) {
+            <span class="ori-tab__title">{{ item.title }}</span>
+          }
+          @if (item.tab.audible) {
+            <mat-icon
+              class="ori-tab__audio"
+              [svgIcon]="item.tab.muted ? 'ori:volume_off' : 'ori:volume_up'"
+              aria-hidden="true"
+            />
+          }
+        </div>
+      }
+    </div>
+  </div>
+
+  <!-- Close buttons live outside the tablist (WAI-ARIA 1.2), anchored over their tab. -->
+  @for (item of view(); track item.tab.id) {
+    @if (!item.tab.pinned) {
+      <button
+        matIconButton
+        type="button"
+        class="ori-tab-strip__close"
+        [tabIndex]="-1"
+        [style.position-anchor]="item.anchor"
+        [attr.aria-label]="'Close ' + item.title"
+        (click)="close(item.tab.id)"
+      >
+        <mat-icon svgIcon="ori:close" aria-hidden="true" />
+      </button>
+    }
+  }
+
+  <button
+    matIconButton
+    type="button"
+    class="ori-tab-strip__new"
+    aria-label="New tab"
+    [matTooltip]="'New tab (' + ('Mod+T' | oriKeys) + ')'"
+    [oriShortcut]="'Mod+T'"
+    [oriShortcutScope]="shortcutScope()"
+    (oriShortcutTriggered)="newTab.emit()"
+    (click)="newTab.emit()"
+  >
+    <mat-icon svgIcon="ori:add" aria-hidden="true" />
+  </button>
+</div>
+
+<mat-menu #tabMenu="matMenu" class="ori-tab-menu">
+  <ng-template matMenuContent let-item>
+    <button mat-menu-item type="button" (click)="togglePinned.emit(item.tab.id)">
+      <mat-icon [svgIcon]="item.tab.pinned ? 'ori:keep_off' : 'ori:keep'" aria-hidden="true" />
+      <span>{{ item.tab.pinned ? 'Unpin tab' : 'Pin tab' }}</span>
+    </button>
+    @if (item.tab.audible) {
+      <button mat-menu-item type="button" (click)="toggleMuted.emit(item.tab.id)">
+        <mat-icon [svgIcon]="item.tab.muted ? 'ori:volume_up' : 'ori:volume_off'" aria-hidden="true" />
+        <span>{{ item.tab.muted ? 'Unmute site' : 'Mute site' }}</span>
+      </button>
+    }
+    <button mat-menu-item type="button" (click)="duplicateTab.emit(item.tab.id)">
+      <mat-icon svgIcon="ori:content_copy" aria-hidden="true" />
+      <span>Duplicate</span>
+    </button>
+    <mat-divider />
+    <button mat-menu-item type="button" [disabled]="item.first" (click)="move(item.tab.id, item.index - 1)">
+      <mat-icon svgIcon="ori:arrow_back" aria-hidden="true" />
+      <span>Move tab left</span>
+    </button>
+    <button mat-menu-item type="button" [disabled]="item.last" (click)="move(item.tab.id, item.index + 1)">
+      <mat-icon svgIcon="ori:arrow_forward" aria-hidden="true" />
+      <span>Move tab right</span>
+    </button>
+    <mat-divider />
+    <button mat-menu-item type="button" aria-keyshortcuts="Delete" (click)="close(item.tab.id)">
+      <mat-icon svgIcon="ori:close" aria-hidden="true" />
+      <span>Close tab</span>
+    </button>
+  </ng-template>
+</mat-menu>

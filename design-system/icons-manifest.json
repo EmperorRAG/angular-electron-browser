@@ -1,0 +1,222 @@
+[
+ {
+  "name": "arrow_back",
+  "use": "Back"
+ },
+ {
+  "name": "arrow_forward",
+  "use": "Forward"
+ },
+ {
+  "name": "refresh",
+  "use": "Reload"
+ },
+ {
+  "name": "close",
+  "use": "Close / stop loading"
+ },
+ {
+  "name": "home",
+  "use": "Home"
+ },
+ {
+  "name": "add",
+  "use": "New tab"
+ },
+ {
+  "name": "more_vert",
+  "use": "App and overflow menus"
+ },
+ {
+  "name": "search",
+  "use": "Search suggestion"
+ },
+ {
+  "name": "history",
+  "use": "History suggestion"
+ },
+ {
+  "name": "star",
+  "use": "Bookmark (not saved)"
+ },
+ {
+  "name": "star-fill",
+  "use": "Bookmark (saved)"
+ },
+ {
+  "name": "bookmark",
+  "use": "Bookmark suggestion"
+ },
+ {
+  "name": "folder",
+  "use": "Bookmark folder"
+ },
+ {
+  "name": "folder_open",
+  "use": "Open bookmark folder"
+ },
+ {
+  "name": "extension",
+  "use": "Extensions"
+ },
+ {
+  "name": "account_circle",
+  "use": "Profile"
+ },
+ {
+  "name": "download",
+  "use": "Downloads"
+ },
+ {
+  "name": "tab",
+  "use": "Tab"
+ },
+ {
+  "name": "open_in_new",
+  "use": "Open in new tab"
+ },
+ {
+  "name": "content_copy",
+  "use": "Duplicate"
+ },
+ {
+  "name": "keep",
+  "use": "Pin tab"
+ },
+ {
+  "name": "keep_off",
+  "use": "Unpin tab"
+ },
+ {
+  "name": "volume_up",
+  "use": "Tab playing audio"
+ },
+ {
+  "name": "volume_off",
+  "use": "Tab muted"
+ },
+ {
+  "name": "keyboard_arrow_up",
+  "use": "Previous match"
+ },
+ {
+  "name": "keyboard_arrow_down",
+  "use": "Next match"
+ },
+ {
+  "name": "lock",
+  "use": "Secure connection"
+ },
+ {
+  "name": "warning",
+  "use": "Not secure / warning"
+ },
+ {
+  "name": "info",
+  "use": "Site information"
+ },
+ {
+  "name": "tune",
+  "use": "Site settings"
+ },
+ {
+  "name": "videocam",
+  "use": "Camera permission"
+ },
+ {
+  "name": "mic",
+  "use": "Microphone permission"
+ },
+ {
+  "name": "location_on",
+  "use": "Location permission"
+ },
+ {
+  "name": "notifications",
+  "use": "Notifications permission"
+ },
+ {
+  "name": "content_paste",
+  "use": "Clipboard permission"
+ },
+ {
+  "name": "description",
+  "use": "Document file"
+ },
+ {
+  "name": "image",
+  "use": "Image file"
+ },
+ {
+  "name": "folder_zip",
+  "use": "Archive file"
+ },
+ {
+  "name": "draft",
+  "use": "Generic file"
+ },
+ {
+  "name": "pause",
+  "use": "Pause download"
+ },
+ {
+  "name": "play_arrow",
+  "use": "Resume download"
+ },
+ {
+  "name": "check_circle",
+  "use": "Completed"
+ },
+ {
+  "name": "error",
+  "use": "Error"
+ },
+ {
+  "name": "replay",
+  "use": "Retry"
+ },
+ {
+  "name": "delete",
+  "use": "Delete / clear data"
+ },
+ {
+  "name": "cookie",
+  "use": "Cookies"
+ },
+ {
+  "name": "settings",
+  "use": "Settings"
+ },
+ {
+  "name": "light_mode",
+  "use": "Light appearance"
+ },
+ {
+  "name": "dark_mode",
+  "use": "Dark appearance"
+ },
+ {
+  "name": "computer",
+  "use": "System appearance"
+ },
+ {
+  "name": "contrast",
+  "use": "High contrast"
+ },
+ {
+  "name": "public",
+  "use": "Favicon fallback (globe)"
+ },
+ {
+  "name": "keyboard",
+  "use": "Keyboard shortcuts"
+ },
+ {
+  "name": "check",
+  "use": "Selected"
+ },
+ {
+  "name": "hourglass_top",
+  "use": "Loading (reduced motion)"
+ }
+]

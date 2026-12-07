@@ -1,0 +1,155 @@
+@use '@angular/material' as mat;
+
+:host {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--ori-omnibox-height, 44px); // WCAG 2.5.5 (AAA)
+  padding-inline: 2px 16px;
+  border-radius: var(--mat-sys-corner-full);
+  background: var(--mat-sys-surface-container-high);
+  color: var(--mat-sys-on-surface);
+  font: var(--mat-sys-body-large);
+}
+
+:host(.ori-omnibox--editing) {
+  background: var(--mat-sys-surface-container-lowest);
+  // 2px primary ring while editing (≥ 7:1 against the toolbar surface).
+  box-shadow: inset 0 0 0 2px var(--mat-sys-primary);
+}
+
+:host(.ori-omnibox--open) {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.ori-omnibox__chip {
+  @include mat.icon-button-overrides(
+    (
+      state-layer-size: 40px,
+      icon-size: 20px,
+      touch-target-size: 44px,
+    )
+  );
+  flex: none;
+  color: var(--mat-sys-on-surface-variant);
+}
+
+.ori-omnibox__chip--warning {
+  @include mat.button-overrides(
+    (
+      text-label-text-color: var(--mat-sys-error),
+      text-state-layer-color: var(--mat-sys-error),
+      text-container-height: 40px,
+    )
+  );
+  // icon + words: the warning never depends on colour (WCAG 1.4.1)
+}
+
+.ori-omnibox__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0 0 0 4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  outline: none; // the host draws the focus ring (box-shadow above)
+  text-overflow: ellipsis;
+
+  &::placeholder {
+    color: var(--mat-sys-on-surface-variant);
+    opacity: 1;
+  }
+}
+
+:host(:not(.ori-omnibox--editing)) .ori-omnibox__input {
+  font-family: var(--mat-sys-body-large-font);
+}
+
+.ori-omnibox__popup {
+  position: absolute;
+  inset: 100% 0 auto;
+  z-index: 10;
+  overflow: hidden;
+  padding-block: 4px 8px;
+  border-radius: 0 0 var(--mat-sys-corner-large) var(--mat-sys-corner-large);
+  background: var(--mat-sys-surface-container-lowest);
+  box-shadow: var(--mat-sys-level2);
+}
+
+.ori-omnibox__listbox {
+  outline: none;
+}
+
+.ori-omnibox__option {
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px minmax(0, max-content) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-height: 48px; // WCAG 2.5.5 (AAA)
+  padding-inline: 16px;
+  color: var(--mat-sys-on-surface);
+  cursor: default;
+
+  mat-icon {
+    width: 20px;
+    height: 20px;
+    color: var(--mat-sys-on-surface-variant);
+  }
+
+  &:hover {
+    background: color-mix(in srgb, var(--mat-sys-on-surface) calc(var(--mat-sys-hover-state-layer-opacity) * 100%), transparent);
+  }
+
+  // The active descendant: secondary-container fill + a 4px primary bar (shape, not only colour).
+  &[data-active='true'] {
+    background: var(--mat-sys-secondary-container);
+    color: var(--mat-sys-on-secondary-container);
+    box-shadow: inset 4px 0 0 var(--mat-sys-primary);
+
+    mat-icon,
+    .ori-omnibox__option-url {
+      color: var(--mat-sys-on-secondary-container);
+    }
+  }
+}
+
+.ori-omnibox__visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ori-omnibox__option-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ori-omnibox__option-url {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--mat-sys-on-surface-variant);
+  font-family: var(--ori-font-mono);
+  font-size: var(--mat-sys-body-medium-size);
+}
+
+@media (forced-colors: active) {
+  :host(.ori-omnibox--editing) {
+    outline: 2px solid Highlight;
+  }
+  .ori-omnibox__option[data-active='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

@@ -1,0 +1,38 @@
+:host {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--ori-toolbar-height, 56px);
+  padding-inline: 8px;
+  background: var(--mat-sys-surface);
+  color: var(--mat-sys-on-surface-variant);
+  border-block-end: 1px solid var(--mat-sys-outline-variant); // decorative divider; the toolbar is not bounded by it
+}
+
+.ori-nav-toolbar__buttons {
+  display: flex;
+  align-items: center;
+  gap: 4px; // 40px buttons + 4px gap = 44px of non-overlapping target each (WCAG 2.5.5)
+}
+
+.ori-nav-toolbar__main {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ori-nav-toolbar__end {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+
+  &:empty {
+    display: none;
+  }
+}
+
+.ori-nav-toolbar__progress {
+  position: absolute;
+  inset: auto 0 -1px;
+}

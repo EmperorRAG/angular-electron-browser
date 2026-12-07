@@ -1,0 +1,28 @@
+// Global stylesheet of the preview bundle (components/bundle.css after build).
+// Colour, radius, shadow and state-opacity variables are stripped from the build output: in the design system
+// they come from tokens.json (tokens.css), so a token edited on the page reaches every preview.
+@use 'oriel-ui/styles' as ori;
+
+html {
+  @include ori.theme(light);
+  @include ori.focus-indicators();
+  @include ori.component-overrides();
+}
+
+:root,
+[data-theme='light'],
+[data-theme='light-hc'] {
+  color-scheme: light;
+}
+
+[data-theme='dark'],
+[data-theme='dark-hc'] {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  background: var(--mat-sys-surface);
+  color: var(--mat-sys-on-surface);
+  font: var(--mat-sys-body-medium);
+}

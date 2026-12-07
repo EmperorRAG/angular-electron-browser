@@ -1,0 +1,53 @@
+<div ngToolbar class="ori-nav-toolbar__buttons" [attr.aria-label]="label()" softDisabled>
+  <button
+    matIconButton
+    type="button"
+    oriToolbarAction="Back"
+    actionShortcut="Alt+ArrowLeft"
+    [disabled]="!canGoBack()"
+    (click)="canGoBack() && back.emit()"
+  >
+    <mat-icon svgIcon="ori:arrow_back" aria-hidden="true" />
+  </button>
+  <button
+    matIconButton
+    type="button"
+    oriToolbarAction="Forward"
+    actionShortcut="Alt+ArrowRight"
+    [disabled]="!canGoForward()"
+    (click)="canGoForward() && forward.emit()"
+  >
+    <mat-icon svgIcon="ori:arrow_forward" aria-hidden="true" />
+  </button>
+  @if (loading()) {
+    <button matIconButton type="button" oriToolbarAction="Stop loading" actionShortcut="Escape" (click)="stop.emit()">
+      <mat-icon svgIcon="ori:close" aria-hidden="true" />
+    </button>
+  } @else {
+    <button matIconButton type="button" oriToolbarAction="Reload" actionShortcut="Mod+R F5" (click)="reload.emit()">
+      <mat-icon svgIcon="ori:refresh" aria-hidden="true" />
+    </button>
+  }
+  @if (showHome()) {
+    <button matIconButton type="button" oriToolbarAction="Home" actionShortcut="Alt+Home" (click)="home.emit()">
+      <mat-icon svgIcon="ori:home" aria-hidden="true" />
+    </button>
+  }
+</div>
+
+<div class="ori-nav-toolbar__main">
+  <ng-content />
+</div>
+
+<div class="ori-nav-toolbar__end">
+  <ng-content select="[oriToolbarEnd]" />
+</div>
+
+@if (loading()) {
+  <mat-progress-bar
+    class="ori-nav-toolbar__progress"
+    aria-label="Loading page"
+    [mode]="progressMode()"
+    [value]="progressValue()"
+  />
+}

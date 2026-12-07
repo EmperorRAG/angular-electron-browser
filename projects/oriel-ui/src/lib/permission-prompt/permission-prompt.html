@@ -1,0 +1,20 @@
+<header class="ori-permission-prompt__header">
+  <h2 class="ori-permission-prompt__title" [id]="titleId">{{ origin() | oriDisplayUrl: 'host' }} wants to</h2>
+  <button matIconButton type="button" aria-label="Dismiss" (click)="dismissed.emit()">
+    <mat-icon svgIcon="ori:close" aria-hidden="true" />
+  </button>
+</header>
+
+<p class="ori-permission-prompt__request" [id]="requestId">
+  <mat-icon [svgIcon]="request().icon" aria-hidden="true" />
+  {{ request().text }}
+</p>
+
+@if (rememberable()) {
+  <mat-checkbox [checked]="remember()" (change)="remember.set($event.checked)">Remember this decision</mat-checkbox>
+}
+
+<div class="ori-permission-prompt__actions">
+  <button matButton="outlined" type="button" (click)="decide(false)">Block</button>
+  <button matButton="outlined" type="button" (click)="decide(true)">Allow</button>
+</div>

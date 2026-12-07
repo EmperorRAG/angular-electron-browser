@@ -1,0 +1,55 @@
+@use '@angular/material' as mat;
+
+:host {
+  display: block;
+  padding: 2px 8px;
+  background: var(--mat-sys-surface);
+  border-block-end: 1px solid var(--mat-sys-outline-variant); // decorative divider
+}
+
+.ori-bookmark-bar__items {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.ori-bookmark {
+  @include mat.button-overrides(
+    (
+      text-label-text-color: var(--mat-sys-on-surface),
+      text-label-text-weight: var(--mat-sys-body-medium-weight),
+      text-horizontal-padding: 12px,
+      text-with-icon-horizontal-padding: 12px,
+    )
+  );
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  white-space: nowrap;
+
+  img,
+  mat-icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-inline-end: 8px;
+    vertical-align: -3px;
+  }
+}
+
+.ori-bookmark__title {
+  display: inline-block;
+  max-width: 160px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+// Menu items render in an overlay but keep this component's style scope.
+.ori-bookmark-menu__favicon {
+  width: 16px;
+  height: 16px;
+  margin-inline-end: 12px;
+}

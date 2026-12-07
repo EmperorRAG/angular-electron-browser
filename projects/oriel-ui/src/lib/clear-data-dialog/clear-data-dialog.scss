@@ -1,0 +1,44 @@
+:host {
+  display: block;
+}
+
+.ori-clear-data__content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: min(400px, 100%);
+}
+
+.ori-clear-data__content > mat-form-field:first-child {
+  margin-block-start: 8px; // keep the floating label inside the scrollable content area
+}
+
+.ori-clear-data__kinds {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ori-clear-data__legend {
+  padding: 0;
+  margin-block-end: 4px;
+  color: var(--mat-sys-on-surface);
+  font: var(--mat-sys-title-small);
+}
+
+.ori-clear-data__error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--mat-sys-error);
+  font: var(--mat-sys-body-medium);
+}
+
+.ori-clear-data__note {
+  margin: 8px 0 0;
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-body-medium);
+}

@@ -1,0 +1,81 @@
+<!-- ori-omnibox template (Angular 22 control flow) -->
+@if (security() === 'insecure') {
+  <button
+    matButton
+    type="button"
+    class="ori-omnibox__chip ori-omnibox__chip--warning"
+    [attr.aria-label]="securityInfo().label"
+    (click)="siteInfo.emit()"
+  >
+    <mat-icon [svgIcon]="securityInfo().icon" aria-hidden="true" />
+    Not secure
+  </button>
+} @else {
+  <button
+    matIconButton
+    type="button"
+    class="ori-omnibox__chip"
+    [attr.aria-label]="securityInfo().label"
+    [matTooltip]="securityInfo().label"
+    (click)="siteInfo.emit()"
+  >
+    <mat-icon [svgIcon]="securityInfo().icon" aria-hidden="true" />
+  </button>
+}
+
+<input
+  ngCombobox
+  #combobox="ngCombobox"
+  class="ori-omnibox__input"
+  type="text"
+  inputmode="url"
+  autocomplete="off"
+  autocapitalize="off"
+  spellcheck="false"
+  [attr.aria-label]="label()"
+  [placeholder]="placeholder()"
+  [value]="shown()"
+  (valueChange)="onText($event)"
+  [(expanded)]="expanded"
+  oriAutoSelect
+  [oriShortcut]="'Mod+L Alt+D'"
+  (oriShortcutTriggered)="focus()"
+  (focus)="editing.set(true)"
+  (blur)="stopEditing()"
+  (keydown.enter)="commit($event)"
+  (keydown.escape)="revert()"
+/>
+
+<ng-template ngComboboxPopup [combobox]="combobox" popupType="listbox">
+  @if (options().length) {
+    <div class="ori-omnibox__popup">
+      <div
+        ngComboboxWidget
+        ngListbox
+        #listbox="ngListbox"
+        class="ori-omnibox__listbox"
+        aria-label="Suggestions"
+        focusMode="activedescendant"
+        selectionMode="follow"
+        tabindex="-1"
+        [activeDescendant]="listbox.activeDescendant()"
+        [(value)]="chosen"
+      >
+        @for (option of options(); track option.suggestion.id) {
+          <div
+            ngOption
+            class="ori-omnibox__option"
+            [value]="option.suggestion.url"
+            [label]="option.suggestion.url"
+            (click)="pick(option.suggestion.url)"
+          >
+            <span class="ori-omnibox__visually-hidden">{{ option.kind }}: </span>
+            <mat-icon [svgIcon]="option.icon" aria-hidden="true" />
+            <span class="ori-omnibox__option-title">{{ option.suggestion.title }}</span>
+            <span class="ori-omnibox__option-url">{{ option.suggestion.url | oriDisplayUrl }}</span>
+          </div>
+        }
+      </div>
+    </div>
+  }
+</ng-template>

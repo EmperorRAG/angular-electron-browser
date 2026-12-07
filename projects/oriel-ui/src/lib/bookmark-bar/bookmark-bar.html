@@ -1,0 +1,42 @@
+<div ngToolbar class="ori-bookmark-bar__items" [attr.aria-label]="label()">
+  @for (bookmark of bookmarks(); track bookmark.id) {
+    @if (bookmark.children) {
+      <button
+        matButton
+        ngToolbarWidget
+        type="button"
+        class="ori-bookmark"
+        [matMenuTriggerFor]="folderMenu"
+        [matMenuTriggerData]="{ $implicit: bookmark }"
+      >
+        <mat-icon svgIcon="ori:folder" aria-hidden="true" />
+        <span class="ori-bookmark__title">{{ bookmark.title }}</span>
+      </button>
+    } @else {
+      <button
+        matButton
+        ngToolbarWidget
+        type="button"
+        class="ori-bookmark"
+        [matTooltip]="bookmark.url | oriDisplayUrl"
+        (click)="openBookmark.emit(bookmark)"
+      >
+        <img [oriFavicon]="bookmark.favicon" />
+        <span class="ori-bookmark__title">{{ bookmark.title }}</span>
+      </button>
+    }
+  }
+</div>
+
+<mat-menu #folderMenu="matMenu" class="ori-bookmark-menu">
+  <ng-template matMenuContent let-folder>
+    @for (child of folder.children; track child.id) {
+      <button mat-menu-item type="button" (click)="openBookmark.emit(child)">
+        <img [oriFavicon]="child.favicon" class="ori-bookmark-menu__favicon" />
+        <span>{{ child.title }}</span>
+      </button>
+    } @empty {
+      <button mat-menu-item type="button" disabled>(empty folder)</button>
+    }
+  </ng-template>
+</mat-menu>

@@ -1,0 +1,216 @@
+@use '@angular/material' as mat;
+
+:host {
+  display: block;
+  background: var(--mat-sys-surface-container);
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-body-medium);
+}
+
+.ori-tab-strip__bar {
+  position: relative; // containing block for the anchored close buttons
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 4px 8px 0;
+  min-height: var(--ori-strip-height, 48px);
+}
+
+.ori-tab-strip__tabs {
+  display: flex;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.ori-tab-strip__list {
+  display: flex;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.ori-tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  flex: 0 1 var(--ori-tab-max-width, 240px);
+  min-width: var(--ori-tab-min-width, 96px);
+  height: var(--ori-tab-height, 44px); // WCAG 2.5.5 (AAA): 44 × 44 target
+  padding-inline: 12px 44px; // end padding = the anchored close button's hit area
+  border-radius: var(--mat-sys-corner-medium) var(--mat-sys-corner-medium) 0 0;
+  color: var(--mat-sys-on-surface-variant);
+  cursor: default;
+  user-select: none;
+  outline: none;
+
+  // State layer (M3): on-surface at the system hover opacity.
+  &::before {
+    content: '';
+    position: absolute;
+    inset: 4px 2px 0;
+    border-radius: inherit;
+    background: var(--mat-sys-on-surface);
+    opacity: 0;
+    pointer-events: none;
+  }
+  &:hover::before {
+    opacity: var(--mat-sys-hover-state-layer-opacity);
+  }
+
+  // Selected: lifts onto the toolbar's surface, gains a 3px primary rule and medium weight —
+  // shape, line and weight, never colour alone (WCAG 1.4.1).
+  &[aria-selected='true'] {
+    background: var(--mat-sys-surface);
+    color: var(--mat-sys-on-surface);
+    font-weight: var(--mat-sys-label-large-weight);
+
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0 12px auto;
+      height: 3px;
+      border-radius: 0 0 3px 3px;
+      background: var(--mat-sys-primary);
+    }
+    &::before {
+      display: none;
+    }
+  }
+
+  // WCAG 2.4.13 (AAA): 3px solid primary ring, ≥ 3:1 against both the tab and the strip.
+  &:focus-visible {
+    outline: var(--ori-focus-ring-width, 3px) solid var(--mat-sys-primary);
+    outline-offset: calc(-1 * var(--ori-focus-ring-width, 3px));
+  }
+}
+
+.ori-tab--pinned {
+  flex: 0 0 var(--ori-tab-pinned-width, 44px);
+  min-width: var(--ori-tab-pinned-width, 44px);
+  justify-content: center;
+  padding-inline: 0;
+}
+
+.ori-tab--crashed .ori-tab__icon {
+  color: var(--mat-sys-error);
+}
+
+.ori-tab__icon {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  height: 16px;
+
+  mat-icon {
+    width: 16px;
+    height: 16px;
+    font-size: 16px;
+  }
+}
+
+.ori-tab__spinner {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  margin: 1px;
+  border: 2px solid var(--mat-sys-primary);
+  border-block-start-color: transparent;
+  border-radius: 50%;
+  animation: ori-tab-spin 800ms linear infinite;
+}
+
+@keyframes ori-tab-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+.ori-tab__static-loading {
+  display: none !important;
+}
+
+.ori-tab__title {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ori-tab__audio {
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+
+// Close buttons: siblings of the tablist, anchored to their tab's end edge.
+.ori-tab-strip__close {
+  @include mat.icon-button-overrides(
+    (
+      state-layer-size: 28px,
+      icon-size: 18px,
+      touch-target-size: 44px,
+    )
+  );
+  position: absolute;
+  top: calc(anchor(top) + 8px);
+  right: calc(anchor(right) + 8px);
+  position-visibility: anchor-visible;
+  color: var(--mat-sys-on-surface-variant);
+}
+
+// Without anchor positioning the buttons cannot be placed; Delete, Mod+W and the context menu still close tabs.
+@supports not (anchor-name: --ori-tab-0) {
+  .ori-tab-strip__close {
+    display: none;
+  }
+}
+
+.cdk-drop-list-dragging .ori-tab:not(.cdk-drag-placeholder),
+.ori-tab-strip__list.cdk-drop-list-dragging ~ .ori-tab-strip__close {
+  transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.cdk-drag-placeholder {
+  opacity: 0.4;
+}
+
+.ori-tab-strip__new {
+  flex: none;
+  margin-block-end: 2px;
+  color: var(--mat-sys-on-surface-variant);
+}
+
+:host(.ori-tab-strip--drag-region) .ori-tab-strip__bar {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+:host(.ori-tab-strip--drag-region) :is(.ori-tab, button) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ori-tab__spinner {
+    display: none !important;
+  }
+  .ori-tab__static-loading {
+    display: inline-block !important;
+  }
+  .cdk-drop-list-dragging .ori-tab:not(.cdk-drag-placeholder) {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .ori-tab[aria-selected='true'] {
+    outline: 2px solid CanvasText;
+    outline-offset: -2px;
+  }
+  .ori-tab[aria-selected='true']::after {
+    background: Highlight;
+  }
+}

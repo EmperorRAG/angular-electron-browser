@@ -1,0 +1,42 @@
+<form [formRoot]="requestForm" class="ori-clear-data">
+  <h2 mat-dialog-title>Clear browsing data</h2>
+
+  <mat-dialog-content class="ori-clear-data__content">
+    <mat-form-field>
+      <mat-label>Time range</mat-label>
+      <mat-select [formField]="requestForm.range">
+        @for (range of ranges; track range.value) {
+          <mat-option [value]="range.value">{{ range.label }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <fieldset class="ori-clear-data__kinds">
+      <legend class="ori-clear-data__legend">Data to clear</legend>
+      <mat-checkbox [formField]="requestForm.history">Browsing history</mat-checkbox>
+      <mat-checkbox [formField]="requestForm.cookies">Cookies and site data</mat-checkbox>
+      <mat-checkbox [formField]="requestForm.cache">Cached images and files</mat-checkbox>
+      <mat-checkbox [formField]="requestForm.downloads">Download history</mat-checkbox>
+    </fieldset>
+
+    @if (requestForm().invalid()) {
+      <p class="ori-clear-data__error" role="alert">
+        <mat-icon svgIcon="ori:error" aria-hidden="true" />
+        {{ requestForm().errors()[0]?.message }}
+      </p>
+    }
+
+    <p class="ori-clear-data__note">This can’t be undone. Sites you are signed in to may sign you out.</p>
+  </mat-dialog-content>
+
+  <mat-dialog-actions align="end">
+    <button matButton type="button" (click)="cancel()">Cancel</button>
+    <button
+      matButton="filled"
+      type="submit"
+      [disabled]="requestForm().invalid() || requestForm().submitting()"
+    >
+      Clear data
+    </button>
+  </mat-dialog-actions>
+</form>

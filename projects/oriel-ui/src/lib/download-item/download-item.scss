@@ -1,0 +1,80 @@
+:host {
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  min-height: 72px;
+  padding: 8px 8px 8px 16px;
+  color: var(--mat-sys-on-surface);
+}
+
+.ori-download-item__type {
+  color: var(--mat-sys-on-surface-variant);
+}
+
+.ori-download-item__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ori-download-item__name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: var(--mat-sys-title-small);
+}
+
+// The file name opens the finished download: a real button, styled as a link (underlined, not colour-only).
+.ori-download-item__name--link {
+  display: block;
+  max-width: 100%;
+  min-height: 24px; // WCAG 2.5.8; the row itself is the larger target
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--mat-sys-primary);
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 3px solid var(--mat-sys-primary);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+}
+
+.ori-download-item__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-body-medium);
+
+  mat-icon {
+    width: 18px;
+    height: 18px;
+  }
+}
+
+:host(.ori-download-item--failed) .ori-download-item__status {
+  color: var(--mat-sys-error);
+}
+
+.ori-download-item__announcer {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.ori-download-item__actions {
+  display: flex;
+  gap: 4px;
+}

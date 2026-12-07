@@ -1,0 +1,89 @@
+<!-- ori-download-item template (Angular 22 control flow) -->
+@let d = download();
+
+<mat-icon class="ori-download-item__type" [svgIcon]="icon()" aria-hidden="true" />
+
+<div class="ori-download-item__body">
+  @if (d.state === 'complete') {
+    <button type="button" class="ori-download-item__name ori-download-item__name--link" (click)="openFile.emit(d.id)">
+      {{ d.fileName }}
+    </button>
+  } @else {
+    <span class="ori-download-item__name">{{ d.fileName }}</span>
+  }
+
+  @if (active()) {
+    <mat-progress-bar
+      class="ori-download-item__progress"
+      [mode]="sizeKnown() ? 'determinate' : 'indeterminate'"
+      [value]="percent()"
+      [attr.aria-label]="'Downloading ' + d.fileName"
+      [attr.aria-valuetext]="sizeKnown() ? (d.receivedBytes | oriBytes) + ' of ' + (d.totalBytes | oriBytes) : (d.receivedBytes | oriBytes)"
+    />
+  }
+
+  <span class="ori-download-item__status">
+    @switch (d.state) {
+      @case ('in-progress') {
+        {{ d.receivedBytes | oriBytes }}@if (sizeKnown()) { of {{ d.totalBytes | oriBytes }} }
+      }
+      @case ('paused') {
+        Paused — {{ d.receivedBytes | oriBytes }}@if (sizeKnown()) { of {{ d.totalBytes | oriBytes }} }
+      }
+      @case ('complete') {
+        <mat-icon svgIcon="ori:check_circle" aria-hidden="true" />
+        {{ d.totalBytes | oriBytes }} — Done
+      }
+      @case ('failed') {
+        <mat-icon svgIcon="ori:error" aria-hidden="true" />
+        Failed — {{ d.error ?? 'Unknown error' }}
+      }
+      @case ('cancelled') {
+        Cancelled
+      }
+    }
+  </span>
+  <span class="ori-download-item__announcer" role="status">{{ announcement() }}</span>
+</div>
+
+<div class="ori-download-item__actions">
+  @switch (d.state) {
+    @case ('in-progress') {
+      <button matIconButton type="button" [attr.aria-label]="'Pause ' + d.fileName" matTooltip="Pause" (click)="pause.emit(d.id)">
+        <mat-icon svgIcon="ori:pause" aria-hidden="true" />
+      </button>
+      <button matIconButton type="button" [attr.aria-label]="'Cancel ' + d.fileName" matTooltip="Cancel" (click)="cancel.emit(d.id)">
+        <mat-icon svgIcon="ori:close" aria-hidden="true" />
+      </button>
+    }
+    @case ('paused') {
+      <button matIconButton type="button" [attr.aria-label]="'Resume ' + d.fileName" matTooltip="Resume" (click)="resume.emit(d.id)">
+        <mat-icon svgIcon="ori:play_arrow" aria-hidden="true" />
+      </button>
+      <button matIconButton type="button" [attr.aria-label]="'Cancel ' + d.fileName" matTooltip="Cancel" (click)="cancel.emit(d.id)">
+        <mat-icon svgIcon="ori:close" aria-hidden="true" />
+      </button>
+    }
+    @case ('complete') {
+      <button
+        matIconButton
+        type="button"
+        [attr.aria-label]="'Show ' + d.fileName + ' in folder'"
+        matTooltip="Show in folder"
+        (click)="showInFolder.emit(d.id)"
+      >
+        <mat-icon svgIcon="ori:folder_open" aria-hidden="true" />
+      </button>
+    }
+    @case ('failed') {
+      <button matIconButton type="button" [attr.aria-label]="'Retry ' + d.fileName" matTooltip="Retry" (click)="retry.emit(d.id)">
+        <mat-icon svgIcon="ori:replay" aria-hidden="true" />
+      </button>
+    }
+    @case ('cancelled') {
+      <button matIconButton type="button" [attr.aria-label]="'Retry ' + d.fileName" matTooltip="Retry" (click)="retry.emit(d.id)">
+        <mat-icon svgIcon="ori:replay" aria-hidden="true" />
+      </button>
+    }
+  }
+</div>

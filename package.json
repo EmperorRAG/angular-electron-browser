@@ -1,0 +1,49 @@
+{
+  "name": "oriel",
+  "version": "0.0.0",
+  "scripts": {
+    "ng": "ng",
+    "start": "ng serve",
+    "build": "ng build",
+    "build:lib": "ng build oriel-ui",
+    "watch": "ng build --watch --configuration development",
+    "test": "ng test",
+    "theme": "node tools/theme.mjs",
+    "icons": "node tools/icons.mjs",
+    "bundle": "node tools/bundle.mjs",
+    "gallery": "node tools/bundle.mjs && node tools/site.mjs",
+    "check:contrast": "node tools/contrast.mjs",
+    "check:a11y": "node tools/bundle.mjs && node tools/a11y.mjs"
+  },
+  "private": true,
+  "packageManager": "npm@10.9.9",
+  "dependencies": {
+    "@angular/aria": "^22.3.2",
+    "@angular/cdk": "^22.3.2",
+    "@angular/common": "^22.3.0",
+    "@angular/compiler": "^22.3.0",
+    "@angular/core": "^22.3.0",
+    "@angular/elements": "^22.3.2",
+    "@angular/forms": "^22.3.0",
+    "@angular/material": "^22.3.2",
+    "@angular/platform-browser": "^22.3.0",
+    "@angular/router": "^22.3.0",
+    "rxjs": "~7.8.0",
+    "tslib": "^2.3.0"
+  },
+  "devDependencies": {
+    "@angular/build": "^22.3.0",
+    "@angular/cli": "^22.3.0",
+    "@angular/compiler-cli": "^22.3.0",
+    "@material-symbols/svg-400": "^0.50.0",
+    "@material/material-color-utilities": "^0.4.0",
+    "axe-core": "^4.14.1",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.0.0",
+    "playwright": "^1.65.2",
+    "prettier": "^3.8.1",
+    "sass": "^1.108.2",
+    "typescript": "~6.0.2",
+    "vitest": "^5.0.0"
+  }
+}

@@ -1,0 +1,22 @@
+[
+  {"name":"BrowserChrome","group":"Showcase","bundle":true,"height":620,"page":true},
+  {"name":"TabStrip","group":"Browser chrome","bundle":true,"height":120},
+  {"name":"NavToolbar","group":"Browser chrome","bundle":true,"height":120},
+  {"name":"Omnibox","group":"Browser chrome","bundle":true,"height":420},
+  {"name":"BookmarkBar","group":"Browser chrome","bundle":true,"height":200},
+  {"name":"FindBar","group":"Browser chrome","bundle":true,"height":120},
+  {"name":"PermissionPrompt","group":"Prompts & feedback","bundle":true,"height":300},
+  {"name":"DownloadItem","group":"Prompts & feedback","bundle":true,"height":340},
+  {"name":"Snackbar","group":"Prompts & feedback","bundle":true,"height":200},
+  {"name":"ClearDataDialog","group":"Prompts & feedback","bundle":true,"height":560},
+  {"name":"AppMenu","group":"Prompts & feedback","bundle":true,"height":480},
+  {"name":"Button","group":"Actions","bundle":true,"height":150},
+  {"name":"IconButton","group":"Actions","bundle":true,"height":120},
+  {"name":"SettingsForm","group":"Forms","bundle":true,"height":620},
+  {"name":"ThemePicker","group":"Forms","bundle":true,"height":140},
+  {"name":"Shortcut","group":"Directives & pipes","bundle":true,"height":140},
+  {"name":"ToolbarAction","group":"Directives & pipes","bundle":true,"height":120},
+  {"name":"Favicon","group":"Directives & pipes","bundle":true,"height":200},
+  {"name":"AutoSelect","group":"Directives & pipes","bundle":true,"height":130},
+  {"name":"Pipes","group":"Directives & pipes","bundle":true,"height":260}
+]

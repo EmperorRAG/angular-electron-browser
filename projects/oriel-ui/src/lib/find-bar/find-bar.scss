@@ -1,0 +1,26 @@
+@use '@angular/material' as mat;
+
+:host {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 8px 8px 16px;
+  border-radius: var(--mat-sys-corner-large);
+  background: var(--mat-sys-surface-container-high);
+  color: var(--mat-sys-on-surface);
+  box-shadow: var(--mat-sys-level2);
+}
+
+.ori-find-bar__field {
+  // density -3 ⇒ 44px tall field: still the AAA 44px target (WCAG 2.5.5)
+  @include mat.form-field-density(-3);
+  width: 280px;
+}
+
+.ori-find-bar__count {
+  padding-inline-end: 12px;
+  color: var(--mat-sys-on-surface-variant);
+  font-family: var(--ori-font-mono);
+  font-size: var(--mat-sys-body-medium-size);
+  white-space: nowrap;
+}
