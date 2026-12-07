@@ -1,0 +1,13 @@
+// Closed, the band has no box at all: the page area gets the room.
+:host {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+}
+
+// Part of the chrome, like the toolbar above it. The window behind is transparent, so the band paints itself.
+:host(.find-band--open) {
+  padding: 8px;
+  border-block-end: 1px solid var(--mat-sys-outline-variant);
+  background: var(--mat-sys-surface);
+}
