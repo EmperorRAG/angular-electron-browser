@@ -1,0 +1,80 @@
+@use './settings';
+
+:host {
+  display: block;
+}
+
+.lead {
+  @include settings.hint;
+  margin: 0 0 8px;
+}
+
+// One surface for each site.
+.site {
+  margin: 0 0 16px;
+}
+
+.site__name {
+  margin: 0;
+  padding: 16px 16px 4px;
+  font: var(--mat-sys-title-small);
+  color: var(--mat-sys-on-surface);
+  overflow-wrap: anywhere;
+}
+
+// Under the name, as the address bar says it: an icon and the words, never the colour alone.
+.site__insecure {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font: var(--mat-sys-body-medium);
+  color: var(--mat-sys-error);
+
+  mat-icon {
+    flex: none;
+    width: 18px;
+    height: 18px;
+  }
+}
+
+.site__grants {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.site__grant {
+  @include settings.row;
+  flex-wrap: wrap;
+  padding-block: 8px;
+}
+
+.site__icon {
+  flex: none;
+  color: var(--mat-sys-on-surface-variant);
+}
+
+// The name gives way before the choice does; under 96px the choice moves to a line of its own.
+.site__label {
+  @include settings.label;
+  flex: 1 1 96px;
+}
+
+.site__choice {
+  flex: 0 1 160px;
+  min-width: 0;
+}
+
+// Text buttons carry 12px of their own padding: 4px here lines their words up with the rows above.
+.site__actions {
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-top: 1px solid var(--mat-sys-outline-variant);
+}
+
+.empty {
+  @include settings.hint;
+  @include settings.focus-ring;
+  font: var(--mat-sys-body-large);
+}

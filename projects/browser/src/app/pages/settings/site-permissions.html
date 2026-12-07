@@ -1,0 +1,59 @@
+@if (sites().length) {
+  <!-- Said before the choices: Ask takes its row away, and nobody should meet that as a surprise. -->
+  <p class="lead" [id]="id + '-lead'">
+    Choose Ask to forget an answer: it leaves this list and the site asks again next time
+  </p>
+}
+@for (site of sites(); track site.origin) {
+  <div
+    class="page-list site"
+    role="group"
+    [attr.aria-labelledby]="site.id"
+    [attr.aria-describedby]="id + '-lead'"
+  >
+    <h3 class="site__name" [id]="site.id">
+      {{ site.name }}
+      @if (site.insecure) {
+        <span class="site__insecure">
+          <mat-icon svgIcon="ori:warning" aria-hidden="true" />
+          Not secure
+        </span>
+      }
+    </h3>
+    <ul class="site__grants">
+      @for (grant of site.grants; track grant.kind) {
+        <li class="page-row site__grant">
+          <mat-icon class="site__icon" aria-hidden="true" [svgIcon]="grant.icon" />
+          <span class="site__label" [id]="grant.id + '-label'">{{ grant.label }}</span>
+          <mat-form-field class="site__choice">
+            <mat-select
+              [id]="grant.id"
+              [value]="grant.setting"
+              [aria-labelledby]="grant.id + '-label'"
+              (selectionChange)="choose(site, grant, $event)"
+            >
+              @for (choice of choices; track choice.value) {
+                <mat-option [value]="choice.value">{{ choice.label }}</mat-option>
+              }
+            </mat-select>
+          </mat-form-field>
+        </li>
+      }
+    </ul>
+    <div class="page-row site__actions">
+      <button matButton type="button" [attr.aria-describedby]="site.id" (click)="forget(site)">
+        Forget this site
+      </button>
+      <button matButton type="button" [attr.aria-describedby]="site.id" (click)="clearData(site)">
+        Clear cookies and site data
+      </button>
+    </div>
+  </div>
+} @empty {
+  <p #empty class="empty" tabindex="-1">Sites you allow or block appear here</p>
+}
+@if (sites().length) {
+  <button class="forget-all" matButton="outlined" type="button" (click)="forgetAll()">
+    Forget all permissions
+  </button>
+}
