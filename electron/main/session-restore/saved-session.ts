@@ -37,9 +37,18 @@ export interface SavedWindow {
   readonly tabs: readonly SavedTab[];
 }
 
+/** Where the window used last was: where the browser opens when it opens without the tabs of the session. */
+export interface SavedPlace {
+  /** `null`: the default place. */
+  readonly bounds: SavedBounds | null;
+  readonly maximized: boolean;
+}
+
 export interface SavedSession {
   readonly version: 1;
   readonly windows: readonly SavedWindow[];
+  /** Read back with `readSavedPlace`: it is there also when no window is. */
+  readonly place?: SavedPlace;
 }
 
 /** More than anyone keeps open; a file that says otherwise is not believed beyond these. */
@@ -243,9 +252,32 @@ export function readSavedSession(value: unknown): SavedSession | null {
   }
 }
 
-/** A session ready to be written. */
-export function toSavedSession(windows: readonly SavedWindow[]): SavedSession {
-  return { version: 1, windows: [...windows] };
+/**
+ * Where the window used last was, from whatever `session.json` held, or `null` when it says nothing usable.
+ * Bounds follow the rules of a window's bounds; being maximized is taken only from a true value. Never throws.
+ */
+export function readSavedPlace(value: unknown): SavedPlace | null {
+  try {
+    const fields = fieldsOf(value);
+    const place = fields && own(fields, 'version') === 1 ? fieldsOf(own(fields, 'place')) : null;
+    if (!place) {
+      return null;
+    }
+    const bounds = readBounds(own(place, 'bounds'));
+    const maximized = own(place, 'maximized') === true;
+    return bounds || maximized ? { bounds, maximized } : null;
+  } catch {
+    // As for `readSavedSession`: only something that is no parsed JSON can get here.
+    return null;
+  }
+}
+
+/** A session ready to be written, with the place of the window used last when there is one. */
+export function toSavedSession(
+  windows: readonly SavedWindow[],
+  place: SavedPlace | null = null,
+): SavedSession {
+  return { version: 1, windows: [...windows], ...(place ? { place } : {}) };
 }
 
 /** A work area cut to whole numbers inside it, or `null` when it has no room. */

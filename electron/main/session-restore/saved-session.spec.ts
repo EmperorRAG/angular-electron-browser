@@ -6,6 +6,7 @@ import {
   MAX_SAVED_TABS,
   MAX_SAVED_TITLE_LENGTH,
   MAX_SAVED_WINDOWS,
+  readSavedPlace,
   readSavedSession,
   type SavedBounds,
   type SavedEntry,
@@ -426,6 +427,62 @@ describe('toSavedSession', () => {
     const windows = [savedWindow([tab([page(1)], 0, { active: true })])] as SavedWindow[];
     expect(toSavedSession(windows)).toEqual({ version: 1, windows });
     expect(toSavedSession([])).toEqual({ version: 1, windows: [] });
+  });
+});
+
+describe('readSavedPlace', () => {
+  const placed = (place: unknown, version: unknown = 1) => ({ version, windows: [], place });
+
+  it('is read back as it was written, through JSON too, with or without windows', () => {
+    const place = { bounds: BOUNDS, maximized: true };
+    expect(readSavedPlace(toSavedSession([], place))).toEqual(place);
+    const written: unknown = JSON.parse(
+      JSON.stringify(toSavedSession([savedWindow([tab([page(1)])]) as SavedWindow], place)),
+    );
+    expect(readSavedPlace(written)).toEqual(place);
+    expect(readSavedSession(written)?.windows).toHaveLength(1);
+  });
+
+  it('is not written when there is none', () => {
+    expect(toSavedSession([])).toEqual({ version: 1, windows: [] });
+    expect(readSavedPlace(toSavedSession([]))).toBeNull();
+  });
+
+  it('keeps bounds only as a window keeps them, and being maximized only from a true value', () => {
+    expect(readSavedPlace(placed({ bounds: BOUNDS, maximized: 'yes' }))).toEqual({
+      bounds: BOUNDS,
+      maximized: false,
+    });
+    expect(readSavedPlace(placed({ bounds: { ...BOUNDS, width: 12.5 }, maximized: true }))).toEqual(
+      { bounds: null, maximized: true },
+    );
+    expect(readSavedPlace(placed({ bounds: { ...BOUNDS, height: 10 }, maximized: true }))).toEqual({
+      bounds: null,
+      maximized: true,
+    });
+  });
+
+  it('is nothing when it says nothing usable, or the file is of another version', () => {
+    expect(readSavedPlace(placed({ bounds: null, maximized: false }))).toBeNull();
+    expect(readSavedPlace(placed({ bounds: 'everywhere' }))).toBeNull();
+    expect(readSavedPlace(placed({ bounds: BOUNDS, maximized: true }, 2))).toBeNull();
+    for (const value of [undefined, null, 7, 'place', [], {}, placed(null), placed([BOUNDS])]) {
+      expect(readSavedPlace(value)).toBeNull();
+    }
+  });
+
+  it('reads only what the object holds itself, and never throws', () => {
+    const inherited: unknown = Object.create({ version: 1, place: { bounds: BOUNDS } });
+    expect(readSavedPlace(inherited)).toBeNull();
+    const hostile = new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor() {
+          throw new Error('no');
+        },
+      },
+    );
+    expect(readSavedPlace(hostile)).toBeNull();
   });
 });
 

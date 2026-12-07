@@ -26,6 +26,10 @@ export interface PageMenuDeps {
   /** Opens an address in a new tab next to the page's own. */
   readonly openTab: (url: string, options: { readonly background: boolean }) => void;
   readonly openWindow: (url: string, options: { readonly private: boolean }) => void;
+  /** Back, forward and reload are the tab's to carry out, as they are from the toolbar. */
+  readonly back: () => void;
+  readonly forward: () => void;
+  readonly reload: () => void;
 }
 
 type MenuRole = NonNullable<MenuItemConstructorOptions['role']>;
@@ -102,17 +106,9 @@ export function showPageMenu(
     'image.copy': onPage(() => contents.copyImageAt(params.x, params.y)),
     'image.copyAddress': (url) => clipboard.writeText(url),
     'selection.search': (url) => deps.openTab(url, { background: false }),
-    'page.back': onPage(() => {
-      if (history.canGoBack()) {
-        history.goBack();
-      }
-    }),
-    'page.forward': onPage(() => {
-      if (history.canGoForward()) {
-        history.goForward();
-      }
-    }),
-    'page.reload': onPage(() => contents.reload()),
+    'page.back': deps.back,
+    'page.forward': deps.forward,
+    'page.reload': deps.reload,
     'page.print': onPage(() => contents.print()),
     inspect: onPage(() => contents.inspectElement(params.x, params.y)),
   };

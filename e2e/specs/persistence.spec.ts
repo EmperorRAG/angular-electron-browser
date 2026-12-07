@@ -6,6 +6,8 @@ import { expect, invoke, launchApp, pageByUrl, SITE, slice, test, UI, uiOf } fro
 
 const HELLO = `${SITE}/hello`;
 const SECOND = `${SITE}/second`;
+const ICON = `${SITE}/icon`;
+const LINKS = `${SITE}/links`;
 /** The same fixture site under its other name: a different site to the browser. */
 const OTHER_SITE = SITE.replace('127.0.0.1', 'localhost');
 const SERVED_ICON = /^oriel:\/\/chrome\/_favicon\/[0-9a-f]{32}$/;
@@ -38,6 +40,41 @@ async function visit(app: ElectronApplication, ui: Page, url: string): Promise<v
   await invoke(ui, 'nav:go', { id: activeId, url });
   await pageByUrl(app, url);
 }
+
+/** The window UIs of the app: one per window. */
+const windowUis = (app: ElectronApplication): Page[] =>
+  app.windows().filter((page) => UI.test(page.url()));
+
+/** The tabs of the window whose UI is `ui`: the one on show marked `>`, then `pinned`, the title, the address. */
+async function tabsIn(ui: Page): Promise<string[]> {
+  const { tabs, activeId } = await slice(ui, 'tabs');
+  return tabs.map((tab) =>
+    [tab.id === activeId ? '>' : '', tab.pinned ? 'pinned' : '', tab.title, tab.url]
+      .filter(Boolean)
+      .join(' '),
+  );
+}
+
+interface Place {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Where the app's first window is. */
+const placeOf = (app: ElectronApplication): Promise<Place | undefined> =>
+  app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]?.getBounds());
+
+/** Moves the app's only window, as a person drags and sizes it, and waits until it is there. */
+async function moveWindow(app: ElectronApplication, place: Place): Promise<void> {
+  await app.evaluate(({ BaseWindow }, to) => BaseWindow.getAllWindows()[0]?.setBounds(to), place);
+  await expect.poll(() => placeOf(app)).toEqual(place);
+}
+
+/** What the browser has written of its windows, once it has quit. */
+const savedSession = (profile: string): unknown =>
+  JSON.parse(readFileSync(path.join(storageOf(profile), 'session.json'), 'utf8'));
 
 const query = async (ui: Page, text = '') =>
   (await invoke(ui, 'history:query', { text, limit: 50 })).entries;
@@ -110,6 +147,105 @@ test.describe('what outlives the browser', () => {
   });
 });
 
+test.describe('the last session', () => {
+  const PLACE: Place = { x: 120, y: 90, width: 900, height: 700 };
+
+  test('comes back after a relaunch: the window where it was, its tabs with their histories, and nothing visited twice', async ({
+    profile,
+  }) => {
+    await run(profile, async (app, ui) => {
+      await moveWindow(app, PLACE);
+      await visit(app, ui, HELLO);
+      await visit(app, ui, SECOND);
+      const { activeId } = await slice(ui, 'tabs');
+      await invoke(ui, 'tab:pin', { id: activeId ?? '', pinned: true });
+      await invoke(ui, 'tab:new', { url: ICON, background: true });
+      await pageByUrl(app, ICON);
+      await expect.poll(() => urlsIn(ui)).toEqual([ICON, SECOND, HELLO]);
+      await expect
+        .poll(() => tabsIn(ui))
+        .toEqual([`> pinned Second page ${SECOND}`, `Icon check ${ICON}`]);
+
+      // A private window is the one used last when the browser quits, and leaves nothing behind.
+      await invoke(ui, 'command:run', { id: 'window.newPrivate' });
+      await expect.poll(() => windowUis(app).length).toBe(2);
+      const privateUi = windowUis(app).find((page) => page !== ui);
+      await privateUi?.waitForSelector('ori-root [role="tab"]');
+      if (privateUi) {
+        await visit(app, privateUi, LINKS);
+      }
+    });
+    expect(savedSession(profile)).toMatchObject({
+      version: 1,
+      windows: [{ bounds: PLACE, tabs: [{ pinned: true, active: true }, { pinned: false }] }],
+      place: { bounds: PLACE },
+    });
+    expect(JSON.stringify(savedSession(profile))).not.toContain(LINKS);
+
+    await run(profile, async (app, ui) => {
+      expect(windowUis(app)).toHaveLength(1);
+      expect((await slice(ui, 'window')).private).toBe(false);
+      await expect.poll(() => placeOf(app)).toEqual(PLACE);
+
+      // The tab on show loads its page. The other is in the strip with its title, and loads when it is shown.
+      await pageByUrl(app, SECOND);
+      await expect
+        .poll(() => tabsIn(ui))
+        .toEqual([`> pinned Second page ${SECOND}`, `Icon check ${ICON}`]);
+      expect(app.windows().map((page) => page.url())).not.toContain(ICON);
+
+      // Its way back is there.
+      const [first, second] = (await slice(ui, 'tabs')).tabs;
+      expect(first?.canGoBack).toBe(true);
+      await invoke(ui, 'nav:back', { id: first?.id ?? '' });
+      await pageByUrl(app, HELLO);
+      await invoke(ui, 'tab:activate', { id: second?.id ?? '' });
+      await pageByUrl(app, ICON);
+
+      // Coming back, stepping back and being shown again are no visits. Going somewhere new is one.
+      await visit(app, ui, LINKS);
+      await expect.poll(() => urlsIn(ui)).toEqual([LINKS, ICON, SECOND, HELLO]);
+    });
+  });
+
+  test('with "Continue where you left off" turned off, keeps no tab on disk and opens one new tab where the window was', async ({
+    profile,
+  }) => {
+    await run(profile, async (app, ui) => {
+      await invoke(ui, 'settings:set', { restoreTabs: false });
+      await visit(app, ui, HELLO);
+      await moveWindow(app, PLACE);
+    });
+    expect(savedSession(profile)).toEqual({
+      version: 1,
+      windows: [],
+      place: { bounds: PLACE, maximized: false },
+    });
+
+    await run(profile, async (app, ui) => {
+      await expect(ui.getByRole('tab')).toHaveText(['New tab']);
+      await expect.poll(() => placeOf(app)).toEqual(PLACE);
+    });
+  });
+
+  test('a window closed by closing its last tab is not opened again', async ({ profile }) => {
+    await run(profile, async (app, ui) => {
+      await visit(app, ui, HELLO);
+      // A second window keeps the browser running on every platform when the first one closes.
+      await invoke(ui, 'command:run', { id: 'window.newPrivate' });
+      await expect.poll(() => windowUis(app).length).toBe(2);
+      const { activeId } = await slice(ui, 'tabs');
+      await invoke(ui, 'tab:close', { id: activeId ?? '' }).catch(() => undefined);
+      await expect.poll(() => windowUis(app).length).toBe(1);
+    });
+    expect(savedSession(profile)).toMatchObject({ version: 1, windows: [] });
+
+    await run(profile, async (_app, ui) => {
+      await expect(ui.getByRole('tab')).toHaveText(['New tab']);
+    });
+  });
+});
+
 test.describe('history on disk', () => {
   test('keeps a visit in its database across a relaunch, until it is removed or cleared', async ({
     profile,
@@ -151,6 +287,38 @@ test.describe('history on disk', () => {
       expect(await urlsIn(ui)).toEqual([]);
       expect(await indexed(ui)).toEqual([]);
     });
+  });
+
+  test('going back, going forward and reloading are no new visits', async ({ app, ui }) => {
+    await visit(app, ui, HELLO);
+    await visit(app, ui, SECOND);
+    const id = (await slice(ui, 'tabs')).activeId ?? '';
+    /** The address the tab shows, once its page has loaded. */
+    const shown = async (): Promise<string | null> => {
+      const tab = (await slice(ui, 'tabs')).tabs.find((each) => each.id === id);
+      return tab && !tab.loading ? tab.url : null;
+    };
+
+    await invoke(ui, 'nav:back', { id });
+    await expect.poll(shown).toBe(HELLO);
+    await invoke(ui, 'nav:forward', { id });
+    await expect.poll(shown).toBe(SECOND);
+
+    // A mark on the page that only a new document is without.
+    const page = await pageByUrl(app, SECOND);
+    await page.evaluate(() => document.documentElement.setAttribute('data-before-reload', ''));
+    await invoke(ui, 'nav:reload', { id });
+    await expect
+      .poll(() =>
+        page
+          .evaluate(() => document.documentElement.hasAttribute('data-before-reload'))
+          .catch(() => true),
+      )
+      .toBe(false);
+
+    // Had any of them been recorded, it would be listed before the two visits. The next page is one.
+    await visit(app, ui, ICON);
+    await expect.poll(() => urlsIn(ui)).toEqual([ICON, SECOND, HELLO]);
   });
 
   test('a private window records nothing', async ({ app, ui }) => {

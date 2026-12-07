@@ -22,8 +22,9 @@ import { createPublisher } from '../ipc/publisher';
 import { registerInvokeHandlers } from '../ipc/register';
 import { PRELOAD_PATH } from '../paths';
 import type { Profile, Services } from '../services';
+import type { SavedBounds, SavedWindow } from '../session-restore/saved-session';
 import { LEAVE_BUTTON, leaveQuestion, STAY_BUTTON } from '../tabs/leave-question';
-import { createTabController, type TabController } from '../tabs/tab-controller';
+import { createTabController, type TabController, type TabRecord } from '../tabs/tab-controller';
 import { createPageArea } from './page-area';
 import { createWindowHandlers } from './window-ipc';
 
@@ -46,6 +47,8 @@ export interface OrielWindow {
   isModal(): boolean;
   /** Puts the window in full screen, or takes it out. */
   toggleFullscreen(): void;
+  /** The window as a saved session keeps it: where it is, and each tab with its history. */
+  snapshot(): SavedWindow;
 }
 
 export interface WindowDeps {
@@ -56,14 +59,30 @@ export interface WindowDeps {
   /** Opens another window, for an address a page's menu sends there. */
   readonly openWindow: (options: WindowOptions & { readonly private: boolean }) => void;
   readonly onFocused: (window: OrielWindow) => void;
+  /** Something a saved session keeps of the window has changed: its tabs, a page it shows, where it is. */
+  readonly onChanged: (window: OrielWindow) => void;
+  /** The window is about to close, with its tabs still in it. */
+  readonly onClosing: (window: OrielWindow) => void;
   readonly onClosed: (window: OrielWindow) => void;
   /** The window UI has rendered for the first time. */
   readonly onUiReady?: () => void;
 }
 
+/** Where a window opens, and how: as one was left. */
+export interface WindowPlace {
+  /** `null`: the default place and size. */
+  readonly bounds: SavedBounds | null;
+  readonly maximized: boolean;
+  readonly fullscreen?: boolean;
+}
+
 export interface WindowOptions {
   /** What the first tab shows. Without it: the homepage, or the new tab page. */
   readonly url?: string;
+  /** Without it: the default place and size. */
+  readonly place?: WindowPlace | null;
+  /** The tabs to open in place of the first tab: a session that comes back. */
+  readonly tabs?: readonly TabRecord[];
 }
 
 /** Height of the tab strip, which is the window's title bar (`--ori-strip-height`). */
@@ -97,9 +116,11 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     nativeTheme.shouldUseDarkColors ? CHROME.dark : CHROME.light;
   const chrome = chromeNow();
 
+  const place = options.place ?? null;
   const base = new BaseWindow({
     width: 1280,
     height: 840,
+    ...place?.bounds,
     minWidth: 480,
     minHeight: 360,
     show: false,
@@ -214,7 +235,10 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     history: profile.history,
     favicons: profile.favicons,
     certificateExceptions: profile.certificateExceptions,
-    publish: (state) => publisher.set('tabs', state),
+    publish: (state) => {
+      publisher.set('tabs', state);
+      deps.onChanged(window);
+    },
     onPageLeft: (tabId) => services.prompts.cancelForTab(tabId),
     windowFocused: () => !base.isDestroyed() && base.isFocused(),
     onKeyboardLeft: (tabId) => {
@@ -270,6 +294,9 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
         private: profile.private,
         openTab: (url, { background }) => tabs.open(url, { background, afterId: tabId }),
         openWindow: (url, options) => deps.openWindow({ url, private: options.private }),
+        back: () => tabs.back(tabId),
+        forward: () => tabs.forward(tabId),
+        reload: () => tabs.reload(tabId),
       }),
     onEmpty: () => base.close(),
   });
@@ -299,7 +326,14 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   const show = (): void => {
     if (!shown && !base.isDestroyed()) {
       shown = true;
+      if (place?.maximized) {
+        base.maximize();
+      }
       base.show();
+      if (place?.fullscreen) {
+        ownFullscreen = true;
+        base.setFullScreen(true);
+      }
       ui.webContents.focus();
     }
   };
@@ -336,6 +370,14 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       ownFullscreen = !base.isFullScreen();
       base.setFullScreen(ownFullscreen);
     },
+    snapshot: () => ({
+      // Where the window is when it is neither maximized nor in full screen: where it goes back to from there.
+      bounds: base.getNormalBounds(),
+      maximized: base.isMaximized(),
+      // A page that has the whole screen is no reason to open the window that way the next time.
+      fullscreen: ownFullscreen && base.isFullScreen(),
+      tabs: tabs.records(),
+    }),
   };
 
   registerInvokeHandlers(
@@ -369,6 +411,13 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     tabs.settleKeyboard();
   });
   base.on('blur', publishWindow);
+  for (const moved of ['resize', 'move', 'maximize', 'unmaximize'] as const) {
+    // `on` is one signature per event name, and these four take the same listener.
+    (base.on as (event: typeof moved, listener: () => void) => void)(moved, () =>
+      deps.onChanged(window),
+    );
+  }
+  base.on('close', () => deps.onClosing(window));
   base.on('enter-full-screen', () => {
     // macOS can send a window to full screen from outside the browser (the green button, the Window menu).
     // When a page is the reason, the page has said so before the window gets there. A page that has given the
@@ -379,11 +428,13 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     }
     tabs.settleFullscreen(false);
     publishWindow();
+    deps.onChanged(window);
   });
   base.on('leave-full-screen', () => {
     ownFullscreen = false;
     tabs.settleFullscreen(true);
     publishWindow();
+    deps.onChanged(window);
     // However the window left full screen, a page that had the whole screen has it no longer. Not from within
     // this event: where the window leaves at once (Windows), the page that is the reason is still in the middle
     // of giving the screen back, and would be sent a key it has no use for.
@@ -438,6 +489,10 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     deps.onClosed(window);
   });
 
-  tabs.open(options.url ?? (services.settings.get().homepage || NEW_TAB_URL));
+  if (options.tabs?.length) {
+    tabs.openRecords(options.tabs);
+  } else {
+    tabs.open(options.url ?? (services.settings.get().homepage || NEW_TAB_URL));
+  }
   return window;
 }

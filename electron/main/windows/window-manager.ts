@@ -1,7 +1,21 @@
 import type { WebContents } from 'electron';
 import type { CommandId, NoticeEvent, OrielPlatform } from '@oriel/contract';
 import type { Services, TabOwner } from '../services';
-import { createOrielWindow, type OrielWindow, type WindowOptions } from './window';
+import {
+  type SavedBounds,
+  type SavedPlace,
+  type SavedWindow,
+  visibleBounds,
+} from '../session-restore/saved-session';
+import {
+  createOrielWindow,
+  type OrielWindow,
+  type WindowOptions,
+  type WindowPlace,
+} from './window';
+
+/** How far a new window opens from the one it was opened from, so that both show their tabs. */
+const CASCADE = 24;
 
 export interface WindowManagerDeps {
   readonly platform: OrielPlatform;
@@ -9,6 +23,17 @@ export interface WindowManagerDeps {
   readonly services: () => Services;
   readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
   readonly onUiReady?: () => void;
+  /**
+   * The saved session, which is told what happens to the windows it keeps and knows where the last one was.
+   * Read late, like the services. Nothing of a private window is ever told.
+   */
+  readonly session: () => {
+    changed(): void;
+    closing(): void;
+    place(): SavedPlace | null;
+  };
+  /** The room each screen has for windows, as it is now. */
+  readonly workAreas: () => readonly SavedBounds[];
 }
 
 export interface OpenWindowOptions extends WindowOptions {
@@ -25,6 +50,8 @@ export interface WindowManager {
   /** The window that holds a page, as a tab or as its UI. */
   windowOf(contents: WebContents): OrielWindow | undefined;
   notify(notice: NoticeEvent): void;
+  /** The windows a saved session keeps, as they are now, the one used last at the end. Never a private one. */
+  snapshots(): readonly SavedWindow[];
 }
 
 /** Every open window, and which of them the person used last. */
@@ -34,11 +61,38 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
 
   const current = (): OrielWindow | undefined => windows.at(-1);
 
+  /**
+   * Where a window opens that was given no place: a little down and across from the window it was opened from,
+   * as large as that one; with no window open, where the last one was.
+   */
+  function nextPlace(): WindowPlace | null {
+    const from = current()?.base;
+    if (!from) {
+      return deps.session().place();
+    }
+    const { x, y, width, height } = from.getNormalBounds();
+    return {
+      bounds: { x: x + CASCADE, y: y + CASCADE, width, height },
+      maximized: from.isMaximized(),
+    };
+  }
+
+  /** A place on a screen there is now. One that is on none gives way to the default place. */
+  function onScreen(place: WindowPlace | null): WindowPlace | null {
+    return (
+      place && {
+        ...place,
+        bounds: place.bounds && visibleBounds(place.bounds, deps.workAreas()),
+      }
+    );
+  }
+
   const manager: WindowManager = {
     current,
     all: () => windows,
     open(options = {}) {
       const services = deps.services();
+      const kept = (window: OrielWindow): boolean => !window.profile.private;
       const window = createOrielWindow(
         {
           services,
@@ -49,15 +103,31 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
           onUiReady: deps.onUiReady,
           onFocused(focused) {
             windows = [...windows.filter((each) => each !== focused), focused];
+            if (kept(focused)) {
+              // It is the window used last now, and where the next run opens.
+              deps.session().changed();
+            }
+          },
+          onChanged(changed) {
+            if (kept(changed)) {
+              deps.session().changed();
+            }
+          },
+          onClosing(closing) {
+            if (kept(closing)) {
+              deps.session().closing();
+            }
           },
           onClosed(closed) {
             windows = windows.filter((each) => each !== closed);
-            if (closed.profile.private && !windows.some((each) => each.profile.private)) {
+            if (kept(closed)) {
+              deps.session().closing();
+            } else if (!windows.some((each) => each.profile.private)) {
               services.endPrivateBrowsing();
             }
           },
         },
-        options,
+        { ...options, place: onScreen(options.place ?? nextPlace()) },
       );
       windows = [...windows, window];
       return window;
@@ -76,6 +146,8 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     notify(notice) {
       current()?.notify(notice);
     },
+    snapshots: () =>
+      windows.filter((window) => !window.profile.private).map((window) => window.snapshot()),
   };
   return manager;
 }

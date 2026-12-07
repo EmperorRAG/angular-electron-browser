@@ -3,7 +3,7 @@
  * intents back. Start-up order matters and is fixed here: scheme privileges, sandbox and paths before the app
  * is ready; services, guards and the first window after.
  */
-import { app, nativeTheme, protocol } from 'electron';
+import { app, nativeTheme, protocol, screen } from 'electron';
 import { mkdirSync, watch } from 'node:fs';
 import path from 'node:path';
 import { ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
@@ -15,6 +15,7 @@ import { openStorage } from './persistence/storage';
 import { watchSignIn } from './prompts/sign-in';
 import { guardAllWebContents } from './security/web-contents-guard';
 import type { Services } from './services';
+import { createSessionKeeper, type SessionKeeper } from './session-restore/session-keeper';
 import { browserUserAgent } from './sessions/user-agent';
 import { createWindowManager, type WindowManager } from './windows/window-manager';
 
@@ -85,10 +86,13 @@ async function start(): Promise<void> {
     }, SMOKE_TIMEOUT_MS);
   }
 
-  // The services and the windows need each other: the windows are made second and looked up late.
+  // The services, the saved session and the windows need each other: the windows are made first, and look the
+  // others up late.
   const windows: WindowManager = createWindowManager({
     platform,
     services: () => services,
+    session: () => session,
+    workAreas: () => screen.getAllDisplays().map((display) => display.workArea),
     runCommand: (id, window, from) => runCommand(id, window, from),
     onUiReady() {
       if (smoke) {
@@ -103,6 +107,14 @@ async function start(): Promise<void> {
     ownerOf: (contents) => windows.ownerOf(contents),
     notify: (notice) => windows.notify(notice),
   });
+  // What the last run left is read here, before this run has a window to write about.
+  const session: SessionKeeper = createSessionKeeper({
+    file: storage.file('session'),
+    windows: () => windows.snapshots(),
+    keepsTabs: () => services.settings.get().restoreTabs,
+  });
+  // "Continue where you left off" may have been turned on or off: the tabs are kept from now on, or dropped.
+  services.settings.subscribe(() => session.changed());
   const runCommand = createCommandRunner({ services, windows });
   watchSignIn({ prompts: services.prompts, ownerOf: (contents) => windows.ownerOf(contents) });
 
@@ -122,7 +134,15 @@ async function start(): Promise<void> {
     runCommand,
   });
 
-  windows.open();
+  if (session.saved) {
+    // "Continue where you left off": each window of the last run, where it was, with its tabs.
+    for (const { tabs, ...place } of session.saved.windows) {
+      windows.open({ place, tabs });
+    }
+  } else {
+    // One window, where the last one was.
+    windows.open();
+  }
   app.on('activate', () => {
     if (!windows.all().length) {
       windows.open();
@@ -148,6 +168,8 @@ async function start(): Promise<void> {
     }
     event.preventDefault();
     saved = true;
+    // The windows are still open: as they are now is how the next run finds them.
+    session.quitting();
     void storage
       .flush()
       .catch((error: unknown) => console.error('Oriel: the last changes were not saved.', error))

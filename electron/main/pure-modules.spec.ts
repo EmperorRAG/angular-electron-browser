@@ -66,6 +66,7 @@ describe('module boundaries', () => {
       'electron/main/history/open-history.ts',
       'electron/main/browsing-data/clear-data.ts',
       'electron/main/session-restore/saved-session.ts',
+      'electron/main/session-restore/session-keeper.ts',
       'electron/main/downloads/downloads.ts',
       'electron/main/context-menu/page-menu-items.ts',
       'electron/main/permissions/site-permissions.ts',
