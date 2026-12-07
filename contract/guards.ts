@@ -113,7 +113,7 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
   'tab:duplicate': tabRef,
   'tab:reopen': nothing,
 
-  'nav:go': shape({ id, url }),
+  'nav:go': shape({ id, url, typed: optional(flag) }),
   'nav:back': tabRef,
   'nav:forward': tabRef,
   'nav:reload': tabRef,

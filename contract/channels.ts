@@ -134,7 +134,12 @@ export interface Invokes {
   'tab:reopen': [undefined, boolean];
 
   /** `url` is a full address; the UI resolves typed text first and main validates it again. */
-  'nav:go': [{ readonly id: string; readonly url: string }, void];
+  /**
+   * Loads an address in a tab. `typed`: the person entered it in the address bar, or chose it from what the
+   * address bar offered. The history counts such a visit for more than one that followed a link, a bookmark
+   * or a tile, so nothing but the address bar says it.
+   */
+  'nav:go': [{ readonly id: string; readonly url: string; readonly typed?: boolean }, void];
   'nav:back': [TabRef, void];
   'nav:forward': [TabRef, void];
   'nav:reload': [TabRef, void];

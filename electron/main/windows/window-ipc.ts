@@ -57,7 +57,9 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     'tab:duplicate': ({ id }) => tabs.duplicate(id),
     'tab:reopen': () => tabs.reopen(),
 
-    'nav:go': ({ id, url }) => tabs.navigate(id, url, { typed: true }),
+    // Typed only when the address bar says so: a link on one of Oriel's pages, a bookmark and a tile ask
+    // for an address the same way, and the history must not count them as typed.
+    'nav:go': ({ id, url, typed }) => tabs.navigate(id, url, { typed: typed === true }),
     'nav:back': ({ id }) => tabs.back(id),
     'nav:forward': ({ id }) => tabs.forward(id),
     'nav:reload': ({ id }) => tabs.reload(id),

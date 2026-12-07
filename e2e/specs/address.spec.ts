@@ -80,6 +80,26 @@ test.describe('the address bar', () => {
     expect(uiErrors).toEqual([]);
   });
 
+  test('only an address the person entered here counts as typed in the history', async ({
+    app,
+    ui,
+  }) => {
+    // Entered in the address bar.
+    await visit(app, ui, HELLO);
+    // Asked for the way a link on one of Oriel's pages, a bookmark or a tile asks.
+    const { activeId } = await slice(ui, 'tabs');
+    await invoke(ui, 'nav:go', { id: activeId ?? '', url: SECOND });
+    await pageByUrl(app, SECOND);
+
+    const scoreOf = async (url: string): Promise<number> => {
+      const index = await invoke(ui, 'history:index', undefined);
+      return index.find((entry) => entry.url === url)?.score ?? 0;
+    };
+    // One visit each, moments ago: the typed one weighs as four visits, which doubles its score.
+    await expect.poll(() => scoreOf(SECOND)).toBeGreaterThan(0);
+    expect(await scoreOf(HELLO)).toBeGreaterThan(1.5 * (await scoreOf(SECOND)));
+  });
+
   test('Escape closes the list and gives the page area back', async ({ app, ui }) => {
     await visit(app, ui, HELLO);
     await addressBar(ui).fill('hel');

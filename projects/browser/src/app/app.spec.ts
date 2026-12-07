@@ -45,6 +45,7 @@ describe('App', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await fixture.whenStable();
     const go = mockBridge().calls.find((call) => call.channel === 'nav:go');
-    expect(go?.arg).toEqual({ id: 'mock-1', url: 'https://example.com/page' });
+    // Marked as typed: only the address bar says so, and the history weighs the visit by it.
+    expect(go?.arg).toEqual({ id: 'mock-1', url: 'https://example.com/page', typed: true });
   });
 });

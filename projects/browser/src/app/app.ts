@@ -148,7 +148,8 @@ export class App {
     const id = this.state.activeId();
     const target = resolveNavigation(text, this.state.searchTemplate());
     if (id && target) {
-      void this.bridge.invoke('nav:go', { id, url: target.url });
+      // The one place an address counts as typed: the history weighs such a visit above one by link.
+      void this.bridge.invoke('nav:go', { id, url: target.url, typed: true });
     }
   }
 
