@@ -87,6 +87,10 @@ export class FocusHandOff {
    * What the person has just asked for is not over: a request is on its way to the main process, and what its
    * answer opens is not on show yet. Nothing is decided until the returned function is called; then the
    * hand-off goes on as after any click or shortcut, and waits for what has opened to close.
+   *
+   * The request counts as on its way until what its answer opened is on the page. The answer comes between
+   * two drawings of the view, and for that moment nothing is open yet: a look at what the shortcut opened that
+   * fell there would find nothing, and what then opened would keep the keyboard when it closed.
    */
   hold(): () => void {
     let held = true;
@@ -96,8 +100,8 @@ export class FocusHandOff {
         return;
       }
       held = false;
-      this.waiting--;
       this.later(() => {
+        this.waiting--;
         this.forgetShortcutThatOpenedNothing();
         this.settle();
       });

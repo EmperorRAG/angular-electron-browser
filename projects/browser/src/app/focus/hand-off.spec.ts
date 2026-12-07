@@ -220,6 +220,27 @@ describe('FocusHandOff', () => {
       expect(handOffs()).toBe(1);
     });
 
+    it('knows it too when the answer comes a moment before the shortcut is looked at', async () => {
+      const fixture = TestBed.createComponent(OpensOnNextRender);
+      await settle();
+      mockBridge().emit('command', { id: 'bookmarks.add', from: 'page' });
+      const answered = handOff.hold();
+      // The view is drawn, and a turn later the shortcut is looked at: it opened nothing if nothing is open and
+      // nothing is on its way. The answer comes within that turn, and the editor it opens is attached only when
+      // the view is next drawn.
+      TestBed.tick();
+      fixture.componentInstance.open.set(true);
+      answered();
+      await settle();
+      expect((fixture.nativeElement as HTMLElement).querySelector('#popup')).not.toBeNull();
+
+      host.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      fixture.componentInstance.open.set(false);
+      await settle();
+
+      expect(handOffs()).toBe(1);
+    });
+
     it('leaves focus where a shortcut from the page put it when the answer opened nothing', async () => {
       await settle();
       mockBridge().emit('command', { id: 'bookmarks.add', from: 'page' });
