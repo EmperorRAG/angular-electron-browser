@@ -7,6 +7,7 @@ export const PERMISSION_KINDS = [
   'location',
   'notifications',
   'clipboard',
+  'language-model',
 ] as const satisfies readonly OriPermissionKind[];
 
 export const CLEAR_DATA_RANGES = [

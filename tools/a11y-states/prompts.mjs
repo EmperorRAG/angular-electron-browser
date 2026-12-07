@@ -54,6 +54,13 @@ export const STATES = [
     proof: 'ori-permission-prompt:not(:has(mat-checkbox))',
   },
   {
+    // The one kind that no page of Chromium's asks for: Oriel asks it for the model on this computer.
+    name: 'permission question for the AI model on this computer',
+    skip: WEB_PAGE,
+    steps: ask(({ permission }) => ({ ...permission, permission: 'language-model' })),
+    proof: 'ori-permission-prompt:has-text("Use the AI model on this computer")',
+  },
+  {
     name: 'sign-in question',
     skip: WEB_PAGE,
     steps: ask(({ signIn }) => signIn),

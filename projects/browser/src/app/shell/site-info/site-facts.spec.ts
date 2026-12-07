@@ -201,12 +201,15 @@ describe('siteFacts', () => {
 
 describe('choicesOf', () => {
   it('is the remembered answer of each permission, and "ask" where there is none', () => {
-    expect(choicesOf({ location: 'allow', notifications: 'block' })).toEqual({
+    expect(
+      choicesOf({ location: 'allow', notifications: 'block', 'language-model': 'allow' }),
+    ).toEqual({
       camera: 'ask',
       microphone: 'ask',
       location: 'allow',
       notifications: 'block',
       clipboard: 'ask',
+      'language-model': 'allow',
     });
     expect(choicesOf({})).toEqual({
       camera: 'ask',
@@ -214,6 +217,7 @@ describe('choicesOf', () => {
       location: 'ask',
       notifications: 'ask',
       clipboard: 'ask',
+      'language-model': 'ask',
     });
   });
 });

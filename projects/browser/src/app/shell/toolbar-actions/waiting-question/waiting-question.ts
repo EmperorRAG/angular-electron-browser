@@ -12,6 +12,7 @@ const PERMISSION_ICONS: Readonly<Record<OriPermissionKind, string>> = {
   location: 'ori:location_on',
   notifications: 'ori:notifications',
   clipboard: 'ori:content_paste',
+  'language-model': 'ori:neurology',
 };
 
 /**

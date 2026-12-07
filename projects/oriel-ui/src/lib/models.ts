@@ -56,7 +56,14 @@ export interface OriDownload {
   readonly error?: string;
 }
 
-export type OriPermissionKind = 'camera' | 'microphone' | 'location' | 'notifications' | 'clipboard';
+export type OriPermissionKind =
+  | 'camera'
+  | 'microphone'
+  | 'location'
+  | 'notifications'
+  | 'clipboard'
+  /** The language model that runs on this computer (the Prompt API's `LanguageModel`). */
+  | 'language-model';
 
 export interface OriPermissionDecision {
   readonly permission: OriPermissionKind;

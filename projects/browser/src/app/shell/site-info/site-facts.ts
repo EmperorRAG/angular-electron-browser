@@ -41,6 +41,7 @@ export const PERMISSIONS: Readonly<Record<OriPermissionKind, { label: string; ic
   location: { label: 'Location', icon: 'ori:location_on' },
   notifications: { label: 'Notifications', icon: 'ori:notifications' },
   clipboard: { label: 'Clipboard', icon: 'ori:content_paste' },
+  'language-model': { label: 'On-device AI', icon: 'ori:neurology' },
 };
 
 const WEB_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:']);
@@ -180,5 +181,6 @@ export function choicesOf(grants: SitePermissions['grants']): PermissionChoices 
     location: grants.location ?? 'ask',
     notifications: grants.notifications ?? 'ask',
     clipboard: grants.clipboard ?? 'ask',
+    'language-model': grants['language-model'] ?? 'ask',
   };
 }

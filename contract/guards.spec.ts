@@ -60,10 +60,17 @@ const SAMPLES: { readonly [K in InvokeChannel]: readonly InvokeArg<K>[] } = {
   'prompt:sign-in': [{ id: 'p1', username: 'oriel', password: '' }],
   'prompt:external': [{ id: 'p1', allow: false }],
   'prompt:cancel': [{ id: 'p1' }],
-  'permissions:set': [{ origin: 'https://meet.example', permission: 'camera', setting: 'ask' }],
+  'permissions:set': [
+    { origin: 'https://meet.example', permission: 'camera', setting: 'ask' },
+    { origin: 'https://notes.example', permission: 'language-model', setting: 'allow' },
+  ],
   'permissions:clear': [undefined, {}, { origin: 'https://meet.example' }],
   'site:clear-data': [{ origin: 'https://meet.example' }],
-  'settings:set': [{}, { homepage: 'https://notes.example/', restoreTabs: false }],
+  'settings:set': [
+    {},
+    { homepage: 'https://notes.example/', restoreTabs: false },
+    { onDeviceAi: true },
+  ],
   'settings:reset': [undefined],
   'history:query': [
     { text: '', limit: 50 },
@@ -72,6 +79,10 @@ const SAMPLES: { readonly [K in InvokeChannel]: readonly InvokeArg<K>[] } = {
   'history:remove': [{ ids: [] }, { ids: ['v1', 'v2'] }],
   'history:index': [undefined],
   'data:clear': [{ range: 'hour', history: true, cookies: false, cache: true, downloads: false }],
+  'ai:download': [undefined],
+  'ai:cancel': [undefined],
+  'ai:remove': [undefined],
+  'ai:restart': [undefined],
   'command:run': [{ id: 'tab.new' }],
 };
 
@@ -129,6 +140,7 @@ describe('INVOKE_GUARDS', () => {
       ['settings:set', { homepage: 7 }],
       ['settings:set', { theme: 'dark' }],
       ['settings:set', { restoreTabs: 'yes' }],
+      ['settings:set', { onDeviceAi: 1 }],
       ['history:query', { text: '', limit: 0 }],
       ['history:query', { text: '', limit: 201 }],
       ['history:query', { text: '', after: { visitedAt: Infinity, id: '1' }, limit: 10 }],
@@ -139,6 +151,9 @@ describe('INVOKE_GUARDS', () => {
       ['history:remove', { ids: [7] }],
       ['data:clear', { range: 'year', history: true, cookies: true, cache: true, downloads: true }],
       ['data:clear', { range: 'all', history: true }],
+      ['ai:download', {}],
+      ['ai:download', { url: 'https://models.example/any.gguf' }],
+      ['ai:remove', { id: 'gemma-4-e4b' }],
       ['command:run', { id: 'format.disk' }],
       ['command:run', { id: 'toString' }],
     ];

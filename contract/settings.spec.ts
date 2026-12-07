@@ -68,6 +68,15 @@ describe('settings', () => {
     });
   });
 
+  it('leaves the model on this computer off until it is turned on, with a real yes', () => {
+    expect(DEFAULT_SETTINGS.onDeviceAi).toBe(false);
+    expect(sanitizeSettings({ onDeviceAi: true }).onDeviceAi).toBe(true);
+    // A file on disk that says anything but `true` does not turn it on.
+    for (const claimed of ['true', 1, 'yes', null, {}]) {
+      expect(sanitizeSettings({ onDeviceAi: claimed }).onDeviceAi).toBe(false);
+    }
+  });
+
   it('keeps the base value of a field that is missing or wrong', () => {
     const base = { ...DEFAULT_SETTINGS, restoreTabs: false, appearance: 'light' as const };
     expect(sanitizeSettings({ homepage: 7, appearance: 'pink' }, base)).toEqual(base);

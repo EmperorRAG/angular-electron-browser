@@ -29,6 +29,7 @@ const EMPTY: Slices = {
   prompts: { prompts: [] },
   settings: DEFAULT_SETTINGS,
   sitePermissions: { sites: [] },
+  ai: { model: null, status: { kind: 'absent' } },
 };
 
 type SliceSignals = { readonly [K in SliceName]: WritableSignal<Revisioned<Slices[K]>> };
@@ -60,6 +61,8 @@ export class BrowserState {
   /** Where a search goes, with `%s` where the words go. */
   readonly searchTemplate = computed(() => searchTemplateOf(this.settings()));
   readonly sitePermissions = computed(() => this.slices.sitePermissions().value.sites);
+  /** The language model on this computer: which one, and where it stands. */
+  readonly ai = computed(() => this.slices.ai().value);
   readonly prompts = computed(() => this.slices.prompts().value.prompts);
   /** The oldest question the active tab's page is waiting on. */
   readonly activePrompt = computed<Prompt | undefined>(() => {

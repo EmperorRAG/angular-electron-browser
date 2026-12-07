@@ -225,6 +225,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       prompts: { prompts: [] },
       settings: services.settings.get(),
       sitePermissions: profile.permissions.get(),
+      ai: services.ai.get(),
     },
     (event) => emit('state', event),
   );
@@ -333,6 +334,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     services.settings.subscribe((value) => publisher.set('settings', value)),
     profile.downloads.subscribe((value) => publisher.set('downloads', value)),
     profile.permissions.subscribe((value) => publisher.set('sitePermissions', value)),
+    services.ai.subscribe((value) => publisher.set('ai', value)),
     profile.history.subscribe(() => emit('invalidate', { topic: 'history' })),
     services.prompts.subscribe((value) => {
       const own = ownPrompts(value);

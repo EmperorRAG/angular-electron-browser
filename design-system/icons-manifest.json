@@ -140,6 +140,10 @@
   "use": "Clipboard permission"
  },
  {
+  "name": "neurology",
+  "use": "On-device AI permission"
+ },
+ {
   "name": "description",
   "use": "Document file"
  },

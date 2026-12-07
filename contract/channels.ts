@@ -217,6 +217,19 @@ export interface Invokes {
 
   'data:clear': [OriClearDataRequest, void];
 
+  /**
+   * Fetches the file of this computer's model (`AiState.model`), or goes on with a download that stopped.
+   * Resolves once main has taken the request up: how far the download is and how it ends is in the `ai`
+   * slice. Nothing but this request ever starts the download; a page cannot.
+   */
+  'ai:download': [undefined, void];
+  /** Stops the download. What has arrived stays on the disk for `ai:download` to go on from. */
+  'ai:cancel': [undefined, void];
+  /** Deletes the model's file, or what has arrived of it. The UI asks the person first. */
+  'ai:remove': [undefined, void];
+  /** Starts the model again after it stopped working (`AiStatus` `stopped`). */
+  'ai:restart': [undefined, void];
+
   /** Runs a command from the table in `commands.ts`, as if its shortcut had been pressed. */
   'command:run': [{ readonly id: CommandId }, void];
 }
@@ -341,6 +354,10 @@ export const INVOKE_CHANNELS = [
   'history:remove',
   'history:index',
   'data:clear',
+  'ai:download',
+  'ai:cancel',
+  'ai:remove',
+  'ai:restart',
   'command:run',
 ] as const satisfies readonly InvokeChannel[];
 

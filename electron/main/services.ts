@@ -4,6 +4,7 @@
  */
 import type { Session, WebContents } from 'electron';
 import type {
+  AiState,
   BookmarkChange,
   BookmarkMove,
   BookmarksState,
@@ -153,6 +154,18 @@ export interface Permissions extends Store<SitePermissionsState> {
   clear(origin?: string): void;
 }
 
+/** The language model on this computer: what the settings page shows of it, and what the person may ask of it. */
+export interface Ai extends Store<AiState> {
+  /** Fetches the model's file, or goes on with a download that stopped. Nothing else starts the download. */
+  download(): void;
+  /** Stops the download. What has arrived stays on the disk. */
+  cancel(): void;
+  /** Deletes the model's file, or what has arrived of it. */
+  remove(): void;
+  /** Starts the model again after it stopped working. */
+  restart(): void;
+}
+
 /** A page wants to open an address that belongs to another app: `mailto:`, `tel:`, an app's own scheme. */
 export interface ExternalRequest {
   readonly tabId: string;
@@ -185,6 +198,8 @@ export interface Services {
   readonly settings: SettingsStore;
   readonly bookmarks: BookmarksStore;
   readonly prompts: PromptQueue;
+  /** One model for the whole browser: every window shows the same, a private one too. */
+  readonly ai: Ai;
   /** The normal profile's site icons. Bookmarks show them in every window, a private one too. */
   readonly favicons: Favicons;
   readonly storage: Storage;

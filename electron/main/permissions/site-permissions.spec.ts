@@ -163,6 +163,22 @@ describe('readSitePermissions', () => {
     expect(readSitePermissions(JSON.parse(JSON.stringify(state)))).toEqual(state);
   });
 
+  it('keeps the answer about the model on this computer like any other', () => {
+    const state = remembered(
+      [MEET, 'language-model', 'allow'],
+      [MEET, 'camera', 'block'],
+      [MAPS, 'language-model', 'block'],
+    );
+    expect(settingOf(state, MEET, 'language-model')).toBe('allow');
+    expect(settingOf(state, MAPS, 'language-model')).toBe('block');
+    // It is written after the kinds a page asks Chromium for.
+    expect(Object.keys(state.sites[1]?.grants ?? {})).toEqual(['camera', 'language-model']);
+    expect(readSitePermissions(JSON.parse(JSON.stringify(state)))).toEqual(state);
+    expect(withSetting(state, MAPS, 'language-model', 'ask')).toEqual({
+      sites: [{ origin: MEET, grants: { camera: 'block', 'language-model': 'allow' } }],
+    });
+  });
+
   it('reads nothing from a document that is not one', () => {
     for (const saved of [
       undefined,

@@ -7,6 +7,7 @@
 import type { Provider } from '@angular/core';
 import {
   activeAfterClose,
+  type AiModel,
   CLEAR_DATA_RANGE_MS,
   type CommandId,
   COMMANDS,
@@ -93,6 +94,16 @@ const MOCK_WINDOW: WindowState = {
   backdrop: 'transparent',
 };
 
+/** The model a computer with plenty of memory is offered, as the main process describes it. */
+export const MOCK_MODEL: AiModel = {
+  id: 'gemma-4-e4b',
+  name: 'Gemma 4 E4B',
+  publisher: 'Google',
+  licence: 'Apache License 2.0',
+  sizeBytes: 5_154_941_280,
+  source: 'huggingface.co',
+};
+
 /** How many matches the mock "finds" for any words. */
 const FOUND = 3;
 
@@ -163,6 +174,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     prompts: { prompts: [] },
     settings: DEFAULT_SETTINGS,
     sitePermissions: { sites: [] },
+    ai: { model: MOCK_MODEL, status: { kind: 'absent' } },
     ...options.slices,
     tabs: { tabs: first, activeId: first[0]?.id ?? null, canReopenClosed: false },
   };
@@ -618,6 +630,38 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         set('downloads', {
           items: slices.downloads.items.filter((item) => item.startedAt < since),
         });
+      }
+    },
+
+    // Nothing is fetched and no model runs here. Each request moves the state as the main process would;
+    // how far a download has got, and how it ends, is for whoever drives the mock to say (`set('ai', …)`).
+    'ai:download': () => {
+      const { model, status } = slices.ai;
+      if (
+        model &&
+        (status.kind === 'absent' || status.kind === 'partial' || status.kind === 'failed')
+      ) {
+        const receivedBytes = status.kind === 'absent' ? 0 : status.receivedBytes;
+        set('ai', { model, status: { kind: 'downloading', receivedBytes } });
+      }
+    },
+    'ai:cancel': () => {
+      const { model, status } = slices.ai;
+      if (status.kind === 'downloading') {
+        set('ai', { model, status: { kind: 'partial', receivedBytes: status.receivedBytes } });
+      }
+    },
+    'ai:remove': () => {
+      const { model, status } = slices.ai;
+      // A file that came with Oriel is part of it, and stays. Without an engine nothing is on the disk.
+      if (model?.source && status.kind !== 'absent' && status.kind !== 'unusable') {
+        set('ai', { model, status: { kind: 'absent' } });
+      }
+    },
+    'ai:restart': () => {
+      const { model, status } = slices.ai;
+      if (status.kind === 'stopped') {
+        set('ai', { model, status: { kind: 'ready' } });
       }
     },
 

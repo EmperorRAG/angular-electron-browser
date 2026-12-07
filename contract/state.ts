@@ -201,6 +201,63 @@ export interface SitePermissionsState {
   readonly sites: readonly SitePermissions[];
 }
 
+/** A language model that runs on this computer, as the settings page describes it. */
+export interface AiModel {
+  /** Its id in Oriel's list of models. */
+  readonly id: string;
+  /** Its name as its publisher writes it: "Gemma 4 E4B". */
+  readonly name: string;
+  readonly publisher: string;
+  /** The licence it is given under, by name: "Apache License 2.0". */
+  readonly licence: string;
+  /** The size of its file. */
+  readonly sizeBytes: number;
+  /** The site its file is fetched from, as a host: "huggingface.co". `null`: the file came with Oriel. */
+  readonly source: string | null;
+}
+
+/**
+ * Why a download of the model stopped by itself:
+ * - `network`: the connection failed, or the server answered with an error. What arrived is kept.
+ * - `space`: the disk has too little room for the file.
+ * - `disk`: the file could not be written.
+ * - `gone`: the server no longer has the file, or wants an account for it.
+ * - `mismatch`: the file that arrived is not the one Oriel's list names. It was deleted.
+ */
+export type AiDownloadFailure = 'network' | 'space' | 'disk' | 'gone' | 'mismatch';
+
+/** Where the model stands. Pages can use it only while it is `ready`. */
+export type AiStatus =
+  /** Nothing of its file is on the disk. */
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'downloading'; readonly receivedBytes: number }
+  /** Part of the file is on the disk and nothing is fetching the rest: the download was stopped. */
+  | { readonly kind: 'partial'; readonly receivedBytes: number }
+  | {
+      readonly kind: 'failed';
+      readonly reason: AiDownloadFailure;
+      /** What is kept of the file, for the next try to go on from. */
+      readonly receivedBytes: number;
+    }
+  /** The whole file is on the disk and is being compared with what Oriel's list says it must be. */
+  | { readonly kind: 'checking' }
+  | { readonly kind: 'ready' }
+  /** The file is as it should be, but the model stopped working too often to be started again unasked. */
+  | { readonly kind: 'stopped' }
+  /** The part of Oriel that runs the model cannot run on this computer, whatever is on the disk. */
+  | { readonly kind: 'unusable' };
+
+/**
+ * The language model on this computer: which one, and whether it can be used. Whether sites may ask for it at
+ * all is the setting `onDeviceAi`, and which sites may is among the site permissions.
+ */
+export interface AiState {
+  /** The model this computer is offered. `null`: it has too little memory to run one. */
+  readonly model: AiModel | null;
+  /** `absent` when there is no model. */
+  readonly status: AiStatus;
+}
+
 /** Every slice, by name. A slice is replaced whole; nothing is patched. */
 export interface Slices {
   readonly window: WindowState;
@@ -210,6 +267,7 @@ export interface Slices {
   readonly prompts: PromptsState;
   readonly settings: Settings;
   readonly sitePermissions: SitePermissionsState;
+  readonly ai: AiState;
 }
 
 export type SliceName = keyof Slices;
@@ -223,6 +281,7 @@ export const SLICE_NAMES = [
   'prompts',
   'settings',
   'sitePermissions',
+  'ai',
 ] as const satisfies readonly SliceName[];
 
 export const SLICE_NAMES_ARE_COMPLETE: Exclude<

@@ -177,6 +177,23 @@ describe('PromptLayer', () => {
       expect(question.textContent).toContain('Know your location');
     });
 
+    it('asks for the AI model on this computer in its own words, and keeps the answer under its own kind', async () => {
+      const fixture = await render({ ...permission, permission: 'language-model' });
+      const question = need(fixture, 'ori-permission-prompt');
+      expect(question.querySelector('h2')?.textContent?.trim()).toBe('tides.example wants to');
+      expect(question.textContent).toContain('Use the AI model on this computer');
+
+      need(fixture, 'ori-permission-prompt input[type="checkbox"]').click();
+      await fixture.whenStable();
+      button(fixture, 'Allow').click();
+      await settle(fixture);
+
+      expect(sent('prompt:permission')).toEqual([{ id: 'seed-p1', allow: true, remember: true }]);
+      expect(mockBridge().slice('sitePermissions').sites).toEqual([
+        { origin: 'https://tides.example', grants: { 'language-model': 'allow' } },
+      ]);
+    });
+
     it('sends "Allow", not remembered unless the box is ticked', async () => {
       const fixture = await render(permission);
 

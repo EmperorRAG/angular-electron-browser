@@ -1,6 +1,8 @@
 import { app, type Session, shell, type WebContents } from 'electron';
+import { totalmem } from 'node:os';
 import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
+import { createAi } from '../ai/ai';
 import { createBookmarksStore } from '../bookmarks/bookmarks-store';
 import { createDownloads } from '../downloads/downloads';
 import { existingFolder, fileExists, freeBytes, markAsDownloaded } from '../downloads/files';
@@ -48,6 +50,7 @@ export function createServices(deps: ServicesDeps): Services {
     save: (items) => bookmarksFile.write(items),
   });
   const prompts = createPromptQueue();
+  const ai = createAi({ totalMemory: totalmem() });
   let normal: Profile | undefined;
   let privateProfile: Profile | undefined;
   // An icon's key says nothing of the profile it was fetched in: look where it can be.
@@ -104,6 +107,7 @@ export function createServices(deps: ServicesDeps): Services {
     settings,
     bookmarks,
     prompts,
+    ai,
     favicons,
     storage,
     uiSession,

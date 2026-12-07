@@ -38,6 +38,11 @@ export interface Settings {
   readonly blockThirdPartyCookies: boolean;
   readonly showBookmarksBar: boolean;
   readonly showHomeButton: boolean;
+  /**
+   * Sites the person allows may use the language model on this computer. It only opens the door: the model's
+   * file is fetched when the person asks for it, and where that stands is in the `ai` slice.
+   */
+  readonly onDeviceAi: boolean;
 }
 
 export type SettingName = keyof Settings;
@@ -51,6 +56,7 @@ export const DEFAULT_SETTINGS: Settings = {
   blockThirdPartyCookies: true,
   showBookmarksBar: true,
   showHomeButton: false,
+  onDeviceAi: false,
 };
 
 export const SETTING_NAMES = Object.keys(DEFAULT_SETTINGS) as readonly SettingName[];
@@ -103,7 +109,12 @@ export function sanitizeSettings(value: unknown, base: Settings = DEFAULT_SETTIN
       : base[name];
   };
   const flag = (
-    name: 'restoreTabs' | 'blockThirdPartyCookies' | 'showBookmarksBar' | 'showHomeButton',
+    name:
+      | 'restoreTabs'
+      | 'blockThirdPartyCookies'
+      | 'showBookmarksBar'
+      | 'showHomeButton'
+      | 'onDeviceAi',
   ): boolean => {
     const candidate = source[name];
     return typeof candidate === 'boolean' ? candidate : base[name];
@@ -119,6 +130,7 @@ export function sanitizeSettings(value: unknown, base: Settings = DEFAULT_SETTIN
     blockThirdPartyCookies: flag('blockThirdPartyCookies'),
     showBookmarksBar: flag('showBookmarksBar'),
     showHomeButton: flag('showHomeButton'),
+    onDeviceAi: flag('onDeviceAi'),
   };
 }
 

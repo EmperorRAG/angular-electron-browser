@@ -32,6 +32,11 @@ const KINDS: Readonly<Record<OriPermissionKind, { label: string; icon: string; c
     icon: 'ori:content_paste',
     can: 'see text and images copied to the clipboard',
   },
+  'language-model': {
+    label: 'On-device AI',
+    icon: 'ori:neurology',
+    can: 'use the AI model on this computer',
+  },
 };
 
 interface Grant {
@@ -225,7 +230,7 @@ export class SitePermissionList {
     const sure = await this.confirm.ask({
       title: 'Forget all permissions?',
       message:
-        'Every site listed here goes back to asking before it uses your camera, microphone, location, notifications or clipboard.',
+        'Every site listed here goes back to asking before it uses your camera, microphone, location, notifications, clipboard or the AI model on this computer.',
       confirm: 'Forget all',
       destructive: true,
     });

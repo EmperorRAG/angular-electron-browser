@@ -454,7 +454,7 @@ describe('SitePermissionList', () => {
       {
         title: 'Forget all permissions?',
         message:
-          'Every site listed here goes back to asking before it uses your camera, microphone, location, notifications or clipboard.',
+          'Every site listed here goes back to asking before it uses your camera, microphone, location, notifications, clipboard or the AI model on this computer.',
         confirm: 'Forget all',
         destructive: true,
       },

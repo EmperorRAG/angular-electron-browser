@@ -133,6 +133,11 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
 
     'data:clear': (request) => clearBrowsingData(request, profile),
 
+    'ai:download': () => services.ai.download(),
+    'ai:cancel': () => services.ai.cancel(),
+    'ai:remove': () => services.ai.remove(),
+    'ai:restart': () => services.ai.restart(),
+
     'command:run': ({ id }) => deps.runCommand(id),
   };
 }

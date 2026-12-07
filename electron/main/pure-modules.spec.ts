@@ -75,6 +75,8 @@ describe('module boundaries', () => {
       'electron/main/context-menu/page-menu-items.ts',
       'electron/main/permissions/site-permissions.ts',
       'electron/main/sessions/cookie-policy.ts',
+      'electron/main/ai/catalogue.ts',
+      'electron/main/ai/ai-state.ts',
     ];
     for (const file of pure) {
       expect(importsElectron(path.join(ROOT, file)), file).toBe(false);

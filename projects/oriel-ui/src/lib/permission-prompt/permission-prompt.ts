@@ -11,6 +11,7 @@ const REQUESTS: Readonly<Record<OriPermissionKind, { icon: string; text: string 
   location: { icon: 'ori:location_on', text: 'Know your location' },
   notifications: { icon: 'ori:notifications', text: 'Show notifications' },
   clipboard: { icon: 'ori:content_paste', text: 'See text and images copied to the clipboard' },
+  'language-model': { icon: 'ori:neurology', text: 'Use the AI model on this computer' },
 };
 
 let nextId = 0;
