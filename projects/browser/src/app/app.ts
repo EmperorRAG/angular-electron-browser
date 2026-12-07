@@ -2,6 +2,7 @@ import {
   afterNextRender,
   Component,
   computed,
+  ElementRef,
   inject,
   linkedSignal,
   signal,
@@ -13,10 +14,12 @@ import { ORIEL_BRIDGE } from './bridge/bridge';
 import { UiCommands } from './commands/ui-commands';
 import { PageHost } from './pages/page-host/page-host';
 import { BookmarksBand } from './shell/bookmarks-band/bookmarks-band';
+import { Dialogs } from './shell/dialogs/dialogs';
 import { FindBand } from './shell/find-band/find-band';
 import { Notices } from './shell/notices/notices';
 import { PageSlot } from './shell/page-slot';
 import { PromptLayer } from './shell/prompt-layer/prompt-layer';
+import { SiteInfo } from './shell/site-info/site-info';
 import { ToolbarActions } from './shell/toolbar-actions/toolbar-actions';
 import { BrowserState } from './state/browser-state';
 
@@ -37,6 +40,8 @@ import { BrowserState } from './state/browser-state';
     FindBand,
     PromptLayer,
     Notices,
+    SiteInfo,
+    Dialogs,
   ],
   templateUrl: './app.html',
   styleUrl: './app.scss',
@@ -46,6 +51,8 @@ export class App {
   private readonly state = inject(BrowserState);
   private readonly commands = inject(UiCommands);
   private readonly omnibox = viewChild.required(OriOmnibox);
+  protected readonly omniboxElement = viewChild(OriOmnibox, { read: ElementRef<HTMLElement> });
+  protected readonly siteInfoOpen = signal(false);
 
   protected readonly titleBar = computed(() => this.state.window().titleBar);
   protected readonly settings = this.state.settings;

@@ -48,15 +48,31 @@ describe('navigationVerdict', () => {
     expect(browser('blob:https://example.com/1234')).toBe('block');
   });
 
+  it('hands addresses of other apps to the person to decide, at the top level only', () => {
+    for (const url of [
+      'mailto:a@example.com',
+      'tel:+15550100',
+      'ftp://example.com/',
+      'zoommtg://example.com/join?confno=1',
+      'MAILTO:a@example.com',
+    ]) {
+      expect(browser(url), url).toBe('external');
+      expect(page(url), url).toBe('external');
+      expect(page(url, false), url).toBe('block');
+    }
+  });
+
   it('blocks everything else', () => {
     for (const url of [
       'javascript:alert(1)',
+      'vbscript:msgbox(1)',
       'about:config',
       'chrome://gpu',
       'devtools://devtools/',
-      'mailto:a@example.com',
-      'ftp://example.com/',
       'view-source:https://example.com/',
+      'ms-msdt:/id PCWDiagnostic',
+      'search-ms:query=x',
+      'ws://example.com/',
       'not a url',
       '',
     ]) {

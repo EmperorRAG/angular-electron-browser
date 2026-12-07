@@ -35,12 +35,14 @@
       [security]="active()?.security ?? 'internal'"
       [(query)]="query"
       (navigate)="go($event)"
+      (siteInfo)="siteInfoOpen.set(true)"
     />
     <ori-toolbar-actions oriToolbarEnd />
   </ori-nav-toolbar>
   @if (settings().showBookmarksBar) {
     <ori-bookmarks-band />
   }
+  <ori-site-info [(open)]="siteInfoOpen" [anchor]="omniboxElement()?.nativeElement ?? null" />
 </header>
 
 <ori-find-band />
@@ -63,3 +65,4 @@
 </div>
 
 <ori-notices />
+<ori-dialogs />

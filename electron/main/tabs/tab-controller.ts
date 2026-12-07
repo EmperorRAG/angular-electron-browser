@@ -1,4 +1,10 @@
-import { type NavigationEntry, type Session, type WebContents, WebContentsView } from 'electron';
+import {
+  type ContextMenuParams,
+  type NavigationEntry,
+  type Session,
+  type WebContents,
+  WebContentsView,
+} from 'electron';
 import {
   activeAfterClose,
   type FindState,
@@ -14,8 +20,8 @@ import {
   type TabState,
   type TabsState,
 } from '@oriel/contract';
-import type { HistoryStore, TabOwner } from '../services';
-import { navigationVerdict } from '../sessions/url-policy';
+import type { ExternalRequest, HistoryStore, TabOwner } from '../services';
+import { type NavigationVerdict, navigationVerdict } from '../sessions/url-policy';
 import type { PageArea } from '../windows/page-area';
 
 export interface TabControllerDeps {
@@ -30,6 +36,10 @@ export interface TabControllerDeps {
   readonly onPageLeft: (tabId: string) => void;
   /** A page was stopped from opening a window. */
   readonly onPopupBlocked: (tabId: string) => void;
+  /** A page went for an address that belongs to another app. It did not load; the person is asked what to do. */
+  readonly onExternal: (request: ExternalRequest) => void;
+  /** The person asked for the menu of something in a page: a right-click, the menu key, a long press. */
+  readonly onContextMenu: (tabId: string, contents: WebContents, params: ContextMenuParams) => void;
   /** The last tab was closed. */
   readonly onEmpty: () => void;
   readonly now?: () => number;
@@ -157,6 +167,12 @@ function titleFor(content: TabContent, contents: WebContents, url: string): stri
 
 function hostOf(url: string): string {
   return URL.canParse(url) ? new URL(url).host : '';
+}
+
+/** `https://example.com` for a page on the web; `''` for anything without an origin of its own. */
+function originOf(url: string): string {
+  const origin = URL.canParse(url) ? new URL(url).origin : 'null';
+  return origin === 'null' ? '' : origin;
 }
 
 function withoutFragment(url: string): string {
@@ -299,6 +315,18 @@ export function createTabController(deps: TabControllerDeps): TabController {
     });
   }
 
+  /**
+   * Judges an address a page wants to go to. One that belongs to another app is passed on for the person to
+   * decide, but only if they have just acted in the page: a page left alone cannot keep asking.
+   */
+  function pageVerdict(tab: Tab, url: string, mainFrame: boolean): NavigationVerdict {
+    const verdict = navigationVerdict({ url, initiator: 'page', mainFrame });
+    if (verdict === 'external' && now() - tab.lastInputAt <= POPUP_GRACE_MS) {
+      deps.onExternal({ tabId: tab.id, origin: originOf(tab.url), url });
+    }
+    return verdict;
+  }
+
   function watch(tab: Tab): void {
     const contents = tab.view.webContents;
 
@@ -406,26 +434,24 @@ export function createTabController(deps: TabControllerDeps): TabController {
       }
     });
 
+    contents.on('context-menu', (_event, params) => deps.onContextMenu(tab.id, contents, params));
+
     // What a page may navigate itself or its frames to. Loads the browser starts never pass through here.
-    contents.on('will-frame-navigate', (event) => {
-      if (
-        navigationVerdict({ url: event.url, initiator: 'page', mainFrame: event.isMainFrame }) ===
-        'block'
-      ) {
+    const judge = (event: {
+      readonly url: string;
+      readonly isMainFrame: boolean;
+      preventDefault(): void;
+    }): void => {
+      const verdict = pageVerdict(tab, event.url, event.isMainFrame);
+      if (verdict !== 'allow') {
         event.preventDefault();
       }
-    });
-    contents.on('will-redirect', (event) => {
-      if (
-        navigationVerdict({ url: event.url, initiator: 'page', mainFrame: event.isMainFrame }) ===
-        'block'
-      ) {
-        event.preventDefault();
-      }
-    });
+    };
+    contents.on('will-frame-navigate', judge);
+    contents.on('will-redirect', judge);
     // A new window is a new tab, next to the one that asked. One the person did not ask for is held back.
     contents.setWindowOpenHandler(({ url, disposition }) => {
-      if (navigationVerdict({ url, initiator: 'page', mainFrame: true }) !== 'allow') {
+      if (pageVerdict(tab, url, true) !== 'allow') {
         return { action: 'deny' };
       }
       if (now() - tab.lastInputAt > POPUP_GRACE_MS) {

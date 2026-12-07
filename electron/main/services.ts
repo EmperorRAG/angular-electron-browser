@@ -23,6 +23,24 @@ import type {
 } from '@oriel/contract';
 import type { Store } from './store';
 
+/** One JSON document kept in the profile folder. */
+export interface JsonFile {
+  /** What was saved last, parsed, or `undefined` when there is nothing usable. Whoever reads it checks its shape. */
+  read(): unknown;
+  /** Saves `value` soon. Several calls in a row cost one write, and the last value wins. */
+  write(value: unknown): void;
+}
+
+/** Where the browser keeps what must outlive a run. Private windows are given none of it. */
+export interface Storage {
+  /** The document called `name` (`settings`, `bookmarks`, `permissions`…). The same name gives the same document. */
+  file(name: string): JsonFile;
+  /** The folder for what is not a JSON document, such as the history database. `null`: nothing is kept on disk. */
+  readonly folder: string | null;
+  /** Writes whatever is still waiting. Resolves once it is on disk. */
+  flush(): Promise<void>;
+}
+
 export interface SettingsStore extends Store<Settings> {
   /** Saves the given fields and returns the settings as saved. Throws when a value has a problem. */
   set(patch: Partial<Settings>): Settings;
@@ -119,6 +137,14 @@ export interface Permissions extends Store<SitePermissionsState> {
   clear(origin?: string): void;
 }
 
+/** A page wants to open an address that belongs to another app: `mailto:`, `tel:`, an app's own scheme. */
+export interface ExternalRequest {
+  readonly tabId: string;
+  /** Who is asking, as an origin (`https://example.com`). Empty when the person typed the address. */
+  readonly origin: string;
+  readonly url: string;
+}
+
 /**
  * One set of browsing data. The normal profile keeps everything on disk; a private profile lives in memory and
  * is gone when its last window closes.
@@ -138,6 +164,7 @@ export interface Services {
   readonly settings: SettingsStore;
   readonly bookmarks: BookmarksStore;
   readonly prompts: PromptQueue;
+  readonly storage: Storage;
   /** The window UI's own session. */
   readonly uiSession: Session;
   /** The private profile is made when its first window opens. */
@@ -146,4 +173,6 @@ export interface Services {
   endPrivateBrowsing(): void;
   /** Says something in a snack bar of the window that has focus. */
   notify(notice: NoticeEvent): void;
+  /** Asks the person, then hands the address to the system. Never opens anything unasked. */
+  openExternal(request: ExternalRequest): void;
 }

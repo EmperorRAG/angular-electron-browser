@@ -34,7 +34,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
 
   const current = (): OrielWindow | undefined => windows.at(-1);
 
-  return {
+  const manager: WindowManager = {
     current,
     all: () => windows,
     open(options = {}) {
@@ -45,6 +45,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
           profile: services.profile(options.private ?? false),
           platform: deps.platform,
           runCommand: deps.runCommand,
+          openWindow: (wanted) => manager.open(wanted),
           onUiReady: deps.onUiReady,
           onFocused(focused) {
             windows = [...windows.filter((each) => each !== focused), focused];
@@ -76,4 +77,5 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       current()?.notify(notice);
     },
   };
+  return manager;
 }

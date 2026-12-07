@@ -42,6 +42,7 @@ describe('module boundaries', () => {
       'electron/main/bookmarks/bookmarks-store.ts',
       'electron/main/history/history-store.ts',
       'electron/main/prompts/prompt-queue.ts',
+      'electron/main/persistence/memory-storage.ts',
     ];
     for (const file of pure) {
       expect(importsElectron(path.join(ROOT, file)), file).toBe(false);

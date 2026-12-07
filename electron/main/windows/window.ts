@@ -13,6 +13,7 @@ import {
   type TabsState,
   type WindowState,
 } from '@oriel/contract';
+import { showPageMenu } from '../context-menu/page-menu';
 import { createPublisher } from '../ipc/publisher';
 import { registerInvokeHandlers } from '../ipc/register';
 import { PRELOAD_PATH } from '../paths';
@@ -40,6 +41,8 @@ export interface WindowDeps {
   readonly profile: Profile;
   readonly platform: OrielPlatform;
   readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
+  /** Opens another window, for an address a page's menu sends there. */
+  readonly openWindow: (options: WindowOptions & { readonly private: boolean }) => void;
   readonly onFocused: (window: OrielWindow) => void;
   readonly onClosed: (window: OrielWindow) => void;
   /** The window UI has rendered for the first time. */
@@ -169,6 +172,15 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     publish: (state) => publisher.set('tabs', state),
     onPageLeft: (tabId) => services.prompts.cancelForTab(tabId),
     onPopupBlocked: () => window.notify({ message: 'Pop-up blocked' }),
+    onExternal: (request) => services.openExternal(request),
+    onContextMenu: (tabId, contents, params) =>
+      showPageMenu(contents, params, {
+        base,
+        settings: services.settings,
+        private: profile.private,
+        openTab: (url, { background }) => tabs.open(url, { background, afterId: tabId }),
+        openWindow: (url, options) => deps.openWindow({ url, private: options.private }),
+      }),
     onEmpty: () => base.close(),
   });
 

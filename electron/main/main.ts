@@ -5,10 +5,13 @@
  */
 import { app, Menu, protocol } from 'electron';
 import { mkdirSync, watch } from 'node:fs';
+import path from 'node:path';
 import { ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
 import { createServices } from './app/services';
 import { createCommandRunner } from './commands/run-command';
 import { UI_ROOT } from './paths';
+import { openStorage } from './persistence/storage';
+import { watchSignIn } from './prompts/sign-in';
 import { guardAllWebContents } from './security/web-contents-guard';
 import type { Services } from './services';
 import { browserUserAgent } from './sessions/user-agent';
@@ -79,11 +82,14 @@ async function start(): Promise<void> {
       }
     },
   });
+  const storage = openStorage(path.join(app.getPath('userData'), 'oriel'));
   const services: Services = createServices({
+    storage,
     ownerOf: (contents) => windows.ownerOf(contents),
     notify: (notice) => windows.notify(notice),
   });
   const runCommand = createCommandRunner({ services, windows });
+  watchSignIn({ prompts: services.prompts, ownerOf: (contents) => windows.ownerOf(contents) });
 
   // macOS needs the Edit menu for copy and paste to work at all. The full menu comes from the command table.
   Menu.setApplicationMenu(
@@ -108,6 +114,20 @@ async function start(): Promise<void> {
       window.base.restore();
     }
     window.base.focus();
+  });
+
+  // Quitting waits for whatever is still to be written; the second time round it goes through.
+  let saved = false;
+  app.on('before-quit', (event) => {
+    if (saved) {
+      return;
+    }
+    event.preventDefault();
+    saved = true;
+    void storage
+      .flush()
+      .catch((error: unknown) => console.error('Oriel: the last changes were not saved.', error))
+      .finally(() => app.quit());
   });
 
   if (__ORIEL_DEV__) {
