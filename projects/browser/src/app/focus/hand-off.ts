@@ -1,4 +1,13 @@
-import { DestroyRef, DOCUMENT, effect, inject, Service, untracked } from '@angular/core';
+import {
+  afterNextRender,
+  DestroyRef,
+  DOCUMENT,
+  effect,
+  inject,
+  Injector,
+  Service,
+  untracked,
+} from '@angular/core';
 import { ORIEL_BRIDGE } from '../bridge/bridge';
 import { Raise } from '../overlay/raise';
 
@@ -44,6 +53,10 @@ export function takesText(element: Element | null): boolean {
  * - what a shortcut opened while focus was in the page hands focus back when it closes;
  * - focus that the keyboard brought into the chrome (Tab, F6, a shortcut used there) stays in the chrome.
  * The main process has the last word: it moves focus only when the active tab shows a web page.
+ *
+ * Whether something has opened is known only once it is on the page. A popup is attached when the view is next
+ * drawn, so nothing is decided before that; and what opens only on the main process's answer (the bookmark
+ * editor, on a new bookmark) says so with `hold`.
  */
 @Service()
 export class FocusHandOff {
@@ -51,6 +64,7 @@ export class FocusHandOff {
   private readonly bridge = inject(ORIEL_BRIDGE);
   private readonly raise = inject(Raise);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
 
   /** The last thing the person did in the window UI was done with a pointer. */
   private pointer = false;
@@ -58,6 +72,8 @@ export class FocusHandOff {
   private target: Element | null = null;
   /** A shortcut pressed in the page opened what is open now. */
   private fromPage = false;
+  /** How many requests are on their way whose answer may open something. */
+  private waiting = 0;
 
   private readonly listening = this.listen();
 
@@ -66,6 +82,27 @@ export class FocusHandOff {
       untracked(() => this.later(() => this.settle()));
     }
   });
+
+  /**
+   * What the person has just asked for is not over: a request is on its way to the main process, and what its
+   * answer opens is not on show yet. Nothing is decided until the returned function is called; then the
+   * hand-off goes on as after any click or shortcut, and waits for what has opened to close.
+   */
+  hold(): () => void {
+    let held = true;
+    this.waiting++;
+    return () => {
+      if (!held) {
+        return;
+      }
+      held = false;
+      this.waiting--;
+      this.later(() => {
+        this.forgetShortcutThatOpenedNothing();
+        this.settle();
+      });
+    };
+  }
 
   private listen(): void {
     const view = this.document.defaultView;
@@ -89,11 +126,7 @@ export class FocusHandOff {
       // A command comes from a key or a menu. From a key pressed in the page, what it opens belongs to the page.
       this.pointer = false;
       this.fromPage = from === 'page';
-      this.later(() => {
-        if (!this.raise.held()) {
-          this.fromPage = false; // it opened nothing: focus is where the command put it
-        }
-      });
+      this.later(() => this.forgetShortcutThatOpenedNothing());
     });
     this.destroyRef.onDestroy(() => {
       view.removeEventListener('pointerdown', onPointerDown, true);
@@ -104,14 +137,25 @@ export class FocusHandOff {
     });
   }
 
-  /** After the event's own handlers, and after an overlay that closed has put focus back on what opened it. */
+  /** A shortcut that opened nothing was for moving focus: focus stays where the command put it. */
+  private forgetShortcutThatOpenedNothing(): void {
+    if (!this.raise.held() && this.waiting === 0) {
+      this.fromPage = false;
+    }
+  }
+
+  /**
+   * After the event's own handlers, after what they changed is on the page (that is when a popup they opened is
+   * attached, and holds its raise), and one turn after that, when an overlay that closed has put focus back on
+   * what opened it.
+   */
   private later(task: () => void): void {
-    setTimeout(task);
+    afterNextRender({ read: () => setTimeout(task) }, { injector: this.injector });
   }
 
   private settle(): void {
-    if (this.raise.held()) {
-      return; // decided when what is open closes
+    if (this.raise.held() || this.waiting > 0) {
+      return; // decided when what is open closes, or when what is on its way has arrived
     }
     const wanted = this.pointer || this.fromPage;
     this.fromPage = false;
@@ -122,6 +166,8 @@ export class FocusHandOff {
     ) {
       return;
     }
+    // Handed on once: a click that closes a popup comes here twice, for the click and for the popup.
+    this.pointer = false;
     void this.bridge.invoke('focus:page');
   }
 }

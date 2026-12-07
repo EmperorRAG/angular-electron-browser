@@ -12,6 +12,7 @@ import {
 import { OriToolbarAction } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../../bridge/bridge';
 import { UiCommands } from '../../../commands/ui-commands';
+import { FocusHandOff } from '../../../focus/hand-off';
 import { BrowserState } from '../../../state/browser-state';
 import { Notifier } from '../../../state/notifier';
 import { TOOLBAR_POPUP } from '../popup/popup';
@@ -71,6 +72,7 @@ export class BookmarkStar {
   private readonly state = inject(BrowserState);
   private readonly commands = inject(UiCommands);
   private readonly notifier = inject(Notifier);
+  private readonly handOff = inject(FocusHandOff);
   protected readonly side = tooltipSide();
   protected readonly popup = TOOLBAR_POPUP;
 
@@ -109,6 +111,10 @@ export class BookmarkStar {
     }
     const tab = this.tab();
     this.adding.set(true);
+    // The editor opens on the answer. Until then the keyboard stays where it is: handed to the page now, it
+    // would be in the page while the editor shows its caret, and after a shortcut pressed in the page the
+    // editor would not be known for what that shortcut opened.
+    const answered = this.handOff.hold();
     try {
       // A page's title can be any length, and the main process takes a bookmark's name only so long: an
       // over-long title would have the page refused as a bookmark for good, with no word of why.
@@ -124,6 +130,7 @@ export class BookmarkStar {
       this.notifier.show({ message: 'This tab was not bookmarked. Try again.' });
     } finally {
       this.adding.set(false);
+      answered();
     }
   }
 

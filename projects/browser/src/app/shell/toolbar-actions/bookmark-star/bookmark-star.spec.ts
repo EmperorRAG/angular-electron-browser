@@ -2,6 +2,7 @@ import { LiveAnnouncer } from '@angular/cdk/a11y';
 import { TestBed } from '@angular/core/testing';
 import { MAX_TEXT_LENGTH, type OriBookmark } from '@oriel/contract';
 import { mockBridge } from '../../../../testing/mock';
+import { provideOverlayWatch } from '../../../overlay/overlay-watch';
 import { Notifier } from '../../../state/notifier';
 import {
   action,
@@ -344,6 +345,98 @@ describe('BookmarkStar', () => {
     await settle(fixture);
     expect(overlay('[role="dialog"]')).toBeNull();
     expect(document.activeElement).toBe(action(fixture, 'Edit bookmark'));
+  });
+
+  // The editor opens on the main process's answer, a moment after the shortcut or the click. The keyboard is
+  // not handed on in that moment, and the editor is known for what the shortcut or the click opened.
+  describe('the keyboard, while the new bookmark is on its way and after', () => {
+    beforeEach(() => TestBed.configureTestingModule({ providers: [provideOverlayWatch()] }));
+
+    /** Has the main process take its time over the new bookmark, as it does when it is busy. */
+    function answerSlowly(): void {
+      const bridge = mockBridge();
+      const invoke = bridge.invoke.bind(bridge) as (...args: unknown[]) => Promise<unknown>;
+      vi.spyOn(bridge, 'invoke').mockImplementation((async (...args: unknown[]) => {
+        if (args[0] === 'bookmarks:add') {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+        return invoke(...args);
+      }) as typeof bridge.invoke);
+    }
+    const editorOpen = (): Promise<void> =>
+      vi.waitFor(() => expect(heading()).toBe('Bookmark added'));
+
+    it('goes back to the page when the editor that a shortcut pressed there opened has closed', async () => {
+      const fixture = await renderPage();
+      answerSlowly();
+
+      mockBridge().emit('command', { id: 'bookmarks.add', from: 'page' });
+      await editorOpen();
+      await settle(fixture);
+      expect(callsTo('focus:page')).toEqual([]);
+
+      pressEscape();
+      await settle(fixture);
+
+      expect(overlay('[role="dialog"]')).toBeNull();
+      await vi.waitFor(() => expect(callsTo('focus:page')).toHaveLength(1));
+    });
+
+    it('stays with the editor that a click on the star opened, and goes to the page when it has closed', async () => {
+      const fixture = await renderPage();
+      answerSlowly();
+      const star = action(fixture, 'Bookmark this tab');
+
+      star.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      star.focus();
+      star.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      star.click();
+      await editorOpen();
+      await settle(fixture);
+      // Not while the editor shows its caret: what is typed would go to the page.
+      expect(callsTo('focus:page')).toEqual([]);
+
+      // "Done", with the pointer.
+      const done = overlayButton('Done');
+      done.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      done.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      done.click();
+      await settle(fixture);
+
+      expect(overlay('[role="dialog"]')).toBeNull();
+      await vi.waitFor(() => expect(callsTo('focus:page')).toHaveLength(1));
+    });
+
+    it('stays on the star when the shortcut bookmarked nothing: the notice says to try again', async () => {
+      const fixture = await renderPage();
+      vi.spyOn(mockBridge(), 'invoke').mockRejectedValueOnce(new Error('refused'));
+
+      mockBridge().emit('command', { id: 'bookmarks.add', from: 'page' });
+      await settle(fixture);
+      await settle(fixture);
+      await settle(fixture);
+
+      expect(TestBed.inject(Notifier).current()?.message).toBe(
+        'This tab was not bookmarked. Try again.',
+      );
+      expect(document.activeElement).toBe(action(fixture, 'Bookmark this tab'));
+      expect(callsTo('focus:page')).toEqual([]);
+    });
+
+    it('goes to the page when a click on the star bookmarked nothing', async () => {
+      const fixture = await renderPage();
+      vi.spyOn(mockBridge(), 'invoke').mockRejectedValueOnce(new Error('refused'));
+      const star = action(fixture, 'Bookmark this tab');
+
+      star.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      star.focus();
+      star.dispatchEvent(new Event('pointerup', { bubbles: true }));
+      star.click();
+      await settle(fixture);
+
+      // As after a click on any button of the toolbar.
+      await vi.waitFor(() => expect(callsTo('focus:page')).toHaveLength(1));
+    });
   });
 
   it('closes the editor when another tab becomes active', async () => {
