@@ -45,7 +45,25 @@
 //                             location.href to the same address 3 seconds after it is clicked; <output id="state">
 //                             says "waiting", then "counting down", then "sent"
 //   /context, /image.svg      a link, an image, a paragraph of text and an editable field, for context menus
+//   /models/info              {"sizeBytes", "sha256"} of the fixture's model: 3 MiB made from a fixed seed
+//   /models/<run>/pinned/<name>
+//                             a model's pinned address, as Hugging Face's: 302 to a signed address under
+//                             /models/<run>/signed/<name>?expires=…&signature=…, with `x-linked-size` and
+//                             `x-linked-etag` (the SHA-256 in quotes). <run> is any id of letters, digits, _ and -
+//                             that a test picks, so that runs keep apart. The names:
+//                               model.gguf    the model, all at once
+//                               drop.gguf     the model; the first answer of a run cuts the connection a third of
+//                                             the way through, the next ones send what is asked
+//                               slow.gguf     the model at 640 KiB a second, slow enough to stop in the middle
+//                               other.gguf    3 MiB of other bytes, without linked headers: only the hash tells
+//                               anything else 404 from the pinned address
+//   /models/<run>/signed/<name>?expires=<ms>&signature=<hex>
+//                             the bytes, with `Range` (206, or 416 past the end); 403 when the signature is
+//                             wrong or `expires` is past
+//   /models/<run>/requests    the requests of that run as JSON, oldest first: [{"path": "pinned/model.gguf",
+//                             "range": "bytes=100-" or null}]
 //   anything else             404, "Not found"
+import { createHash, randomBytes } from 'node:crypto';
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 
@@ -526,6 +544,157 @@ const ROUTES = {
     sendFile(response, 'application/json; charset=utf-8', JSON.stringify(request.headers, null, 2)),
 };
 
+const MODEL_LENGTH = 3 * 1024 * KIB;
+/** Signed addresses are good for an hour, as Hugging Face's are. */
+const SIGNED_FOR_MS = 60 * 60 * 1000;
+/** Signs the model addresses of this server's life: a signature from another run is wrong. */
+const SIGNING_KEY = randomBytes(16).toString('hex');
+/** The requests of each run, by run id. Both listeners share them. */
+const MODEL_REQUESTS = new Map();
+/** The runs whose drop.gguf has cut its connection already. */
+const DROPPED = new Set();
+
+/** `length` bytes from a fixed seed, by xorshift: every run of the server makes the same ones. */
+function seededBytes(seed, length) {
+  const bytes = Buffer.alloc(length);
+  let state = seed >>> 0;
+  for (let at = 0; at < length; at += 4) {
+    state = (state ^ (state << 13)) >>> 0;
+    state = (state ^ (state >>> 17)) >>> 0;
+    state = (state ^ (state << 5)) >>> 0;
+    bytes.writeUInt32LE(state, at);
+  }
+  return bytes;
+}
+
+let modelBytes;
+let otherBytes;
+/** The bytes a name serves, made the first time they are asked for. */
+function bytesFor(name) {
+  if (name === 'other.gguf') {
+    otherBytes ??= seededBytes(0x0b5e55ed, MODEL_LENGTH);
+    return otherBytes;
+  }
+  modelBytes ??= seededBytes(0x4f52494c, MODEL_LENGTH);
+  return modelBytes;
+}
+
+const MODEL_NAMES = new Set(['model.gguf', 'drop.gguf', 'slow.gguf', 'other.gguf']);
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const signatureOf = (run, name, expires) => sha256(`${SIGNING_KEY}/${run}/${name}/${expires}`);
+
+function sendJson(response, value) {
+  sendFile(response, 'application/json; charset=utf-8', JSON.stringify(value));
+}
+
+/** Sends `body` in pieces of `size` bytes, one every `gap` ms, and stops when the client goes away. */
+function trickleBytes(response, body, size, gap) {
+  let at = 0;
+  const timer = setInterval(() => {
+    const piece = body.subarray(at, at + size);
+    at += piece.length;
+    if (at >= body.length) {
+      clearInterval(timer);
+      response.end(piece);
+    } else {
+      response.write(piece);
+    }
+  }, gap);
+  response.on('close', () => clearInterval(timer));
+}
+
+/** A model's bytes from its signed address, honouring `Range` as a CDN does. */
+function serveModel(request, response, run, name) {
+  const bytes = bytesFor(name);
+  const size = bytes.length;
+  const headers = {
+    'content-type': 'application/octet-stream',
+    'cache-control': 'no-store',
+    'accept-ranges': 'bytes',
+  };
+  let start = 0;
+  let end = size - 1;
+  let status = 200;
+  const asked = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '');
+  if (asked) {
+    start = Number(asked[1]);
+    if (start >= size) {
+      response.writeHead(416, { ...headers, 'content-range': `bytes */${size}` }).end();
+      return;
+    }
+    end = asked[2] ? Math.min(Number(asked[2]), size - 1) : size - 1;
+    status = 206;
+    headers['content-range'] = `bytes ${start}-${end}/${size}`;
+  }
+  const body = bytes.subarray(start, end + 1);
+  response.writeHead(status, { ...headers, 'content-length': body.length });
+  if (name === 'drop.gguf' && !DROPPED.has(run)) {
+    DROPPED.add(run);
+    // A third of the way through, the connection goes, once the bytes before have had time to arrive.
+    response.write(body.subarray(0, Math.floor(body.length / 3)), () =>
+      setTimeout(() => response.socket?.destroy(), 200),
+    );
+  } else if (name === 'slow.gguf') {
+    trickleBytes(response, body, 32 * KIB, 50);
+  } else {
+    response.end(body);
+  }
+}
+
+/** Everything under /models/: a model's pinned address, its signed one, and what a run asked. */
+function modelRoute({ request, response, url }) {
+  if (url.pathname === '/models/info') {
+    const bytes = bytesFor('model.gguf');
+    sendJson(response, { sizeBytes: bytes.length, sha256: sha256(bytes) });
+    return;
+  }
+  const found = /^\/models\/([\w-]{1,64})\/(?:(requests)|(pinned|signed)\/([\w.-]{1,64}))$/.exec(
+    url.pathname,
+  );
+  if (!found) {
+    send(response, 404, page('Not found'));
+    return;
+  }
+  const [, run, requests, kind, name] = found;
+  if (requests) {
+    sendJson(response, MODEL_REQUESTS.get(run) ?? []);
+    return;
+  }
+  const log = MODEL_REQUESTS.get(run) ?? [];
+  MODEL_REQUESTS.set(run, log);
+  log.push({ path: `${kind}/${name}`, range: request.headers.range ?? null });
+  if (!MODEL_NAMES.has(name)) {
+    send(response, 404, page('Not found'), { 'x-error-code': 'EntryNotFound' });
+    return;
+  }
+  if (kind === 'pinned') {
+    const expires = Date.now() + SIGNED_FOR_MS;
+    const signature = signatureOf(run, name, expires);
+    const model = bytesFor('model.gguf');
+    response
+      .writeHead(302, {
+        location: `/models/${run}/signed/${name}?expires=${expires}&signature=${signature}`,
+        'cache-control': 'no-store',
+        'accept-ranges': 'bytes',
+        // The impostor names nothing: only its hash can tell it from the model.
+        ...(name === 'other.gguf'
+          ? {}
+          : { 'x-linked-size': model.length, 'x-linked-etag': `"${sha256(model)}"` }),
+      })
+      .end();
+    return;
+  }
+  const expires = Number(url.searchParams.get('expires'));
+  if (
+    !(expires > Date.now()) ||
+    url.searchParams.get('signature') !== signatureOf(run, name, expires)
+  ) {
+    send(response, 403, page('Forbidden'));
+    return;
+  }
+  serveModel(request, response, run, name);
+}
+
 export function createFixtureServer() {
   return http.createServer((request, response) => {
     const url = URL.parse(request.url ?? '/', `http://127.0.0.1:${FIXTURE_PORT}`);
@@ -535,6 +704,10 @@ export function createFixtureServer() {
     }
     if (url.pathname === '/__ready') {
       response.writeHead(200, { 'content-type': 'text/plain' }).end('ready');
+      return;
+    }
+    if (url.pathname.startsWith('/models/')) {
+      modelRoute({ request, response, url });
       return;
     }
     const route = ROUTES[url.pathname];
