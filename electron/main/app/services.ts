@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
 import { createBookmarksStore } from '../bookmarks/bookmarks-store';
 import { createDownloads } from '../downloads/downloads';
-import { fileExists, freeBytes } from '../downloads/files';
+import { existingFolder, fileExists, freeBytes } from '../downloads/files';
 import { createFavicons, type Favicons } from '../favicons/favicons';
 import { createNoHistory } from '../history/history-store';
 import { openHistory } from '../history/open-history';
@@ -55,7 +55,7 @@ export function createServices(deps: ServicesDeps): Services {
     const session = createBrowsingSession(isPrivate);
     watchCookiePolicy(session, settings);
     const downloads = createDownloads({
-      folder: () => app.getPath('downloads'),
+      folder: () => existingFolder(app.getPath('downloads')),
       openPath: (file) => shell.openPath(file),
       showItemInFolder: (file) => shell.showItemInFolder(file),
       exists: fileExists,
@@ -104,10 +104,21 @@ export function createServices(deps: ServicesDeps): Services {
       const ended = privateProfile;
       privateProfile = undefined;
       if (ended) {
+        // A download that went on would write its file with no window left to show it, or to stop it.
+        for (const download of ended.downloads.get().items) {
+          if (download.state === 'in-progress' || download.state === 'paused') {
+            ended.downloads.cancel(download.id);
+          }
+        }
         ended.history.close();
         void ended.session.clearStorageData().catch(() => undefined);
         void ended.session.clearCache().catch(() => undefined);
       }
+    },
+    close() {
+      // Closing the database folds its log into the one file, which is all that is left behind.
+      normal?.history.close();
+      privateProfile?.history.close();
     },
   };
   return services;

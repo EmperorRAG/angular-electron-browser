@@ -176,8 +176,13 @@ export interface Services {
   readonly uiSession: Session;
   /** The private profile is made when its first window opens. */
   profile(isPrivate: boolean): Profile;
-  /** The last private window closed: everything of the private profile is thrown away. */
+  /**
+   * The last private window closed: everything of the private profile is thrown away, and what it was still
+   * downloading is stopped, since no window is left to show it.
+   */
   endPrivateBrowsing(): void;
+  /** The browser is quitting: lets go of every file a profile holds open. Nothing is recorded after this. */
+  close(): void;
   /** Says something in a snack bar of the window that has focus. */
   notify(notice: NoticeEvent): void;
   /** Asks the person, then hands the address to the system. Never opens anything unasked. */

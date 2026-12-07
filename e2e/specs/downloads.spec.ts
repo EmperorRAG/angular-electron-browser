@@ -477,8 +477,7 @@ test.describe('downloads', () => {
     expect(await calls()).toHaveLength(2);
   });
 
-  // Waits for storage on disk: `persistence/storage.ts` keeps everything in memory until the storage work is merged.
-  test.fixme('the list is still there after the browser has been closed and opened again', async ({
+  test('the list is still there after the browser has been closed and opened again', async ({
     profile,
   }) => {
     const first = await launchApp(profile);

@@ -56,6 +56,18 @@ describe('module boundaries', () => {
       'electron/main/favicons/favicon-rules.ts',
       'electron/main/favicons/favicons.ts',
       'electron/main/favicons/bookmark-icons.ts',
+      'electron/main/persistence/document-file.ts',
+      'electron/main/persistence/saver.ts',
+      'electron/main/persistence/storage.ts',
+      'electron/main/history/history-rules.ts',
+      'electron/main/history/history-database.ts',
+      'electron/main/history/open-history.ts',
+      'electron/main/browsing-data/clear-data.ts',
+      'electron/main/session-restore/saved-session.ts',
+      'electron/main/downloads/downloads.ts',
+      'electron/main/context-menu/page-menu-items.ts',
+      'electron/main/permissions/site-permissions.ts',
+      'electron/main/sessions/cookie-policy.ts',
     ];
     for (const file of pure) {
       expect(importsElectron(path.join(ROOT, file)), file).toBe(false);

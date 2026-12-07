@@ -2,7 +2,7 @@
  * What the downloads ask of the disk. It is kept apart from their rules (`downloads.ts`), which are tested
  * without a disk.
  */
-import { lstatSync, statfsSync } from 'node:fs';
+import { lstatSync, mkdirSync, statfsSync } from 'node:fs';
 
 /**
  * Whether anything is at `path`: a file, a folder, or a link, even a link that points nowhere. Such a link has
@@ -27,4 +27,17 @@ export function freeBytes(folder: string): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * `folder`, made when it is not there: people tidy their downloads folder away, and a download has to land
+ * somewhere. It is returned either way. A folder that cannot be made fails the download, which then says so.
+ */
+export function existingFolder(folder: string): string {
+  try {
+    mkdirSync(folder, { recursive: true });
+  } catch {
+    // Something that is no folder is in the way, or the place cannot be written to.
+  }
+  return folder;
 }

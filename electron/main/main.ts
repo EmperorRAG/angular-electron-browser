@@ -153,6 +153,8 @@ async function start(): Promise<void> {
       .catch((error: unknown) => console.error('Oriel: the last changes were not saved.', error))
       .finally(() => app.quit());
   });
+  // Every window has closed by now, so nothing is left to record a visit.
+  app.on('will-quit', () => services.close());
 
   if (__ORIEL_DEV__) {
     reloadUiWhenRebuilt(windows);
