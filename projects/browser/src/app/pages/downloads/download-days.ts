@@ -1,5 +1,6 @@
 /** The Downloads page's days: which downloads started on which day, and what each day is called. */
 import type { DownloadState } from '@oriel/contract';
+import { startOfDay } from '../../shared/today';
 
 const HOUR = 3_600_000;
 
@@ -11,19 +12,6 @@ export interface DownloadDay {
   readonly label: string;
   /** Newest first. */
   readonly downloads: readonly DownloadState[];
-}
-
-/** The first millisecond of the local day that holds `time`. */
-export function startOfDay(time: number): number {
-  const day = new Date(time);
-  day.setHours(0, 0, 0, 0);
-  return day.getTime();
-}
-
-/** The first millisecond of the local day after the one that holds `time`. */
-export function startOfNextDay(time: number): number {
-  // A day is 23 to 25 hours long where clocks change, so a day and a half on is always inside the next day.
-  return startOfDay(startOfDay(time) + 36 * HOUR);
 }
 
 /** What a day is called on the day that holds `now`: "Today", "Yesterday", or its date in the person's locale. */

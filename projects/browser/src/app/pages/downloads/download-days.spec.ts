@@ -1,5 +1,5 @@
 import type { DownloadState } from '@oriel/contract';
-import { dayLabel, groupByDay, startOfDay, startOfNextDay } from './download-days';
+import { dayLabel, groupByDay } from './download-days';
 
 /** A moment in local time, so the spec means the same days in every time zone. */
 function at(year: number, month: number, day: number, hour = 0, minute = 0): number {
@@ -23,13 +23,6 @@ function download(id: string, startedAt: number): DownloadState {
 const NOW = at(2026, 12, 7, 12);
 
 describe('download days', () => {
-  it('finds where a day starts and where the next one does', () => {
-    expect(startOfDay(at(2026, 12, 7, 23, 59))).toBe(at(2026, 12, 7));
-    expect(startOfDay(at(2026, 12, 7))).toBe(at(2026, 12, 7));
-    expect(startOfNextDay(at(2026, 12, 7))).toBe(at(2026, 12, 8));
-    expect(startOfNextDay(at(2026, 12, 31, 18))).toBe(at(2027, 1, 1));
-  });
-
   it('calls a day "Today", "Yesterday", or by its date in the locale asked for', () => {
     expect(dayLabel(at(2026, 12, 7), NOW)).toBe('Today');
     expect(dayLabel(at(2026, 12, 6), NOW)).toBe('Yesterday');

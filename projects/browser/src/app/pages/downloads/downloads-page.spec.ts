@@ -1,7 +1,9 @@
 import { TestBed } from '@angular/core/testing';
 import type { DownloadState } from '@oriel/contract';
+import { handClock } from '../../../testing/hand-clock';
 import { mockBridge } from '../../../testing/mock';
 import { Confirm, type ConfirmRequest } from '../../shared/confirm';
+import { DAY_CLOCK, type DayClock } from '../../shared/today';
 import { Notifier } from '../../state/notifier';
 import {
   descriptionOf,
@@ -18,7 +20,6 @@ import {
   textOf,
   type,
 } from '../bookmarks/page-testing';
-import { DOWNLOADS_CLOCK, type DownloadsClock } from './downloads-clock';
 import { DownloadsPage } from './downloads-page';
 
 /** A moment in local time, so the spec means the same days in every time zone. */
@@ -103,45 +104,11 @@ function answering(goAhead: boolean, meanwhile?: () => void) {
   return { asked, provider: { provide: Confirm, useValue: confirm } };
 }
 
-/**
- * A clock a spec moves by hand: the page reads `now`, and what the page waits for runs only when the spec says
- * that the time has come.
- */
-function handClock(start: number) {
-  let now = start;
-  let waiting: (() => void) | null = null;
-  const waits: number[] = [];
-  const clock: DownloadsClock = {
-    now: () => now,
-    after: (ms, then) => {
-      waits.push(ms);
-      waiting = then;
-      return () => {
-        if (waiting === then) {
-          waiting = null;
-        }
-      };
-    },
-  };
-  return {
-    clock,
-    /** How long the page asked to wait each time, oldest first. */
-    waits,
-    /** Sets the time and runs what was waiting for it. */
-    passTo(time: number): void {
-      now = time;
-      const run = waiting;
-      waiting = null;
-      run?.();
-    },
-  };
-}
-
 interface Setting {
   /** What the person answers when the page asks before going ahead. */
   readonly goAhead?: boolean;
   /** The clock the page reads. */
-  readonly clock?: DownloadsClock;
+  readonly clock?: DayClock;
   /** What happens while the page waits for the person's answer. */
   readonly meanwhile?: () => void;
 }
@@ -157,7 +124,7 @@ async function render(
       NO_MOTION,
       announcements.provider,
       answers.provider,
-      { provide: DOWNLOADS_CLOCK, useValue: clock },
+      { provide: DAY_CLOCK, useValue: clock },
     ],
   });
   const tab = await loadState();

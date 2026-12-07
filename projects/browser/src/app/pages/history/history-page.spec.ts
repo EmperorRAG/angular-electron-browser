@@ -1,12 +1,13 @@
 import { TestBed } from '@angular/core/testing';
 import type { HistoryEntry, InvokeChannel, WindowState } from '@oriel/contract';
+import { handClock } from '../../../testing/hand-clock';
 import { mockBridge } from '../../../testing/mock';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { createMockBridge, type MockBridge, type MockOptions } from '../../mock/mock-bridge';
 import { Confirm, type ConfirmRequest } from '../../shared/confirm';
 import { BrowserState } from '../../state/browser-state';
+import { DAY_CLOCK, type DayClock } from '../../shared/today';
 import { Notifier } from '../../state/notifier';
-import { CLOCK } from './clock';
 import { HistoryPage, SEARCH_DELAY } from './history-page';
 
 /** What the specs call now: the afternoon of 7 December 2026, in whatever time zone they run in. */
@@ -72,6 +73,8 @@ interface Setup extends MockOptions {
   readonly delay?: number;
   /** Runs once the state has loaded, before the page exists. */
   readonly before?: () => Promise<void>;
+  /** The clock the page reads. It stands at `NOW`, unless a spec says otherwise. */
+  readonly clock?: DayClock;
 }
 
 describe('HistoryPage', () => {
@@ -97,11 +100,17 @@ describe('HistoryPage', () => {
   }
 
   /** Shows the page in tab `mock-1`, the only tab and the active one unless `before` changes that. */
-  async function render({ agree = true, delay = 0, before, ...options }: Setup = {}) {
+  async function render({
+    agree = true,
+    delay = 0,
+    before,
+    clock = handClock(NOW).clock,
+    ...options
+  }: Setup = {}) {
     TestBed.configureTestingModule({
       providers: [
         { provide: ORIEL_BRIDGE, useFactory: () => bridgeThatCanFail(options) },
-        { provide: CLOCK, useValue: () => NOW },
+        { provide: DAY_CLOCK, useValue: clock },
         { provide: SEARCH_DELAY, useValue: delay },
         {
           provide: Confirm,
@@ -207,6 +216,34 @@ describe('HistoryPage', () => {
       ['Orchard Notes'],
       ['maps.example/route'],
     ]);
+  });
+
+  it('works the headings out again at midnight, while the page stays open', async () => {
+    // One minute before midnight.
+    const time = handClock(at(0, 23, 59));
+    const { fixture, all } = await render({ history: VISITS, clock: time.clock });
+    const headings = (): (string | null)[] => all('h2').map((each) => each.textContent);
+    expect(headings()).toEqual(['Today', 'Yesterday', DATE.format(at(3, 8))]);
+    // It waits until midnight, and asks the history nothing meanwhile.
+    expect(time.waits).toEqual([60_000]);
+
+    time.passTo(at(-1, 0));
+    await fixture.whenStable();
+
+    // What was today is yesterday now, and what was yesterday has a date.
+    expect(headings()).toEqual(['Yesterday', DATE.format(at(1, 8)), DATE.format(at(3, 8))]);
+    // Then it waits for the next midnight.
+    expect(time.waits).toHaveLength(2);
+  });
+
+  it('stops waiting for midnight when the page goes', async () => {
+    const time = handClock(NOW);
+    const { fixture } = await render({ history: VISITS, clock: time.clock });
+    expect(time.isWaiting()).toBe(true);
+
+    fixture.destroy();
+
+    expect(time.isWaiting()).toBe(false);
   });
 
   it('shows a visit’s time, title, address, checkbox and way to remove it', async () => {

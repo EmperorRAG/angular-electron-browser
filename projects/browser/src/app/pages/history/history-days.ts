@@ -1,5 +1,6 @@
 import type { HistoryEntry } from '@oriel/contract';
 import { toDisplayUrl } from 'oriel-ui';
+import { startOfDay } from '../../shared/today';
 
 /** One visit, as its row shows it. */
 export interface VisitRow {
@@ -31,11 +32,6 @@ const DATE = new Intl.DateTimeFormat(undefined, {
   year: 'numeric',
 });
 const TIME = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
-
-function startOfDay(at: number): number {
-  const date = new Date(at);
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-}
 
 /** The page's own title, or the address as people read it when the page never gave one. */
 function titleOf({ title, url }: HistoryEntry): string {

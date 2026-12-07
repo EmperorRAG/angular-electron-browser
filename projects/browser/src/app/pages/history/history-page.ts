@@ -38,9 +38,9 @@ import { UiCommands } from '../../commands/ui-commands';
 import { Confirm } from '../../shared/confirm';
 import { PageLink } from '../../shared/page-link';
 import { PageHeading } from '../../shared/page-heading';
+import { today } from '../../shared/today';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
-import { CLOCK } from './clock';
 import { historyVersion } from './history-changes';
 import { groupByDay, type VisitRow } from './history-days';
 
@@ -74,8 +74,6 @@ interface Listing {
   readonly entries: readonly HistoryEntry[];
   /** There are older visits that match. */
   readonly more: boolean;
-  /** When the answer arrived: the moment "Today" is measured from. */
-  readonly at: number;
 }
 
 /** The parts of a row that can take focus. */
@@ -138,7 +136,6 @@ export class HistoryPage {
   private readonly injector = inject(Injector);
   private readonly document = inject(DOCUMENT);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
-  private readonly now = inject(CLOCK);
   private readonly delay = inject(SEARCH_DELAY);
 
   /** The tab this page is shown in. */
@@ -195,10 +192,9 @@ export class HistoryPage {
   });
   private readonly entries = computed(() => this.listing()?.entries ?? NO_ENTRIES);
 
-  protected readonly days = computed(() => {
-    const listing = this.listing();
-    return listing ? groupByDay(listing.entries, listing.at) : [];
-  });
+  /** The first millisecond of the day it is. It moves on at midnight, while the page is open. */
+  private readonly today = today();
+  protected readonly days = computed(() => groupByDay(this.entries(), this.today()));
   protected readonly more = computed(() => this.listing()?.more ?? false);
   protected readonly loading = computed(() => this.request.isLoading());
   /** The first answer is still on its way: there is nothing to show yet. */
@@ -405,7 +401,7 @@ export class HistoryPage {
       // An empty page that says there is more would keep this going for ever.
       more = page.more && page.entries.length > 0;
     }
-    return { text, version, entries, more, at: this.now() };
+    return { text, version, entries, more };
   }
 
   /** Removes visits once the person has agreed, says so, and puts focus on a row next to where they were. */

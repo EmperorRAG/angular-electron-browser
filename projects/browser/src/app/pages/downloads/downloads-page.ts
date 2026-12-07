@@ -1,10 +1,8 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
 import {
-  afterNextRender,
   afterRenderEffect,
   Component,
   computed,
-  DestroyRef,
   DOCUMENT,
   ElementRef,
   inject,
@@ -28,14 +26,12 @@ import { PageHeading } from '../../shared/page-heading';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
 import { PageLink } from '../../shared/page-link';
+import { today } from '../../shared/today';
 import { counted, holdsEvery, searchTerms } from '../bookmarks/page-text';
-import { groupByDay, startOfDay, startOfNextDay } from './download-days';
-import { DOWNLOADS_CLOCK } from './downloads-clock';
+import { groupByDay } from './download-days';
 
 /** How long typing must pause before the number of results is announced, so each key is not. */
 const ANNOUNCE_AFTER_MS = 700;
-
-const MINUTE = 60_000;
 
 /** What a person can ask of a download through the item's own buttons: the channel, and the words of a refusal. */
 const STEPS = {
@@ -102,9 +98,7 @@ export class DownloadsPage {
   private readonly confirm = inject(Confirm);
   private readonly notifier = inject(Notifier);
   private readonly announcer = inject(LiveAnnouncer);
-  private readonly clock = inject(DOWNLOADS_CLOCK);
   private readonly document = inject(DOCUMENT);
-  private readonly destroyRef = inject(DestroyRef);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   /** The tab this page is shown in. */
@@ -137,7 +131,7 @@ export class DownloadsPage {
   private readonly shown = computed(() => this.matching(this.query()));
 
   /** The first millisecond of the day it is. It moves on at midnight, while the page is open. */
-  private readonly today = signal(startOfDay(this.clock.now()));
+  private readonly today = today();
   protected readonly days = computed(() => groupByDay(this.shown(), this.today()));
 
   protected readonly summary = computed(() => this.resultOf(this.query(), this.shown().length));
@@ -167,21 +161,6 @@ export class DownloadsPage {
         .find((each) => each !== null);
       (control ?? this.searchField()?.nativeElement)?.focus();
     });
-  });
-
-  /** "Today" and "Yesterday" are true until midnight: the headings are worked out again then. */
-  private readonly midnight = afterNextRender(() => {
-    let callOff = (): void => undefined;
-    const wait = (): void => {
-      const now = this.clock.now();
-      // Never at once, whatever the clock says: a clock that stands still must not spin this.
-      callOff = this.clock.after(Math.max(MINUTE, startOfNextDay(now) - now), () => {
-        this.today.set(startOfDay(this.clock.now()));
-        wait();
-      });
-    };
-    wait();
-    this.destroyRef.onDestroy(() => callOff());
   });
 
   protected clearSearch(): void {
