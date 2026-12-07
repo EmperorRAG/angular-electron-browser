@@ -53,6 +53,7 @@ BaseWindow                         one per browser window
 - **The window UI renders snapshots and sends intents** (`projects/browser/`). It keeps each slice of state in a signal store. It also runs in a plain browser tab against a mock bridge, which is how `npm run start:ui`, the unit tests and the accessibility gate use it.
 - **The contract is shared** (`contract/`, imported as `@oriel/contract`): the channels, the state shapes, the one table of commands and shortcuts, and the pure logic both sides need.
 - **A web page gets no bridge.** The preload exposes `window.oriel` to the window UI only, each request is checked for where it came from and what it carries, and file paths never cross.
+- **The window UI makes no markup from text and fetches nothing.** Its content security policy allows the app's own scripts, styles by nonce and no network, with Trusted Types limited to Angular's own policies. The main process fetches site icons, without cookies.
 - **Raise and dock.** The UI view is raised above the page while a menu, popup, question or dialog is open. The find bar and the notices dock in a band, and the page shrinks to make room.
 - **Oriel's own pages** (new tab, history, bookmarks, downloads, settings, and the error, crashed and certificate states) are drawn by the window UI in the page area. Such a tab still has a hidden native view, so Back and Forward use Chromium's own history across Oriel pages and web pages.
 - **On disk**, under the app's data folder in `oriel/`: JSON documents written atomically with a backup, and `history.sqlite` through Node's own SQLite. A private window writes nothing.
@@ -97,7 +98,7 @@ BaseWindow                         one per browser window
 | `npm run theme`, `npm run icons` | Regenerate the colour theme and the icon set. |
 | `npm run bundle` | Builds the bundle files the design-system page loads, into `dist/design-system/components/`. |
 
-The end-to-end tests need a display. The ones that depend on which window has the keyboard also need a screen that is not locked: on your own machine they skip when the system gives the app no keyboard focus, and on CI they always run. `tools/README.md` describes each gate.
+The end-to-end tests need a display. The ones that depend on which window has the keyboard also need a screen that is not locked: on your own machine they skip when the system gives the app no keyboard focus, and on CI they always run. A test that drives the window UI also fails if the UI breaks its Trusted Types policy. `tools/README.md` describes each gate.
 
 ## Merging
 
