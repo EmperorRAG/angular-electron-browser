@@ -118,6 +118,9 @@ const answers = (): string[] =>
     .filter((channel) => ANSWERS.includes(channel));
 
 describe('PromptLayer', () => {
+  // The document is shared by every spec: a spy on it must not outlive the spec that made it.
+  afterEach(() => vi.restoreAllMocks());
+
   it('is a pane of its own, and empty until a page asks', async () => {
     const fixture = await render();
 
