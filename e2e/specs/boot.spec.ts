@@ -1,4 +1,4 @@
-import { expect, invoke, pageByUrl, SITE, slice, test } from '../support/app';
+import { expect, invoke, pageByUrl, SITE, slice, test, writeAddress } from '../support/app';
 
 test.describe('start-up', () => {
   test('the window UI starts under its content security policy, with no errors', async ({
@@ -121,7 +121,7 @@ test.describe('start-up', () => {
 test.describe('browsing', () => {
   test('an address typed in the address bar loads in the tab', async ({ app, ui }) => {
     const address = ui.getByRole('combobox', { name: 'Address and search bar' });
-    await address.fill(`${SITE}/hello`);
+    await writeAddress(ui, `${SITE}/hello`);
     await address.press('Enter');
 
     const page = await pageByUrl(app, `${SITE}/hello`);
@@ -157,7 +157,7 @@ test.describe('browsing', () => {
   test('a page loaded from the address bar takes keyboard focus', async ({ app, ui, focus }) => {
     void focus;
     const address = ui.getByRole('combobox', { name: 'Address and search bar' });
-    await address.fill(`${SITE}/hello`);
+    await writeAddress(ui, `${SITE}/hello`);
     await address.press('Enter');
     await pageByUrl(app, `${SITE}/hello`);
     await expect
@@ -176,7 +176,7 @@ test.describe('browsing', () => {
 
   test('a web page gets no bridge', async ({ app, ui }) => {
     const address = ui.getByRole('combobox', { name: 'Address and search bar' });
-    await address.fill(`${SITE}/bridge`);
+    await writeAddress(ui, `${SITE}/bridge`);
     await address.press('Enter');
     const page = await pageByUrl(app, `${SITE}/bridge`);
     await expect(page.locator('#bridge')).toHaveText('undefined');
@@ -184,7 +184,7 @@ test.describe('browsing', () => {
 
   test('back and forward move through the tab, the new tab page included', async ({ app, ui }) => {
     const address = ui.getByRole('combobox', { name: 'Address and search bar' });
-    await address.fill(`${SITE}/hello`);
+    await writeAddress(ui, `${SITE}/hello`);
     await address.press('Enter');
     await expect(ui.getByRole('tab', { name: 'Hello fixture' })).toBeVisible();
 
@@ -200,7 +200,7 @@ test.describe('browsing', () => {
 
   test('a site that cannot be reached shows why, and keeps its address', async ({ ui }) => {
     const address = ui.getByRole('combobox', { name: 'Address and search bar' });
-    await address.fill('http://127.0.0.1:1/');
+    await writeAddress(ui, 'http://127.0.0.1:1/');
     await address.press('Enter');
     await expect(
       ui.getByRole('heading', { level: 1, name: 'This site can’t be reached' }),
@@ -213,7 +213,7 @@ test.describe('browsing', () => {
     await expect(ui.getByRole('tab')).toHaveCount(2);
     const address = ui.getByRole('combobox', { name: 'Address and search bar' });
     await expect(address).toBeFocused();
-    await address.fill(`${SITE}/second`);
+    await writeAddress(ui, `${SITE}/second`);
     await address.press('Enter');
     await expect(ui.getByRole('tab', { name: 'Second page' })).toHaveAttribute(
       'aria-selected',

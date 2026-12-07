@@ -2,6 +2,7 @@ import {
   type ElectronApplication,
   _electron,
   expect,
+  type Locator,
   type Page,
   test as base,
 } from '@playwright/test';
@@ -88,6 +89,41 @@ export function launchApp(
       ...env,
     },
   });
+}
+
+/** The address bar of a window UI. */
+export const addressBar = (ui: Page): Locator =>
+  ui.getByRole('combobox', { name: 'Address and search bar' });
+
+/**
+ * Writes `text` in the address bar in place of what it holds, as a person does: go to the bar, then type.
+ *
+ * The bar selects what it holds, so that typing replaces it, a moment after it takes focus: it first swaps the
+ * short form of the address for the whole one. Nobody types within that moment. A test does, and what it writes
+ * is added to the end of the address. So this waits until the bar has selected what it holds.
+ */
+export async function writeAddress(ui: Page, text: string): Promise<void> {
+  const bar = addressBar(ui);
+  const arrived = await bar.evaluate((field: HTMLInputElement) => {
+    if (document.activeElement === field) {
+      return false;
+    }
+    // A selection left from the last time the bar had focus would look like the one that is waited for.
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.focus();
+    return true;
+  });
+  if (arrived) {
+    await expect
+      .poll(() =>
+        bar.evaluate(
+          (field: HTMLInputElement) =>
+            field.selectionStart === 0 && field.selectionEnd === field.value.length,
+        ),
+      )
+      .toBe(true);
+  }
+  await bar.fill(text);
 }
 
 /** The window UI of an app started with `launchApp`, once it has rendered. */

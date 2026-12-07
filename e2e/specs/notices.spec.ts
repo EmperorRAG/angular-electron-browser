@@ -9,6 +9,7 @@ import {
   stackTop,
   test,
   uiHasFocus,
+  writeAddress,
 } from '../support/app';
 
 /** A page that tries to open a window by itself, half a second after it loads: the browser holds it back. */
@@ -18,7 +19,7 @@ const HELLO = `${SITE}/hello`;
 /** Loads a fixture page in the active tab and waits until its native view is the one on top. */
 async function show(app: ElectronApplication, ui: Page, url: string): Promise<Page> {
   const address = ui.getByRole('combobox', { name: 'Address and search bar' });
-  await address.fill(url);
+  await writeAddress(ui, url);
   await address.press('Enter');
   const page = await pageByUrl(app, url);
   await expect.poll(() => stackTop(app)).toBe(url);

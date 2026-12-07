@@ -10,6 +10,7 @@ import {
   test,
   UI,
   uiHasFocus,
+  writeAddress,
 } from '../support/app';
 
 const HELLO = `${SITE}/hello`;
@@ -17,7 +18,7 @@ const HELLO = `${SITE}/hello`;
 /** Loads the fixture page in the first tab and waits until its native view is the one on top. */
 async function showPage(app: ElectronApplication, ui: Page): Promise<void> {
   const address = ui.getByRole('combobox', { name: 'Address and search bar' });
-  await address.fill(HELLO);
+  await writeAddress(ui, HELLO);
   await address.press('Enter');
   await pageByUrl(app, HELLO);
   await expect.poll(() => stackTop(app)).toBe(HELLO);

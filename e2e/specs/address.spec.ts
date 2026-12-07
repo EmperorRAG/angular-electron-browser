@@ -1,14 +1,23 @@
 import type { ElectronApplication, Page } from '@playwright/test';
-import { expect, invoke, pageByUrl, SITE, slice, stackTop, test, UI } from '../support/app';
+import {
+  addressBar,
+  expect,
+  invoke,
+  pageByUrl,
+  SITE,
+  slice,
+  stackTop,
+  test,
+  UI,
+  writeAddress,
+} from '../support/app';
 
 const HELLO = `${SITE}/hello`;
 const SECOND = `${SITE}/second`;
 
-const addressBar = (ui: Page) => ui.getByRole('combobox', { name: 'Address and search bar' });
-
 /** Loads a fixture page in the active tab and waits until its native view is the one on top. */
 async function visit(app: ElectronApplication, ui: Page, url: string): Promise<void> {
-  await addressBar(ui).fill(url);
+  await writeAddress(ui, url);
   await addressBar(ui).press('Enter');
   await pageByUrl(app, url);
   await expect.poll(() => stackTop(app)).toBe(url);
@@ -64,7 +73,7 @@ test.describe('the address bar', () => {
     await visit(app, ui, SECOND);
 
     // Part of the first page's title.
-    await addressBar(ui).fill('hello fix');
+    await writeAddress(ui, 'hello fix');
 
     const offered = ui.getByRole('option', { name: /Hello fixture/ });
     await expect(offered).toBeVisible();
@@ -102,7 +111,7 @@ test.describe('the address bar', () => {
 
   test('Escape closes the list and gives the page area back', async ({ app, ui }) => {
     await visit(app, ui, HELLO);
-    await addressBar(ui).fill('hel');
+    await writeAddress(ui, 'hel');
     await expect(ui.getByRole('option').first()).toBeVisible();
     await expect.poll(() => stackTop(app)).toMatch(UI);
 

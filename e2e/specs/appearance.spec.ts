@@ -1,5 +1,15 @@
 import type { Page } from '@playwright/test';
-import { expect, invoke, launchApp, pageByUrl, SITE, stackTop, test, uiOf } from '../support/app';
+import {
+  expect,
+  invoke,
+  launchApp,
+  pageByUrl,
+  SITE,
+  stackTop,
+  test,
+  uiOf,
+  writeAddress,
+} from '../support/app';
 
 const HELLO = `${SITE}/hello`;
 
@@ -20,7 +30,7 @@ test.describe('appearance', () => {
     uiErrors,
   }) => {
     const address = ui.getByRole('combobox', { name: 'Address and search bar' });
-    await address.fill(HELLO);
+    await writeAddress(ui, HELLO);
     await address.press('Enter');
     const page = await pageByUrl(app, HELLO);
     await expect.poll(() => stackTop(app)).toBe(HELLO);

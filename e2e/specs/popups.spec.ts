@@ -1,12 +1,22 @@
 import type { ElectronApplication, Page } from '@playwright/test';
-import { expect, giveFocus, invoke, pageByUrl, pressKey, SITE, slice, test } from '../support/app';
+import {
+  expect,
+  giveFocus,
+  invoke,
+  pageByUrl,
+  pressKey,
+  SITE,
+  slice,
+  test,
+  writeAddress,
+} from '../support/app';
 
 const LINKS = `${SITE}/links`;
 
 /** Loads a fixture page in the first tab and returns it. */
 async function load(app: ElectronApplication, ui: Page, url: string): Promise<Page> {
   const address = ui.getByRole('combobox', { name: 'Address and search bar' });
-  await address.fill(url);
+  await writeAddress(ui, url);
   await address.press('Enter');
   return pageByUrl(app, url);
 }

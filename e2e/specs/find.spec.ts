@@ -10,6 +10,7 @@ import {
   slice,
   stackTop,
   test,
+  writeAddress,
 } from '../support/app';
 
 /** More than three screens of text, with the word "lighthouse" in it exactly five times. */
@@ -21,7 +22,7 @@ const LATE = `${SITE}/late?ms=2000`;
 /** Loads a fixture page in the active tab and waits until its native view is the one on top. */
 async function show(app: ElectronApplication, ui: Page, url: string): Promise<Page> {
   const address = ui.getByRole('combobox', { name: 'Address and search bar' });
-  await address.fill(url);
+  await writeAddress(ui, url);
   await address.press('Enter');
   const page = await pageByUrl(app, url);
   await expect.poll(() => stackTop(app)).toBe(url);
