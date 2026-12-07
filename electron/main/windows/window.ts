@@ -173,9 +173,10 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     onPageLeft: (tabId) => services.prompts.cancelForTab(tabId),
     onPopupBlocked: () => window.notify({ message: 'Pop-up blocked' }),
     onExternal: (request) => services.openExternal(request),
-    onContextMenu: (tabId, contents, params) =>
+    onContextMenu: (tabId, contents, params, origin) =>
       showPageMenu(contents, params, {
         base,
+        origin,
         settings: services.settings,
         private: profile.private,
         openTab: (url, { background }) => tabs.open(url, { background, afterId: tabId }),

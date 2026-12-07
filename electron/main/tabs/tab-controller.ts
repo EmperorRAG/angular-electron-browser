@@ -39,7 +39,13 @@ export interface TabControllerDeps {
   /** A page went for an address that belongs to another app. It did not load; the person is asked what to do. */
   readonly onExternal: (request: ExternalRequest) => void;
   /** The person asked for the menu of something in a page: a right-click, the menu key, a long press. */
-  readonly onContextMenu: (tabId: string, contents: WebContents, params: ContextMenuParams) => void;
+  readonly onContextMenu: (
+    tabId: string,
+    contents: WebContents,
+    params: ContextMenuParams,
+    /** Where the page's top left corner is in the window: `params.x` and `params.y` count from there. */
+    origin: { readonly x: number; readonly y: number },
+  ) => void;
   /** The last tab was closed. */
   readonly onEmpty: () => void;
   readonly now?: () => number;
@@ -434,7 +440,10 @@ export function createTabController(deps: TabControllerDeps): TabController {
       }
     });
 
-    contents.on('context-menu', (_event, params) => deps.onContextMenu(tab.id, contents, params));
+    contents.on('context-menu', (_event, params) => {
+      const { x, y } = tab.view.getBounds();
+      deps.onContextMenu(tab.id, contents, params, { x, y });
+    });
 
     // What a page may navigate itself or its frames to. Loads the browser starts never pass through here.
     const judge = (event: {

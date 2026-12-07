@@ -75,6 +75,18 @@ export function createMemoryHistory(): HistoryStore {
         [...byUrl.values()].sort((a, b) => b.score - a.score).slice(0, HISTORY_INDEX_SIZE),
       );
     },
+    sites(since) {
+      const origins = new Set<string>();
+      for (const entry of visits) {
+        if (entry.visitedAt >= since && URL.canParse(entry.url)) {
+          const { origin } = new URL(entry.url);
+          if (origin !== 'null') {
+            origins.add(origin);
+          }
+        }
+      }
+      return Promise.resolve([...origins].sort());
+    },
     clear(since) {
       const before = visits.length;
       visits = visits.filter((entry) => entry.visitedAt < since);
@@ -101,6 +113,7 @@ export function createNoHistory(): HistoryStore {
     query: () => Promise.resolve({ entries: [], more: false }),
     remove: () => Promise.resolve(),
     index: () => Promise.resolve([]),
+    sites: () => Promise.resolve([]),
     clear: () => Promise.resolve(),
     subscribe: () => () => undefined,
     close: () => undefined,

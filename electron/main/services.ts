@@ -75,6 +75,8 @@ export interface HistoryStore {
   query(query: HistoryQuery): Promise<HistoryPage>;
   remove(ids: readonly string[]): Promise<void>;
   index(): Promise<readonly HistoryIndexEntry[]>;
+  /** The origins (`https://example.com`) of every page visited at or after `since`. */
+  sites(since: number): Promise<readonly string[]>;
   /** Deletes every visit at or after `since` (milliseconds since the epoch). `0` deletes them all. */
   clear(since: number): Promise<void>;
   /** Calls `listener` after anything changed what `query` or `index` would return. */

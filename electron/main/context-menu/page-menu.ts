@@ -5,6 +5,8 @@ import type { Store } from '../store';
 export interface PageMenuDeps {
   /** The window the page is in: the menu opens over it. */
   readonly base: BaseWindow;
+  /** Where the page's top left corner is in the window. `params.x` and `params.y` count from there. */
+  readonly origin: { readonly x: number; readonly y: number };
   readonly settings: Store<Settings>;
   /** The page is in a private window. */
   readonly private: boolean;

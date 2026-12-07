@@ -1,4 +1,12 @@
 import { type ElectronApplication, _electron, type Page, test as base } from '@playwright/test';
+import type {
+  InvokeArg,
+  InvokeChannel,
+  InvokeResult,
+  OrielBridge,
+  SliceName,
+  Slices,
+} from '@oriel/contract';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,6 +54,60 @@ export async function pageByUrl(app: ElectronApplication, url: RegExp | string):
   );
 }
 
+/**
+ * Starts the app on a profile folder. The `app` fixture does this once per test; a test that needs to quit and
+ * start again on the same profile (does a bookmark survive?) calls it itself and closes what it opened.
+ */
+export function launchApp(
+  profile: string,
+  env: Readonly<Record<string, string>> = {},
+): Promise<ElectronApplication> {
+  return _electron.launch({
+    args: [ROOT],
+    cwd: ROOT,
+    // The app follows the operating system; Playwright must not force a colour scheme on it.
+    colorScheme: null,
+    // `env` replaces the environment, so pass the rest of it on.
+    env: {
+      ...process.env,
+      ORIEL_E2E: '1',
+      ORIEL_USER_DATA_DIR: path.join(profile, 'data'),
+      ORIEL_DOWNLOADS_DIR: path.join(profile, 'downloads'),
+      ...env,
+    },
+  });
+}
+
+/** The window UI of an app started with `launchApp`, once it has rendered. */
+export async function uiOf(app: ElectronApplication): Promise<Page> {
+  const ui = await pageByUrl(app, UI);
+  await ui.waitForSelector('ori-root [role="tab"]');
+  return ui;
+}
+
+/**
+ * Asks the main process over the window UI's own bridge, exactly as the UI would. For scenarios about the main
+ * process whose buttons are tested elsewhere, or do not exist yet.
+ */
+export function invoke<K extends InvokeChannel>(
+  ui: Page,
+  channel: K,
+  arg?: InvokeArg<K>,
+): Promise<InvokeResult<K>> {
+  return ui.evaluate(
+    ([name, value]) => {
+      const bridge = (globalThis as unknown as { oriel: OrielBridge }).oriel;
+      return (bridge.invoke as (channel: string, arg: unknown) => Promise<unknown>)(name, value);
+    },
+    [channel, arg] as const,
+  ) as Promise<InvokeResult<K>>;
+}
+
+/** One slice of the state, as the main process holds it now. Poll it with `expect.poll` or `expect(...).toPass`. */
+export async function slice<K extends SliceName>(ui: Page, name: K): Promise<Slices[K]> {
+  return (await invoke(ui, 'state:get'))[name].value;
+}
+
 export const test = base.extend<OrielFixtures>({
   profile: async ({}, use) => {
     const folder = await mkdtemp(path.join(os.tmpdir(), 'oriel-e2e-'));
@@ -54,19 +116,7 @@ export const test = base.extend<OrielFixtures>({
   },
 
   app: async ({ profile }, use) => {
-    const app = await _electron.launch({
-      args: [ROOT],
-      cwd: ROOT,
-      // The app follows the operating system; Playwright must not force a colour scheme on it.
-      colorScheme: null,
-      // `env` replaces the environment, so pass the rest of it on.
-      env: {
-        ...process.env,
-        ORIEL_E2E: '1',
-        ORIEL_USER_DATA_DIR: path.join(profile, 'data'),
-        ORIEL_DOWNLOADS_DIR: path.join(profile, 'downloads'),
-      },
-    });
+    const app = await launchApp(profile);
     await use(app);
     await app.close();
   },
@@ -90,9 +140,7 @@ export const test = base.extend<OrielFixtures>({
   },
 
   ui: async ({ app, uiErrors: _uiErrors }, use) => {
-    const ui = await pageByUrl(app, UI);
-    await ui.waitForSelector('ori-root [role="tab"]');
-    await use(ui);
+    await use(await uiOf(app));
   },
 });
 

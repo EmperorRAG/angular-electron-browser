@@ -4,6 +4,18 @@ import { createMemoryHistory, createNoHistory } from './history-store';
 const visit = (url: string, at: number, title = '') => ({ url, title, typed: false, at });
 
 describe('history in memory', () => {
+  it('names the sites visited since a moment', async () => {
+    const history = createMemoryHistory();
+    history.record(visit('https://a.example/one', 1));
+    history.record(visit('https://b.example/', 5));
+    history.record(visit('https://a.example/two', 6));
+    history.record(visit('file:///tmp/notes.html', 7));
+    expect(await history.sites(5)).toEqual(['https://a.example', 'https://b.example']);
+    expect(await history.sites(0)).toEqual(['https://a.example', 'https://b.example']);
+    expect(await history.sites(8)).toEqual([]);
+    expect(await createNoHistory().sites(0)).toEqual([]);
+  });
+
   it('lists visits newest first, a page at a time', async () => {
     const history = createMemoryHistory();
     history.record(visit('https://a.example/', 1, 'A'));
