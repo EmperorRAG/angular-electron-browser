@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { mockBridge } from '../testing/mock';
 import { App } from './app';
+import { PageLanding } from './focus/page-landing';
 import { BrowserState } from './state/browser-state';
 
 async function render() {
@@ -47,5 +48,38 @@ describe('App', () => {
     const go = mockBridge().calls.find((call) => call.channel === 'nav:go');
     // Marked as typed: only the address bar says so, and the history weighs the visit by it.
     expect(go?.arg).toEqual({ id: 'mock-1', url: 'https://example.com/page', typed: true });
+  });
+
+  describe('when the keyboard is sent into the page area', () => {
+    const address = (fixture: Awaited<ReturnType<typeof render>>) =>
+      fixture.nativeElement.querySelector('input[role="combobox"]') as HTMLInputElement;
+
+    it('puts it in the address bar when the tab shows the new tab page', async () => {
+      const fixture = await render();
+      const bridge = mockBridge();
+      // The person closed the tab of the page they were in, and the new tab page is what is left.
+      (document.activeElement as HTMLElement | null)?.blur();
+
+      bridge.emit('page', { kind: 'left', tabId: 'mock-1' });
+      await fixture.whenStable();
+
+      expect(document.activeElement).toBe(address(fixture));
+      expect(TestBed.inject(PageLanding).owed()).toBeNull();
+    });
+
+    it('puts it on the heading of one of Oriel’s other pages', async () => {
+      const fixture = await render();
+      const bridge = mockBridge();
+      const id = await bridge.invoke('tab:new', { url: 'oriel://settings' });
+      await fixture.whenStable();
+      address(fixture).focus();
+
+      bridge.emit('page', { kind: 'left', tabId: id });
+      await fixture.whenStable();
+
+      const heading = fixture.nativeElement.querySelector('main:not([hidden]) h1') as HTMLElement;
+      expect(heading.textContent).toBe('Settings');
+      expect(document.activeElement).toBe(heading);
+    });
   });
 });

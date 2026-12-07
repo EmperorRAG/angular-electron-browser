@@ -56,7 +56,9 @@ export const STATES = [
       await openFind(page, mock);
       await page.keyboard.type('zebra');
       await page.waitForSelector('ori-find-bar [role=status]:text-is("1 of 3")');
-      await mock.patchTab('mock-2', { find: { query: 'zebra', activeMatch: 0, totalMatches: 0 } });
+      await mock.patchTab('mock-2', {
+        find: { query: 'zebra', activeMatch: 0, totalMatches: 0, searching: false },
+      });
     },
     proof: 'ori-find-bar [role=status]:text-is("No matches")',
   },

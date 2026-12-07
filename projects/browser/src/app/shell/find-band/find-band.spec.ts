@@ -2,15 +2,25 @@ import { TestBed } from '@angular/core/testing';
 import type { CommandId, FindState, InvokeChannel } from '@oriel/contract';
 import { mockBridge } from '../../../testing/mock';
 import { FocusHandOff } from '../../focus/hand-off';
+import { PageLanding } from '../../focus/page-landing';
 import { BrowserState } from '../../state/browser-state';
-import { FindBand } from './find-band';
+import { countsToKeep, countsToShow, FindBand, type ShownCounts } from './find-band';
 
 const PAGE = 'https://tides.example/za/hout-bay';
 const found = (query: string, activeMatch = 0, totalMatches = 0): FindState => ({
   query,
   activeMatch,
   totalMatches,
+  searching: false,
 });
+/** The counts are not known: the words have just changed (`query`), or the tab went to another `page`. */
+const searching = (query: string, why: 'query' | 'page' = 'page'): FindState => ({
+  ...found(query),
+  searching: why,
+});
+
+/** The next turn of the event loop: the mock answers a search with its count one turn after the words. */
+const turn = () => new Promise((resolve) => setTimeout(resolve));
 
 /** The band over a web page: a spec starts on the new tab page (mock-1), where find does nothing. */
 async function render() {
@@ -28,7 +38,11 @@ async function render() {
     stable: () => fixture.whenStable(),
     bar: () => band.querySelector('ori-find-bar'),
     field: () => band.querySelector('input') as HTMLInputElement,
-    count: () => band.querySelector('[role="status"]')?.textContent?.trim(),
+    /** The count as the bar shows it: `null` while it is kept out of sight. */
+    count: () => {
+      const status = band.querySelector<HTMLElement>('[role="status"]');
+      return status && status.style.visibility !== 'hidden' ? status.textContent?.trim() : null;
+    },
     button: (name: string) => band.querySelector(`button[aria-label="${name}"]`) as HTMLElement,
     /** What the UI has asked on a channel, oldest first. */
     sent: (channel: InvokeChannel) =>
@@ -39,8 +53,11 @@ async function render() {
       bridge.patchTab(tab, { find });
       await fixture.whenStable();
     },
+    /** Types, and waits for the count the mock finds for it: it comes one turn after the words are taken. */
     async type(text: string) {
       enter(band, text);
+      await fixture.whenStable();
+      await turn();
       await fixture.whenStable();
     },
     async press(key: string, shiftKey = false) {
@@ -50,7 +67,7 @@ async function render() {
     /** A command from the main process. Its answer comes later, as over IPC: wait for it, then for the UI. */
     async command(command: CommandId, from: 'page' | 'ui' = 'ui') {
       bridge.emit('command', { id: command, from });
-      await new Promise((resolve) => setTimeout(resolve));
+      await turn();
       await fixture.whenStable();
     },
   };
@@ -118,18 +135,25 @@ describe('FindBand', () => {
     ]);
   });
 
-  it('keeps what was typed when the answer to an earlier keystroke arrives', async () => {
-    const { field, count, show, type } = await render();
+  it('keeps what was typed, and the count on show, while the state is still for the text before', async () => {
+    const { bridge, band, field, count, show, type } = await render();
     await show(found(''));
-    await type('ti');
-    field().setSelectionRange(1, 1);
+    await type('t');
+    expect(count()).toBe('1 of 3');
 
-    // The main process answers the first letter only now.
-    await show(found('t', 1, 9));
+    // The main process has not taken the next letter yet: what it says is still about the first.
+    vi.spyOn(bridge, 'invoke').mockResolvedValueOnce(undefined);
+    enter(band, 'ti');
+    field().setSelectionRange(1, 1);
+    await show(found('t', 2, 9));
 
     expect(field().value).toBe('ti');
     expect(field().selectionStart).toBe(1);
-    expect(count()).toBe('1 of 9');
+    // "2 of 9" is not the count of "ti": what the bar showed stays until that count is in.
+    expect(count()).toBe('1 of 3');
+
+    await show(found('ti', 1, 4));
+    expect(count()).toBe('1 of 4');
   });
 
   it('steps through the matches with Enter, Shift+Enter and the buttons', async () => {
@@ -177,8 +201,9 @@ describe('FindBand', () => {
   );
 
   it('closes on Escape, then puts the person back in the page', async () => {
-    const { id, bar, channels, sent, show, press } = await render();
+    const { id, bar, field, channels, sent, show, press } = await render();
     await show(found('tide', 1, 3));
+    field().focus();
     const before = channels().length;
 
     await press('Escape');
@@ -188,16 +213,153 @@ describe('FindBand', () => {
     expect(bar()).toBeNull();
   });
 
-  it('closes with the close button', async () => {
+  it('closes with the close button, then puts the person back in the page', async () => {
     const { bar, button, channels, show, stable } = await render();
     await show(found('tide', 1, 3));
     const before = channels().length;
 
+    button('Close find bar').focus();
     button('Close find bar').click();
     await stable();
 
     expect(channels().slice(before)).toEqual(['find:close', 'focus:page']);
     expect(bar()).toBeNull();
+  });
+
+  describe('when the bar leaves on its own', () => {
+    it('sends the keyboard into the page of the tab that became active', async () => {
+      const { bridge, bar, field, sent, show, stable } = await render();
+      const other = await bridge.invoke('tab:new', { url: 'http://radio.example/live' });
+      await bridge.invoke('tab:activate', { id: 'mock-2' });
+      await show(found('tide', 1, 3));
+      field().focus();
+
+      await bridge.invoke('tab:activate', { id: other });
+      await stable();
+
+      expect(bar()).toBeNull();
+      expect(sent('focus:page')).toEqual([undefined]);
+    });
+
+    it('has the heading of what took the page’s place take the keyboard', async () => {
+      const { bridge, id, bar, field, sent, show, stable } = await render();
+      await show(found('tide', 1, 3));
+      field().focus();
+
+      bridge.patchTab(id, { content: { kind: 'crashed', reason: 'crashed' } });
+      await stable();
+
+      expect(bar()).toBeNull();
+      expect(sent('focus:page')).toEqual([]);
+      expect(TestBed.inject(PageLanding).owed()).toBe(id);
+    });
+
+    it('stays with the bar of the next tab when that tab has one', async () => {
+      const { bridge, id, field, sent, show, stable } = await render();
+      const other = await bridge.invoke('tab:new', { url: 'http://radio.example/live' });
+      await show(found('radio', 2, 2), other);
+      await bridge.invoke('tab:activate', { id });
+      await show(found('tide', 1, 3));
+      field().focus();
+
+      await bridge.invoke('tab:activate', { id: other });
+      await stable();
+
+      expect(document.activeElement).toBe(field());
+      expect(field().value).toBe('radio');
+      expect(sent('focus:page')).toEqual([]);
+    });
+
+    it('leaves the keyboard where it is when it was not in the bar', async () => {
+      const { bridge, bar, sent, show, stable } = await render();
+      await show(found('tide', 1, 3));
+      const elsewhere = document.body.appendChild(document.createElement('button'));
+      elsewhere.focus();
+
+      await bridge.invoke('tab:activate', { id: 'mock-1' });
+      await stable();
+
+      expect(bar()).toBeNull();
+      expect(sent('focus:page')).toEqual([]);
+      expect(TestBed.inject(PageLanding).owed()).toBeNull();
+      expect(document.activeElement).toBe(elsewhere);
+      elsewhere.remove();
+    });
+  });
+
+  describe('the count while the answer is on its way', () => {
+    it('is kept out of sight for a page that is still being searched', async () => {
+      const { field, count, show } = await render();
+
+      // The tab went to another page with the bar open: nothing is known about that page yet.
+      await show(searching('tide'));
+
+      expect(field().value).toBe('tide');
+      expect(count()).toBeNull();
+    });
+
+    it('shows once the page has been searched, also when nothing was found', async () => {
+      const { count, show } = await render();
+      await show(searching('zebra'));
+
+      await show(found('zebra'));
+      expect(count()).toBe('No matches');
+
+      await show(found('zebra', 1, 2));
+      expect(count()).toBe('1 of 2');
+    });
+
+    it('stays as it was while the person types on, until the answer for the new text is in', async () => {
+      const { band, id, bridge, count, show, stable } = await render();
+      await show(found('tide', 2, 5));
+
+      enter(band, 'tides');
+      await stable();
+      // The main process has the new text and is searching for it.
+      expect(bridge.slice('tabs').tabs.find((tab) => tab.id === id)?.find).toEqual(
+        searching('tides', 'query'),
+      );
+      expect(count()).toBe('2 of 5');
+
+      await turn();
+      await stable();
+      expect(count()).toBe('1 of 3');
+    });
+
+    it('does not read “No matches” for the first letters of a word', async () => {
+      const { band, count, show, stable } = await render();
+      await show(found(''));
+
+      enter(band, 't');
+      await stable();
+      expect(count()).toBeNull();
+
+      await turn();
+      await stable();
+      expect(count()).toBe('1 of 3');
+    });
+
+    it('starts from nothing on another page, whatever the page before had', async () => {
+      const { count, show } = await render();
+      await show(found('tide', 2, 5));
+
+      await show(searching('tide'));
+
+      expect(count()).toBeNull();
+    });
+  });
+
+  it('searches for the beginning of a text that is longer than the main process takes', async () => {
+    const { id, field, count, sent, show, type } = await render();
+    await show(found(''));
+    const long = 'tide '.repeat(400);
+
+    await type(long);
+
+    expect(field().value).toBe(long);
+    expect(sent('find:query')).toEqual([{ id, query: long.slice(0, 1024) }]);
+    // The answer is for the text that was searched for, and it shows: the field is not "ahead" for good.
+    expect(count()).toBe('1 of 3');
   });
 
   it('sends nothing more for a bar the person has closed', async () => {
@@ -371,6 +533,25 @@ describe('FindBand', () => {
       expect(said()).toBe('No matches');
     });
 
+    it('says nothing while the page is being searched, then what was found', async () => {
+      const { bridge, id, band, count, show } = await render();
+      await show(found(''));
+      vi.useFakeTimers();
+
+      // A page that takes its time: the main process has the words, and no answer for a while.
+      vi.spyOn(bridge, 'invoke').mockResolvedValueOnce(undefined);
+      enter(band, 'zebra');
+      bridge.patchTab(id, { find: searching('zebra', 'query') });
+      await pass(2000);
+      expect(count()).toBeNull();
+      expect(said()).toBe('');
+
+      bridge.patchTab(id, { find: found('zebra') });
+      await pass(900);
+      expect(count()).toBe('No matches');
+      expect(said()).toBe('No matches');
+    });
+
     it('says where a step has landed', async () => {
       const { band, show } = await render();
       await show(found('tide', 1, 3));
@@ -398,5 +579,67 @@ describe('FindBand', () => {
 
       expect(said()).toBe('1 of 3');
     });
+  });
+});
+
+describe('countsToShow', () => {
+  const shown = (
+    activeMatch: number,
+    totalMatches: number,
+    standing: ShownCounts['standing'] = 'answer',
+  ): ShownCounts => ({ activeMatch, totalMatches, standing });
+  const nothing = shown(0, 0, 'none');
+  const kept = shown(2, 5, 'before');
+
+  it('is the answer of the main process once it is in', () => {
+    expect(countsToShow(found('tide', 2, 5), 'tide', null)).toEqual(shown(2, 5));
+    expect(countsToShow(found('tide', 1, 9), 'tide', kept)).toEqual(shown(1, 9));
+    expect(countsToShow(found('zebra'), 'zebra', kept)).toEqual(shown(0, 0));
+  });
+
+  it('is what the bar showed while the field is ahead of the main process', () => {
+    expect(countsToShow(found('tide', 2, 5), 'tides', kept)).toBe(kept);
+    // The answer to an earlier text is not the answer to this one.
+    expect(countsToShow(found('t', 1, 9), 'tides', kept)).toBe(kept);
+    expect(countsToShow(found('t', 1, 9), 'ti', null)).toEqual(nothing);
+    // The tab went elsewhere meanwhile: the main process has not heard of the new text yet.
+    expect(countsToShow(searching('tide', 'page'), 'tides', kept)).toBe(kept);
+  });
+
+  it('is what the bar showed while the main process searches for what was typed', () => {
+    expect(countsToShow(searching('tides', 'query'), 'tides', kept)).toBe(kept);
+    expect(countsToShow(searching('t', 'query'), 't', null)).toEqual(nothing);
+  });
+
+  it('is nothing while another page is searched: what the bar showed was the page before’s', () => {
+    expect(countsToShow(searching('tide', 'page'), 'tide', kept)).toEqual(nothing);
+    expect(countsToShow(searching('tide', 'page'), 'tide', null)).toEqual(nothing);
+  });
+});
+
+describe('countsToKeep', () => {
+  const answer: ShownCounts = { activeMatch: 2, totalMatches: 5, standing: 'answer' };
+  const none: ShownCounts = { activeMatch: 0, totalMatches: 0, standing: 'answer' };
+
+  it('keeps the count the bar showed for the text before', () => {
+    expect(countsToKeep(answer, 'tide', 'tides')).toEqual({ ...answer, standing: 'before' });
+  });
+
+  it('keeps “No matches” too: it was an answer, and it stays on show', () => {
+    expect(countsToKeep(none, 'zeb', 'zebr')).toEqual({ ...none, standing: 'before' });
+  });
+
+  it('goes on keeping what was kept, letter after letter', () => {
+    const kept: ShownCounts = { ...answer, standing: 'before' };
+
+    expect(countsToKeep(kept, 'tides', 'tidesw')).toEqual(kept);
+  });
+
+  it('keeps nothing where the bar showed no count', () => {
+    // An empty field shows none, whatever the state says.
+    expect(countsToKeep(none, '', 't')).toBeNull();
+    // Nor does a field that has just been emptied.
+    expect(countsToKeep(answer, 'tide', '')).toBeNull();
+    expect(countsToKeep({ ...none, standing: 'none' }, 'tide', 'tides')).toBeNull();
   });
 });

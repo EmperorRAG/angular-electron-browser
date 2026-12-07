@@ -52,6 +52,7 @@ describe('module boundaries', () => {
       'electron/main/ipc/throttle.ts',
       'electron/main/permissions/origin.ts',
       'electron/main/tabs/tab-order.ts',
+      'electron/main/tabs/keyboard.ts',
       'electron/main/tabs/leave-question.ts',
       'electron/main/tabs/certificate-rules.ts',
       'electron/main/favicons/favicon-rules.ts',

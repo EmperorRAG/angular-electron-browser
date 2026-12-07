@@ -415,13 +415,25 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     'find:open': ({ id }) => {
       const tab = slices.tabs.tabs.find((each) => each.id === id);
       if (tab && !tab.find) {
-        patchTab(id, { find: { query: '', activeMatch: 0, totalMatches: 0 } });
+        patchTab(id, { find: { query: '', activeMatch: 0, totalMatches: 0, searching: false } });
       }
     },
-    'find:query': ({ id, query }) =>
+    'find:query': ({ id, query }) => {
+      // As the main process answers: the words at once, and their count when the page has been searched.
       patchTab(id, {
-        find: { query, activeMatch: query ? 1 : 0, totalMatches: query ? FOUND : 0 },
-      }),
+        find: { query, activeMatch: 0, totalMatches: 0, searching: query ? 'query' : false },
+      });
+      if (query) {
+        setTimeout(() => {
+          const found = slices.tabs.tabs.find((each) => each.id === id)?.find;
+          if (found?.searching && found.query === query) {
+            patchTab(id, {
+              find: { query, activeMatch: 1, totalMatches: FOUND, searching: false },
+            });
+          }
+        });
+      }
+    },
     'find:step': ({ id, forward }) => {
       const found = slices.tabs.tabs.find((each) => each.id === id)?.find;
       if (found?.totalMatches) {

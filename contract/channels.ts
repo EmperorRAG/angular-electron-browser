@@ -260,8 +260,12 @@ export interface PageEvent {
   /**
    * `tabbed`: the person moved keyboard focus on inside the page with Tab. Sent only while the page has a
    * question open, which then gets out of the way of what they tab to.
+   *
+   * `left`: the page that had the keyboard was put away, and the window UI draws what the tab shows in its
+   * place (the load failed, the page crashed, the tab went to one of Oriel's own pages, or such a tab became
+   * the active one). The window UI has been given the keyboard, and puts it in what it draws there.
    */
-  readonly kind: 'tabbed';
+  readonly kind: 'tabbed' | 'left';
   readonly tabId: string;
 }
 

@@ -1,11 +1,13 @@
 import {
   afterNextRender,
+  afterRenderEffect,
   Component,
   computed,
   ElementRef,
   inject,
   linkedSignal,
   signal,
+  untracked,
   viewChild,
 } from '@angular/core';
 import { type OriTabMove, parseInternalUrl, resolveNavigation } from '@oriel/contract';
@@ -13,6 +15,7 @@ import { OriNavToolbar, OriOmnibox, OriTabStrip } from 'oriel-ui';
 import { AddressSuggestions } from './address/suggestions';
 import { ORIEL_BRIDGE } from './bridge/bridge';
 import { UiCommands } from './commands/ui-commands';
+import { PageLanding } from './focus/page-landing';
 import { OmniboxRaise } from './overlay/omnibox-raise';
 import { PageHost } from './pages/page-host/page-host';
 import { BookmarksBand } from './shell/bookmarks-band/bookmarks-band';
@@ -59,6 +62,7 @@ export class App {
   private readonly state = inject(BrowserState);
   private readonly commands = inject(UiCommands);
   private readonly suggester = inject(AddressSuggestions);
+  private readonly landing = inject(PageLanding);
   private readonly omnibox = viewChild.required(OriOmnibox);
   protected readonly omniboxElement = viewChild(OriOmnibox, { read: ElementRef<HTMLElement> });
   protected readonly siteInfoOpen = signal(false);
@@ -93,6 +97,22 @@ export class App {
   private readonly onFocusAddress = this.commands.handle('address.focus', () =>
     this.omnibox().focus(),
   );
+
+  /**
+   * The keyboard was sent into the page area while it shows the new tab page. That page's heading is for
+   * screen readers only, and focus on something nobody can see is no place for a keyboard: it goes to the
+   * address bar, where it is when a new tab opens.
+   */
+  private readonly landingOnNewTab = afterRenderEffect(() => {
+    const content = this.active()?.content;
+    const onNewTab = content?.kind === 'internal' && content.page === 'newtab';
+    if (onNewTab && this.landing.owed() === this.state.activeId()) {
+      untracked(() => {
+        this.omnibox().focus();
+        this.landing.taken();
+      });
+    }
+  });
 
   protected activate(id: string | undefined): void {
     if (!id || id === this.state.activeId()) {

@@ -3,6 +3,7 @@ import {
   afterRenderEffect,
   Component,
   computed,
+  DOCUMENT,
   effect,
   ElementRef,
   inject,
@@ -10,13 +11,65 @@ import {
   untracked,
   viewChild,
 } from '@angular/core';
+import { type FindState, fitText } from '@oriel/contract';
 import { OriFindBar } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
+import { beforeViews } from '../../focus/before-views';
+import { PageLanding } from '../../focus/page-landing';
 import { BrowserState } from '../../state/browser-state';
 
 /** How long the count has to hold still before it is said: typing a word says one result, not one per letter. */
 const SETTLE_MS = 700;
+
+/** The counts the bar shows. */
+export interface ShownCounts {
+  readonly activeMatch: number;
+  readonly totalMatches: number;
+  /**
+   * What they are: the `answer` for the text in the field; the answer `before`, left on show while the next
+   * one is on its way; or `none`, when nothing is known and nothing is shown.
+   */
+  readonly standing: 'answer' | 'before' | 'none';
+}
+
+const NOTHING: ShownCounts = { activeMatch: 0, totalMatches: 0, standing: 'none' };
+
+/**
+ * The counts to show for the main process's find state. `sought` is the text the field has the page searched
+ * for, and `kept` is what the bar showed when the person last changed the field.
+ *
+ * Once the answer for the field's text is in, they are that answer. While it is on its way there are two
+ * cases. The person typed on (the field is ahead of what the main process has searched for, or the main process
+ * is searching for the new words): what the bar showed stays, so the count does not blink at every letter. Or
+ * the tab went to another page: nothing is known about that page, and nothing is shown.
+ */
+export function countsToShow(
+  found: FindState,
+  sought: string,
+  kept: ShownCounts | null,
+): ShownCounts {
+  const ahead = found.query !== sought;
+  if (!ahead && !found.searching) {
+    return {
+      activeMatch: found.activeMatch,
+      totalMatches: found.totalMatches,
+      standing: 'answer',
+    };
+  }
+  return ((ahead || found.searching === 'query') && kept) || NOTHING;
+}
+
+/**
+ * What stays on show while the answer for a new text is on its way: what the bar showed for the text before,
+ * if it showed a count at all. An empty field shows no count, so nothing is kept for the first letter typed
+ * into one, nor for a field that has just been emptied.
+ */
+export function countsToKeep(shown: ShownCounts, text: string, next: string): ShownCounts | null {
+  return text === '' || next === '' || shown.standing === 'none'
+    ? null
+    : { ...shown, standing: 'before' };
+}
 
 /**
  * Find in page, in a band of its own between the toolbar and the page. The band takes room in the layout, so
@@ -33,8 +86,8 @@ const SETTLE_MS = 700;
       <ori-find-bar
         [autoFocus]="false"
         [query]="text()"
-        [activeMatch]="found.activeMatch"
-        [totalMatches]="found.totalMatches"
+        [activeMatch]="counts().activeMatch"
+        [totalMatches]="counts().totalMatches"
         (queryChange)="search($event)"
         (next)="step(true)"
         (previous)="step(false)"
@@ -56,6 +109,9 @@ export class FindBand {
   private readonly state = inject(BrowserState);
   private readonly commands = inject(UiCommands);
   private readonly announcer = inject(LiveAnnouncer);
+  private readonly landing = inject(PageLanding);
+  private readonly document = inject(DOCUMENT);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly bar = viewChild(OriFindBar);
   private readonly barElement = viewChild(OriFindBar, { read: ElementRef<HTMLElement> });
 
@@ -99,13 +155,43 @@ export class FindBand {
    */
   private readonly target = computed(() => (this.closing() ? null : this.shown()));
 
-  /** The count as the bar shows it, or null while the field is empty or its answer is still on the way. */
-  private readonly count = computed(() => {
+  /**
+   * What the page is searched for: the field's text, cut to the length the main process takes. A longer text
+   * (a paragraph pasted whole) is found by its beginning, which is where it is on the page.
+   */
+  private readonly sought = computed(() => fitText(this.text()));
+
+  /**
+   * What the bar showed when the person last changed the field (see `countsToKeep`). It is noted then, as a
+   * fact, and not worked out later from what the state was: the main process may have answered, or the tab
+   * may have gone elsewhere, before this component next looks. Another tab's bar has kept nothing.
+   */
+  private readonly kept = linkedSignal<string | null, ShownCounts | null>({
+    source: this.shown,
+    computation: () => null,
+  });
+
+  /** The counts the bar shows (see `countsToShow`). */
+  protected readonly counts = computed(() => {
     const found = this.find();
-    if (!found?.query || found.query !== this.text()) {
+    return found ? countsToShow(found, this.sought(), this.kept()) : NOTHING;
+  });
+
+  /**
+   * The bar would read "No matches" for any text with a count of none. Where nothing is known that is not
+   * true, so its count is kept out of sight until something is.
+   */
+  private readonly unknown = computed(
+    () => this.counts().standing === 'none' && this.text() !== '',
+  );
+
+  /** The count as it is said, or null while the field is empty or its answer is still on the way. */
+  private readonly count = computed(() => {
+    const { standing, activeMatch, totalMatches } = this.counts();
+    if (standing !== 'answer' || !this.text()) {
       return null;
     }
-    return found.totalMatches > 0 ? `${found.activeMatch} of ${found.totalMatches}` : 'No matches';
+    return totalMatches > 0 ? `${activeMatch} of ${totalMatches}` : 'No matches';
   });
 
   private readonly onOpen = this.commands.handle('find.open', () => this.open());
@@ -128,14 +214,37 @@ export class FindBand {
 
   /**
    * The bar's own count is a live region, and it speaks on every change: each letter of a word, and the
-   * moment before each answer. It stays for the eye; what is said comes from `announcing`.
+   * moment before each answer. It stays for the eye; what is said comes from `announcing`. And it reads
+   * "No matches" for any text with a count of none, so it is kept out of sight while that is not known.
    */
   private readonly quieting = afterRenderEffect({
     write: () => {
-      this.barElement()
-        ?.nativeElement.querySelector('[role="status"]')
-        ?.setAttribute('aria-live', 'off');
+      const unknown = this.unknown();
+      const bar: HTMLElement | undefined = this.barElement()?.nativeElement;
+      const status = bar?.querySelector<HTMLElement>('[role="status"]');
+      if (status) {
+        status.setAttribute('aria-live', 'off');
+        status.style.visibility = unknown ? 'hidden' : '';
+      }
     },
+  });
+
+  /**
+   * The bar is about to go, and the keyboard is in it: it goes on into the page, where the person was looking.
+   * That is so when the person closes the bar, and as much when the bar leaves on its own (another tab became
+   * active, the tab was closed, its page failed). Looked at before the views change: afterwards the bar is
+   * gone, and nothing tells where the keyboard was.
+   */
+  private readonly leaving = beforeViews(() => {
+    if (this.shown() !== null) {
+      return;
+    }
+    untracked(() => {
+      const focused = this.document.activeElement;
+      if (focused && this.host.contains(focused) && this.document.hasFocus()) {
+        this.landing.enter();
+      }
+    });
   });
 
   /** Says the count politely once it has held still, so only the result of the whole word is heard. */
@@ -154,9 +263,11 @@ export class FindBand {
     if (id === null) {
       return;
     }
+    const kept = countsToKeep(this.counts(), this.text(), query);
     this.text.set(query);
+    this.kept.set(kept);
     this.asked.update((count) => count + 1);
-    void this.bridge.invoke('find:query', { id, query });
+    void this.bridge.invoke('find:query', { id, query: this.sought() });
   }
 
   protected step(forward: boolean): void {
@@ -168,7 +279,10 @@ export class FindBand {
     void this.bridge.invoke('find:step', { id, forward });
   }
 
-  /** Closes the bar and puts the person back in the page, where the match is. */
+  /**
+   * Closes the bar. The keyboard goes back into the page, where the match is, when the bar has gone
+   * (`leaving`).
+   */
   protected close(): void {
     const id = this.target();
     if (id === null) {
@@ -176,7 +290,6 @@ export class FindBand {
     }
     this.closing.set(true);
     void this.bridge.invoke('find:close', { id });
-    void this.bridge.invoke('focus:page');
   }
 
   /** Opens the bar if it is closed, then puts the caret in its field with the text selected. */

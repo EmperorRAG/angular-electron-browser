@@ -202,6 +202,39 @@ export function pressKey(
   );
 }
 
+/** Chooses an item of the application menu, as a click on it does, or as its shortcut does. */
+export function chooseMenuItem(
+  app: ElectronApplication,
+  id: string,
+  byShortcut = false,
+): Promise<void> {
+  return app.evaluate(
+    ({ BaseWindow, Menu }, [itemId, triggeredByAccelerator]) => {
+      const item = Menu.getApplicationMenu()?.getMenuItemById(itemId);
+      if (!item) {
+        throw new Error(`The application menu has no item "${itemId}".`);
+      }
+      (item.click as (event: object, window: unknown) => void)(
+        { triggeredByAccelerator },
+        BaseWindow.getAllWindows()[0],
+      );
+    },
+    [id, byShortcut] as const,
+  );
+}
+
+/** Whether the window UI's own view has the keyboard. Ask for the `focus` fixture in a test that asserts it. */
+export function uiHasFocus(app: ElectronApplication): Promise<boolean> {
+  return app.evaluate(
+    ({ webContents }, pattern) =>
+      webContents
+        .getAllWebContents()
+        .find((each) => new RegExp(pattern).test(each.getURL()))
+        ?.isFocused() ?? false,
+    UI.source,
+  );
+}
+
 export const test = base.extend<OrielFixtures>({
   profile: async ({}, use) => {
     const folder = await mkdtemp(path.join(os.tmpdir(), 'oriel-e2e-'));

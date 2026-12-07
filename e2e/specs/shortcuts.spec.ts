@@ -1,5 +1,6 @@
 import type { ElectronApplication, Page } from '@playwright/test';
 import {
+  chooseMenuItem,
   expect,
   giveFocus,
   hasFocus,
@@ -38,23 +39,6 @@ const focusedPane = (ui: Page): Promise<string | null> =>
   ui.evaluate(
     () => document.activeElement?.closest('[data-ori-pane]')?.getAttribute('data-ori-pane') ?? null,
   );
-
-/** Chooses an item of the application menu, as a click on it does, or as its shortcut does. */
-function chooseMenuItem(app: ElectronApplication, id: string, byShortcut = false): Promise<void> {
-  return app.evaluate(
-    ({ BaseWindow, Menu }, [itemId, triggeredByAccelerator]) => {
-      const item = Menu.getApplicationMenu()?.getMenuItemById(itemId);
-      if (!item) {
-        throw new Error(`The application menu has no item "${itemId}".`);
-      }
-      (item.click as (event: object, window: unknown) => void)(
-        { triggeredByAccelerator },
-        BaseWindow.getAllWindows()[0],
-      );
-    },
-    [id, byShortcut] as const,
-  );
-}
 
 test.describe('shortcuts', () => {
   test('a page that keeps every key cannot keep a reserved shortcut', async ({

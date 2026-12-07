@@ -37,6 +37,7 @@ import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
 import { Confirm } from '../../shared/confirm';
 import { PageLink } from '../../shared/page-link';
+import { PageHeading } from '../../shared/page-heading';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
 import { CLOCK } from './clock';
@@ -105,6 +106,7 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
 @Component({
   selector: 'ori-history-page',
   imports: [
+    PageHeading,
     FormField,
     FormRoot,
     MatButton,

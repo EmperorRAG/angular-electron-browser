@@ -96,9 +96,11 @@ html.ori-raising {
   gap: 8px 16px;
   margin: 0 0 16px;
 
+  // As wide as its words, so the focus ring is drawn around them; the space after it pushes the rest along.
   .page-title {
-    flex: 1 1 auto;
+    flex: 0 1 auto;
     margin: 0;
+    margin-inline-end: auto;
   }
 }
 
@@ -106,6 +108,18 @@ html.ori-raising {
   margin: 0 0 16px;
   font: var(--mat-sys-headline-medium);
   color: var(--mat-sys-on-surface);
+
+  // A page's heading takes focus when the page appears (`PageHeading`). The ring shows a keyboard user where
+  // they are; a pointer user, who did not ask for it, sees none.
+  &:focus {
+    outline: none;
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--mat-sys-primary);
+    outline-offset: 4px;
+    border-radius: var(--mat-sys-corner-extra-small, 4px);
+  }
 }
 
 .page-actions {

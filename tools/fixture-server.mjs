@@ -21,6 +21,8 @@
 //   /redirect?to=<path>       302 to a path on this server, written in printable ASCII (percent-encode the
 //                             rest); anything else is a 400
 //   /slow?ms=<n>              a page that arrives after n ms (1000 if not given, 10 000 at most)
+//   /late?ms=<n>              a page that arrives at once, with the word "lighthouse" in it exactly once, and goes
+//                             on loading for n ms more (1000 if not given, 10 000 at most): an image is that slow
 //   /status/404, /status/500  small pages with that status
 //   /auth                     401 with `WWW-Authenticate: Basic realm="Fixture"`, unless the request carries the
 //                             Basic credentials oriel / lighthouse: then a page that says "Signed in"
@@ -297,6 +299,12 @@ function trickle(response, size, count, gap) {
   response.on('close', () => clearInterval(timer));
 }
 
+/** The wait a request asks for with ?ms=, within what this server will wait. */
+function waitOf(url) {
+  const asked = Number(url.searchParams.get('ms') ?? 1000);
+  return Math.min(Math.max(Number.isFinite(asked) ? asked : 0, 0), SLOWEST);
+}
+
 /** Path → what answers it, for everything that is more than a fixed page. */
 const ROUTES = {
   '/links': ({ response, url }) =>
@@ -352,9 +360,17 @@ const ROUTES = {
       );
     }
   },
+  '/late': ({ response, url }) =>
+    send(
+      response,
+      200,
+      page(
+        'Late page',
+        `<p>The lighthouse keeper is still on the stairs.</p><img alt="" src="/slow?ms=${waitOf(url)}">`,
+      ),
+    ),
   '/slow': ({ response, url }) => {
-    const asked = Number(url.searchParams.get('ms') ?? 1000);
-    const wait = Math.min(Math.max(Number.isFinite(asked) ? asked : 0, 0), SLOWEST);
+    const wait = waitOf(url);
     const timer = setTimeout(
       () => send(response, 200, page('Slow page', `<p>This page took ${wait} ms to arrive.</p>`)),
       wait,

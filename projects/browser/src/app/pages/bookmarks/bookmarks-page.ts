@@ -30,6 +30,7 @@ import { OriKeys } from 'oriel-ui';
 import { firstValueFrom } from 'rxjs';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
+import { PageHeading } from '../../shared/page-heading';
 import { BrowserState } from '../../state/browser-state';
 import { type Notice, Notifier } from '../../state/notifier';
 import {
@@ -75,6 +76,7 @@ interface FocusWish {
 @Component({
   selector: 'ori-bookmarks-page',
   imports: [
+    PageHeading,
     FormField,
     FormRoot,
     MatButton,

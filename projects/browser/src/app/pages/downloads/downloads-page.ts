@@ -24,6 +24,7 @@ import { OriDisplayUrl, OriDownloadItem } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { Confirm } from '../../shared/confirm';
 import { DownloadActions } from '../../shared/download-actions';
+import { PageHeading } from '../../shared/page-heading';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
 import { PageLink } from '../../shared/page-link';
@@ -75,6 +76,7 @@ let pages = 0;
 @Component({
   selector: 'ori-downloads-page',
   imports: [
+    PageHeading,
     FormField,
     FormRoot,
     MatButton,

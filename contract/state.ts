@@ -72,6 +72,13 @@ export interface FindState {
   /** 1-based index of the highlighted match; 0 when there is none. */
   readonly activeMatch: number;
   readonly totalMatches: number;
+  /**
+   * Why the two counts are not known yet, and are 0, or `false` once they are the answer for `query`:
+   * - `query`: the page is being searched for words that have just changed;
+   * - `page`: the tab went to another page, which is searched once it has loaded.
+   * "No matches" is true only once this is `false`.
+   */
+  readonly searching: false | 'query' | 'page';
 }
 
 /** One tab. `OriTabData` is what the tab strip renders; the rest drives the toolbar and the page area. */

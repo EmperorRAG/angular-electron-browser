@@ -216,6 +216,14 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     certificateExceptions: profile.certificateExceptions,
     publish: (state) => publisher.set('tabs', state),
     onPageLeft: (tabId) => services.prompts.cancelForTab(tabId),
+    windowFocused: () => !base.isDestroyed() && base.isFocused(),
+    onKeyboardLeft: (tabId) => {
+      // The view that had the keyboard is hidden: without this, every key would go to a page nobody sees.
+      if (!ui.webContents.isDestroyed()) {
+        ui.webContents.focus();
+        emit('page', { kind: 'left', tabId });
+      }
+    },
     onPopupBlocked: () => window.notify({ message: 'Pop-up blocked' }),
     onExternal: (request) => services.openExternal(request),
     onKey: (input) => {
@@ -356,6 +364,8 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   base.on('focus', () => {
     publishWindow();
     deps.onFocused(window);
+    // A page that had the keyboard may have been put away while the person was in another window.
+    tabs.settleKeyboard();
   });
   base.on('blur', publishWindow);
   base.on('enter-full-screen', () => {
@@ -385,6 +395,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
 
   // The UI is one document for the life of the window: it never navigates, and a reload starts it lowered.
   ui.webContents.on('will-navigate', (event) => event.preventDefault());
+  ui.webContents.on('focus', () => tabs.keyboardInUi());
   ui.webContents.on('did-start-loading', () => {
     area.setRaised(false);
     modal = false;

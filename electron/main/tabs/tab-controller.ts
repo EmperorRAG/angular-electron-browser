@@ -33,6 +33,7 @@ import {
   isCertificateError,
   problemName,
 } from './certificate-rules';
+import { createKeyboard } from './keyboard';
 import { clampMoveIndex, indexAfterPinChange, insertIndex } from './tab-order';
 
 export interface TabControllerDeps {
@@ -79,6 +80,13 @@ export interface TabControllerDeps {
   readonly animatesFullscreen: boolean;
   /** The last tab was closed. */
   readonly onEmpty: () => void;
+  /** The window is the one the person is working in. Only then is a view given the keyboard (see `keyboard`). */
+  readonly windowFocused: () => boolean;
+  /**
+   * The page that had the keyboard was put away, and the window UI draws what the tab shows in its place: the
+   * keyboard is the window UI's to take, and to put in what it draws for this tab.
+   */
+  readonly onKeyboardLeft: (tabId: string) => void;
   readonly now?: () => number;
 }
 
@@ -143,6 +151,10 @@ export interface TabController {
   openBlockedPopup(id: string): void;
   /** Moves keyboard focus into the active tab's page, when a web page is showing. */
   focusPage(): boolean;
+  /** The window UI's view has gained the keyboard: no page has it. */
+  keyboardInUi(): void;
+  /** The window has become the one the person is working in: the keyboard goes where it belongs by now. */
+  settleKeyboard(): void;
   /** Brings a page that has the whole screen back into the window. `false` when none had it. */
   leaveFullscreen(): boolean;
   /**
@@ -180,6 +192,8 @@ interface Tab {
   find: FindState | null;
   /** The id of the newest `findInPage` request; older results are dropped. */
   findRequest: number;
+  /** The tab went to another page with its find bar open: the page is searched once it has loaded. */
+  findAfterLoad: boolean;
   /** Addresses of the windows the page was stopped from opening, oldest first. */
   blockedPopups: readonly string[];
   /** When the person last pressed a key or a button in the page. */
@@ -279,6 +293,20 @@ export function createTabController(deps: TabControllerDeps): TabController {
 
   const find = (id: string): Tab | undefined => tabs.find((tab) => tab.id === id);
   const active = (): Tab | undefined => (activeId ? find(activeId) : undefined);
+
+  /**
+   * The page that had the keyboard was put away for something the window UI draws. The window UI is told once
+   * the state that shows what took the page's place has gone out, so it knows what it is being handed.
+   */
+  let keyboardLeft = false;
+  // The keyboard follows the page area: a view that is put away never keeps it.
+  const keyboard = createKeyboard<Tab>({
+    windowFocused: deps.windowFocused,
+    focusPage: (tab) => tab.view.webContents.focus(),
+    focusUi: () => {
+      keyboardLeft = true;
+    },
+  });
   const pinnedCount = (): number => tabs.filter((tab) => tab.pinned).length;
 
   function snapshot(tab: Tab): TabState {
@@ -317,10 +345,30 @@ export function createTabController(deps: TabControllerDeps): TabController {
     pending = true;
     queueMicrotask(() => {
       pending = false;
-      if (!disposed) {
-        deps.publish(state());
+      if (disposed) {
+        return;
+      }
+      deps.publish(state());
+      if (keyboardLeft) {
+        keyboardLeft = false;
+        handKeyboardOn();
       }
     });
+  }
+
+  /** Carries out what `keyboard` decided, by what the active tab shows now that the turn's changes are in. */
+  function handKeyboardOn(): void {
+    const tab = active();
+    if (!tab) {
+      return;
+    }
+    if (tab.content.kind === 'web') {
+      // It shows a page after all: the turn went on after the keyboard was sent to the window UI.
+      tab.view.webContents.focus();
+      keyboard.pageFocused(tab);
+    } else {
+      deps.onKeyboardLeft(tab.id);
+    }
   }
 
   /** The native view shows only for a web page; the window UI draws every other kind of content. */
@@ -348,7 +396,9 @@ export function createTabController(deps: TabControllerDeps): TabController {
     if (page?.wantsFocus) {
       page.wantsFocus = false;
       page.view.webContents.focus();
+      keyboard.pageFocused(page);
     }
+    keyboard.shown(page ?? null);
     changed();
   }
 
@@ -455,6 +505,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
   function watch(tab: Tab): void {
     const contents = tab.view.webContents;
 
+    contents.on('focus', () => keyboard.pageFocused(tab));
     contents.on('did-start-loading', () => {
       tab.loading = true;
       changed();
@@ -462,6 +513,12 @@ export function createTabController(deps: TabControllerDeps): TabController {
     contents.on('did-stop-loading', () => {
       tab.loading = false;
       tab.pendingUrl = null;
+      // The find bar stays open across pages: the new one is searched for the same words. Whether the load
+      // finished or was stopped, what there is of the page is what there is to search.
+      if (tab.findAfterLoad) {
+        tab.findAfterLoad = false;
+        runFind(tab, true, true);
+      }
       changed();
     });
     contents.on('did-navigate', (_event, url) => {
@@ -473,7 +530,16 @@ export function createTabController(deps: TabControllerDeps): TabController {
       tab.blockedPopups = [];
       tab.certificates.clear();
       if (tab.find) {
-        tab.find = { ...tab.find, activeMatch: 0, totalMatches: 0 };
+        // The counts were the page before's, and so is any answer still on its way. This page is searched
+        // once it has loaded (`did-stop-loading`).
+        tab.findRequest = 0;
+        tab.findAfterLoad = tab.find.query !== '';
+        tab.find = {
+          ...tab.find,
+          activeMatch: 0,
+          totalMatches: 0,
+          searching: tab.findAfterLoad ? 'page' : false,
+        };
       }
       void contents.insertCSS(NO_DRAG_REGIONS, { cssOrigin: 'user' }).catch(() => undefined);
       if (isRecorded(url)) {
@@ -494,10 +560,6 @@ export function createTabController(deps: TabControllerDeps): TabController {
       }
       tab.url = url;
       changed();
-    });
-    contents.on('did-finish-load', () => {
-      // The find bar stays open across pages: search the new one for the same words.
-      runFind(tab, true, true);
     });
     contents.on('did-fail-load', (_event, code, description, failedUrl, isMainFrame) => {
       if (!isMainFrame || code === ABORTED) {
@@ -562,11 +624,14 @@ export function createTabController(deps: TabControllerDeps): TabController {
       changed();
     });
     contents.on('found-in-page', (_event, result) => {
-      if (tab.find && result.requestId === tab.findRequest) {
+      // Chromium may report on its way to the answer: only its last report is the answer. And an answer to
+      // words or a page the tab has left behind is no answer at all.
+      if (tab.find && result.requestId === tab.findRequest && result.finalUpdate) {
         tab.find = {
           ...tab.find,
           activeMatch: result.activeMatchOrdinal,
           totalMatches: result.matches,
+          searching: false,
         };
         changed();
       }
@@ -717,6 +782,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       typed: false,
       find: null,
       findRequest: 0,
+      findAfterLoad: false,
       blockedPopups: [],
       lastInputAt: 0,
       waiting: null,
@@ -910,7 +976,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
     openFind(id) {
       const tab = find(id);
       if (tab && tab.content.kind === 'web' && !tab.find) {
-        tab.find = { query: '', activeMatch: 0, totalMatches: 0 };
+        tab.find = { query: '', activeMatch: 0, totalMatches: 0, searching: false };
         changed();
       }
     },
@@ -919,7 +985,8 @@ export function createTabController(deps: TabControllerDeps): TabController {
       if (!tab || tab.content.kind !== 'web') {
         return;
       }
-      tab.find = { query, activeMatch: 0, totalMatches: 0 };
+      // Not known until the page has been searched: "no matches" must not be said before it is true.
+      tab.find = { query, activeMatch: 0, totalMatches: 0, searching: query ? 'query' : false };
       if (query) {
         runFind(tab, true, true);
       } else {
@@ -940,6 +1007,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       if (tab?.find) {
         tab.find = null;
         tab.findRequest = 0;
+        tab.findAfterLoad = false;
         tab.view.webContents.stopFindInPage('keepSelection');
         changed();
       }
@@ -976,7 +1044,15 @@ export function createTabController(deps: TabControllerDeps): TabController {
         return false;
       }
       tab.view.webContents.focus();
+      keyboard.pageFocused(tab);
       return true;
+    },
+    keyboardInUi: () => keyboard.uiFocused(),
+    settleKeyboard() {
+      keyboard.settle();
+      if (keyboardLeft) {
+        changed();
+      }
     },
     leaveFullscreen() {
       const full = tabs.filter((tab) => tab.fullscreen);

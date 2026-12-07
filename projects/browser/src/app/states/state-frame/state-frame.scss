@@ -19,15 +19,4 @@
   width: fit-content;
   max-width: 100%;
   overflow-wrap: anywhere;
-
-  // The heading takes focus when the state appears. The ring shows a keyboard user where they are.
-  &:focus {
-    outline: none;
-  }
-
-  &:focus-visible {
-    outline: 3px solid var(--mat-sys-primary);
-    outline-offset: 4px;
-    border-radius: var(--mat-sys-corner-extra-small, 4px);
-  }
 }
