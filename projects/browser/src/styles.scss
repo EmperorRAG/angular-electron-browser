@@ -51,11 +51,51 @@ body {
   font: var(--mat-sys-body-medium);
 }
 
-// What every Oriel page and state starts with (projects/browser/src/app/pages, …/states).
+// The vocabulary every Oriel page and state is built from (projects/browser/src/app/pages, …/states), so the
+// five pages read as one product. The page host gives each page its measure (880px) and its padding.
+//
+//   <header class="page-header">            title on the left, the page's actions on the right
+//     <h1 class="page-title">History</h1>
+//     <div class="page-actions">…</div>
+//   </header>
+//   <p class="page-lead">…</p>              one sentence under the title, when the page needs one
+//   <section class="page-section">
+//     <h2 class="page-section__title">Today</h2>
+//     <ul class="page-list">                a group of rows on one surface
+//       <li class="page-row">
+//         <span class="page-row__text">
+//           <span class="page-row__title">…</span>
+//           <span class="page-row__detail">…</span>
+//         </span>
+//         <span class="page-row__actions">…</span>
+//       </li>
+//     </ul>
+//   </section>
+//   <p class="page-empty">Nothing here yet.</p>
+.page-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 0 0 16px;
+
+  .page-title {
+    flex: 1 1 auto;
+    margin: 0;
+  }
+}
+
 .page-title {
   margin: 0 0 16px;
   font: var(--mat-sys-headline-medium);
   color: var(--mat-sys-on-surface);
+}
+
+.page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .page-lead {
@@ -63,4 +103,88 @@ body {
   font: var(--mat-sys-body-large);
   color: var(--mat-sys-on-surface-variant);
   overflow-wrap: anywhere;
+}
+
+.page-section {
+  margin: 0 0 32px;
+}
+
+.page-section__title {
+  margin: 0 0 8px;
+  font: var(--mat-sys-title-medium);
+  color: var(--mat-sys-on-surface);
+}
+
+.page-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-radius: var(--mat-sys-corner-large, 16px);
+  background: var(--mat-sys-surface-container-low);
+  // In forced colours the surface is gone; the outline keeps the group visible.
+  outline: 1px solid transparent;
+  overflow: hidden;
+}
+
+.page-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 56px;
+  box-sizing: border-box;
+  padding: 4px 8px 4px 16px;
+
+  & + & {
+    border-top: 1px solid var(--mat-sys-outline-variant);
+  }
+}
+
+.page-row__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.page-row__title {
+  overflow: hidden;
+  font: var(--mat-sys-body-large);
+  color: var(--mat-sys-on-surface);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page-row__detail {
+  overflow: hidden;
+  font: var(--mat-sys-body-medium);
+  color: var(--mat-sys-on-surface-variant);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.page-row__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.page-empty {
+  margin: 48px 0;
+  font: var(--mat-sys-body-large);
+  color: var(--mat-sys-on-surface-variant);
+  text-align: center;
+}
+
+// For text that only a screen reader should get: a heading a sighted person does not need, a live region.
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
