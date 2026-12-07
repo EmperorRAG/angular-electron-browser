@@ -1,8 +1,9 @@
-import type { WebContents } from 'electron';
+import { app, shell, type WebContents } from 'electron';
 import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
 import { createBookmarksStore } from '../bookmarks/bookmarks-store';
 import { createDownloads } from '../downloads/downloads';
+import { fileExists, freeBytes } from '../downloads/files';
 import { createFavicons, type Favicons } from '../favicons/favicons';
 import { createNoHistory } from '../history/history-store';
 import { openHistory } from '../history/open-history';
@@ -53,7 +54,15 @@ export function createServices(deps: ServicesDeps): Services {
   function createProfile(isPrivate: boolean): Profile {
     const session = createBrowsingSession(isPrivate);
     watchCookiePolicy(session, settings);
-    const downloads = createDownloads();
+    const downloads = createDownloads({
+      folder: () => app.getPath('downloads'),
+      openPath: (file) => shell.openPath(file),
+      showItemInFolder: (file) => shell.showItemInFolder(file),
+      exists: fileExists,
+      freeBytes,
+      notify: deps.notify,
+      file: isPrivate ? null : storage.file('downloads'),
+    });
     downloads.watch(session);
     const permissions = createPermissions();
     permissions.watch(session, deps.ownerOf);
