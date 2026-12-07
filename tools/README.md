@@ -11,6 +11,7 @@ Every script runs from the workspace root through `npm run`. All of them are pla
 | `npm run gallery` | `bundle.mjs`, `site.mjs` | Serves every preview on one page with a theme switch, at http://127.0.0.1:4300. |
 | `npm run check:a11y` | `bundle.mjs`, `a11y.mjs` | The accessibility gate (below). Exits 1 on any problem. |
 | `npm run check:a11y:browser` | `a11y-browser.mjs`, `a11y-states/*.mjs` | The accessibility gate of the browser's window UI (below). Exits 1 on any problem. |
+| `npm run check:rules` | `check-rules.mjs` | The static rules gate (below). Exits 1 on any violation. |
 
 ## Theme pipeline
 
@@ -91,6 +92,26 @@ export const STATES = [
 - `viewport` — optional. The default is 1280 × 800.
 
 Run one table with `node tools/a11y-browser.mjs tab-menu`.
+
+## Rules gate
+
+`check-rules.mjs` reads the code without running it and reports what the project's requirements rule out. It prints `path:line  rule-id  message` for each violation, then `Rules: N files checked.` It covers `projects/browser/src`, `contract`, `electron`, `e2e` and `projects/oriel-ui/src`. TypeScript is parsed with the TypeScript compiler API. Templates (`.html` files and inline `template:` strings) are scanned as text, comments left out.
+
+| Rule | What it reports |
+| --- | --- |
+| `no-constructor` | A class with a constructor. Field initialisers and `inject()` do that work. |
+| `no-class` | A class under `electron/` or `contract/`. They hold functions and plain data. |
+| `no-legacy-decorator` | `@Input`, `@Output`, `@ViewChild`, `@ViewChildren`, `@ContentChild`, `@ContentChildren`, `@HostBinding`, `@HostListener`. |
+| `no-standalone`, `no-change-detection` | `standalone:` or `changeDetection:` in `@Component`, `@Directive` or `@Pipe` metadata. Both are the defaults. |
+| `no-provided-in-root` | In `projects/browser`: `@Injectable({ providedIn: 'root' })`, where `@Service()` belongs. |
+| `no-legacy-import` | In `projects/browser`: an import of `CommonModule`, `NgClass`, `NgStyle`, `NgIf`, `NgFor`, `NgForOf`, `NgSwitch`, `FormsModule` or `ReactiveFormsModule`. |
+| `no-legacy-template` | `*ngIf`, `*ngFor`, `*ngSwitch`, `ngClass`, `ngStyle` or `ngModel` in a template. |
+| `no-any` | The `any` type. |
+| `no-zone` | zone.js: an import of it, `provideZoneChangeDetection`, `NgZone`, a mention in `package.json` or `angular.json`, or an installed `node_modules/zone.js`. |
+| `contract-imports` | An import from Electron, Angular or Node under `contract/`. |
+| `no-zone-in-build`, `no-mock-in-build` | A file in `dist/browser/` that holds zone.js or the mock bridge (`__orielMock`). Checked when the folder exists, so run the gate after `npm run build`. |
+
+Ambient declarations (`declare class …`, `.d.ts` files) describe code that lives elsewhere, so `no-class` and `no-constructor` leave them alone. To check other folders, name them: `node tools/check-rules.mjs projects/oriel-ui/src`.
 
 ## Data files
 
