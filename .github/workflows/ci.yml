@@ -36,6 +36,7 @@ jobs:
       - run: npm run check:a11y
       - run: npm run build
       - run: npm run typecheck
+      - run: npm run check:rules
       - run: npm test
       - run: npm run check:a11y:browser
 
