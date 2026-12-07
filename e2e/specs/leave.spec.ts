@@ -130,11 +130,14 @@ test.describe('closing a tab', () => {
     await invoke(ui, 'tab:close', { id: third });
     await expect.poll(async () => (await slice(ui, 'tabs')).tabs.length).toBe(2);
 
+    // The page's process is killed outright, as a system that runs out of memory kills it. A crash asked of
+    // the page itself (`forcefullyCrashRenderer`) can be slow to show: on the hosted Linux runner the page was
+    // not reported gone ten seconds later.
     await app.evaluate(({ webContents }, address) => {
-      webContents
-        .getAllWebContents()
-        .find((each) => each.getURL() === address)
-        ?.forcefullyCrashRenderer();
+      const page = webContents.getAllWebContents().find((each) => each.getURL() === address);
+      if (page) {
+        process.kill(page.getOSProcessId(), 'SIGKILL');
+      }
     }, HELLO);
     await expect.poll(async () => (await slice(ui, 'tabs')).tabs[0]?.crashed).toBe(true);
     await invoke(ui, 'tab:close', { id: first });
