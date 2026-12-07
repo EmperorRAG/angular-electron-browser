@@ -412,6 +412,31 @@ test.describe('the last session', () => {
           ),
         )
         .toEqual([true, true]);
+      // The window used last is the one in front. macOS says which that is: made active, the app gives the
+      // keyboard to its front window. Elsewhere `app.focus()` picks a window by another rule.
+      if (process.platform === 'darwin') {
+        const front = (): Promise<string | undefined> =>
+          app.evaluate(({ app: electron, BaseWindow }) => {
+            const focused = BaseWindow.getAllWindows().find((each) => each.isFocused());
+            if (!focused) {
+              electron.focus({ steal: true });
+              return undefined;
+            }
+            const views = focused.contentView.children as { webContents?: { getURL(): string } }[];
+            return views
+              .map((view) => view.webContents?.getURL() ?? '')
+              .find((url) => url !== '' && !url.startsWith('oriel:'));
+          });
+        let shown = await front();
+        for (let attempt = 0; shown === undefined && attempt < 10; attempt++) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          shown = await front();
+        }
+        // A locked screen gives no app the keyboard. Continuous integration always does.
+        if (shown !== undefined || process.env['CI']) {
+          expect(shown, 'the window in front shows the page of the window used last').toBe(SECOND);
+        }
+      }
     });
     // Coming back changed nothing of which window was used last.
     expect(savedPages()).toEqual([HELLO, SECOND]);
