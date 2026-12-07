@@ -12,6 +12,7 @@ Every script runs from the workspace root, most of them through `npm run`. All o
 | `npm run check:a11y` | `bundle.mjs`, `a11y.mjs` | The accessibility gate (below). Exits 1 on any problem. |
 | `npm run check:a11y:browser` | `a11y-browser.mjs`, `a11y-states/*.mjs` | The accessibility gate of the browser's window UI (below). Exits 1 on any problem. |
 | `npm run check:rules` | `check-rules.mjs` | The static rules gate (below). Exits 1 on any violation. |
+| `npm run package` | `package.mjs` | Packages the production build as a desktop app in `release/`, hardens its Electron fuses, checks the result and starts it once (below). Run `npm run build` first. Exits 1 on any failure. |
 
 ## Theme pipeline
 
@@ -129,6 +130,17 @@ Every page is a complete document with one `h1`, fictional content and no outsid
 | `/bridge`, `/__ready` | The bridge check (a web page must not get `window.oriel`) and Playwright's check that the server is up. |
 
 `/permission` writes `granted`, `denied` or the error's name. Its camera button needs a camera: start the app with `--use-fake-device-for-media-stream`, or it writes an error's name such as `NotFoundError`.
+
+## Packaging
+
+`npm run build && npm run package` writes `release/Oriel-<platform>-<arch>/` for the platform and architecture it runs on: `Oriel.app` on macOS, `Oriel.exe` on Windows, `Oriel` on Linux. The app is not signed with an identity and not notarised: it is for testing, not for release. On macOS it carries an ad hoc signature.
+
+1. It stages `dist/app/`: `dist/electron/main.js` and `preload.js`, `dist/browser/` and a generated `package.json`. Nothing else ships; the app has no `node_modules`. The run stops if a staged file contains zone.js or the mock bridge (`__orielMock`), or is or links a source map.
+2. `@electron/packager` packs `dist/app/` into `app.asar` with the Electron zip that `npx install-electron` cached. The script checks that the archive holds the staged files, byte for byte, and nothing else.
+3. `@electron/fuses` flips the fuses. Off: `RunAsNode`, `NODE_OPTIONS`, Node's `--inspect` arguments and the extra privileges of `file:`. On: loading the app only from `app.asar`, and validation of the archive's integrity (macOS and Windows; Electron has none on Linux). Cookie encryption stays off until there is a signing identity. The script reads the fuses back and, on macOS, runs `codesign --verify --deep --strict`.
+4. It starts the packaged app with `ORIEL_SMOKE=1` on a throwaway profile and waits for `oriel:smoke:ok`. `npm run package -- --no-smoke` skips the start. On Linux the start needs a display: `xvfb-run -a npm run package`.
+
+The bundle id (`dev.oriel.browser`) and the Windows company name are placeholders at the top of the script.
 
 ## Data files
 
