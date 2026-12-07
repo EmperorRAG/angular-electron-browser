@@ -1,9 +1,5 @@
-import type {
-  OriPermissionKind,
-  PermissionChange,
-  SitePermissions,
-  TabState,
-} from '@oriel/contract';
+import type { OriPermissionKind, SitePermissions, TabState } from '@oriel/contract';
+import type { PermissionChoiceValue } from '../../shared/permission-choices';
 
 /** The connection line: an icon and words, and one sentence of what they mean. */
 export interface ConnectionFacts {
@@ -36,8 +32,7 @@ export interface SiteFacts {
   readonly clearing: string;
 }
 
-/** What Oriel does when a site asks for something: ask the person, or answer for them. */
-export type PermissionChoiceValue = PermissionChange['setting'];
+/** The choice each permission's control shows. */
 export type PermissionChoices = Readonly<Record<OriPermissionKind, PermissionChoiceValue>>;
 
 export const PERMISSIONS: Readonly<Record<OriPermissionKind, { label: string; icon: string }>> = {
@@ -47,13 +42,6 @@ export const PERMISSIONS: Readonly<Record<OriPermissionKind, { label: string; ic
   notifications: { label: 'Notifications', icon: 'ori:notifications' },
   clipboard: { label: 'Clipboard', icon: 'ori:content_paste' },
 };
-
-export const CHOICES: readonly { readonly value: PermissionChoiceValue; readonly label: string }[] =
-  [
-    { value: 'ask', label: 'Ask' },
-    { value: 'allow', label: 'Allow' },
-    { value: 'block', label: 'Block' },
-  ];
 
 const WEB_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:']);
 const FILE_ORIGIN = 'file://';

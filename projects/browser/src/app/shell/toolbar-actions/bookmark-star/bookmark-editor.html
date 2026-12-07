@@ -12,7 +12,7 @@
 
     <mat-form-field>
       <mat-label>Folder</mat-label>
-      <mat-select [formField]="editor.folder">
+      <mat-select oriOpensToChoose [formField]="editor.folder">
         <mat-select-trigger>{{ folderTitle() }}</mat-select-trigger>
         @for (folder of folders(); track folder.id) {
           <mat-option [value]="folder.id">

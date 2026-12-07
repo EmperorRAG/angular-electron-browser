@@ -1,3 +1,4 @@
+import { TestKey } from '@angular/cdk/testing';
 import { TestbedHarnessEnvironment } from '@angular/cdk/testing/testbed';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { MatSelectHarness } from '@angular/material/select/testing';
@@ -67,12 +68,18 @@ function group(fixture: List, name: string): HTMLElement {
   return found;
 }
 
-/** Each group as people meet it: its name, then every choice by its name and its value, as "Camera: Allow". */
+/** The permission a choice is for: the words beside it, which are the first part of its name. */
+function permissionOf(select: Element): string {
+  const [label = ''] = (select.getAttribute('aria-labelledby') ?? '').split(' ').filter(Boolean);
+  return document.getElementById(label)?.textContent?.trim() ?? '';
+}
+
+/** Each group as people meet it: its name, then every choice by its permission and value, as "Camera: Allow". */
 function shown(fixture: List): string[][] {
   return groups(fixture).map((group) => [
     referenced(group, 'aria-labelledby'),
     ...[...group.querySelectorAll('mat-select')].map(
-      (select) => `${referenced(select, 'aria-labelledby')}: ${select.textContent?.trim()}`,
+      (select) => `${permissionOf(select)}: ${select.textContent?.trim()}`,
     ),
   ]);
 }
@@ -101,9 +108,7 @@ async function choice(fixture: List, index: number): Promise<MatSelectHarness> {
 function focusedChoice(): string {
   const select = document.activeElement?.closest('mat-select');
   const group = select?.closest('[role="group"]');
-  return select && group
-    ? `${referenced(group, 'aria-labelledby')}, ${referenced(select, 'aria-labelledby')}`
-    : '';
+  return select && group ? `${referenced(group, 'aria-labelledby')}, ${permissionOf(select)}` : '';
 }
 
 const calls = (channel: string): unknown[] =>
@@ -167,14 +172,72 @@ describe('SitePermissionList', () => {
     ]);
   });
 
-  it('offers Ask, Allow and Block', async () => {
+  it('offers Allow, Ask and Block, with Ask between the two answers', async () => {
     const fixture = await render([MEET]);
     const camera = await choice(fixture, 0);
 
     await camera.open();
     const options = await Promise.all((await camera.getOptions()).map((each) => each.getText()));
 
-    expect(options).toEqual(['Ask', 'Allow', 'Block']);
+    expect(options).toEqual(['Allow', 'Ask', 'Block']);
+  });
+
+  it('names every choice and button with its site, so that a list of the page’s controls tells them apart', async () => {
+    const fixture = await render([
+      MEET,
+      { origin: 'http://radio.example', grants: { camera: 'block' } },
+    ]);
+
+    const names = [...host(fixture).querySelectorAll('mat-select, .site__actions button')].map(
+      (each) => referenced(each, 'aria-labelledby'),
+    );
+
+    expect(names).toEqual([
+      'Camera meet.example',
+      'Microphone meet.example',
+      'Forget this site meet.example',
+      'Clear cookies and site data meet.example',
+      'Camera radio.example Not secure',
+      'Forget this site radio.example Not secure',
+      'Clear cookies and site data radio.example Not secure',
+    ]);
+    // The site is in the name: said again as a description, it would be heard twice.
+    expect(host(fixture).querySelector('button[aria-describedby]')).toBeNull();
+  });
+
+  it.each([
+    ['Arrow up', TestKey.UP_ARROW],
+    ['Arrow down', TestKey.DOWN_ARROW],
+    ['Home', TestKey.HOME],
+  ])('opens the list on %s instead of changing the answer', async (_name, key) => {
+    const fixture = await render([TIDES]);
+    const notifications = await choice(fixture, 1);
+
+    await (await notifications.host()).sendKeys(key);
+    await settled(fixture);
+
+    expect(await notifications.isOpen()).toBe(true);
+    expect(calls('permissions:set')).toEqual([]);
+    expect(shown(fixture)).toEqual([['tides.example', 'Location: Allow', 'Notifications: Block']]);
+  });
+
+  it('changes an answer from the keyboard only when it is chosen in the open list', async () => {
+    const fixture = await render([TIDES]);
+    const notifications = await choice(fixture, 1);
+    const list = await notifications.host();
+
+    // Opens on "Block"; two steps up is "Allow", and nothing is asked of the main process on the way.
+    await list.sendKeys(TestKey.UP_ARROW);
+    await list.sendKeys(TestKey.UP_ARROW, TestKey.UP_ARROW);
+    await settled(fixture);
+    expect(calls('permissions:set')).toEqual([]);
+
+    await list.sendKeys(TestKey.ENTER);
+    await settled(fixture);
+
+    expect(calls('permissions:set')).toEqual([
+      { origin: 'https://tides.example', permission: 'notifications', setting: 'allow' },
+    ]);
   });
 
   it('names every site by its host, never its scheme, so that no two can be mistaken for one', async () => {
@@ -306,7 +369,6 @@ describe('SitePermissionList', () => {
   it('forgets a site, moves focus to its neighbour, and can undo it', async () => {
     const fixture = await render([MEET, TIDES]);
     const forget = button(group(fixture, 'meet.example'), 'Forget this site');
-    expect(referenced(forget, 'aria-describedby')).toBe('meet.example');
 
     forget.click();
     await settled(fixture);

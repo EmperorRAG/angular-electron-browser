@@ -8,6 +8,7 @@ import { MatSelect, MatSelectTrigger } from '@angular/material/select';
 import { type BookmarkTree, findBookmark } from '@oriel/contract';
 import { OriAutoSelect } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../../bridge/bridge';
+import { OpensToChoose } from '../../../shared/opens-to-choose';
 import { BrowserState } from '../../../state/browser-state';
 import { Notifier } from '../../../state/notifier';
 import { ToolbarPopup } from '../popup/popup';
@@ -67,6 +68,7 @@ function foldersOf(tree: BookmarkTree, depth: number, inside: string): readonly 
     MatOption,
     MatSelect,
     MatSelectTrigger,
+    OpensToChoose,
     OriAutoSelect,
     ToolbarPopup,
   ],

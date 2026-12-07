@@ -114,14 +114,15 @@ export const STATES = [
     proof: 'role=option[name="Ask"]',
   },
   {
-    // With the keyboard: Ask takes the row away, and focus goes to the next choice of the same site.
+    // With the keyboard: an arrow key opens the list and changes nothing; Ask, chosen in it, takes the row away,
+    // and focus goes to the next choice of the same site.
     name: 'an answer forgotten, focus on the next choice',
     steps: async (page, mock) => {
       await openSettings(page, mock);
       await page.getByRole('combobox', { name: 'Camera' }).focus();
-      await page.keyboard.press('Enter');
+      await page.keyboard.press('ArrowDown');
       await page.getByRole('option', { name: 'Ask' }).waitFor();
-      await page.keyboard.press('ArrowUp');
+      await page.keyboard.press('ArrowDown');
       await page.keyboard.press('Enter');
     },
     proof: `${PAGE} ori-site-permissions mat-select[id$="-microphone"]:focus`,

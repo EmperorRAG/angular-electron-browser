@@ -26,10 +26,16 @@
           <mat-icon class="site__icon" aria-hidden="true" [svgIcon]="grant.icon" />
           <span class="site__label" [id]="grant.id + '-label'">{{ grant.label }}</span>
           <mat-form-field class="site__choice">
+            <!--
+              Named by the permission and then by the site: a list of the page's controls reads no group, and
+              every site has its "Camera". A change takes effect at once, so the list opens before anything is
+              chosen: no arrow key allows a site on its way to another choice.
+            -->
             <mat-select
+              oriOpensToChoose
               [id]="grant.id"
               [value]="grant.setting"
-              [aria-labelledby]="grant.id + '-label'"
+              [aria-labelledby]="grant.id + '-label ' + site.id"
               (selectionChange)="choose(site, grant, $event)"
             >
               @for (choice of choices; track choice.value) {
@@ -41,10 +47,23 @@
       }
     </ul>
     <div class="page-row site__actions">
-      <button matButton type="button" [attr.aria-describedby]="site.id" (click)="forget(site)">
+      <!-- Each button is named by its own words and then by the site, for the same reason as the choices. -->
+      <button
+        matButton
+        type="button"
+        [id]="site.id + '-forget'"
+        [attr.aria-labelledby]="site.id + '-forget ' + site.id"
+        (click)="forget(site)"
+      >
         Forget this site
       </button>
-      <button matButton type="button" [attr.aria-describedby]="site.id" (click)="clearData(site)">
+      <button
+        matButton
+        type="button"
+        [id]="site.id + '-clear'"
+        [attr.aria-labelledby]="site.id + '-clear ' + site.id"
+        (click)="clearData(site)"
+      >
         Clear cookies and site data
       </button>
     </div>

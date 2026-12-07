@@ -333,8 +333,32 @@ describe('SiteInfo', () => {
         [...(group?.querySelectorAll('[role="radio"]') ?? [])].map((radio) =>
           radio.textContent.trim(),
         ),
-      ).toEqual(['Ask', 'Allow', 'Block']);
+      ).toEqual(['Allow', 'Ask', 'Block']);
       expect(popup.textContent).not.toContain('This site has no saved permissions');
+    });
+
+    it('never allows a site by the way: the arrow keys go from "Block" to "Ask" and stop at the ends', async () => {
+      mockBridge().set('sitePermissions', { sites: [TIDES_GRANTS] });
+      const fixture = await render(TIDES);
+      const popup = await open(fixture);
+      const blocked = popup.querySelector<HTMLElement>(
+        '[role="radiogroup"][aria-label="Notifications"] [role="radio"][aria-checked="true"]',
+      );
+      blocked?.focus();
+
+      // Past the last choice there is nothing: Material's own group would go round to "Allow" here.
+      press(blocked ?? popup, { key: 'ArrowRight', keyCode: 39 });
+      press(blocked ?? popup, { key: 'ArrowDown', keyCode: 40 });
+      await fixture.whenStable();
+      expect(sent('permissions:set')).toEqual([]);
+      expect(choices(popup)).toEqual(['Location: Allow', 'Notifications: Block']);
+
+      press(blocked ?? popup, { key: 'ArrowLeft', keyCode: 37 });
+      await fixture.whenStable();
+      expect(sent('permissions:set')).toEqual([
+        { origin: 'https://tides.example', permission: 'notifications', setting: 'ask' },
+      ]);
+      expect(choices(popup)).toEqual(['Location: Allow', 'Notifications: Ask']);
     });
 
     it('changes an answer at once, and announces it', async () => {

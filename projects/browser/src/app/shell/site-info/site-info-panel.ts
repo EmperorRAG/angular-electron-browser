@@ -20,16 +20,11 @@ import { MatActionList, MatListItem, MatListItemIcon } from '@angular/material/l
 import { MatTooltip } from '@angular/material/tooltip';
 import { type OriPermissionKind, PERMISSION_KINDS, type SitePermissions } from '@oriel/contract';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
+import { choiceLabel, type PermissionChoiceValue } from '../../shared/permission-choices';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
 import { PermissionChoice } from './permission-choice';
-import {
-  CHOICES,
-  choicesOf,
-  type PermissionChoiceValue,
-  PERMISSIONS,
-  type SiteFacts,
-} from './site-facts';
+import { choicesOf, PERMISSIONS, type SiteFacts } from './site-facts';
 
 /** What Tab can stop at, before the checks that only a browser can make. */
 const TAB_STOPS = 'a[href], button, input, select, textarea, [tabindex]';
@@ -122,7 +117,7 @@ export class SiteInfoPanel {
     }
     this.answered.update((kinds) => (kinds.includes(kind) ? kinds : [...kinds, kind]));
     const permission = PERMISSIONS[kind].label;
-    const choice = CHOICES.find((each) => each.value === setting)?.label ?? setting;
+    const choice = choiceLabel(setting);
     this.bridge.invoke('permissions:set', { origin, permission: kind, setting }).then(
       () => void this.announcer.announce(`${permission} for ${subject} set to ${choice}`),
       () => {

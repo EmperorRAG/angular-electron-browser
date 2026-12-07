@@ -48,6 +48,7 @@
         <mat-form-field class="settings__field">
           <mat-label>Search engine</mat-label>
           <mat-select
+            oriOpensToChoose
             [formField]="settingsForm.searchEngine"
             (selectionChange)="commit('searchEngine')"
           >

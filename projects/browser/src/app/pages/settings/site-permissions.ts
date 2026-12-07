@@ -16,6 +16,8 @@ import { PERMISSION_KINDS, type PermissionSetting } from '@oriel/contract';
 import type { OriPermissionKind } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { Confirm } from '../../shared/confirm';
+import { OpensToChoose } from '../../shared/opens-to-choose';
+import { PERMISSION_CHOICES } from '../../shared/permission-choices';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
 
@@ -31,12 +33,6 @@ const KINDS: Readonly<Record<OriPermissionKind, { label: string; icon: string; c
     can: 'see text and images copied to the clipboard',
   },
 };
-
-const CHOICES = [
-  { value: 'ask', label: 'Ask' },
-  { value: 'allow', label: 'Allow' },
-  { value: 'block', label: 'Block' },
-] as const;
 
 interface Grant {
   readonly kind: OriPermissionKind;
@@ -101,7 +97,7 @@ let nextId = 0;
  */
 @Component({
   selector: 'ori-site-permissions',
-  imports: [MatButton, MatFormField, MatIcon, MatOption, MatSelect],
+  imports: [MatButton, MatFormField, MatIcon, MatOption, MatSelect, OpensToChoose],
   templateUrl: './site-permissions.html',
   styleUrl: './site-permissions.scss',
 })
@@ -115,7 +111,7 @@ export class SitePermissionList {
 
   /** Starts every id in the list: ids are unique in the window, and several tabs can show Settings. */
   protected readonly id = `ori-site-permissions-${nextId++}`;
-  protected readonly choices = CHOICES;
+  protected readonly choices = PERMISSION_CHOICES;
 
   /** The sites in the main process's order, each with its answers in the order permissions are always listed. */
   protected readonly sites = computed<readonly Site[]>(() =>
@@ -154,7 +150,7 @@ export class SitePermissionList {
   });
 
   protected async choose(site: Site, grant: Grant, change: MatSelectChange): Promise<void> {
-    const choice = CHOICES.find((each) => each.value === change.value)?.value;
+    const choice = PERMISSION_CHOICES.find((each) => each.value === change.value)?.value;
     if (!choice || choice === grant.setting) {
       return;
     }

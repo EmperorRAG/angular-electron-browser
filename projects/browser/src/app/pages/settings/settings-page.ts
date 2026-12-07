@@ -28,6 +28,7 @@ import { OriKeys, OriShortcut, OriThemePicker } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
 import { Confirm } from '../../shared/confirm';
+import { OpensToChoose } from '../../shared/opens-to-choose';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
 import {
@@ -75,6 +76,7 @@ let nextId = 0;
     MatLabel,
     MatOption,
     MatSelect,
+    OpensToChoose,
     OriKeys,
     OriShortcut,
     OriThemePicker,
