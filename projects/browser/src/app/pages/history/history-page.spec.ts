@@ -356,6 +356,25 @@ describe('HistoryPage', () => {
   });
 
   describe('“Load more”', () => {
+    it('passes over no visit when the page ends among visits of one millisecond', async () => {
+      // 250 visits in the same millisecond: what a session that is restored, or a burst of redirects, records.
+      const history = Array.from({ length: 250 }, (_, index) =>
+        visit(
+          `s${index + 1}`,
+          `https://site.example/page/${index + 1}`,
+          `Page ${index + 1}`,
+          at(0, 14),
+        ),
+      );
+      const { rows, titles, button, press } = await render({ history });
+      expect(rows()).toHaveLength(100);
+
+      await press(button('Load more'));
+      await press(button('Load more'));
+
+      expect(titles()).toEqual(history.map((entry) => entry.title));
+    });
+
     it('adds the next hundred visits, says how many arrived, and keeps focus', async () => {
       const history = many(250);
       const { rows, button, press, queries, added } = await render({ history });
@@ -365,7 +384,11 @@ describe('HistoryPage', () => {
 
       await press(more);
 
-      expect(queries().at(-1)).toEqual({ text: '', limit: 100, before: history[99]?.visitedAt });
+      expect(queries().at(-1)).toEqual({
+        text: '',
+        limit: 100,
+        after: { visitedAt: history[99]?.visitedAt, id: history[99]?.id },
+      });
       expect(rows()).toHaveLength(200);
       expect(added()).toBe('100 visits added to the list');
       // There are more to come, so the button is still there, and still has focus.
@@ -632,7 +655,11 @@ describe('HistoryPage', () => {
       failing = undefined;
       await press(more);
 
-      expect(queries().at(-1)).toEqual({ text: '', limit: 100, before: history[99]?.visitedAt });
+      expect(queries().at(-1)).toEqual({
+        text: '',
+        limit: 100,
+        after: { visitedAt: history[99]?.visitedAt, id: history[99]?.id },
+      });
       expect(alert()).toBeUndefined();
       expect(rows()).toHaveLength(150);
       expect(document.activeElement).toBe(all('.history__link')[100]);

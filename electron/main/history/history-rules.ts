@@ -4,6 +4,7 @@
  */
 import {
   HISTORY_INDEX_SIZE,
+  type HistoryCursor,
   type HistoryIndexEntry,
   MAX_HISTORY_PAGE,
   MAX_HISTORY_QUERY_LENGTH,
@@ -124,9 +125,30 @@ export function pageSize(limit: number): number {
   return Math.min(MAX_HISTORY_PAGE, Math.max(1, Math.floor(limit) || 1));
 }
 
-/** The time a page of results ends before. Without one, or with one that is no time at all, there is no end. */
-export function pageEnd(before: number | undefined): number {
-  return typeof before === 'number' && !Number.isNaN(before) ? before : Infinity;
+/** A place in the list of visits: a time, and among the visits of that time the number of one of them. */
+export interface PageStart {
+  readonly at: number;
+  readonly id: number;
+}
+
+/**
+ * Where a page of results starts: after the visit `after` names. Without one, or with one whose time is no time
+ * at all, the page starts at the newest visit. An id that no store gave out names no visit, and the page then
+ * starts after every visit of that millisecond.
+ */
+export function pageStart(after: HistoryCursor | undefined): PageStart {
+  const at = after?.visitedAt;
+  return after === undefined || typeof at !== 'number' || Number.isNaN(at)
+    ? { at: Infinity, id: Infinity }
+    : { at, id: visitNumber(after.id) ?? 0 };
+}
+
+/**
+ * Whether a visit is listed after the place a page starts at. The list is newest first, and of two visits in
+ * the same millisecond the one recorded last, which has the higher number, comes first.
+ */
+export function comesAfter(visit: PageStart, start: PageStart): boolean {
+  return visit.at < start.at || (visit.at === start.at && visit.id < start.id);
 }
 
 /** The number a visit's id stands for, or `null` when the text is not an id a store gave out. */

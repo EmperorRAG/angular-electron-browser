@@ -2,14 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_HISTORY_PAGE, MAX_HISTORY_QUERY_LENGTH } from '@oriel/contract';
 import type { Visit } from '../services';
 import {
+  comesAfter,
   createNotifier,
   folded,
   isRecordedAddress,
   isRecordedOrigin,
   keptTitle,
   keptVisit,
-  pageEnd,
   pageSize,
+  pageStart,
   rankedIndex,
   searchTerms,
   visitNumber,
@@ -135,13 +136,33 @@ describe('how a search is read', () => {
     ).toEqual([1, 50, MAX_HISTORY_PAGE, MAX_HISTORY_PAGE, 1, 1, 2, 1, MAX_HISTORY_PAGE]);
   });
 
-  it('reads the end of a page', () => {
-    expect([undefined, Number.NaN, 5, -Infinity].map(pageEnd)).toEqual([
-      Infinity,
-      Infinity,
-      5,
-      -Infinity,
-    ]);
+  it('starts a page at the newest visit when it is told no place, or a time that is none', () => {
+    const top = { at: Infinity, id: Infinity };
+    expect(pageStart(undefined)).toEqual(top);
+    expect(pageStart({ visitedAt: Number.NaN, id: '7' })).toEqual(top);
+  });
+
+  it('starts a page after the visit it is given, by its time and its number', () => {
+    expect(pageStart({ visitedAt: 5, id: '7' })).toEqual({ at: 5, id: 7 });
+    expect(pageStart({ visitedAt: -Infinity, id: '7' })).toEqual({ at: -Infinity, id: 7 });
+  });
+
+  it('starts after every visit of the millisecond when the id is not one a store gave out', () => {
+    for (const id of ['', '0', '-1', '1.5', 'v7', '7 OR 1=1']) {
+      expect(pageStart({ visitedAt: 5, id })).toEqual({ at: 5, id: 0 });
+    }
+  });
+
+  it('lists a visit after a place when it is older, or of the same millisecond and recorded earlier', () => {
+    const start = { at: 5, id: 7 };
+    expect(comesAfter({ at: 4, id: 99 }, start)).toBe(true);
+    expect(comesAfter({ at: 5, id: 6 }, start)).toBe(true);
+    // The visit itself, and what is listed before it.
+    expect(comesAfter({ at: 5, id: 7 }, start)).toBe(false);
+    expect(comesAfter({ at: 5, id: 8 }, start)).toBe(false);
+    expect(comesAfter({ at: 6, id: 1 }, start)).toBe(false);
+    // From the top, everything follows.
+    expect(comesAfter({ at: 8.64e15, id: 2 ** 53 }, pageStart(undefined))).toBe(true);
   });
 
   it('reads the number of a visit from its id, and nothing from anything else', () => {

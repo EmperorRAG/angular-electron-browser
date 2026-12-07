@@ -170,7 +170,7 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
 
   'history:query': shape({
     text: text(MAX_HISTORY_QUERY_LENGTH),
-    before: optional(time),
+    after: optional(shape({ visitedAt: time, id })),
     limit: within(1, MAX_HISTORY_PAGE),
   }),
   'history:remove': shape({ ids: listOf(id, MAX_IDS) }),

@@ -6,9 +6,10 @@ import {
   type IndexCandidate,
   keptTitle,
   keptVisit,
+  comesAfter,
   NOTIFY_DELAY_MS,
-  pageEnd,
   pageSize,
+  pageStart,
   rankedIndex,
   searchTerms,
   visitNumber,
@@ -101,13 +102,13 @@ export function createMemoryHistory(options: HistoryOptions = {}): HistoryStore 
         notifier.changed();
       }
     },
-    query({ text, before, limit }) {
+    query({ text, after, limit }) {
       const terms = searchTerms(text);
-      const end = pageEnd(before);
+      const start = pageStart(after);
       const size = pageSize(limit);
       const matches = visits.filter((visit) => {
         const words = addresses.get(visit.url)?.folded ?? '';
-        return visit.at < end && terms.every((term) => words.includes(term));
+        return comesAfter(visit, start) && terms.every((term) => words.includes(term));
       });
       return Promise.resolve({
         entries: matches.slice(0, size).map(toEntry),

@@ -548,12 +548,18 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       return DEFAULT_SETTINGS;
     },
 
-    'history:query': ({ text, before, limit }) => {
+    'history:query': ({ text, after, limit }) => {
       const terms = text.toLowerCase().split(/\s+/).filter(Boolean);
-      const matches = visits.filter(
-        (entry) =>
-          (before === undefined || entry.visitedAt < before) &&
-          terms.every((term) => `${entry.title} ${entry.url}`.toLowerCase().includes(term)),
+      // The list goes on after the visit the page comes after. One that has gone since leaves only its time.
+      const place = after ? visits.findIndex((entry) => entry.id === after.id) : -1;
+      const rest =
+        after === undefined
+          ? visits
+          : place >= 0
+            ? visits.slice(place + 1)
+            : visits.filter((entry) => entry.visitedAt < after.visitedAt);
+      const matches = rest.filter((entry) =>
+        terms.every((term) => `${entry.title} ${entry.url}`.toLowerCase().includes(term)),
       );
       return { entries: matches.slice(0, limit), more: matches.length > limit };
     },

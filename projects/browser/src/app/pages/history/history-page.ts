@@ -391,11 +391,13 @@ export class HistoryPage {
     let entries = kept;
     let more = true;
     while (more && entries.length < count && !abort.aborted) {
-      const before = entries.at(-1)?.visitedAt;
+      // The next page comes after the last visit on show: its time and its id, because several visits can
+      // share a millisecond, and a time alone would pass over the ones that share the last one's.
+      const last = entries.at(-1);
       const page = await this.bridge.invoke('history:query', {
         text,
         limit: Math.min(count - entries.length, MAX_HISTORY_PAGE),
-        ...(before === undefined ? {} : { before }),
+        ...(last ? { after: { visitedAt: last.visitedAt, id: last.id } } : {}),
       });
       entries = [...entries, ...page.entries];
       // An empty page that says there is more would keep this going for ever.

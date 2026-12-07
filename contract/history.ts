@@ -17,11 +17,22 @@ export interface HistoryEntry {
 export const MAX_HISTORY_PAGE = 200;
 export const MAX_HISTORY_QUERY_LENGTH = 256;
 
+/**
+ * A visit as a place in the list. The list is newest first, and of two visits in the same millisecond the one
+ * recorded last comes first, so a time alone does not say where a page ended.
+ */
+export interface HistoryCursor {
+  /** The visit's `visitedAt`. */
+  readonly visitedAt: number;
+  /** The visit's `id`. */
+  readonly id: string;
+}
+
 export interface HistoryQuery {
   /** Words to find in titles and addresses. Empty: every visit. */
   readonly text: string;
-  /** Only visits before this time. Pass the `visitedAt` of the last entry already shown to get the next page. */
-  readonly before?: number;
+  /** Only the visits listed after this one. Pass the last entry already shown to get the next page. */
+  readonly after?: HistoryCursor;
   /** At most `MAX_HISTORY_PAGE`. */
   readonly limit: number;
 }

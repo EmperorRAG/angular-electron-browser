@@ -3,7 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HISTORY_INDEX_SIZE, MAX_HISTORY_PAGE } from '@oriel/contract';
+import {
+  HISTORY_INDEX_SIZE,
+  type HistoryEntry,
+  type HistoryQuery,
+  MAX_HISTORY_PAGE,
+} from '@oriel/contract';
 import type { HistoryStore, Visit } from '../services';
 import { frecency } from './frecency';
 import { openHistoryDatabase } from './history-database';
@@ -21,6 +26,13 @@ const visit = (url: string, at: number, title = '', typed = false): Visit => ({
   title,
   typed,
   at,
+});
+/** The place a page starts at when it follows `entry`: what the UI sends to get the page after the one it shows. */
+const after = (entry: HistoryEntry | undefined): Pick<HistoryQuery, 'after'> =>
+  entry ? { after: { visitedAt: entry.visitedAt, id: entry.id } } : {};
+/** A place after every visit of `time`: the id is not one a store gives out, so it names none of them. */
+const before = (time: number): Pick<HistoryQuery, 'after'> => ({
+  after: { visitedAt: time, id: 'no visit' },
 });
 const entries = async (history: HistoryStore, text = '') =>
   (await history.query({ text, limit: MAX_HISTORY_PAGE })).entries;
@@ -71,9 +83,47 @@ describe.each(['in memory', 'in a database'] as const)('history %s', (kind) => {
       const first = await history.query({ text: '', limit: 2 });
       expect(first.entries.map((entry) => entry.title)).toEqual(['C', 'B']);
       expect(first.more).toBe(true);
-      const next = await history.query({ text: '', before: first.entries[1]?.visitedAt, limit: 2 });
+      const next = await history.query({ text: '', ...after(first.entries[1]), limit: 2 });
       expect(next.entries.map((entry) => entry.title)).toEqual(['A']);
       expect(next.more).toBe(false);
+    });
+
+    it('passes over no visit, and lists none twice, when a page ends among visits of one millisecond', async () => {
+      const history = open();
+      history.record(visit(A, 1, 'Old'));
+      // A page that restores its tabs, or redirects, records several visits in the same millisecond.
+      for (const name of ['One', 'Two', 'Three', 'Four', 'Five']) {
+        history.record(visit(`https://a.example/${name}`, 7, name));
+      }
+      history.record(visit(B, 9, 'New'));
+
+      const listed: string[] = [];
+      let page = await history.query({ text: '', limit: 2 });
+      listed.push(...page.entries.map((entry) => entry.title));
+      while (page.more) {
+        page = await history.query({ text: '', ...after(page.entries.at(-1)), limit: 2 });
+        listed.push(...page.entries.map((entry) => entry.title));
+      }
+
+      expect(listed).toEqual(['New', 'Five', 'Four', 'Three', 'Two', 'One', 'Old']);
+    });
+
+    it('pages through a search the same way', async () => {
+      const history = open();
+      for (const name of ['One', 'Two', 'Three', 'Four', 'Five']) {
+        history.record(visit(`https://tides.example/${name}`, 7, `Tide ${name}`));
+        history.record(visit(`https://other.example/${name}`, 7, `Other ${name}`));
+      }
+
+      const listed: string[] = [];
+      let page = await history.query({ text: 'tide', limit: 2 });
+      listed.push(...page.entries.map((entry) => entry.title));
+      while (page.more) {
+        page = await history.query({ text: 'tide', ...after(page.entries.at(-1)), limit: 2 });
+        listed.push(...page.entries.map((entry) => entry.title));
+      }
+
+      expect(listed).toEqual(['Tide Five', 'Tide Four', 'Tide Three', 'Tide Two', 'Tide One']);
     });
 
     it('orders visits by their time, and of two at the same time puts the one recorded last first', async () => {
@@ -109,17 +159,21 @@ describe.each(['in memory', 'in a database'] as const)('history %s', (kind) => {
       expect((await history.query({ text: '', limit: Number.NaN })).entries).toHaveLength(1);
     });
 
-    it('reads a page that ends at no time at all as one without an end', async () => {
+    it('reads a page that starts at no time at all as one that starts at the newest visit', async () => {
       const history = open();
       history.record(visit(A, 5, 'A'));
-      expect(
-        (await history.query({ text: '', before: Number.NaN, limit: 5 })).entries,
-      ).toHaveLength(1);
-      expect((await history.query({ text: '', before: Infinity, limit: 5 })).entries).toHaveLength(
-        1,
-      );
-      expect((await history.query({ text: '', before: -Infinity, limit: 5 })).entries).toEqual([]);
-      expect((await history.query({ text: '', before: 5, limit: 5 })).entries).toEqual([]);
+      const [only] = await entries(history);
+      const from = async (visitedAt: number, id = 'no visit') =>
+        (await history.query({ text: '', after: { visitedAt, id }, limit: 5 })).entries;
+
+      expect(await from(Number.NaN)).toHaveLength(1);
+      expect(await from(Infinity)).toHaveLength(1);
+      expect(await from(-Infinity)).toEqual([]);
+      // After the visit itself, and after every visit of its millisecond, there is nothing.
+      expect(await from(5, only?.id)).toEqual([]);
+      expect(await from(5)).toEqual([]);
+      // An id that names a later visit of that millisecond leaves this one still to come.
+      expect(await from(5, '999')).toHaveLength(1);
     });
 
     it('keeps a time as a whole number of milliseconds', async () => {
@@ -293,11 +347,7 @@ describe.each(['in memory', 'in a database'] as const)('history %s', (kind) => {
         'Tide 6',
       ]);
       expect(first.more).toBe(true);
-      const next = await history.query({
-        text: 'tide',
-        before: first.entries[3]?.visitedAt,
-        limit: 4,
-      });
+      const next = await history.query({ text: 'tide', ...after(first.entries[3]), limit: 4 });
       expect(next.entries.map((entry) => entry.title)).toEqual([
         'Tide 5',
         'Tide 4',
@@ -305,11 +355,7 @@ describe.each(['in memory', 'in a database'] as const)('history %s', (kind) => {
         'Tide 2',
       ]);
       expect(next.more).toBe(true);
-      const last = await history.query({
-        text: 'tide',
-        before: next.entries[3]?.visitedAt,
-        limit: 4,
-      });
+      const last = await history.query({ text: 'tide', ...after(next.entries[3]), limit: 4 });
       expect(last.entries.map((entry) => entry.title)).toEqual(['Tide 1', 'Tide 0']);
       expect(last.more).toBe(false);
     });
@@ -369,7 +415,7 @@ describe.each(['in memory', 'in a database'] as const)('history %s', (kind) => {
       }
       const ids = [
         ...(await history.query({ text: '', limit: MAX_HISTORY_PAGE })).entries,
-        ...(await history.query({ text: '', before: 400, limit: MAX_HISTORY_PAGE })).entries,
+        ...(await history.query({ text: '', ...before(400), limit: MAX_HISTORY_PAGE })).entries,
       ].map((entry) => entry.id);
       await history.remove([...ids, ...ids]);
       const left = await history.query({ text: '', limit: MAX_HISTORY_PAGE });

@@ -34,8 +34,8 @@ import {
   keptVisit,
   MAX_RECORDED_URL_LENGTH,
   NOTIFY_DELAY_MS,
-  pageEnd,
   pageSize,
+  pageStart,
   rankedIndex,
   searchTerms,
   visitNumber,
@@ -323,9 +323,9 @@ function prepare(db: DatabaseSync): Statements {
        FROM json_each(?1) AS wanted
        CROSS JOIN addresses AS a ON a.id = wanted.value
        CROSS JOIN visits AS v ON v.address_id = a.id
-       WHERE v.at < ?2
+       WHERE (v.at, v.id) < (?2, ?3)
        ORDER BY v.at DESC, v.id DESC
-       LIMIT ?3`,
+       LIMIT ?4`,
     ),
     deleteRange: db.prepare(
       `DELETE FROM visits WHERE id IN (
@@ -403,8 +403,10 @@ function connect(sqlite: Sqlite, file: string): Connection {
           scans,
           terms,
           () =>
+            // The place a page starts at is a time and an id, compared as the list is ordered: a time alone
+            // would pass over the visits that share the millisecond the page before ended in.
             `SELECT ${ENTRY} FROM visits AS v CROSS JOIN addresses AS a ON a.id = v.address_id
-             WHERE v.at < ?${` AND ${WORD}`.repeat(terms)}
+             WHERE (v.at, v.id) < (?, ?)${` AND ${WORD}`.repeat(terms)}
              ORDER BY v.at DESC, v.id DESC LIMIT ?`,
         ),
       match: (terms) =>
@@ -452,10 +454,13 @@ function toCandidate(row: Row): IndexCandidate | null {
 function page({ statements, scan, match }: Connection, query: HistoryQuery): HistoryPage {
   const terms = searchTerms(query.text);
   const size = pageSize(query.limit);
-  const end = Math.max(EARLIEST, Math.min(pageEnd(query.before), LATEST));
+  const start = pageStart(query.after);
+  // SQLite holds whole numbers of 64 bits: a place past them all is the largest it is sure to hold.
+  const at = Math.max(EARLIEST, Math.min(start.at, LATEST));
+  const id = Math.max(0, Math.min(start.id, LATEST));
   let rows: readonly Row[];
   if (terms.length === 0) {
-    rows = scan(0).all(end, size + 1);
+    rows = scan(0).all(at, id, size + 1);
   } else {
     // There are far fewer addresses than visits, so they are asked first which of them hold the words.
     const matched = match(terms.length).all(...terms, FEW_ADDRESSES + 1);
@@ -464,10 +469,10 @@ function page({ statements, scan, match }: Connection, query: HistoryQuery): His
       rows = [];
     } else if (matched.length <= FEW_ADDRESSES && visits <= FEW_VISITS) {
       const ids = matched.map((row) => whole(row['id'])).filter(notNull);
-      rows = statements.visitsOf.all(JSON.stringify(ids), end, size + 1);
+      rows = statements.visitsOf.all(JSON.stringify(ids), at, id, size + 1);
     } else {
       // The words are common: reading the visits newest first soon finds a page of them.
-      rows = scan(terms.length).all(end, ...terms, size + 1);
+      rows = scan(terms.length).all(at, id, ...terms, size + 1);
     }
   }
   return { entries: rows.slice(0, size).map(toEntry).filter(notNull), more: rows.length > size };
