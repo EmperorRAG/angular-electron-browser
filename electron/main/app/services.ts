@@ -64,7 +64,11 @@ export function createServices(deps: ServicesDeps): Services {
       file: isPrivate ? null : storage.file('downloads'),
     });
     downloads.watch(session);
-    const permissions = createPermissions();
+    const permissions = createPermissions({
+      prompts,
+      file: isPrivate ? null : storage.file('permissions'),
+      private: isPrivate,
+    });
     permissions.watch(session, deps.ownerOf);
     return {
       private: isPrivate,
@@ -87,7 +91,7 @@ export function createServices(deps: ServicesDeps): Services {
     storage,
     uiSession,
     notify: deps.notify,
-    openExternal: createExternalOpener({ prompts }),
+    openExternal: createExternalOpener({ prompts, notify: deps.notify }),
     profile(isPrivate) {
       if (isPrivate) {
         privateProfile ??= createProfile(true);
