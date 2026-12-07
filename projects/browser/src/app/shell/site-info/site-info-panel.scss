@@ -19,7 +19,8 @@
   color: var(--mat-sys-on-surface);
   box-shadow: var(--mat-sys-level3);
   font: var(--mat-sys-body-medium);
-  outline: none;
+  // Forced colours drop the shadow and the background; the outline then draws the panel's edge.
+  outline: 1px solid transparent;
 
   &:focus-visible {
     outline: 3px solid var(--mat-sys-primary);
