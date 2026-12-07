@@ -20,7 +20,8 @@ jobs:
   verify:
     name: Build, checks and unit tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # The run takes about 19 minutes on a hosted runner, 15 of them in the window UI's accessibility gate.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
