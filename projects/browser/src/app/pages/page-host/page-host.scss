@@ -24,8 +24,10 @@
   }
 }
 
+// A state (an error, a crash, a warning) starts lower on the page, as far as the window's height allows: in a low
+// window, or a zoomed one, its message and its button still show without scrolling.
 .page-host__page--state {
-  padding-block-start: 96px;
+  padding-block-start: clamp(32px, 12vh, 96px);
 
   > * {
     max-width: 560px;
