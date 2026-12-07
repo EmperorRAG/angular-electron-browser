@@ -6,7 +6,7 @@ Oriel is M-J's desktop web browser, Electron (Chromium) with an Angular UI, and 
 
 - `electron/main/` — the browser's main process. `electron/preload/` — the window UI's preload, one file.
 - `contract/` — what the main process and the window UI share, imported as `@oriel/contract`: channels, state shapes, the command table, guards and pure logic.
-- `projects/browser/` — the window UI: an Angular app made of `oriel-ui` components.
+- `projects/browser/` — the window UI: an Angular app made of `oriel-ui` components. Its `tsconfig.json` is for editors only (it gives every file a project for the language services); builds and tests read `tsconfig.app.json`, `tsconfig.mock.json` and `tsconfig.spec.json`.
 - `e2e/` — Playwright tests that drive the real app against the fixture site (`tools/fixture-server.mjs`).
 - `projects/oriel-ui/` — the Angular library: browser-chrome components, standalone directives and pipes, `provideOriel()`, and the Sass theme (`@use 'oriel-ui/styles' as ori`).
 - `src/` — the preview runtime behind the Claude Design System artifact. It is not an app shell.

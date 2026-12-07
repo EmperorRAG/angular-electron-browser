@@ -67,7 +67,7 @@ BaseWindow                         one per browser window
 | `electron/main/` | The main process: windows and views, tabs, sessions and the address policy, commands and menus, downloads, permissions, history, bookmarks, settings, session restore. |
 | `electron/preload/` | The window UI's preload: one file that exposes the bridge. |
 | `contract/` | What both sides share: channels, state, commands, guards and pure logic. No Electron, Angular or Node in it. |
-| `projects/browser/` | The window UI: an Angular app made of `oriel-ui` components. |
+| `projects/browser/` | The window UI: an Angular app made of `oriel-ui` components. Its `tsconfig.json` is for editors only: it gives every file a project, so the Angular and TypeScript language services work in a file opened first. No build, test or gate reads it. |
 | `projects/oriel-ui/` | The design-system library: components, standalone directives, pipes, `provideOriel()` and the Sass theme. |
 | `e2e/` | End-to-end tests: Playwright drives the real app against a local fixture site. |
 | `src/` | The preview runtime the design-system page loads (`window.Oriel.mount()`). `npm run start:preview` serves it, but it renders nothing by itself; use `npm run gallery`. |
