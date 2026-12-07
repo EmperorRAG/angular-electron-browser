@@ -2,8 +2,15 @@
  * State the main process owns and pushes to the window UI, one snapshot per slice.
  * Plain data only: everything here crosses IPC by structured clone.
  */
-import type { OriSecurityState, OriTabData } from '../projects/oriel-ui/src/lib/models';
+import type {
+  OriBookmark,
+  OriDownload,
+  OriPermissionKind,
+  OriSecurityState,
+  OriTabData,
+} from '../projects/oriel-ui/src/lib/models';
 import type { InternalPage } from './internal-pages';
+import type { Settings } from './settings';
 
 // The design system's data types are part of the contract: both sides import them from here.
 export type {
@@ -53,6 +60,7 @@ export type TabContent =
     }
   | { readonly kind: 'crashed'; readonly reason: string };
 
+/** Present while the find bar is open for a tab. */
 export interface FindState {
   readonly query: string;
   /** 1-based index of the highlighted match; 0 when there is none. */
@@ -71,6 +79,8 @@ export interface TabState extends OriTabData {
   /** 100 is the default size. */
   readonly zoomPercent: number;
   readonly find: FindState | null;
+  /** Windows this page tried to open without being asked to. `popup:open` opens the newest one. */
+  readonly blockedPopups: number;
 }
 
 export interface TabsState {
@@ -89,15 +99,116 @@ export interface WindowState {
   readonly pageFullscreen: boolean;
   /** Width the window controls take at each end of the title bar, in CSS pixels. Both are 0 in fullscreen. */
   readonly titleBar: { readonly start: number; readonly end: number };
+  /**
+   * How the window UI draws over a page. `transparent`: the page shows through the raised UI. `snapshot`: the
+   * page view is hidden while the UI is raised and the UI paints the still that `layout:overlay` returns.
+   */
+  readonly backdrop: 'transparent' | 'snapshot';
+}
+
+export interface BookmarksState {
+  /** The bookmarks bar, folders included, in order. Ids are unique across the whole tree. */
+  readonly items: readonly OriBookmark[];
+}
+
+export interface DownloadState extends OriDownload {
+  /** When it started, in milliseconds since the epoch. */
+  readonly startedAt: number;
+  /** Bytes per second right now; 0 when nothing is arriving. */
+  readonly bytesPerSecond: number;
+  /** The file can run code when opened, so the UI asks before opening it. */
+  readonly risky: boolean;
+}
+
+export interface DownloadsState {
+  /** Newest first. Finished downloads stay listed until they are removed. */
+  readonly items: readonly DownloadState[];
+}
+
+/** Something a page asked for that a person must answer. Each belongs to one tab. */
+export type Prompt =
+  | {
+      readonly kind: 'permission';
+      readonly id: string;
+      readonly tabId: string;
+      /** `https://example.com`: who is asking. */
+      readonly origin: string;
+      readonly permission: OriPermissionKind;
+      /** `false` in a private window: nothing is remembered there. */
+      readonly rememberable: boolean;
+    }
+  | {
+      readonly kind: 'signIn';
+      readonly id: string;
+      readonly tabId: string;
+      /** The server asking for a user name and password, as `host:port`. */
+      readonly host: string;
+      readonly realm: string;
+      /** It is a proxy asking, not the site. */
+      readonly proxy: boolean;
+    }
+  | {
+      readonly kind: 'external';
+      readonly id: string;
+      readonly tabId: string;
+      /** The page that wants to open another app. */
+      readonly origin: string;
+      /** `mailto`, `tel`, an app's own scheme… */
+      readonly scheme: string;
+      readonly url: string;
+    };
+
+export type PromptKind = Prompt['kind'];
+
+export interface PromptsState {
+  /** Oldest first. The UI shows the first one that belongs to the active tab. */
+  readonly prompts: readonly Prompt[];
+}
+
+export type PermissionSetting = 'allow' | 'block';
+
+/** What one site has been allowed or refused. A permission that is absent is asked for each time. */
+export interface SitePermissions {
+  /** `https://example.com`, or `file://` for every local file. */
+  readonly origin: string;
+  readonly grants: { readonly [K in OriPermissionKind]?: PermissionSetting };
+}
+
+export interface SitePermissionsState {
+  /** Sorted by origin. Sites with no remembered answer are not listed. */
+  readonly sites: readonly SitePermissions[];
 }
 
 /** Every slice, by name. A slice is replaced whole; nothing is patched. */
 export interface Slices {
   readonly window: WindowState;
   readonly tabs: TabsState;
+  readonly bookmarks: BookmarksState;
+  readonly downloads: DownloadsState;
+  readonly prompts: PromptsState;
+  readonly settings: Settings;
+  readonly sitePermissions: SitePermissionsState;
 }
 
 export type SliceName = keyof Slices;
+
+/** The order slices are listed in wherever every slice is walked. */
+export const SLICE_NAMES = [
+  'window',
+  'tabs',
+  'bookmarks',
+  'downloads',
+  'prompts',
+  'settings',
+  'sitePermissions',
+] as const satisfies readonly SliceName[];
+
+export const SLICE_NAMES_ARE_COMPLETE: Exclude<
+  SliceName,
+  (typeof SLICE_NAMES)[number]
+> extends never
+  ? true
+  : never = true;
 
 /** Each slice carries a revision that only grows, so a late snapshot can never overwrite a newer one. */
 export interface Revisioned<T> {

@@ -1,7 +1,14 @@
 import { BaseWindow, nativeTheme, WebContentsView } from 'electron';
 import {
+  type CommandId,
+  type EventChannel,
+  type Events,
+  type InternalPage,
+  internalUrl,
   NEW_TAB_URL,
+  type NoticeEvent,
   type OrielPlatform,
+  type PromptsState,
   SHELL_URL,
   type TabsState,
   type WindowState,
@@ -9,24 +16,39 @@ import {
 import { createPublisher } from '../ipc/publisher';
 import { registerInvokeHandlers } from '../ipc/register';
 import { PRELOAD_PATH } from '../paths';
-import type { Sessions } from '../sessions/sessions';
+import type { Profile, Services } from '../services';
 import { createTabController, type TabController } from '../tabs/tab-controller';
-import { scaleInsets } from './layout';
 import { createPageArea } from './page-area';
+import { createWindowHandlers } from './window-ipc';
 
 export interface OrielWindow {
   readonly base: BaseWindow;
   /** The window UI: the Angular shell at `oriel://chrome/`. */
   readonly ui: WebContentsView;
   readonly tabs: TabController;
+  readonly profile: Profile;
+  /** Has the window UI carry out a command. The UI takes keyboard focus first: these commands all need it. */
+  sendCommand(id: CommandId, from: 'page' | 'ui'): void;
+  /** Says something in the window's snack bar. */
+  notify(notice: NoticeEvent): void;
+  /** Shows one of Oriel's own pages: in the tab that has it, in place of a new tab page, or in a new tab. */
+  openInternal(page: InternalPage): void;
 }
 
 export interface WindowDeps {
-  readonly sessions: Sessions;
+  readonly services: Services;
+  readonly profile: Profile;
   readonly platform: OrielPlatform;
+  readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
+  readonly onFocused: (window: OrielWindow) => void;
   readonly onClosed: (window: OrielWindow) => void;
   /** The window UI has rendered for the first time. */
   readonly onUiReady?: () => void;
+}
+
+export interface WindowOptions {
+  /** What the first tab shows. Without it: the homepage, or the new tab page. */
+  readonly url?: string;
 }
 
 /** Height of the tab strip, which is the window's title bar (`--ori-strip-height`). */
@@ -53,10 +75,8 @@ const NO_TABS: TabsState = { tabs: [], activeId: null, canReopenClosed: false };
  * native view per tab. A `BrowserWindow` would not do: its own page always paints beneath its child views, so it
  * could never draw a menu over a page.
  */
-export function createOrielWindow(
-  deps: WindowDeps,
-  options: { readonly url?: string } = {},
-): OrielWindow {
+export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {}): OrielWindow {
+  const { services, profile } = deps;
   const mac = deps.platform === 'mac';
   const chrome = nativeTheme.shouldUseDarkColors ? CHROME.dark : CHROME.light;
 
@@ -82,7 +102,7 @@ export function createOrielWindow(
 
   const ui = new WebContentsView({
     webPreferences: {
-      session: deps.sessions.ui,
+      session: services.uiSession,
       preload: PRELOAD_PATH,
       sandbox: true,
       contextIsolation: true,
@@ -99,11 +119,17 @@ export function createOrielWindow(
   area.layout();
   base.contentView.on('bounds-changed', () => area.layout());
 
+  function emit<K extends EventChannel>(channel: K, payload: Events[K]): void {
+    if (!ui.webContents.isDestroyed()) {
+      ui.webContents.send(`event:${channel}`, payload);
+    }
+  }
+
   const windowState = (): WindowState => {
     const fullscreen = base.isFullScreen();
     return {
       platform: deps.platform,
-      private: false,
+      private: profile.private,
       focused: base.isFocused(),
       fullscreen,
       pageFullscreen: false,
@@ -112,26 +138,56 @@ export function createOrielWindow(
         : mac
           ? { start: MAC_BUTTONS_WIDTH, end: 0 }
           : { start: 0, end: CAPTION_BUTTONS_WIDTH },
+      backdrop: 'transparent',
     };
   };
 
-  const publisher = createPublisher({ window: windowState(), tabs: NO_TABS }, (event) => {
-    if (!ui.webContents.isDestroyed()) {
-      ui.webContents.send('event:state', event);
-    }
+  // Prompts of every window share one queue; a window's UI hears only about its own tabs'.
+  const ownPrompts = (all: PromptsState): PromptsState => ({
+    prompts: all.prompts.filter((prompt) => tabs.has(prompt.tabId)),
   });
+
+  const publisher = createPublisher(
+    {
+      window: windowState(),
+      tabs: NO_TABS,
+      bookmarks: services.bookmarks.get(),
+      downloads: profile.downloads.get(),
+      prompts: { prompts: [] },
+      settings: services.settings.get(),
+      sitePermissions: profile.permissions.get(),
+    },
+    (event) => emit('state', event),
+  );
   const publishWindow = (): void => publisher.set('window', windowState());
-  base.on('focus', publishWindow);
-  base.on('blur', publishWindow);
-  base.on('enter-full-screen', publishWindow);
-  base.on('leave-full-screen', publishWindow);
 
   const tabs = createTabController({
-    session: deps.sessions.browsing,
+    session: profile.session,
     area,
+    history: profile.history,
+    certificateExceptions: profile.certificateExceptions,
     publish: (state) => publisher.set('tabs', state),
+    onPageLeft: (tabId) => services.prompts.cancelForTab(tabId),
+    onPopupBlocked: () => window.notify({ message: 'Pop-up blocked' }),
     onEmpty: () => base.close(),
   });
+
+  let promptIds = '';
+  const stopListening = [
+    services.bookmarks.subscribe((value) => publisher.set('bookmarks', value)),
+    services.settings.subscribe((value) => publisher.set('settings', value)),
+    profile.downloads.subscribe((value) => publisher.set('downloads', value)),
+    profile.permissions.subscribe((value) => publisher.set('sitePermissions', value)),
+    profile.history.subscribe(() => emit('invalidate', { topic: 'history' })),
+    services.prompts.subscribe((value) => {
+      const own = ownPrompts(value);
+      const ids = own.prompts.map((prompt) => prompt.id).join(' ');
+      if (ids !== promptIds) {
+        promptIds = ids;
+        publisher.set('prompts', own);
+      }
+    }),
+  ];
 
   let shown = false;
   const show = (): void => {
@@ -143,29 +199,56 @@ export function createOrielWindow(
   };
   const showAnyway = setTimeout(show, SHOW_ANYWAY_AFTER_MS);
 
-  registerInvokeHandlers(ui.webContents, {
-    'state:get': () => publisher.snapshot(),
-    'ui:ready': () => {
-      show();
-      deps.onUiReady?.();
+  const window: OrielWindow = {
+    base,
+    ui,
+    tabs,
+    profile,
+    sendCommand(id, from) {
+      if (!ui.webContents.isDestroyed()) {
+        ui.webContents.focus();
+        emit('command', { id, from });
+      }
     },
-    'layout:insets': (insets) =>
-      area.setInsets(scaleInsets(insets, ui.webContents.getZoomFactor())),
-    'layout:overlay': ({ open }) => area.setRaised(open),
-    'focus:page': () => {
-      tabs.focusPage();
+    notify: (notice) => emit('notice', notice),
+    openInternal(page) {
+      const state = tabs.state();
+      const holder = state.tabs.find(
+        (tab) => tab.content.kind === 'internal' && tab.content.page === page,
+      );
+      const active = state.tabs.find((tab) => tab.id === state.activeId);
+      if (holder) {
+        tabs.activate(holder.id);
+      } else if (active?.content.kind === 'internal' && active.content.page === 'newtab') {
+        tabs.navigate(active.id, internalUrl(page));
+      } else {
+        tabs.open(internalUrl(page), { afterId: active?.id });
+      }
     },
-    'tab:new': (request) => tabs.open(request?.url, { background: request?.background }),
-    'tab:close': ({ id }) => tabs.close(id),
-    'tab:activate': ({ id }) => tabs.activate(id),
-    'tab:move': (move) => tabs.move(move),
-    'nav:go': ({ id, url }) => tabs.navigate(id, url),
-    'nav:back': ({ id }) => tabs.back(id),
-    'nav:forward': ({ id }) => tabs.forward(id),
-    'nav:reload': ({ id }) => tabs.reload(id),
-    'nav:stop': ({ id }) => tabs.stop(id),
-    'command:run': () => undefined,
+  };
+
+  registerInvokeHandlers(
+    ui.webContents,
+    createWindowHandlers({
+      window,
+      services,
+      area,
+      snapshot: () => publisher.snapshot(),
+      runCommand: (id) => deps.runCommand(id, window, 'ui'),
+      onUiReady() {
+        show();
+        deps.onUiReady?.();
+      },
+    }),
+  );
+
+  base.on('focus', () => {
+    publishWindow();
+    deps.onFocused(window);
   });
+  base.on('blur', publishWindow);
+  base.on('enter-full-screen', publishWindow);
+  base.on('leave-full-screen', publishWindow);
 
   // The UI is one document for the life of the window: it never navigates, and a reload starts it lowered.
   ui.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -175,9 +258,14 @@ export function createOrielWindow(
     show();
   });
 
-  const window: OrielWindow = { base, ui, tabs };
   base.on('closed', () => {
     clearTimeout(showAnyway);
+    for (const stop of stopListening) {
+      stop();
+    }
+    for (const tab of tabs.state().tabs) {
+      services.prompts.cancelForTab(tab.id);
+    }
     tabs.dispose();
     if (!ui.webContents.isDestroyed()) {
       ui.webContents.close();
@@ -185,6 +273,6 @@ export function createOrielWindow(
     deps.onClosed(window);
   });
 
-  tabs.open(options.url ?? NEW_TAB_URL);
+  tabs.open(options.url ?? (services.settings.get().homepage || NEW_TAB_URL));
   return window;
 }

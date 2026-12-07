@@ -1,88 +1,178 @@
 /**
  * Runtime checks for everything the window UI sends. The main process trusts no argument until its guard has
  * passed: the UI is our own code, but a renderer is never a trust boundary we rely on.
+ *
+ * A guard checks shape and size only. What a value means (does this tab exist, may this address load, is this
+ * origin real) is for the handler, which knows the state.
  */
-import type { InvokeArg, InvokeChannel } from './channels';
+import type { InvokeChannel } from './channels';
 import { isCommandId } from './commands';
+import { MAX_HISTORY_PAGE, MAX_HISTORY_QUERY_LENGTH } from './history';
+import { CLEAR_DATA_RANGES, PERMISSION_KINDS } from './kinds';
+import { DEFAULT_SETTINGS, type SettingName, SETTING_NAMES } from './settings';
 
 /** Chromium refuses longer addresses. */
 export const MAX_URL_LENGTH = 2 * 1024 * 1024;
+/** Titles, search text, user names and passwords. */
+export const MAX_TEXT_LENGTH = 1024;
+export const MAX_ORIGIN_LENGTH = 2048;
+/** How many ids one request may name. */
+export const MAX_IDS = 1000;
 const MAX_INSET = 100_000;
 
-type Guard<T> = (value: unknown) => value is T;
+export type Guard = (value: unknown) => boolean;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isNothing(value: unknown): value is undefined {
-  return value === undefined;
+const nothing: Guard = (value) => value === undefined;
+const flag: Guard = (value) => typeof value === 'boolean';
+const id: Guard = (value) => typeof value === 'string' && value.length > 0 && value.length <= 64;
+const url: Guard = (value) =>
+  typeof value === 'string' && value.length > 0 && value.length <= MAX_URL_LENGTH;
+const origin: Guard = (value) =>
+  typeof value === 'string' && value.length > 0 && value.length <= MAX_ORIGIN_LENGTH;
+const distance: Guard = (value) =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_INSET;
+const index: Guard = (value) =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_INSET;
+const time: Guard = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+/** Text that may be empty. */
+function text(max = MAX_TEXT_LENGTH): Guard {
+  return (value) => typeof value === 'string' && value.length <= max;
 }
 
-function isId(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 64;
+function oneOf(allowed: readonly string[]): Guard {
+  return (value) => typeof value === 'string' && allowed.includes(value);
 }
 
-function isUrlText(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= MAX_URL_LENGTH;
+function optional(guard: Guard): Guard {
+  return (value) => value === undefined || guard(value);
 }
 
-function isDistance(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= MAX_INSET;
+function nullable(guard: Guard): Guard {
+  return (value) => value === null || guard(value);
 }
 
-function isIndex(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_INSET;
+function listOf(guard: Guard, max: number): Guard {
+  return (value) => Array.isArray(value) && value.length <= max && value.every(guard);
 }
 
-function optional<T>(value: unknown, guard: Guard<T>): value is T | undefined {
-  return value === undefined || guard(value);
+function within(min: number, max: number): Guard {
+  return (value) =>
+    typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
 }
 
-function isBoolean(value: unknown): value is boolean {
-  return typeof value === 'boolean';
-}
-
-function hasOnly(value: Readonly<Record<string, unknown>>, ...keys: readonly string[]): boolean {
-  return Object.keys(value).every((key) => keys.includes(key));
-}
-
-function isTabRef(value: unknown): value is InvokeArg<'tab:close'> {
-  return isRecord(value) && hasOnly(value, 'id') && isId(value['id']);
-}
-
-export const INVOKE_GUARDS: { readonly [K in InvokeChannel]: Guard<InvokeArg<K>> } = {
-  'state:get': isNothing,
-  'ui:ready': isNothing,
-  'layout:insets': (value): value is InvokeArg<'layout:insets'> =>
+/** An object with exactly these keys (optional ones may be absent) and nothing else. */
+function shape(fields: Readonly<Record<string, Guard>>): Guard {
+  const names = Object.keys(fields);
+  return (value) =>
     isRecord(value) &&
-    hasOnly(value, 'top', 'right', 'bottom', 'left') &&
-    isDistance(value['top']) &&
-    isDistance(value['right']) &&
-    isDistance(value['bottom']) &&
-    isDistance(value['left']),
-  'layout:overlay': (value): value is InvokeArg<'layout:overlay'> =>
-    isRecord(value) && hasOnly(value, 'open') && isBoolean(value['open']),
-  'focus:page': isNothing,
-  'tab:new': (value): value is InvokeArg<'tab:new'> =>
-    value === undefined ||
-    (isRecord(value) &&
-      hasOnly(value, 'url', 'background') &&
-      optional(value['url'], isUrlText) &&
-      optional(value['background'], isBoolean)),
-  'tab:close': isTabRef,
-  'tab:activate': isTabRef,
-  'tab:move': (value): value is InvokeArg<'tab:move'> =>
-    isRecord(value) &&
-    hasOnly(value, 'id', 'toIndex') &&
-    isId(value['id']) &&
-    isIndex(value['toIndex']),
-  'nav:go': (value): value is InvokeArg<'nav:go'> =>
-    isRecord(value) && hasOnly(value, 'id', 'url') && isId(value['id']) && isUrlText(value['url']),
-  'nav:back': isTabRef,
-  'nav:forward': isTabRef,
-  'nav:reload': isTabRef,
-  'nav:stop': isTabRef,
-  'command:run': (value): value is InvokeArg<'command:run'> =>
-    isRecord(value) && hasOnly(value, 'id') && isCommandId(value['id']),
+    Object.keys(value).every((key) => names.includes(key)) &&
+    names.every((name) => fields[name]?.(value[name]) === true);
+}
+
+/** Any subset of the settings, each field of the type its default has. The handler checks the values. */
+const settingsPatch: Guard = (value) =>
+  isRecord(value) &&
+  Object.keys(value).every(
+    (key) =>
+      (SETTING_NAMES as readonly string[]).includes(key) &&
+      typeof value[key] === typeof DEFAULT_SETTINGS[key as SettingName] &&
+      (typeof value[key] !== 'string' || (value[key] as string).length <= MAX_ORIGIN_LENGTH),
+  );
+
+const tabRef = shape({ id });
+const itemRef = shape({ id });
+
+export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
+  'state:get': nothing,
+  'ui:ready': nothing,
+  'app:info': nothing,
+
+  'layout:insets': shape({ top: distance, right: distance, bottom: distance, left: distance }),
+  'layout:overlay': shape({ open: flag }),
+  'focus:page': nothing,
+
+  'tab:new': optional(
+    shape({ url: optional(url), background: optional(flag), afterId: optional(id) }),
+  ),
+  'tab:close': tabRef,
+  'tab:activate': tabRef,
+  'tab:move': shape({ id, toIndex: index }),
+  'tab:pin': shape({ id, pinned: flag }),
+  'tab:mute': shape({ id, muted: flag }),
+  'tab:duplicate': tabRef,
+  'tab:reopen': nothing,
+
+  'nav:go': shape({ id, url }),
+  'nav:back': tabRef,
+  'nav:forward': tabRef,
+  'nav:reload': tabRef,
+  'nav:stop': tabRef,
+  'nav:proceed': tabRef,
+
+  'find:open': tabRef,
+  'find:query': shape({ id, query: text() }),
+  'find:step': shape({ id, forward: flag }),
+  'find:close': tabRef,
+
+  'popup:open': tabRef,
+
+  'bookmarks:add': shape({
+    title: text(),
+    url,
+    parentId: optional(id),
+    index: optional(index),
+  }),
+  'bookmarks:add-folder': shape({ title: text(), parentId: optional(id), index: optional(index) }),
+  'bookmarks:update': shape({ id, title: optional(text()), url: optional(url) }),
+  'bookmarks:move': shape({ id, parentId: nullable(id), index }),
+  'bookmarks:remove': itemRef,
+  'bookmarks:undo-remove': nothing,
+
+  'downloads:pause': itemRef,
+  'downloads:resume': itemRef,
+  'downloads:cancel': itemRef,
+  'downloads:retry': itemRef,
+  'downloads:open': itemRef,
+  'downloads:show': itemRef,
+  'downloads:remove': itemRef,
+  'downloads:clear': nothing,
+
+  'prompt:permission': shape({ id, allow: flag, remember: flag }),
+  'prompt:sign-in': shape({ id, username: text(), password: text() }),
+  'prompt:external': shape({ id, allow: flag }),
+  'prompt:cancel': itemRef,
+
+  'permissions:set': shape({
+    origin,
+    permission: oneOf(PERMISSION_KINDS),
+    setting: oneOf(['allow', 'block', 'ask']),
+  }),
+  'permissions:clear': optional(shape({ origin: optional(origin) })),
+  'site:clear-data': shape({ origin }),
+
+  'settings:set': settingsPatch,
+  'settings:reset': nothing,
+
+  'history:query': shape({
+    text: text(MAX_HISTORY_QUERY_LENGTH),
+    before: optional(time),
+    limit: within(1, MAX_HISTORY_PAGE),
+  }),
+  'history:remove': shape({ ids: listOf(id, MAX_IDS) }),
+  'history:index': nothing,
+
+  'data:clear': shape({
+    range: oneOf(CLEAR_DATA_RANGES),
+    history: flag,
+    cookies: flag,
+    cache: flag,
+    downloads: flag,
+  }),
+
+  'command:run': shape({ id: isCommandId }),
 };

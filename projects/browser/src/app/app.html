@@ -14,12 +14,16 @@
       (closeTab)="closeTab($event)"
       (newTab)="newTab()"
       (moveTab)="moveTab($event)"
+      (togglePinned)="togglePinned($event)"
+      (toggleMuted)="toggleMuted($event)"
+      (duplicateTab)="duplicateTab($event)"
     />
   </div>
   <ori-nav-toolbar
     [canGoBack]="active()?.canGoBack ?? false"
     [canGoForward]="active()?.canGoForward ?? false"
     [loading]="active()?.loading ?? false"
+    [showHome]="settings().showHomeButton"
     (back)="back()"
     (forward)="forward()"
     (reload)="reload()"
@@ -32,16 +36,30 @@
       [(query)]="query"
       (navigate)="go($event)"
     />
+    <ori-toolbar-actions oriToolbarEnd />
   </ori-nav-toolbar>
+  @if (settings().showBookmarksBar) {
+    <ori-bookmarks-band />
+  }
 </header>
 
-<div class="shell__page" oriPageSlot role="region" aria-label="Page content">
-  @if (notice(); as notice) {
-    <main class="shell__notice">
-      <h1>{{ notice.heading }}</h1>
-      @if (notice.detail) {
-        <p>{{ notice.detail }}</p>
-      }
-    </main>
+<ori-find-band />
+
+<!--
+  The page area. For a web page it is a named region holding one way in for screen-reader users; the page itself
+  is the tab's native view, laid exactly over this element. For anything else the page host draws a <main> here.
+-->
+<div
+  class="shell__page"
+  oriPageSlot
+  [attr.role]="showsWebPage() ? 'region' : null"
+  [attr.aria-label]="showsWebPage() ? 'Page content' : null"
+>
+  @if (showsWebPage()) {
+    <button class="shell__to-page" type="button" (click)="focusPage()">Go to page content</button>
   }
+  <ori-page-host />
+  <ori-prompt-layer />
 </div>
+
+<ori-notices />

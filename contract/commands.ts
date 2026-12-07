@@ -44,6 +44,15 @@ export const COMMANDS = {
     handler: 'main',
   },
   'tab.duplicate': { label: 'Duplicate tab', handler: 'main' },
+  'tab.select1': { label: 'Go to tab 1', keys: 'Mod+1', reserved: true, handler: 'main' },
+  'tab.select2': { label: 'Go to tab 2', keys: 'Mod+2', reserved: true, handler: 'main' },
+  'tab.select3': { label: 'Go to tab 3', keys: 'Mod+3', reserved: true, handler: 'main' },
+  'tab.select4': { label: 'Go to tab 4', keys: 'Mod+4', reserved: true, handler: 'main' },
+  'tab.select5': { label: 'Go to tab 5', keys: 'Mod+5', reserved: true, handler: 'main' },
+  'tab.select6': { label: 'Go to tab 6', keys: 'Mod+6', reserved: true, handler: 'main' },
+  'tab.select7': { label: 'Go to tab 7', keys: 'Mod+7', reserved: true, handler: 'main' },
+  'tab.select8': { label: 'Go to tab 8', keys: 'Mod+8', reserved: true, handler: 'main' },
+  'tab.selectLast': { label: 'Go to the last tab', keys: 'Mod+9', reserved: true, handler: 'main' },
   'window.new': { label: 'New window', keys: 'Mod+N', reserved: true, handler: 'main' },
   'window.newPrivate': {
     label: 'New private window',
@@ -80,7 +89,7 @@ export const COMMANDS = {
     macKeys: 'Mod+Shift+G',
     handler: 'ui',
   },
-  'zoom.in': { label: 'Zoom in', keys: 'Mod+=', handler: 'main' },
+  'zoom.in': { label: 'Zoom in', keys: 'Mod+= Mod+Shift+=', handler: 'main' },
   'zoom.out': { label: 'Zoom out', keys: 'Mod+-', handler: 'main' },
   'zoom.reset': { label: 'Actual size', keys: 'Mod+0', handler: 'main' },
   'page.print': { label: 'Print', keys: 'Mod+P', handler: 'main' },
@@ -114,6 +123,22 @@ export const COMMANDS = {
 export type CommandId = keyof typeof COMMANDS;
 
 export const COMMAND_IDS = Object.keys(COMMANDS) as readonly CommandId[];
+
+/** `tab.select1` … `tab.select8`, in order: the command at index `n` goes to tab `n + 1`. */
+export const TAB_SELECT_COMMANDS = [
+  'tab.select1',
+  'tab.select2',
+  'tab.select3',
+  'tab.select4',
+  'tab.select5',
+  'tab.select6',
+  'tab.select7',
+  'tab.select8',
+] as const satisfies readonly CommandId[];
+
+export function commandSpec(id: CommandId): CommandSpec {
+  return COMMANDS[id];
+}
 
 /** The shortcut alternatives of a command on one platform, or `''` when it has none there. */
 export function commandKeys(id: CommandId, mac: boolean): string {

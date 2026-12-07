@@ -1,0 +1,129 @@
+import { app } from 'electron';
+import type { CommandId, Snapshot } from '@oriel/contract';
+import { clearBrowsingData } from '../browsing-data/clear-data';
+import type { InvokeHandlers } from '../ipc/register';
+import type { Services } from '../services';
+import { scaleInsets } from './layout';
+import type { PageArea } from './page-area';
+import type { OrielWindow } from './window';
+
+export interface WindowHandlerDeps {
+  readonly window: OrielWindow;
+  readonly services: Services;
+  readonly area: PageArea;
+  readonly snapshot: () => Snapshot;
+  readonly runCommand: (id: CommandId) => void;
+  readonly onUiReady: () => void;
+}
+
+/**
+ * What each request of the window UI does. Every argument has already passed its guard (`contract/guards.ts`),
+ * so a handler only has to decide what the request means in this window.
+ */
+export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
+  const { window, services, area } = deps;
+  const { tabs, profile } = window;
+  const { bookmarks, prompts, settings } = services;
+
+  return {
+    'state:get': deps.snapshot,
+    'ui:ready': deps.onUiReady,
+    'app:info': () => ({
+      name: app.getName(),
+      version: app.getVersion(),
+      chromium: process.versions.chrome,
+      electron: process.versions.electron,
+    }),
+
+    'layout:insets': (insets) =>
+      area.setInsets(scaleInsets(insets, window.ui.webContents.getZoomFactor())),
+    'layout:overlay': ({ open }) => {
+      area.setRaised(open);
+      return { backdrop: null };
+    },
+    'focus:page': () => {
+      tabs.focusPage();
+    },
+
+    'tab:new': (request) =>
+      tabs.open(request?.url, { background: request?.background, afterId: request?.afterId }),
+    'tab:close': ({ id }) => tabs.close(id),
+    'tab:activate': ({ id }) => tabs.activate(id),
+    'tab:move': (move) => tabs.move(move),
+    'tab:pin': ({ id, pinned }) => tabs.pin(id, pinned),
+    'tab:mute': ({ id, muted }) => tabs.mute(id, muted),
+    'tab:duplicate': ({ id }) => tabs.duplicate(id),
+    'tab:reopen': () => tabs.reopen(),
+
+    'nav:go': ({ id, url }) => tabs.navigate(id, url, { typed: true }),
+    'nav:back': ({ id }) => tabs.back(id),
+    'nav:forward': ({ id }) => tabs.forward(id),
+    'nav:reload': ({ id }) => tabs.reload(id),
+    'nav:stop': ({ id }) => tabs.stop(id),
+    'nav:proceed': ({ id }) => tabs.proceed(id),
+
+    'find:open': ({ id }) => tabs.openFind(id),
+    'find:query': ({ id, query }) => tabs.queryFind(id, query),
+    'find:step': ({ id, forward }) => tabs.stepFind(id, forward),
+    'find:close': ({ id }) => tabs.closeFind(id),
+
+    'popup:open': ({ id }) => tabs.openBlockedPopup(id),
+
+    'bookmarks:add': (bookmark) => required(bookmarks.add(bookmark), 'bookmarks:add'),
+    'bookmarks:add-folder': (folder) =>
+      required(bookmarks.addFolder(folder), 'bookmarks:add-folder'),
+    'bookmarks:update': (change) => {
+      bookmarks.update(change);
+    },
+    'bookmarks:move': (move) => {
+      bookmarks.move(move);
+    },
+    'bookmarks:remove': ({ id }) => {
+      bookmarks.remove(id);
+    },
+    'bookmarks:undo-remove': () => bookmarks.undoRemove(),
+
+    'downloads:pause': ({ id }) => profile.downloads.pause(id),
+    'downloads:resume': ({ id }) => profile.downloads.resume(id),
+    'downloads:cancel': ({ id }) => profile.downloads.cancel(id),
+    'downloads:retry': ({ id }) => profile.downloads.retry(id),
+    'downloads:open': ({ id }) => profile.downloads.open(id),
+    'downloads:show': ({ id }) => profile.downloads.show(id),
+    'downloads:remove': ({ id }) => profile.downloads.remove(id),
+    'downloads:clear': () => profile.downloads.clear(),
+
+    'prompt:permission': ({ id, allow, remember }) => {
+      prompts.answer(id, 'permission', { allow, remember });
+    },
+    'prompt:sign-in': ({ id, username, password }) => {
+      prompts.answer(id, 'signIn', { username, password });
+    },
+    'prompt:external': ({ id, allow }) => {
+      prompts.answer(id, 'external', { allow });
+    },
+    'prompt:cancel': ({ id }) => prompts.cancel(id),
+
+    'permissions:set': (change) => profile.permissions.set(change),
+    'permissions:clear': (request) => profile.permissions.clear(request?.origin),
+    'site:clear-data': ({ origin }) => profile.session.clearStorageData({ origin }),
+
+    'settings:set': (patch) => settings.set(patch),
+    'settings:reset': () => settings.reset(),
+
+    'history:query': (query) => profile.history.query(query),
+    'history:remove': ({ ids }) => profile.history.remove(ids),
+    'history:index': () => profile.history.index(),
+
+    'data:clear': (request) => clearBrowsingData(request, profile),
+
+    'command:run': ({ id }) => deps.runCommand(id),
+  };
+}
+
+/** A request that names something missing is answered with an error the UI can show. */
+function required<T>(value: T | null, channel: string): T {
+  if (value === null) {
+    throw new Error(`${channel}: there is no such folder`);
+  }
+  return value;
+}

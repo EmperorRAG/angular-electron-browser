@@ -1,42 +1,98 @@
-import { type Session, type WebContents, WebContentsView } from 'electron';
+import { type NavigationEntry, type Session, type WebContents, WebContentsView } from 'electron';
 import {
   activeAfterClose,
+  type FindState,
   INTERNAL_PAGE_TITLES,
   moveItem,
   NEW_TAB_URL,
+  type NewTabRequest,
   type OriTabMove,
   parseInternalUrl,
+  schemeOf,
   securityOf,
   type TabContent,
   type TabState,
   type TabsState,
 } from '@oriel/contract';
+import type { HistoryStore, TabOwner } from '../services';
 import { navigationVerdict } from '../sessions/url-policy';
 import type { PageArea } from '../windows/page-area';
 
 export interface TabControllerDeps {
   readonly session: Session;
   readonly area: PageArea;
+  readonly history: Pick<HistoryStore, 'record' | 'retitle'>;
+  /** Hosts whose certificate problem the person chose to pass, for this run of the browser. */
+  readonly certificateExceptions: Set<string>;
   /** Called with the new state after every change, at most once per turn of the event loop. */
   readonly publish: (state: TabsState) => void;
+  /** A tab closed or went to another page: whatever its page was asking the person is over. */
+  readonly onPageLeft: (tabId: string) => void;
+  /** A page was stopped from opening a window. */
+  readonly onPopupBlocked: (tabId: string) => void;
   /** The last tab was closed. */
   readonly onEmpty: () => void;
+  readonly now?: () => number;
 }
+
+/** A tab's history, to give to another tab: a duplicate, a reopened tab, a restored session. */
+export interface TabHistory {
+  readonly entries: readonly NavigationEntry[];
+  readonly index: number;
+}
+
+export interface OpenOptions extends Omit<NewTabRequest, 'url'> {
+  readonly pinned?: boolean;
+  /** Start with this history instead of one address. */
+  readonly history?: TabHistory;
+  /** Where in the strip. Without it: after `afterId`, or last. */
+  readonly index?: number;
+}
+
+export type ZoomChange = 'in' | 'out' | 'reset';
 
 export interface TabController {
   /** Opens a tab and returns its id. An address that may not load opens the new tab page instead. */
-  open(url?: string, options?: { readonly background?: boolean }): string;
+  open(url?: string, options?: OpenOptions): string;
   close(id: string): void;
   /** `false` when there is no such tab. */
   activate(id: string): boolean;
+  /** Goes `by` tabs along the strip, wrapping at the ends. */
+  activateRelative(by: number): void;
+  /** Goes to the tab at `index`, or to the last one when there are fewer. */
+  activateIndex(index: number): void;
   move(move: OriTabMove): void;
-  navigate(id: string, url: string): void;
+  pin(id: string, pinned: boolean): void;
+  mute(id: string, muted: boolean): void;
+  /** Opens a copy of a tab, history included, next to it. Returns the copy's id. */
+  duplicate(id: string): string | null;
+  /** Reopens the tab closed last, where it was. */
+  reopen(): boolean;
+  /** `typed`: the person entered the address, as opposed to following a link or a bookmark. */
+  navigate(id: string, url: string, options?: { readonly typed?: boolean }): void;
   back(id: string): void;
   forward(id: string): void;
-  reload(id: string): void;
+  reload(id: string, options?: { readonly ignoreCache?: boolean }): void;
   stop(id: string): void;
+  /** Loads the page behind a certificate warning anyway. */
+  proceed(id: string): void;
+  openFind(id: string): void;
+  queryFind(id: string, query: string): void;
+  stepFind(id: string, forward: boolean): void;
+  closeFind(id: string): void;
+  zoom(id: string, change: ZoomChange): void;
+  print(id: string): void;
+  toggleDevTools(id: string): void;
+  /** Opens the newest window the tab's page was stopped from opening. */
+  openBlockedPopup(id: string): void;
   /** Moves keyboard focus into the active tab's page, when a web page is showing. */
   focusPage(): boolean;
+  activeId(): string | null;
+  has(id: string): boolean;
+  /** The tab a page belongs to, if it is one of this window's. */
+  ownerOf(contents: WebContents): TabOwner | undefined;
+  /** Each tab's history, in strip order: what a restored session needs. */
+  histories(): readonly (TabHistory & { readonly pinned: boolean; readonly active: boolean })[];
   state(): TabsState;
   /** Closes every tab's web contents. The window is going away. */
   dispose(): void;
@@ -49,14 +105,38 @@ interface Tab {
   url: string;
   loading: boolean;
   audible: boolean;
+  pinned: boolean;
   content: TabContent;
   pendingUrl: string | null;
   /** The person sent this tab somewhere from the address bar: its page takes keyboard focus once it shows. */
   wantsFocus: boolean;
+  /** The navigation on its way was typed by the person. */
+  typed: boolean;
+  find: FindState | null;
+  /** The id of the newest `findInPage` request; older results are dropped. */
+  findRequest: number;
+  /** Addresses of the windows the page was stopped from opening, oldest first. */
+  blockedPopups: readonly string[];
+  /** When the person last pressed a key or a button in the page. */
+  lastInputAt: number;
+  /** History to load when the tab is first shown: a restored tab costs nothing until then. */
+  waiting: TabHistory | null;
+}
+
+interface ClosedTab extends TabHistory {
+  readonly position: number;
+  readonly pinned: boolean;
 }
 
 /** `ERR_ABORTED`: the load was replaced or became a download. Not a failure to show. */
 const ABORTED = -3;
+/** Chromium's certificate errors: `ERR_CERT_COMMON_NAME_INVALID` (-200) to `ERR_CERT_END` (-219). */
+const isCertificateError = (code: number): boolean => code <= -200 && code > -220;
+const ZOOM_STEPS = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+const CLOSED_TABS_KEPT = 25;
+const BLOCKED_POPUPS_KEPT = 10;
+/** How long after a key or a click a page may open a window: Chromium's own allowance for user activation. */
+const POPUP_GRACE_MS = 5000;
 
 // Pages may not declare parts of themselves a window drag region: Electron honours `app-region` in every page.
 const NO_DRAG_REGIONS =
@@ -75,15 +155,32 @@ function titleFor(content: TabContent, contents: WebContents, url: string): stri
     : contents.getTitle() || url;
 }
 
+function hostOf(url: string): string {
+  return URL.canParse(url) ? new URL(url).host : '';
+}
+
+function withoutFragment(url: string): string {
+  const hash = url.indexOf('#');
+  return hash < 0 ? url : url.slice(0, hash);
+}
+
+/** Only pages on the web or on disk go into history; Oriel's own pages and error pages do not. */
+function isRecorded(url: string): boolean {
+  return ['http', 'https', 'file'].includes(schemeOf(url));
+}
+
 /** One window's tabs: their native views, what each one shows, and which is active. */
 export function createTabController(deps: TabControllerDeps): TabController {
+  const now = deps.now ?? Date.now;
   let tabs: readonly Tab[] = [];
+  let closed: readonly ClosedTab[] = [];
   let activeId: string | null = null;
   let pending = false;
   let disposed = false;
 
   const find = (id: string): Tab | undefined => tabs.find((tab) => tab.id === id);
   const active = (): Tab | undefined => (activeId ? find(activeId) : undefined);
+  const pinnedCount = (): number => tabs.filter((tab) => tab.pinned).length;
 
   function snapshot(tab: Tab): TabState {
     const contents = tab.view.webContents;
@@ -96,7 +193,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       loading: tab.loading,
       audible: tab.audible,
       muted: contents.isAudioMuted(),
-      pinned: false,
+      pinned: tab.pinned,
       crashed: tab.content.kind === 'crashed',
       content: tab.content,
       pendingUrl: tab.pendingUrl,
@@ -104,12 +201,13 @@ export function createTabController(deps: TabControllerDeps): TabController {
       canGoForward: history.canGoForward(),
       security: securityOf(tab.url),
       zoomPercent: Math.round(contents.getZoomFactor() * 100),
-      find: null,
+      find: tab.find,
+      blockedPopups: tab.blockedPopups.length,
     };
   }
 
   function state(): TabsState {
-    return { tabs: tabs.map(snapshot), activeId, canReopenClosed: false };
+    return { tabs: tabs.map(snapshot), activeId, canReopenClosed: closed.length > 0 };
   }
 
   /** Publishes once the current turn's changes are all in. */
@@ -129,6 +227,11 @@ export function createTabController(deps: TabControllerDeps): TabController {
   /** The native view shows only for a web page; the window UI draws every other kind of content. */
   function sync(): void {
     const tab = active();
+    if (tab?.waiting) {
+      const { entries, index } = tab.waiting;
+      tab.waiting = null;
+      restore(tab, { entries, index });
+    }
     const page = tab?.content.kind === 'web' ? tab : undefined;
     deps.area.show(page?.view ?? null);
     if (page?.wantsFocus) {
@@ -145,14 +248,55 @@ export function createTabController(deps: TabControllerDeps): TabController {
     changed();
   }
 
+  function restore(tab: Tab, history: TabHistory): void {
+    tab.view.webContents.navigationHistory
+      .restore({ entries: [...history.entries], index: history.index })
+      .catch(() => undefined);
+  }
+
+  function historyOf(tab: Tab): TabHistory {
+    if (tab.waiting) {
+      return tab.waiting;
+    }
+    const history = tab.view.webContents.navigationHistory;
+    const entries = history.getAllEntries();
+    return entries.length
+      ? { entries, index: history.getActiveIndex() }
+      : { entries: [{ url: tab.url, title: tab.title }], index: 0 };
+  }
+
   function forget(tab: Tab): void {
     const ids = tabs.map((each) => each.id);
     tabs = tabs.filter((each) => each !== tab);
     activeId = activeAfterClose(ids, tab.id, activeId);
+    deps.onPageLeft(tab.id);
     sync();
     if (!tabs.length && !disposed) {
       deps.onEmpty();
     }
+  }
+
+  function setZoom(tab: Tab, change: ZoomChange): void {
+    const contents = tab.view.webContents;
+    const current = Math.round(contents.getZoomFactor() * 100);
+    const next =
+      change === 'reset'
+        ? 100
+        : change === 'in'
+          ? (ZOOM_STEPS.find((step) => step > current) ?? current)
+          : (ZOOM_STEPS.findLast((step) => step < current) ?? current);
+    contents.setZoomFactor(next / 100);
+    changed();
+  }
+
+  function runFind(tab: Tab, forward: boolean, isNew: boolean): void {
+    if (!tab.find?.query || tab.content.kind !== 'web') {
+      return;
+    }
+    tab.findRequest = tab.view.webContents.findInPage(tab.find.query, {
+      forward,
+      findNext: isNew,
+    });
   }
 
   function watch(tab: Tab): void {
@@ -172,34 +316,81 @@ export function createTabController(deps: TabControllerDeps): TabController {
       tab.pendingUrl = null;
       tab.content = contentFor(url);
       tab.title = titleFor(tab.content, contents, url);
+      tab.blockedPopups = [];
+      if (tab.find) {
+        tab.find = { ...tab.find, activeMatch: 0, totalMatches: 0 };
+      }
       void contents.insertCSS(NO_DRAG_REGIONS, { cssOrigin: 'user' }).catch(() => undefined);
+      if (isRecorded(url)) {
+        deps.history.record({ url, title: tab.title, typed: tab.typed, at: now() });
+      }
+      tab.typed = false;
+      deps.onPageLeft(tab.id);
       sync();
     });
     contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
-      if (isMainFrame) {
-        tab.url = url;
-        changed();
+      if (!isMainFrame) {
+        return;
       }
+      // A new address within the same document (a single-page app's own navigation) is a visit; a jump to
+      // another part of the same page is not.
+      if (isRecorded(url) && withoutFragment(url) !== withoutFragment(tab.url)) {
+        deps.history.record({ url, title: tab.title, typed: false, at: now() });
+      }
+      tab.url = url;
+      changed();
+    });
+    contents.on('did-finish-load', () => {
+      // The find bar stays open across pages: search the new one for the same words.
+      runFind(tab, true, true);
     });
     contents.on('did-fail-load', (_event, code, description, failedUrl, isMainFrame) => {
-      if (isMainFrame && code !== ABORTED) {
-        tab.url = failedUrl;
-        tab.pendingUrl = null;
-        tab.wantsFocus = false;
-        tab.title = failedUrl;
-        tab.content = { kind: 'error', code, description, failedUrl };
-        sync();
+      if (!isMainFrame || code === ABORTED) {
+        return;
+      }
+      tab.url = failedUrl;
+      tab.pendingUrl = null;
+      tab.wantsFocus = false;
+      tab.typed = false;
+      tab.title = failedUrl;
+      tab.content = isCertificateError(code)
+        ? { kind: 'certificate', error: description, host: hostOf(failedUrl), failedUrl }
+        : { kind: 'error', code, description, failedUrl };
+      sync();
+    });
+    contents.on('certificate-error', (event, url, _error, _certificate, callback) => {
+      if (deps.certificateExceptions.has(hostOf(url))) {
+        event.preventDefault();
+        callback(true);
       }
     });
     contents.on('page-title-updated', (_event, title) => {
       if (tab.content.kind === 'web') {
         tab.title = title;
+        deps.history.retitle(tab.url, title);
         changed();
       }
     });
     contents.on('audio-state-changed', (event) => {
       tab.audible = event.audible;
       changed();
+    });
+    contents.on('found-in-page', (_event, result) => {
+      if (tab.find && result.requestId === tab.findRequest) {
+        tab.find = {
+          ...tab.find,
+          activeMatch: result.activeMatchOrdinal,
+          totalMatches: result.matches,
+        };
+        changed();
+      }
+    });
+    // Ctrl or Command with the wheel. Electron reports the wish; changing the zoom is ours to do.
+    contents.on('zoom-changed', (_event, direction) => setZoom(tab, direction));
+    contents.on('input-event', (_event, input) => {
+      if (input.type === 'mouseDown' || input.type === 'keyDown' || input.type === 'touchEnd') {
+        tab.lastInputAt = now();
+      }
     });
     contents.on('render-process-gone', (_event, details) => {
       if (details.reason !== 'clean-exit') {
@@ -232,20 +423,27 @@ export function createTabController(deps: TabControllerDeps): TabController {
         event.preventDefault();
       }
     });
-    // A new window is a new tab.
+    // A new window is a new tab, next to the one that asked. One the person did not ask for is held back.
     contents.setWindowOpenHandler(({ url, disposition }) => {
-      if (navigationVerdict({ url, initiator: 'page', mainFrame: true }) === 'allow') {
-        setImmediate(() => {
-          if (!disposed) {
-            open(url, { background: disposition === 'background-tab' });
-          }
-        });
+      if (navigationVerdict({ url, initiator: 'page', mainFrame: true }) !== 'allow') {
+        return { action: 'deny' };
       }
+      if (now() - tab.lastInputAt > POPUP_GRACE_MS) {
+        tab.blockedPopups = [...tab.blockedPopups, url].slice(-BLOCKED_POPUPS_KEPT);
+        deps.onPopupBlocked(tab.id);
+        changed();
+        return { action: 'deny' };
+      }
+      setImmediate(() => {
+        if (!disposed) {
+          open(url, { background: disposition === 'background-tab', afterId: tab.id });
+        }
+      });
       return { action: 'deny' };
     });
   }
 
-  function create(url: string): Tab {
+  function create(url: string, pinned: boolean): Tab {
     const view = new WebContentsView({
       webPreferences: {
         session: deps.session,
@@ -269,28 +467,55 @@ export function createTabController(deps: TabControllerDeps): TabController {
       url,
       loading: false,
       audible: false,
+      pinned,
       content,
       pendingUrl: null,
       wantsFocus: false,
+      typed: false,
+      find: null,
+      findRequest: 0,
+      blockedPopups: [],
+      lastInputAt: 0,
+      waiting: null,
     };
     watch(tab);
     return tab;
   }
 
-  function open(
-    url: string = NEW_TAB_URL,
-    options: { readonly background?: boolean } = {},
-  ): string {
+  /** Where a new tab goes: pinned tabs keep to the start of the strip, and nothing else may sit among them. */
+  function placeFor(options: OpenOptions): number {
+    const pinned = pinnedCount();
+    if (options.pinned) {
+      return Math.min(options.index ?? pinned, pinned);
+    }
+    if (options.index !== undefined) {
+      return Math.min(Math.max(options.index, pinned), tabs.length);
+    }
+    const opener = options.afterId ? tabs.findIndex((tab) => tab.id === options.afterId) : -1;
+    return opener < 0 ? tabs.length : Math.max(opener + 1, pinned);
+  }
+
+  function open(url: string = NEW_TAB_URL, options: OpenOptions = {}): string {
+    const entry = options.history?.entries[options.history.index];
+    const wanted = entry?.url ?? url;
     const target =
-      navigationVerdict({ url, initiator: 'browser', mainFrame: true }) === 'allow'
-        ? url
+      navigationVerdict({ url: wanted, initiator: 'browser', mainFrame: true }) === 'allow'
+        ? wanted
         : NEW_TAB_URL;
-    const tab = create(target);
-    tabs = [...tabs, tab];
-    if (!options.background || !active()) {
+    const tab = create(target, options.pinned ?? false);
+    const at = placeFor(options);
+    tabs = [...tabs.slice(0, at), tab, ...tabs.slice(at)];
+    const shown = !options.background || !active();
+    if (shown) {
       activeId = tab.id;
     }
-    load(tab, target);
+    if (options.history && target === wanted) {
+      tab.title = entry?.title || tab.title;
+      // A tab opened in the background with a history (a restored session) loads when it is first shown.
+      tab.waiting = options.history;
+    } else {
+      load(tab, target);
+    }
     sync();
     return tab.id;
   }
@@ -302,32 +527,102 @@ export function createTabController(deps: TabControllerDeps): TabController {
     }
   }
 
+  function activate(id: string): boolean {
+    if (!find(id)) {
+      return false;
+    }
+    activeId = id;
+    sync();
+    return true;
+  }
+
   return {
     open,
     state,
+    activate,
+    activeId: () => activeId,
+    has: (id) => find(id) !== undefined,
     close(id) {
       const tab = find(id);
-      if (tab) {
-        forget(tab);
-        destroy(tab);
+      if (!tab) {
+        return;
+      }
+      closed = [
+        ...closed,
+        { ...historyOf(tab), position: tabs.indexOf(tab), pinned: tab.pinned },
+      ].slice(-CLOSED_TABS_KEPT);
+      forget(tab);
+      destroy(tab);
+    },
+    activateRelative(by) {
+      const index = tabs.findIndex((tab) => tab.id === activeId);
+      const next = tabs[(index + by + tabs.length) % tabs.length];
+      if (index >= 0 && next) {
+        activate(next.id);
       }
     },
-    activate(id) {
-      if (!find(id)) {
-        return false;
+    activateIndex(index) {
+      const tab = tabs[Math.min(index, tabs.length - 1)];
+      if (tab) {
+        activate(tab.id);
       }
-      activeId = id;
-      sync();
-      return true;
     },
     move({ id, toIndex }) {
-      tabs = moveItem(tabs, id, toIndex);
+      const tab = find(id);
+      if (!tab) {
+        return;
+      }
+      // A tab stays on its own side of the line between pinned and unpinned tabs.
+      const pinned = pinnedCount();
+      const to = tab.pinned ? Math.min(toIndex, pinned - 1) : Math.max(toIndex, pinned);
+      tabs = moveItem(tabs, id, to);
       changed();
     },
-    navigate(id, url) {
+    pin(id, pinned) {
+      const tab = find(id);
+      if (!tab || tab.pinned === pinned) {
+        return;
+      }
+      const rest = tabs.filter((each) => each !== tab);
+      tab.pinned = pinned;
+      // Pinning puts it last among the pinned tabs; unpinning puts it first among the others.
+      const at = rest.filter((each) => each.pinned).length;
+      tabs = [...rest.slice(0, at), tab, ...rest.slice(at)];
+      changed();
+    },
+    mute(id, muted) {
+      const tab = find(id);
+      if (tab) {
+        tab.view.webContents.setAudioMuted(muted);
+        changed();
+      }
+    },
+    duplicate(id) {
+      const tab = find(id);
+      if (!tab) {
+        return null;
+      }
+      return open(tab.url, { history: historyOf(tab), afterId: tab.id });
+    },
+    reopen() {
+      const last = closed.at(-1);
+      if (!last) {
+        return false;
+      }
+      closed = closed.slice(0, -1);
+      open(undefined, {
+        history: { entries: last.entries, index: last.index },
+        index: last.position,
+        pinned: last.pinned,
+      });
+      return true;
+    },
+    navigate(id, url, options = {}) {
       const tab = find(id);
       if (tab && navigationVerdict({ url, initiator: 'browser', mainFrame: true }) === 'allow') {
         tab.wantsFocus = tab.id === activeId;
+        tab.typed = options.typed ?? false;
+        tab.waiting = null;
         load(tab, url);
         sync();
       }
@@ -344,11 +639,86 @@ export function createTabController(deps: TabControllerDeps): TabController {
         history.goForward();
       }
     },
-    reload(id) {
-      find(id)?.view.webContents.reload();
+    reload(id, options = {}) {
+      const contents = find(id)?.view.webContents;
+      if (options.ignoreCache) {
+        contents?.reloadIgnoringCache();
+      } else {
+        contents?.reload();
+      }
     },
     stop(id) {
       find(id)?.view.webContents.stop();
+    },
+    proceed(id) {
+      const tab = find(id);
+      if (tab?.content.kind === 'certificate') {
+        deps.certificateExceptions.add(tab.content.host);
+        load(tab, tab.content.failedUrl);
+      }
+    },
+    openFind(id) {
+      const tab = find(id);
+      if (tab && tab.content.kind === 'web' && !tab.find) {
+        tab.find = { query: '', activeMatch: 0, totalMatches: 0 };
+        changed();
+      }
+    },
+    queryFind(id, query) {
+      const tab = find(id);
+      if (!tab || tab.content.kind !== 'web') {
+        return;
+      }
+      tab.find = { query, activeMatch: 0, totalMatches: 0 };
+      if (query) {
+        runFind(tab, true, true);
+      } else {
+        // `findInPage` refuses empty text: clearing the field clears the highlights.
+        tab.findRequest = 0;
+        tab.view.webContents.stopFindInPage('clearSelection');
+      }
+      changed();
+    },
+    stepFind(id, forward) {
+      const tab = find(id);
+      if (tab) {
+        runFind(tab, forward, false);
+      }
+    },
+    closeFind(id) {
+      const tab = find(id);
+      if (tab?.find) {
+        tab.find = null;
+        tab.findRequest = 0;
+        tab.view.webContents.stopFindInPage('keepSelection');
+        changed();
+      }
+    },
+    zoom(id, change) {
+      const tab = find(id);
+      if (tab) {
+        setZoom(tab, change);
+      }
+    },
+    print(id) {
+      const tab = find(id);
+      if (tab?.content.kind === 'web') {
+        tab.view.webContents.print();
+      }
+    },
+    toggleDevTools(id) {
+      const tab = find(id);
+      if (tab?.content.kind === 'web') {
+        tab.view.webContents.toggleDevTools();
+      }
+    },
+    openBlockedPopup(id) {
+      const tab = find(id);
+      const url = tab?.blockedPopups.at(-1);
+      if (tab && url) {
+        tab.blockedPopups = tab.blockedPopups.slice(0, -1);
+        open(url, { afterId: tab.id });
+      }
     },
     focusPage() {
       const tab = active();
@@ -358,6 +728,12 @@ export function createTabController(deps: TabControllerDeps): TabController {
       tab.view.webContents.focus();
       return true;
     },
+    ownerOf(contents) {
+      const tab = tabs.find((each) => each.view.webContents === contents);
+      return tab ? { tabId: tab.id, url: tab.url } : undefined;
+    },
+    histories: () =>
+      tabs.map((tab) => ({ ...historyOf(tab), pinned: tab.pinned, active: tab.id === activeId })),
     dispose() {
       disposed = true;
       const all = tabs;

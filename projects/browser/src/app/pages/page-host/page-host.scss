@@ -1,0 +1,33 @@
+:host {
+  display: contents;
+}
+
+// Fills the page area and scrolls on its own, as a web page would.
+.page-host__page {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 32px 24px 48px;
+  background: var(--mat-sys-surface-container-lowest);
+  color: var(--mat-sys-on-surface);
+
+  &[hidden] {
+    display: none;
+  }
+
+  // Oriel pages and states share one measure, so the eye lands in the same place on each.
+  > * {
+    display: block;
+    max-width: 880px;
+    margin-inline: auto;
+  }
+}
+
+.page-host__page--state {
+  padding-block-start: 96px;
+
+  > * {
+    max-width: 560px;
+  }
+}

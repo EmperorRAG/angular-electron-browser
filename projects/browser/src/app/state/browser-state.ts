@@ -1,5 +1,15 @@
 import { computed, inject, Service, signal, type WritableSignal } from '@angular/core';
-import type { Revisioned, SliceName, Slices, StateEvent, TabState } from '@oriel/contract';
+import {
+  DEFAULT_SETTINGS,
+  type Prompt,
+  type Revisioned,
+  searchTemplateOf,
+  SLICE_NAMES,
+  type SliceName,
+  type Slices,
+  type StateEvent,
+  type TabState,
+} from '@oriel/contract';
 import { ORIEL_BRIDGE } from '../bridge/bridge';
 
 /** What the UI shows for the instant before the first snapshot arrives. */
@@ -11,8 +21,14 @@ const EMPTY: Slices = {
     fullscreen: false,
     pageFullscreen: false,
     titleBar: { start: 0, end: 0 },
+    backdrop: 'transparent',
   },
   tabs: { tabs: [], activeId: null, canReopenClosed: false },
+  bookmarks: { items: [] },
+  downloads: { items: [] },
+  prompts: { prompts: [] },
+  settings: DEFAULT_SETTINGS,
+  sitePermissions: { sites: [] },
 };
 
 type SliceSignals = { readonly [K in SliceName]: WritableSignal<Revisioned<Slices[K]>> };
@@ -24,24 +40,38 @@ type SliceSignals = { readonly [K in SliceName]: WritableSignal<Revisioned<Slice
 @Service()
 export class BrowserState {
   private readonly bridge = inject(ORIEL_BRIDGE);
-  private readonly slices: SliceSignals = {
-    window: signal({ rev: 0, value: EMPTY.window }),
-    tabs: signal({ rev: 0, value: EMPTY.tabs }),
-  };
+  private readonly slices = Object.fromEntries(
+    SLICE_NAMES.map((name) => [name, signal({ rev: 0, value: EMPTY[name] })]),
+  ) as unknown as SliceSignals;
 
   readonly window = computed(() => this.slices.window().value);
   readonly tabs = computed(() => this.slices.tabs().value.tabs);
   readonly activeId = computed(() => this.slices.tabs().value.activeId);
+  readonly canReopenClosed = computed(() => this.slices.tabs().value.canReopenClosed);
   readonly activeTab = computed<TabState | undefined>(() => {
     const id = this.activeId();
     return this.tabs().find((tab) => tab.id === id);
+  });
+  /** The bookmarks bar's items, folders included. */
+  readonly bookmarks = computed(() => this.slices.bookmarks().value.items);
+  /** Newest first. */
+  readonly downloads = computed(() => this.slices.downloads().value.items);
+  readonly settings = computed(() => this.slices.settings().value);
+  /** Where a search goes, with `%s` where the words go. */
+  readonly searchTemplate = computed(() => searchTemplateOf(this.settings()));
+  readonly sitePermissions = computed(() => this.slices.sitePermissions().value.sites);
+  readonly prompts = computed(() => this.slices.prompts().value.prompts);
+  /** The oldest question the active tab's page is waiting on. */
+  readonly activePrompt = computed<Prompt | undefined>(() => {
+    const id = this.activeId();
+    return this.prompts().find((prompt) => prompt.tabId === id);
   });
 
   /** Starts listening, then loads the first snapshot. The app waits for it, so the first render is complete. */
   async load(): Promise<void> {
     this.bridge.on('state', (event) => this.apply(event));
     const snapshot = await this.bridge.invoke('state:get');
-    for (const slice of Object.keys(snapshot) as SliceName[]) {
+    for (const slice of SLICE_NAMES) {
       this.apply({ slice, ...snapshot[slice] } as StateEvent);
     }
   }

@@ -1,20 +1,21 @@
 /**
  * The main process. It owns every piece of browser state; the window UI renders snapshots of it and sends
  * intents back. Start-up order matters and is fixed here: scheme privileges, sandbox and paths before the app
- * is ready; sessions, guards and the first window after.
+ * is ready; services, guards and the first window after.
  */
 import { app, Menu, protocol } from 'electron';
 import { mkdirSync, watch } from 'node:fs';
 import { ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
+import { createServices } from './app/services';
+import { createCommandRunner } from './commands/run-command';
 import { UI_ROOT } from './paths';
 import { guardAllWebContents } from './security/web-contents-guard';
-import { createSessions, type Sessions } from './sessions/sessions';
+import type { Services } from './services';
 import { browserUserAgent } from './sessions/user-agent';
-import { createOrielWindow, type OrielWindow } from './windows/window';
+import { createWindowManager, type WindowManager } from './windows/window-manager';
 
 const platform: OrielPlatform =
   process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux';
-const windows = new Set<OrielWindow>();
 /**
  * `ORIEL_SMOKE=1` is the packaging check: start, wait for the window UI's first render, say so and quit.
  * It proves that the packaged files, the `oriel:` protocol, the preload and the bridge all work together.
@@ -44,29 +45,13 @@ for (const [name, variable] of [
 app.userAgentFallback = browserUserAgent(app.userAgentFallback);
 guardAllWebContents();
 
-function openWindow(sessions: Sessions): OrielWindow {
-  const window = createOrielWindow({
-    sessions,
-    platform,
-    onClosed: (closed) => windows.delete(closed),
-    onUiReady: () => {
-      if (smoke) {
-        console.log('oriel:smoke:ok');
-        app.quit();
-      }
-    },
-  });
-  windows.add(window);
-  return window;
-}
-
 /** Development only: `tools/dev.mjs` rebuilds the UI into `dist/browser`; show the new build at once. */
-function reloadUiWhenRebuilt(): void {
+function reloadUiWhenRebuilt(windows: WindowManager): void {
   let timer: NodeJS.Timeout | undefined;
   watch(UI_ROOT, { recursive: true }, () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
-      for (const window of windows) {
+      for (const window of windows.all()) {
         window.ui.webContents.reloadIgnoringCache();
       }
     }, 250);
@@ -81,7 +66,24 @@ async function start(): Promise<void> {
       app.exit(1);
     }, SMOKE_TIMEOUT_MS);
   }
-  const sessions = createSessions();
+
+  // The services and the windows need each other: the windows are made second and looked up late.
+  const windows: WindowManager = createWindowManager({
+    platform,
+    services: () => services,
+    runCommand: (id, window, from) => runCommand(id, window, from),
+    onUiReady() {
+      if (smoke) {
+        console.log('oriel:smoke:ok');
+        app.quit();
+      }
+    },
+  });
+  const services: Services = createServices({
+    ownerOf: (contents) => windows.ownerOf(contents),
+    notify: (notice) => windows.notify(notice),
+  });
+  const runCommand = createCommandRunner({ services, windows });
 
   // macOS needs the Edit menu for copy and paste to work at all. The full menu comes from the command table.
   Menu.setApplicationMenu(
@@ -90,26 +92,26 @@ async function start(): Promise<void> {
       : null,
   );
 
-  openWindow(sessions);
+  windows.open();
   app.on('activate', () => {
-    if (!windows.size) {
-      openWindow(sessions);
+    if (!windows.all().length) {
+      windows.open();
     }
   });
   app.on('second-instance', () => {
-    const [first] = windows;
-    if (!first) {
-      openWindow(sessions);
+    const window = windows.current();
+    if (!window) {
+      windows.open();
       return;
     }
-    if (first.base.isMinimized()) {
-      first.base.restore();
+    if (window.base.isMinimized()) {
+      window.base.restore();
     }
-    first.base.focus();
+    window.base.focus();
   });
 
   if (__ORIEL_DEV__) {
-    reloadUiWhenRebuilt();
+    reloadUiWhenRebuilt(windows);
   }
 }
 

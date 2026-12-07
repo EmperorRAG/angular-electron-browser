@@ -37,6 +37,11 @@ describe('module boundaries', () => {
       'electron/main/windows/layout.ts',
       'electron/main/windows/page-area.ts',
       'electron/main/ipc/publisher.ts',
+      'electron/main/store.ts',
+      'electron/main/settings/settings-store.ts',
+      'electron/main/bookmarks/bookmarks-store.ts',
+      'electron/main/history/history-store.ts',
+      'electron/main/prompts/prompt-queue.ts',
     ];
     for (const file of pure) {
       expect(importsElectron(path.join(ROOT, file)), file).toBe(false);

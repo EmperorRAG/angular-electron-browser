@@ -1,0 +1,44 @@
+/**
+ * Browsing history as the window UI asks for it. History is not a state slice: it can be very long, so the UI
+ * asks for a page of it at a time and is told (`invalidate`) when what it holds may be out of date.
+ */
+
+/** One visit to a page. */
+export interface HistoryEntry {
+  /** Identifies the visit, not the page: the same address visited twice gives two entries. */
+  readonly id: string;
+  readonly url: string;
+  readonly title: string;
+  /** When, in milliseconds since the epoch. */
+  readonly visitedAt: number;
+  readonly favicon: string | null;
+}
+
+export const MAX_HISTORY_PAGE = 200;
+export const MAX_HISTORY_QUERY_LENGTH = 256;
+
+export interface HistoryQuery {
+  /** Words to find in titles and addresses. Empty: every visit. */
+  readonly text: string;
+  /** Only visits before this time. Pass the `visitedAt` of the last entry already shown to get the next page. */
+  readonly before?: number;
+  /** At most `MAX_HISTORY_PAGE`. */
+  readonly limit: number;
+}
+
+export interface HistoryPage {
+  /** Newest first. */
+  readonly entries: readonly HistoryEntry[];
+  /** There are older visits that match. */
+  readonly more: boolean;
+}
+
+/** One address the history index knows. `score` is its frecency: higher means more likely wanted. */
+export interface HistoryIndexEntry {
+  readonly url: string;
+  readonly title: string;
+  readonly score: number;
+}
+
+/** How many addresses `history:index` returns at most: enough for suggestions and for the new tab page. */
+export const HISTORY_INDEX_SIZE = 2000;

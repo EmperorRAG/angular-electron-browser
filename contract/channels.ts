@@ -2,12 +2,98 @@
  * The IPC surface between the window UI and the main process. The UI asks with `invoke` and main answers; main
  * tells the UI things with events. Nothing else crosses the bridge, and web pages have no bridge at all.
  */
-import type { OriTabMove } from '../projects/oriel-ui/src/lib/models';
+import type {
+  OriClearDataRequest,
+  OriPermissionKind,
+  OriTabMove,
+} from '../projects/oriel-ui/src/lib/models';
 import type { CommandId } from './commands';
-import type { PageInsets, Snapshot, StateEvent } from './state';
+import type { HistoryIndexEntry, HistoryPage, HistoryQuery } from './history';
+import type { Settings } from './settings';
+import type { PageInsets, PermissionSetting, Snapshot, StateEvent } from './state';
 
 export interface TabRef {
   readonly id: string;
+}
+
+/** A bookmark, a download or a prompt, by its id. */
+export interface ItemRef {
+  readonly id: string;
+}
+
+export interface NewTabRequest {
+  /** Without one the tab shows the new tab page. */
+  readonly url?: string;
+  /** Open it without switching to it. */
+  readonly background?: boolean;
+  /** The tab it was opened from: the new tab goes right after it. */
+  readonly afterId?: string;
+}
+
+export interface OverlayAnswer {
+  /**
+   * With the `snapshot` backdrop (see `WindowState.backdrop`): the address of a still of the page for the UI to
+   * paint behind what it is opening. `null` with the `transparent` backdrop and when lowering.
+   */
+  readonly backdrop: string | null;
+}
+
+export interface NewBookmark {
+  readonly title: string;
+  readonly url: string;
+  /** The folder to add it to. Without one it goes on the bookmarks bar itself. */
+  readonly parentId?: string;
+  /** Its place among its siblings. Without one it goes last. */
+  readonly index?: number;
+}
+
+export interface NewBookmarkFolder {
+  readonly title: string;
+  readonly parentId?: string;
+  readonly index?: number;
+}
+
+export interface BookmarkChange {
+  readonly id: string;
+  readonly title?: string;
+  /** Folders have no address: sending one for a folder is refused. */
+  readonly url?: string;
+}
+
+export interface BookmarkMove {
+  readonly id: string;
+  /** `null`: the bookmarks bar itself. A folder cannot move into itself or its own contents. */
+  readonly parentId: string | null;
+  /** Its place among its new siblings, counted without the item itself. */
+  readonly index: number;
+}
+
+export interface PermissionAnswer {
+  /** The prompt's id. */
+  readonly id: string;
+  readonly allow: boolean;
+  /** Keep the answer for this site. Ignored when the prompt is not `rememberable`. */
+  readonly remember: boolean;
+}
+
+export interface SignInAnswer {
+  readonly id: string;
+  readonly username: string;
+  readonly password: string;
+}
+
+export interface PermissionChange {
+  readonly origin: string;
+  readonly permission: OriPermissionKind;
+  /** `ask` forgets the remembered answer. */
+  readonly setting: PermissionSetting | 'ask';
+}
+
+export interface AppInfo {
+  readonly name: string;
+  readonly version: string;
+  readonly chromium: string;
+  readonly electron: string;
 }
 
 /** Every request the window UI may make, as `[argument, result]`. */
@@ -16,23 +102,94 @@ export interface Invokes {
   'state:get': [undefined, Snapshot];
   /** The UI has rendered: main may show the window. */
   'ui:ready': [undefined, void];
+  'app:info': [undefined, AppInfo];
+
   'layout:insets': [PageInsets, void];
   /** Raise the UI above the page, or lower it again. Resolves once main has re-stacked the views. */
-  'layout:overlay': [{ readonly open: boolean }, void];
+  'layout:overlay': [{ readonly open: boolean }, OverlayAnswer];
   /** Move keyboard focus into the page. */
   'focus:page': [undefined, void];
-  /** Opens a tab and returns its id. Without a URL it shows the new tab page. */
-  'tab:new': [{ readonly url?: string; readonly background?: boolean } | undefined, string];
+
+  /** Opens a tab and returns its id. */
+  'tab:new': [NewTabRequest | undefined, string];
   'tab:close': [TabRef, void];
   /** Resolves `false` if the tab no longer exists. */
   'tab:activate': [TabRef, boolean];
   'tab:move': [OriTabMove, void];
+  'tab:pin': [{ readonly id: string; readonly pinned: boolean }, void];
+  'tab:mute': [{ readonly id: string; readonly muted: boolean }, void];
+  /** Resolves the new tab's id, or `null` if the tab no longer exists. */
+  'tab:duplicate': [TabRef, string | null];
+  /** Reopens the tab closed last. Resolves `false` when there is none. */
+  'tab:reopen': [undefined, boolean];
+
   /** `url` is a full address; the UI resolves typed text first and main validates it again. */
   'nav:go': [{ readonly id: string; readonly url: string }, void];
   'nav:back': [TabRef, void];
   'nav:forward': [TabRef, void];
   'nav:reload': [TabRef, void];
   'nav:stop': [TabRef, void];
+  /** Loads the page behind a certificate warning anyway, for this run of the browser only. */
+  'nav:proceed': [TabRef, void];
+
+  /** Opens the find bar for a tab (`TabState.find` becomes non-null). */
+  'find:open': [TabRef, void];
+  /** Searches the page. An empty query clears the highlights and keeps the bar open. */
+  'find:query': [{ readonly id: string; readonly query: string }, void];
+  /** Moves to the next or the previous match. */
+  'find:step': [{ readonly id: string; readonly forward: boolean }, void];
+  'find:close': [TabRef, void];
+
+  /** Opens the newest window a tab's page was stopped from opening. */
+  'popup:open': [TabRef, void];
+
+  /** Each resolves the new item's id. */
+  'bookmarks:add': [NewBookmark, string];
+  'bookmarks:add-folder': [NewBookmarkFolder, string];
+  'bookmarks:update': [BookmarkChange, void];
+  'bookmarks:move': [BookmarkMove, void];
+  /** Removes a bookmark, or a folder with everything in it. */
+  'bookmarks:remove': [ItemRef, void];
+  /** Puts back what `bookmarks:remove` took last. Resolves `false` when there is nothing to put back. */
+  'bookmarks:undo-remove': [undefined, boolean];
+
+  'downloads:pause': [ItemRef, void];
+  'downloads:resume': [ItemRef, void];
+  'downloads:cancel': [ItemRef, void];
+  /** Starts a failed or cancelled download again. */
+  'downloads:retry': [ItemRef, void];
+  /** Opens the file with the system's app for it. The UI asks first when the download is `risky`. */
+  'downloads:open': [ItemRef, void];
+  'downloads:show': [ItemRef, void];
+  /** Takes one download off the list. The file stays. */
+  'downloads:remove': [ItemRef, void];
+  /** Takes every finished download off the list. The files stay. */
+  'downloads:clear': [undefined, void];
+
+  'prompt:permission': [PermissionAnswer, void];
+  'prompt:sign-in': [SignInAnswer, void];
+  /** Answers an `external` prompt: open the other app or not. */
+  'prompt:external': [{ readonly id: string; readonly allow: boolean }, void];
+  /** Closes a `signIn` or `external` prompt without an answer; a `permission` prompt is refused for now. */
+  'prompt:cancel': [ItemRef, void];
+
+  'permissions:set': [PermissionChange, void];
+  /** Forgets every remembered answer of one site, or of every site when no origin is given. */
+  'permissions:clear': [{ readonly origin?: string } | undefined, void];
+  /** Deletes one site's cookies and stored data. */
+  'site:clear-data': [{ readonly origin: string }, void];
+
+  /** Saves the given fields. Resolves the settings as saved; rejects when a value has a problem. */
+  'settings:set': [Partial<Settings>, Settings];
+  'settings:reset': [undefined, Settings];
+
+  'history:query': [HistoryQuery, HistoryPage];
+  'history:remove': [{ readonly ids: readonly string[] }, void];
+  /** The addresses visited most and most recently, best first: what suggestions and the new tab page draw on. */
+  'history:index': [undefined, readonly HistoryIndexEntry[]];
+
+  'data:clear': [OriClearDataRequest, void];
+
   /** Runs a command from the table in `commands.ts`, as if its shortcut had been pressed. */
   'command:run': [{ readonly id: CommandId }, void];
 }
@@ -42,12 +199,27 @@ export interface Events {
   state: StateEvent;
   /** A command the UI carries out (see `handler: 'ui'` in the command table). */
   command: CommandEvent;
+  /** Something to tell the person in a snack bar: a download finished, a pop-up was blocked. */
+  notice: NoticeEvent;
+  /** What the UI fetched with a request may be out of date: ask again if it is on screen. */
+  invalidate: InvalidateEvent;
 }
 
 export interface CommandEvent {
   readonly id: CommandId;
   /** Where keyboard focus was when the command fired. */
   readonly from: 'page' | 'ui';
+}
+
+export interface NoticeEvent {
+  /** One sentence, in the voice of the UI. */
+  readonly message: string;
+  /** One thing to do about it. Choosing it runs the command. */
+  readonly action?: { readonly label: string; readonly command: CommandId };
+}
+
+export interface InvalidateEvent {
+  readonly topic: 'history';
 }
 
 export type InvokeChannel = keyof Invokes;
@@ -68,6 +240,7 @@ export interface OrielBridge {
 export const INVOKE_CHANNELS = [
   'state:get',
   'ui:ready',
+  'app:info',
   'layout:insets',
   'layout:overlay',
   'focus:page',
@@ -75,15 +248,57 @@ export const INVOKE_CHANNELS = [
   'tab:close',
   'tab:activate',
   'tab:move',
+  'tab:pin',
+  'tab:mute',
+  'tab:duplicate',
+  'tab:reopen',
   'nav:go',
   'nav:back',
   'nav:forward',
   'nav:reload',
   'nav:stop',
+  'nav:proceed',
+  'find:open',
+  'find:query',
+  'find:step',
+  'find:close',
+  'popup:open',
+  'bookmarks:add',
+  'bookmarks:add-folder',
+  'bookmarks:update',
+  'bookmarks:move',
+  'bookmarks:remove',
+  'bookmarks:undo-remove',
+  'downloads:pause',
+  'downloads:resume',
+  'downloads:cancel',
+  'downloads:retry',
+  'downloads:open',
+  'downloads:show',
+  'downloads:remove',
+  'downloads:clear',
+  'prompt:permission',
+  'prompt:sign-in',
+  'prompt:external',
+  'prompt:cancel',
+  'permissions:set',
+  'permissions:clear',
+  'site:clear-data',
+  'settings:set',
+  'settings:reset',
+  'history:query',
+  'history:remove',
+  'history:index',
+  'data:clear',
   'command:run',
 ] as const satisfies readonly InvokeChannel[];
 
-export const EVENT_CHANNELS = ['state', 'command'] as const satisfies readonly EventChannel[];
+export const EVENT_CHANNELS = [
+  'state',
+  'command',
+  'notice',
+  'invalidate',
+] as const satisfies readonly EventChannel[];
 
 type Missing<All, Listed> = Exclude<All, Listed>;
 export const CHANNEL_LISTS_ARE_COMPLETE: [

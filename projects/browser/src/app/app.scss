@@ -6,6 +6,8 @@
 
 .shell__chrome {
   flex: none;
+  // The chrome paints its own background: the window behind it is the page area's, which is transparent.
+  background: var(--mat-sys-surface);
 }
 
 .shell__strip {
@@ -21,23 +23,22 @@
   min-height: 0;
 }
 
-.shell__notice {
-  box-sizing: border-box;
-  height: 100%;
-  overflow: auto;
-  padding: 48px;
-  background: var(--mat-sys-surface-container-lowest);
-  color: var(--mat-sys-on-surface);
+// Reached by screen readers through the page region; a sighted keyboard user moves to the page with F6.
+.shell__to-page {
+  position: absolute;
+  inset: 8px auto auto 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--mat-sys-corner-full, 9999px);
+  background: var(--mat-sys-primary);
+  color: var(--mat-sys-on-primary);
+  font: var(--mat-sys-label-large);
+  opacity: 0;
+  pointer-events: none;
 
-  h1 {
-    margin: 0 0 8px;
-    font: var(--mat-sys-headline-small);
-  }
-
-  p {
-    margin: 0;
-    color: var(--mat-sys-on-surface-variant);
-    font: var(--mat-sys-body-large);
-    overflow-wrap: anywhere;
+  &:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
   }
 }

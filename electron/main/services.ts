@@ -1,0 +1,149 @@
+/**
+ * What the rest of the main process may ask of each service. Windows and tabs depend on these interfaces, never
+ * on a service's file, so a service can change how it stores things without anything else noticing.
+ */
+import type { Session, WebContents } from 'electron';
+import type {
+  BookmarkChange,
+  BookmarkMove,
+  BookmarksState,
+  DownloadsState,
+  HistoryIndexEntry,
+  HistoryPage,
+  HistoryQuery,
+  NewBookmark,
+  NewBookmarkFolder,
+  NoticeEvent,
+  PermissionChange,
+  Prompt,
+  PromptKind,
+  PromptsState,
+  Settings,
+  SitePermissionsState,
+} from '@oriel/contract';
+import type { Store } from './store';
+
+export interface SettingsStore extends Store<Settings> {
+  /** Saves the given fields and returns the settings as saved. Throws when a value has a problem. */
+  set(patch: Partial<Settings>): Settings;
+  reset(): Settings;
+}
+
+/** Every change returns whether it could be made; none throws for an unknown id. */
+export interface BookmarksStore extends Store<BookmarksState> {
+  /** Returns the new bookmark's id, or `null` when its folder does not exist. */
+  add(bookmark: NewBookmark): string | null;
+  addFolder(folder: NewBookmarkFolder): string | null;
+  update(change: BookmarkChange): boolean;
+  move(move: BookmarkMove): boolean;
+  remove(id: string): boolean;
+  /** Puts back what `remove` took last. */
+  undoRemove(): boolean;
+}
+
+export interface Visit {
+  readonly url: string;
+  readonly title: string;
+  /** The person typed the address or chose it in the address bar. */
+  readonly typed: boolean;
+  /** Milliseconds since the epoch. */
+  readonly at: number;
+}
+
+export interface HistoryStore {
+  record(visit: Visit): void;
+  /** A page's title arrived after its visit was recorded. */
+  retitle(url: string, title: string): void;
+  query(query: HistoryQuery): Promise<HistoryPage>;
+  remove(ids: readonly string[]): Promise<void>;
+  index(): Promise<readonly HistoryIndexEntry[]>;
+  /** Deletes every visit at or after `since` (milliseconds since the epoch). `0` deletes them all. */
+  clear(since: number): Promise<void>;
+  /** Calls `listener` after anything changed what `query` or `index` would return. */
+  subscribe(listener: () => void): () => void;
+  close(): void;
+}
+
+export interface Downloads extends Store<DownloadsState> {
+  /** Starts following a session's downloads. */
+  watch(session: Session): void;
+  pause(id: string): void;
+  resume(id: string): void;
+  cancel(id: string): void;
+  retry(id: string): void;
+  /** Opens the file with the system's app for it. */
+  open(id: string): void;
+  /** Shows the file in the system's file manager. */
+  show(id: string): void;
+  /** Takes one download off the list; the file stays. A running download is cancelled first. */
+  remove(id: string): void;
+  /** Takes every finished download off the list. */
+  clear(): void;
+  /** Takes downloads started at or after `since` off the list ("Clear browsing data"). */
+  forget(since: number): void;
+}
+
+/** What the person answered to each kind of prompt. */
+export interface PromptAnswers {
+  readonly permission: { readonly allow: boolean; readonly remember: boolean };
+  readonly signIn: { readonly username: string; readonly password: string };
+  readonly external: { readonly allow: boolean };
+}
+
+type PromptOf<K extends PromptKind> = Extract<Prompt, { readonly kind: K }>;
+/** A prompt before the queue has given it an id. */
+export type NewPrompt<K extends PromptKind> = Omit<PromptOf<K>, 'id'>;
+
+export interface PromptQueue extends Store<PromptsState> {
+  /** Shows a prompt. Resolves with the answer, or `null` when it was cancelled or its tab went away. */
+  ask<K extends PromptKind>(prompt: NewPrompt<K>): Promise<PromptAnswers[K] | null>;
+  /** `false` when there is no such prompt of that kind. */
+  answer<K extends PromptKind>(id: string, kind: K, answer: PromptAnswers[K]): boolean;
+  cancel(id: string): void;
+  /** The tab closed or went to another page: whatever it was asking is over. */
+  cancelForTab(tabId: string): void;
+}
+
+/** The tab a page belongs to, for services that are handed a `WebContents` by Electron. */
+export interface TabOwner {
+  readonly tabId: string;
+  /** The address the tab shows, not the frame that asked. */
+  readonly url: string;
+}
+
+export interface Permissions extends Store<SitePermissionsState> {
+  /** Installs the permission handlers on a session. `owner` says which tab a request came from. */
+  watch(session: Session, owner: (contents: WebContents) => TabOwner | undefined): void;
+  set(change: PermissionChange): void;
+  /** Forgets one site's remembered answers, or every site's. */
+  clear(origin?: string): void;
+}
+
+/**
+ * One set of browsing data. The normal profile keeps everything on disk; a private profile lives in memory and
+ * is gone when its last window closes.
+ */
+export interface Profile {
+  readonly private: boolean;
+  readonly session: Session;
+  readonly history: HistoryStore;
+  readonly downloads: Downloads;
+  readonly permissions: Permissions;
+  /** Hosts whose certificate problem the person chose to pass. Forgotten when the browser quits. */
+  readonly certificateExceptions: Set<string>;
+}
+
+/** Everything shared by every window. */
+export interface Services {
+  readonly settings: SettingsStore;
+  readonly bookmarks: BookmarksStore;
+  readonly prompts: PromptQueue;
+  /** The window UI's own session. */
+  readonly uiSession: Session;
+  /** The private profile is made when its first window opens. */
+  profile(isPrivate: boolean): Profile;
+  /** The last private window closed: everything of the private profile is thrown away. */
+  endPrivateBrowsing(): void;
+  /** Says something in a snack bar of the window that has focus. */
+  notify(notice: NoticeEvent): void;
+}

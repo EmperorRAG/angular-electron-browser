@@ -1,0 +1,100 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_SETTINGS,
+  isWebAddress,
+  sanitizeSettings,
+  searchEngineName,
+  searchTemplateOf,
+  SEARCH_ENGINES,
+  settingsProblems,
+} from './settings';
+
+describe('settings', () => {
+  it('has defaults with nothing wrong', () => {
+    expect(settingsProblems(DEFAULT_SETTINGS)).toEqual({});
+  });
+
+  it.each([
+    ['https://notes.example/', true],
+    ['http://localhost:4200/x', true],
+    ['notes.example', false],
+    ['file:///etc/passwd', false],
+    ['javascript:alert(1)', false],
+    ['oriel://settings/', false],
+    ['', false],
+  ])('isWebAddress(%j) is %s', (value, expected) => {
+    expect(isWebAddress(value)).toBe(expected);
+  });
+
+  it('accepts an empty homepage (the new tab page) and refuses one that is not a web address', () => {
+    expect(settingsProblems({ ...DEFAULT_SETTINGS, homepage: '' })).toEqual({});
+    expect(settingsProblems({ ...DEFAULT_SETTINGS, homepage: 'notes' }).homepage).toBe(
+      'Use a full address that starts with https://',
+    );
+  });
+
+  it('checks the custom search address only when the custom engine is chosen', () => {
+    expect(settingsProblems({ ...DEFAULT_SETTINGS, customSearchUrl: 'nonsense' })).toEqual({});
+    const custom = { ...DEFAULT_SETTINGS, searchEngine: 'custom' as const };
+    expect(settingsProblems(custom).customSearchUrl).toBe('Enter the search address.');
+    expect(
+      settingsProblems({ ...custom, customSearchUrl: 'https://find.example/' }).customSearchUrl,
+    ).toBe('Put %s where the search words go.');
+    expect(
+      settingsProblems({ ...custom, customSearchUrl: 'find.example/%s' }).customSearchUrl,
+    ).toBe('Use a full address that starts with https://');
+    expect(settingsProblems({ ...custom, customSearchUrl: 'https://find.example/?q=%s' })).toEqual(
+      {},
+    );
+  });
+
+  it('makes settings out of anything, field by field', () => {
+    expect(sanitizeSettings(null)).toEqual(DEFAULT_SETTINGS);
+    expect(sanitizeSettings('nonsense')).toEqual(DEFAULT_SETTINGS);
+    expect(
+      sanitizeSettings({
+        homepage: '  https://notes.example/  ',
+        searchEngine: 'altavista',
+        appearance: 'dark',
+        restoreTabs: 'no',
+        showHomeButton: true,
+        extra: 'dropped',
+      }),
+    ).toEqual({
+      ...DEFAULT_SETTINGS,
+      homepage: 'https://notes.example/',
+      appearance: 'dark',
+      showHomeButton: true,
+    });
+  });
+
+  it('keeps the base value of a field that is missing or wrong', () => {
+    const base = { ...DEFAULT_SETTINGS, restoreTabs: false, appearance: 'light' as const };
+    expect(sanitizeSettings({ homepage: 7, appearance: 'pink' }, base)).toEqual(base);
+  });
+
+  it('gives the search address of the chosen engine, and a working one while a custom one is not usable', () => {
+    expect(searchTemplateOf(DEFAULT_SETTINGS)).toBe(SEARCH_ENGINES.duckduckgo.template);
+    expect(searchTemplateOf({ ...DEFAULT_SETTINGS, searchEngine: 'ecosia' })).toBe(
+      SEARCH_ENGINES.ecosia.template,
+    );
+    const custom = { ...DEFAULT_SETTINGS, searchEngine: 'custom' as const };
+    expect(searchTemplateOf({ ...custom, customSearchUrl: 'https://find.example/?q=%s' })).toBe(
+      'https://find.example/?q=%s',
+    );
+    expect(searchTemplateOf({ ...custom, customSearchUrl: 'broken' })).toBe(
+      SEARCH_ENGINES.duckduckgo.template,
+    );
+  });
+
+  it('names the search engine', () => {
+    expect(searchEngineName(DEFAULT_SETTINGS)).toBe('DuckDuckGo');
+    expect(
+      searchEngineName({
+        ...DEFAULT_SETTINGS,
+        searchEngine: 'custom',
+        customSearchUrl: 'https://find.example/?q=%s',
+      }),
+    ).toBe('find.example');
+  });
+});

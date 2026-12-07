@@ -50,3 +50,17 @@ body {
   color: var(--mat-sys-on-surface);
   font: var(--mat-sys-body-medium);
 }
+
+// What every Oriel page and state starts with (projects/browser/src/app/pages, …/states).
+.page-title {
+  margin: 0 0 16px;
+  font: var(--mat-sys-headline-medium);
+  color: var(--mat-sys-on-surface);
+}
+
+.page-lead {
+  margin: 0 0 24px;
+  font: var(--mat-sys-body-large);
+  color: var(--mat-sys-on-surface-variant);
+  overflow-wrap: anywhere;
+}
