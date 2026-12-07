@@ -51,6 +51,23 @@ body {
   font: var(--mat-sys-body-medium);
 }
 
+// What is drawn over the page area stays unseen for the instant the main process takes to move the window UI
+// above the page (app/overlay/raise.ts). Without this it would show for a frame, cut off at the page's edge.
+html.ori-raising {
+  .ori-raises,
+  .ori-omnibox__popup {
+    opacity: 0 !important;
+  }
+}
+
+// The tab strip is the window's title bar. A drag region takes every click, even through what is drawn above
+// it, so overlays and their backdrops opt out: a menu that covers part of the strip can still be clicked.
+.cdk-overlay-pane,
+.cdk-overlay-backdrop {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
 // The vocabulary every Oriel page and state is built from (projects/browser/src/app/pages, …/states), so the
 // five pages read as one product. The page host gives each page its measure (880px) and its padding.
 //

@@ -12,6 +12,7 @@ import { type OriTabMove, parseInternalUrl, resolveNavigation } from '@oriel/con
 import { OriNavToolbar, OriOmnibox, OriTabStrip } from 'oriel-ui';
 import { ORIEL_BRIDGE } from './bridge/bridge';
 import { UiCommands } from './commands/ui-commands';
+import { OmniboxRaise } from './overlay/omnibox-raise';
 import { PageHost } from './pages/page-host/page-host';
 import { BookmarksBand } from './shell/bookmarks-band/bookmarks-band';
 import { Dialogs } from './shell/dialogs/dialogs';
@@ -33,6 +34,7 @@ import { BrowserState } from './state/browser-state';
     OriTabStrip,
     OriNavToolbar,
     OriOmnibox,
+    OmniboxRaise,
     PageSlot,
     PageHost,
     ToolbarActions,

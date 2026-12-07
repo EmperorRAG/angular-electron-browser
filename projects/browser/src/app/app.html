@@ -2,6 +2,7 @@
   <!-- The strip is the window's title bar: its padding leaves room for the window buttons. -->
   <div
     class="shell__strip"
+    data-ori-pane="strip"
     [style.padding-inline-start.px]="titleBar().start"
     [style.padding-inline-end.px]="titleBar().end"
   >
@@ -20,6 +21,7 @@
     />
   </div>
   <ori-nav-toolbar
+    data-ori-pane="toolbar"
     [canGoBack]="active()?.canGoBack ?? false"
     [canGoForward]="active()?.canGoForward ?? false"
     [loading]="active()?.loading ?? false"
@@ -53,6 +55,7 @@
 -->
 <div
   class="shell__page"
+  data-ori-pane="page"
   oriPageSlot
   [attr.role]="showsWebPage() ? 'region' : null"
   [attr.aria-label]="showsWebPage() ? 'Page content' : null"

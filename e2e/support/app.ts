@@ -120,6 +120,32 @@ export async function slice<K extends SliceName>(ui: Page, name: K): Promise<Sli
   return (await invoke(ui, 'state:get'))[name].value;
 }
 
+/**
+ * The address of the view on top of the window's stack: the window UI while it is raised above the page (a menu,
+ * a popup or a dialog is open), otherwise the page on show.
+ */
+export function stackTop(app: ElectronApplication): Promise<string> {
+  return app.evaluate(({ BaseWindow }) => {
+    const [window] = BaseWindow.getAllWindows();
+    const top = window?.contentView.children.at(-1);
+    return top && 'webContents' in top
+      ? (top as unknown as { webContents: { getURL(): string } }).webContents.getURL()
+      : '';
+  });
+}
+
+/** Whether the page at `url` has keyboard focus. Ask for the `focus` fixture in a test that asserts it. */
+export function hasFocus(app: ElectronApplication, url: string): Promise<boolean> {
+  return app.evaluate(
+    ({ webContents }, address) =>
+      webContents
+        .getAllWebContents()
+        .find((each) => each.getURL() === address)
+        ?.isFocused() ?? false,
+    url,
+  );
+}
+
 export const test = base.extend<OrielFixtures>({
   profile: async ({}, use) => {
     const folder = await mkdtemp(path.join(os.tmpdir(), 'oriel-e2e-'));
