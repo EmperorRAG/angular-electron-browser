@@ -24,7 +24,7 @@ const SAMPLES: { readonly [K in InvokeChannel]: readonly InvokeArg<K>[] } = {
   'nav:forward': [{ id: 'tab-1' }],
   'nav:reload': [{ id: 'tab-1' }],
   'nav:stop': [{ id: 'tab-1' }],
-  'nav:proceed': [{ id: 'tab-1' }],
+  'nav:proceed': [{ id: 'tab-1', failedUrl: 'https://tides.example/' }],
   'find:open': [{ id: 'tab-1' }],
   'find:query': [
     { id: 'tab-1', query: 'tide' },
@@ -111,6 +111,8 @@ describe('INVOKE_GUARDS', () => {
       ['tab:move', { id: 'tab-1', toIndex: -1 }],
       ['tab:pin', { id: 'tab-1' }],
       ['nav:go', { id: 'tab-1', url: 'x'.repeat(MAX_URL_LENGTH + 1) }],
+      ['nav:proceed', { id: 'tab-1' }],
+      ['nav:proceed', { id: 'tab-1', failedUrl: '' }],
       ['find:query', { id: 'tab-1', query: 'x'.repeat(MAX_TEXT_LENGTH + 1) }],
       ['bookmarks:add', { title: 'No address' }],
       ['bookmarks:move', { id: 'b1', index: 0 }],

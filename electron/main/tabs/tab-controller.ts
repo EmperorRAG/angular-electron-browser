@@ -27,13 +27,19 @@ import type { Favicons } from '../favicons/favicons';
 import type { ExternalRequest, HistoryStore, TabOwner } from '../services';
 import { type NavigationVerdict, navigationVerdict } from '../sessions/url-policy';
 import type { PageArea } from '../windows/page-area';
+import {
+  type CertificateGate,
+  createCertificateGate,
+  isCertificateError,
+  problemName,
+} from './certificate-rules';
 import { clampMoveIndex, indexAfterPinChange, insertIndex } from './tab-order';
 
 export interface TabControllerDeps {
   readonly session: Session;
   readonly area: PageArea;
   readonly history: Pick<HistoryStore, 'record' | 'retitle'>;
-  /** Hosts whose certificate problem the person chose to pass, for this run of the browser. */
+  /** The certificate problems the person chose to pass, for this run of the browser (see `certificate-rules`). */
   readonly certificateExceptions: Set<string>;
   /** Called with the new state after every change, at most once per turn of the event loop. */
   readonly publish: (state: TabsState) => void;
@@ -121,8 +127,11 @@ export interface TabController {
   forward(id: string): void;
   reload(id: string, options?: { readonly ignoreCache?: boolean }): void;
   stop(id: string): void;
-  /** Loads the page behind a certificate warning anyway. */
-  proceed(id: string): void;
+  /**
+   * Loads the page behind a certificate warning anyway. Nothing happens unless the tab shows a warning about
+   * `failedUrl` that may be passed.
+   */
+  proceed(id: string, failedUrl: string): void;
   openFind(id: string): void;
   queryFind(id: string, query: string): void;
   stepFind(id: string, forward: boolean): void;
@@ -186,6 +195,8 @@ interface Tab {
   leftScreenAt: number | null;
   /** The tab was asked to close: what to keep of it for "Reopen closed tab" once its page has gone. */
   closing: ClosedTab | null;
+  /** Which of its requests may go on past a certificate problem, and whether its warning may be passed. */
+  readonly certificates: CertificateGate;
 }
 
 interface ClosedTab extends TabHistory {
@@ -195,8 +206,6 @@ interface ClosedTab extends TabHistory {
 
 /** `ERR_ABORTED`: the load was replaced or became a download. Not a failure to show. */
 const ABORTED = -3;
-/** Chromium's certificate errors: `ERR_CERT_COMMON_NAME_INVALID` (-200) to `ERR_CERT_END` (-219). */
-const isCertificateError = (code: number): boolean => code <= -200 && code > -220;
 const ZOOM_STEPS = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
 const CLOSED_TABS_KEPT = 25;
 const BLOCKED_POPUPS_KEPT = 10;
@@ -462,6 +471,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       tab.title = titleFor(tab.content, contents, url);
       tab.favicon = deps.favicons.ofPage(url);
       tab.blockedPopups = [];
+      tab.certificates.clear();
       if (tab.find) {
         tab.find = { ...tab.find, activeMatch: 0, totalMatches: 0 };
       }
@@ -498,13 +508,30 @@ export function createTabController(deps: TabControllerDeps): TabController {
       tab.wantsFocus = false;
       tab.typed = false;
       tab.title = failedUrl;
-      tab.content = isCertificateError(code)
-        ? { kind: 'certificate', error: description, host: hostOf(failedUrl), failedUrl }
-        : { kind: 'error', code, description, failedUrl };
+      if (isCertificateError(code)) {
+        tab.content = {
+          kind: 'certificate',
+          error: problemName(description),
+          host: hostOf(failedUrl),
+          failedUrl,
+          passable: tab.certificates.failed({ code, description, failedUrl }),
+        };
+      } else {
+        tab.certificates.clear();
+        tab.content = { kind: 'error', code, description, failedUrl };
+      }
       sync();
     });
-    contents.on('certificate-error', (event, url, _error, _certificate, callback) => {
-      if (deps.certificateExceptions.has(hostOf(url))) {
+    // Electron takes a yes here for any problem at all, so the yes is given only for what the person chose to
+    // pass. Left alone, the request is stopped and the load fails (`did-fail-load`).
+    contents.on('certificate-error', (event, url, error, certificate, callback, isMainFrame) => {
+      const request = {
+        url,
+        error,
+        fingerprint: certificate.fingerprint,
+        mainFrame: isMainFrame,
+      };
+      if (tab.certificates.met(request)) {
         event.preventDefault();
         callback(true);
       }
@@ -696,6 +723,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       fullscreen: false,
       leftScreenAt: null,
       closing: null,
+      certificates: createCertificateGate(deps.certificateExceptions),
     };
     watch(tab);
     return tab;
@@ -873,11 +901,10 @@ export function createTabController(deps: TabControllerDeps): TabController {
     stop(id) {
       find(id)?.view.webContents.stop();
     },
-    proceed(id) {
+    proceed(id, failedUrl) {
       const tab = find(id);
-      if (tab?.content.kind === 'certificate') {
-        deps.certificateExceptions.add(tab.content.host);
-        load(tab, tab.content.failedUrl);
+      if (tab?.content.kind === 'certificate' && tab.certificates.pass(failedUrl)) {
+        load(tab, failedUrl);
       }
     },
     openFind(id) {

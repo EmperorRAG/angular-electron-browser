@@ -18,6 +18,10 @@
   color: var(--mat-sys-on-surface-variant);
 }
 
+.certificate-error__text--last {
+  margin-block-end: 0;
+}
+
 .certificate-error__technical {
   @include state.technical;
   margin-block-end: 16px;

@@ -139,6 +139,7 @@ describe('siteFacts', () => {
           error: 'ERR_CERT_DATE_INVALID',
           host: 'expired.example',
           failedUrl: 'https://expired.example/',
+          passable: true,
         },
       }),
     );

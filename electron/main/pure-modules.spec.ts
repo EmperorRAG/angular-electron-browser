@@ -53,6 +53,7 @@ describe('module boundaries', () => {
       'electron/main/permissions/origin.ts',
       'electron/main/tabs/tab-order.ts',
       'electron/main/tabs/leave-question.ts',
+      'electron/main/tabs/certificate-rules.ts',
       'electron/main/favicons/favicon-rules.ts',
       'electron/main/favicons/favicons.ts',
       'electron/main/favicons/bookmark-icons.ts',

@@ -139,8 +139,12 @@ export interface Invokes {
   'nav:forward': [TabRef, void];
   'nav:reload': [TabRef, void];
   'nav:stop': [TabRef, void];
-  /** Loads the page behind a certificate warning anyway, for this run of the browser only. */
-  'nav:proceed': [TabRef, void];
+  /**
+   * Loads the page behind a certificate warning anyway, for this run of the browser only. `failedUrl` is the
+   * address the warning was about when the person chose: main does nothing if the tab's warning is about
+   * another by then, or may not be passed.
+   */
+  'nav:proceed': [{ readonly id: string; readonly failedUrl: string }, void];
 
   /** Opens the find bar for a tab (`TabState.find` becomes non-null). */
   'find:open': [TabRef, void];

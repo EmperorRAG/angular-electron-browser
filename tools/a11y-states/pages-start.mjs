@@ -82,16 +82,12 @@ async function failLoad(mock, code, description) {
   });
 }
 
-async function failCertificate(mock) {
+/** `passable: false` is a problem nobody may pass, such as a certificate that was revoked. */
+async function failCertificate(mock, error = 'ERR_CERT_AUTHORITY_INVALID', passable = true) {
   await mock.invoke('tab:activate', { id: 'mock-2' });
   await mock.patchTab('mock-2', {
     title: PAGE_URL,
-    content: {
-      kind: 'certificate',
-      error: 'ERR_CERT_AUTHORITY_INVALID',
-      host: 'tides.example',
-      failedUrl: PAGE_URL,
-    },
+    content: { kind: 'certificate', error, host: 'tides.example', failedUrl: PAGE_URL, passable },
   });
 }
 
@@ -258,6 +254,14 @@ export const STATES = [
       await page.getByRole('button', { name: 'Advanced' }).click();
     },
     proof: `${CERTIFICATE_ERROR} [role=region] button`,
+  },
+  {
+    name: 'certificate error that cannot be passed, Advanced open',
+    steps: async (page, mock) => {
+      await failCertificate(mock, 'ERR_CERT_REVOKED', false);
+      await page.getByRole('button', { name: 'Advanced' }).click();
+    },
+    proof: `${CERTIFICATE_ERROR} [role=region] p:has-text("You cannot continue to")`,
   },
   {
     name: 'crashed tab, out of memory',

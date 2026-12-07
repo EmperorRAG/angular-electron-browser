@@ -112,7 +112,7 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
   'nav:forward': tabRef,
   'nav:reload': tabRef,
   'nav:stop': tabRef,
-  'nav:proceed': tabRef,
+  'nav:proceed': shape({ id, failedUrl: url }),
 
   'find:open': tabRef,
   'find:query': shape({ id, query: text() }),

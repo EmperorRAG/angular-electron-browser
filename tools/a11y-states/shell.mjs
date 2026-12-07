@@ -60,6 +60,7 @@ export const STATES = [
           error: 'ERR_CERT_AUTHORITY_INVALID',
           host: 'tides.example',
           failedUrl: PAGE_URL,
+          passable: true,
         },
       });
     },

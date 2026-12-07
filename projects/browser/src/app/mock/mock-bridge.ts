@@ -19,6 +19,7 @@ import {
   type HistoryIndexEntry,
   insertBookmark,
   INTERNAL_PAGE_TITLES,
+  INVOKE_GUARDS,
   type InternalPage,
   internalUrl,
   type InvokeArg,
@@ -401,7 +402,12 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     'nav:forward': ({ id }) => step(id, 1),
     'nav:reload': () => undefined,
     'nav:stop': ({ id }) => patchTab(id, { loading: false }),
-    'nav:proceed': ({ id }) => patchTab(id, { content: { kind: 'web' } }),
+    'nav:proceed': ({ id, failedUrl }) => {
+      const content = slices.tabs.tabs.find((each) => each.id === id)?.content;
+      if (content?.kind === 'certificate' && content.passable && content.failedUrl === failedUrl) {
+        patchTab(id, { content: { kind: 'web' } });
+      }
+    },
 
     'find:open': ({ id }) => {
       const tab = slices.tabs.tabs.find((each) => each.id === id);
@@ -592,9 +598,16 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     slice: (name) => slices[name],
     invoke: (channel, ...args) => {
       calls.push({ channel, arg: args[0] });
+      const guard: (value: unknown) => boolean = INVOKE_GUARDS[channel];
       const handler = handlers[channel] as (arg: unknown) => InvokeResult<typeof channel>;
-      // Answers arrive later, as they do over IPC; a handler that throws rejects, as IPC does.
-      return Promise.resolve().then(() => handler(args[0]));
+      // Answers arrive later, as they do over IPC; a handler that throws rejects, as IPC does. So does a request
+      // the main process would refuse unheard: what the UI sends has to pass the contract's guards here too.
+      return Promise.resolve().then(() => {
+        if (!guard(args[0])) {
+          throw new Error(`${channel}: refused, the argument is not valid`);
+        }
+        return handler(args[0]);
+      });
     },
     on<K extends EventChannel>(channel: K, listener: (payload: Events[K]) => void): () => void {
       listeners[channel].add(listener);

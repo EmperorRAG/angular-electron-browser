@@ -164,6 +164,7 @@ export const STATES = [
           error: 'ERR_CERT_AUTHORITY_INVALID',
           host: 'tides.example',
           failedUrl: TIDES,
+          passable: true,
         },
       });
       await openSiteInfo(page);

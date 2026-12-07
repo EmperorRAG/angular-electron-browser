@@ -62,7 +62,7 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     'nav:forward': ({ id }) => tabs.forward(id),
     'nav:reload': ({ id }) => tabs.reload(id),
     'nav:stop': ({ id }) => tabs.stop(id),
-    'nav:proceed': ({ id }) => tabs.proceed(id),
+    'nav:proceed': ({ id, failedUrl }) => tabs.proceed(id, failedUrl),
 
     'find:open': ({ id }) => tabs.openFind(id),
     'find:query': ({ id, query }) => tabs.queryFind(id, query),

@@ -160,7 +160,10 @@ export interface Profile {
   readonly permissions: Permissions;
   /** The icons of the sites this profile has shown. A private profile keeps them in memory. */
   readonly favicons: Favicons;
-  /** Hosts whose certificate problem the person chose to pass. Forgotten when the browser quits. */
+  /**
+   * The certificate problems the person chose to pass, each for one host, one certificate and one fault (see
+   * `tabs/certificate-rules`). Forgotten when the browser quits.
+   */
   readonly certificateExceptions: Set<string>;
 }
 

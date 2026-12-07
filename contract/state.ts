@@ -54,9 +54,15 @@ export type TabContent =
     }
   | {
       readonly kind: 'certificate';
+      /** The problem's name as Chromium writes it, such as `ERR_CERT_DATE_INVALID`. */
       readonly error: string;
       readonly host: string;
       readonly failedUrl: string;
+      /**
+       * The person may choose to go on to the site. `false` for a problem that nobody may pass, such as a
+       * certificate that was revoked.
+       */
+      readonly passable: boolean;
     }
   | { readonly kind: 'crashed'; readonly reason: string };
 
