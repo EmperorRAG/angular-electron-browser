@@ -18,7 +18,12 @@
         <mat-divider />
       }
       @if (group === 'zoom') {
-        <!-- Named "Zoom 110%": the percentage is heard on entering the row, and each step announces the next. -->
+        <!--
+          Named "Zoom 110%": the percentage is heard on entering the row, and each step announces the next.
+          The minus and the plus are named in words, and their tooltips say the same words and no more: with
+          the shortcut in it, a tooltip would have the name and the shortcut read out a second time. Every item
+          of the row announces its shortcut itself (`aria-keyshortcuts`).
+        -->
         <div
           class="ori-oriel-menu__zoom"
           role="group"
@@ -29,10 +34,10 @@
             mat-menu-item
             type="button"
             class="ori-oriel-menu__step"
-            aria-label="Zoom out"
             oriShortcutScope="none"
+            [attr.aria-label]="zoomOutLabel"
             [oriShortcut]="zoomOutKeys()"
-            [matTooltip]="zoomOutHint()"
+            [matTooltip]="zoomOutLabel"
             (click)="step($event, 'zoom.out')"
           >
             <span aria-hidden="true">−</span>
@@ -44,10 +49,10 @@
             mat-menu-item
             type="button"
             class="ori-oriel-menu__step"
-            aria-label="Zoom in"
             oriShortcutScope="none"
+            [attr.aria-label]="zoomInLabel"
             [oriShortcut]="zoomInKeys()"
-            [matTooltip]="zoomInHint()"
+            [matTooltip]="zoomInLabel"
             (click)="step($event, 'zoom.in')"
           >
             <span aria-hidden="true">+</span>
@@ -57,7 +62,6 @@
             type="button"
             oriShortcutScope="none"
             [oriShortcut]="fullScreenKeys()"
-            [matTooltip]="fullScreenHint()"
             (click)="fullScreen()"
           >
             <span>{{ fullScreenLabel }}</span>

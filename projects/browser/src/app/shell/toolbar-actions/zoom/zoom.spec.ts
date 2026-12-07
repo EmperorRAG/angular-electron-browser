@@ -61,6 +61,28 @@ describe('ZoomAction', () => {
     ]);
   });
 
+  it('shows each shortcut under its button, and has it read out once', async () => {
+    const fixture = await renderZoomed(125);
+    action(fixture, 'Zoom: 125%').click();
+    await settle(fixture);
+
+    for (const [name, keys] of [
+      ['Zoom out', 'Ctrl+-'],
+      ['Zoom in', 'Ctrl+='],
+      ['Reset', 'Ctrl+0'],
+    ]) {
+      const button = overlayButton(name);
+      const hint = button.nextElementSibling;
+      expect(hint?.tagName, name).toBe('KBD');
+      expect(hint?.textContent?.trim(), name).toBe(keys);
+      // For the eye only: the button announces the shortcut itself.
+      expect(hint?.getAttribute('aria-hidden'), name).toBe('true');
+      expect(button.getAttribute('aria-keyshortcuts'), name).toBeTruthy();
+      // A tooltip with the shortcut in it would be a description: the name and the shortcut, heard again.
+      expect(button.getAttribute('aria-describedby'), name).toBeNull();
+    }
+  });
+
   it('closes on Escape and on a click outside, and gives focus back to its button', async () => {
     const fixture = await renderZoomed(125);
     const button = action(fixture, 'Zoom: 125%');

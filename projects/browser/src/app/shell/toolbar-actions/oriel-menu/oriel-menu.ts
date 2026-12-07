@@ -18,7 +18,6 @@ import { type CommandId, commandSpec } from '@oriel/contract';
 import { OriKeys, OriShortcut, OriToolbarAction } from 'oriel-ui';
 import { UiCommands } from '../../../commands/ui-commands';
 import { BrowserState } from '../../../state/browser-state';
-import { shortcutHint } from '../shortcut-hint';
 import { tooltipSide } from '../tooltip-side';
 
 let nextId = 0;
@@ -67,10 +66,12 @@ const GROUPS: readonly (readonly MenuEntry[] | 'zoom')[] = [
 ];
 
 /**
- * The Oriel menu, always the last action of the toolbar. Every item runs a command, shows the command's
- * shortcut and announces it (`aria-keyshortcuts`); the zoom row has no room to show its shortcuts beside the
- * items, so their tooltips show them. The zoom row steps the active tab's zoom without closing the menu and says
- * the new percentage. The `menu.open` command opens the menu with focus on its first item.
+ * The Oriel menu, always the last action of the toolbar. Every item runs a command and announces the command's
+ * shortcut (`aria-keyshortcuts`). The items of the list show the shortcut beside their words. The zoom row has
+ * no room to: its shortcuts are announced and not shown here (the toolbar's zoom popup shows them), because a
+ * tooltip with them would be read out after the item as a second description. The zoom row steps the active
+ * tab's zoom without closing the menu and says the new percentage. The `menu.open` command opens the menu with
+ * focus on its first item.
  *
  * The styles are not encapsulated, because the menu's panel is drawn in an overlay, outside this component's
  * element. Every selector starts with a class of this component.
@@ -99,11 +100,12 @@ export class OrielMenu {
   private readonly state = inject(BrowserState);
   private readonly commands = inject(UiCommands);
   private readonly announcer = inject(LiveAnnouncer);
-  private readonly hint = shortcutHint();
   protected readonly side = tooltipSide();
   private readonly ids = nextId++;
   protected readonly zoomLabelId = `ori-oriel-menu-zoom-label-${this.ids}`;
   protected readonly percentId = `ori-oriel-menu-zoom-${this.ids}`;
+  protected readonly zoomOutLabel = commandSpec('zoom.out').label;
+  protected readonly zoomInLabel = commandSpec('zoom.in').label;
   protected readonly fullScreenLabel = commandSpec('view.fullscreen').label;
 
   private readonly trigger = viewChild.required(MatMenuTrigger);
@@ -113,9 +115,6 @@ export class OrielMenu {
   protected readonly zoomOutKeys = computed(() => this.commands.keys('zoom.out'));
   protected readonly zoomInKeys = computed(() => this.commands.keys('zoom.in'));
   protected readonly fullScreenKeys = computed(() => this.commands.keys('view.fullscreen'));
-  protected readonly zoomOutHint = computed(() => this.hint('zoom.out'));
-  protected readonly zoomInHint = computed(() => this.hint('zoom.in'));
-  protected readonly fullScreenHint = computed(() => this.hint('view.fullscreen'));
 
   protected readonly percentText = computed(() =>
     PERCENT.format((this.state.activeTab()?.zoomPercent ?? 100) / 100),

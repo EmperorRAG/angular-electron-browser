@@ -180,6 +180,26 @@ describe('OrielMenu', () => {
     expect(said).toEqual(['Zoom 110%', 'Zoom 120%', 'Zoom 110%']);
   });
 
+  it('has each item of the zoom row read out once: a tooltip says the name and no more', async () => {
+    await openMenu();
+
+    // An item announces its shortcut itself. A tooltip with other words than the name would be its description
+    // too, and the name and the shortcut would be heard a second time.
+    for (const name of ['Zoom out', 'Zoom in', 'Full screen']) {
+      expect(item(name).getAttribute('aria-describedby'), name).toBeNull();
+    }
+
+    // The minus and the plus are signs, so a tooltip says in words what they do.
+    const tooltip = (): string | undefined =>
+      document.querySelector('mat-tooltip-component')?.textContent?.trim();
+    for (const name of ['Zoom out', 'Zoom in']) {
+      item(name).dispatchEvent(new MouseEvent('mouseenter'));
+      await expect.poll(tooltip, { message: name }).toBe(name);
+      item(name).dispatchEvent(new MouseEvent('mouseleave'));
+      await expect.poll(tooltip, { message: name }).toBeUndefined();
+    }
+  });
+
   it('goes full screen and closes', async () => {
     const { fixture } = await openMenu();
 

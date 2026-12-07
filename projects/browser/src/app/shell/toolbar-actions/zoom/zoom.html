@@ -21,38 +21,48 @@
   (detach)="closed()"
 >
   <ori-toolbar-popup label="Zoom">
+    <!--
+      Each button says its shortcut itself (`aria-keyshortcuts`). The keys under it are for the eye, as the keys
+      beside a menu item are: a tooltip with them would have the button's name and its shortcut read out twice.
+    -->
     <div class="zoom__steps">
-      <button
-        matButton
-        type="button"
-        oriShortcutScope="none"
-        [oriShortcut]="keys().out"
-        [matTooltip]="hints().out"
-        (click)="commands.run('zoom.out')"
-      >
-        Zoom out
-      </button>
+      <span class="zoom__step">
+        <button
+          matButton
+          type="button"
+          oriShortcutScope="none"
+          [oriShortcut]="keys().out"
+          (click)="commands.run('zoom.out')"
+        >
+          Zoom out
+        </button>
+        <kbd class="zoom__keys" aria-hidden="true">{{ keys().out | oriKeys }}</kbd>
+      </span>
       <span class="zoom__percent" role="status">{{ percentText() }}</span>
-      <button
-        matButton
-        type="button"
-        oriShortcutScope="none"
-        [oriShortcut]="keys().in"
-        [matTooltip]="hints().in"
-        (click)="commands.run('zoom.in')"
-      >
-        Zoom in
-      </button>
-      <button
-        matButton="outlined"
-        type="button"
-        oriShortcutScope="none"
-        [oriShortcut]="keys().reset"
-        [matTooltip]="hints().reset"
-        (click)="reset()"
-      >
-        Reset
-      </button>
+      <span class="zoom__step">
+        <button
+          matButton
+          type="button"
+          oriShortcutScope="none"
+          [oriShortcut]="keys().in"
+          (click)="commands.run('zoom.in')"
+        >
+          Zoom in
+        </button>
+        <kbd class="zoom__keys" aria-hidden="true">{{ keys().in | oriKeys }}</kbd>
+      </span>
+      <span class="zoom__step">
+        <button
+          matButton="outlined"
+          type="button"
+          oriShortcutScope="none"
+          [oriShortcut]="keys().reset"
+          (click)="reset()"
+        >
+          Reset
+        </button>
+        <kbd class="zoom__keys" aria-hidden="true">{{ keys().reset | oriKeys }}</kbd>
+      </span>
     </div>
   </ori-toolbar-popup>
 </ng-template>

@@ -1,19 +1,17 @@
 import { CdkConnectedOverlay, CdkOverlayOrigin } from '@angular/cdk/overlay';
 import { Component, computed, inject, input, model, signal } from '@angular/core';
 import { MatButton } from '@angular/material/button';
-import { MatTooltip } from '@angular/material/tooltip';
-import { OriShortcut, OriToolbarAction } from 'oriel-ui';
+import { OriKeys, OriShortcut, OriToolbarAction } from 'oriel-ui';
 import { UiCommands } from '../../../commands/ui-commands';
 import { TOOLBAR_POPUP, ToolbarPopup } from '../popup/popup';
-import { shortcutHint } from '../shortcut-hint';
 import { tooltipSide } from '../tooltip-side';
 
 const PERCENT = new Intl.NumberFormat('en', { style: 'percent' });
 
 /**
  * Shows the page's zoom while it is not 100%, and opens a popup that steps it. The popup stays open while the
- * person steps, and says the new percentage each time. The buttons carry words: no icon says "zoom out". Their
- * shortcuts are in their tooltips, and announced.
+ * person steps, and says the new percentage each time. The buttons carry words: no icon says "zoom out". Each
+ * announces its shortcut, and shows it under its words.
  */
 @Component({
   selector: 'ori-zoom-action',
@@ -21,7 +19,7 @@ const PERCENT = new Intl.NumberFormat('en', { style: 'percent' });
     CdkConnectedOverlay,
     CdkOverlayOrigin,
     MatButton,
-    MatTooltip,
+    OriKeys,
     OriShortcut,
     OriToolbarAction,
     ToolbarPopup,
@@ -31,7 +29,6 @@ const PERCENT = new Intl.NumberFormat('en', { style: 'percent' });
 })
 export class ZoomAction {
   protected readonly commands = inject(UiCommands);
-  private readonly hint = shortcutHint();
   protected readonly side = tooltipSide();
   protected readonly popup = TOOLBAR_POPUP;
 
@@ -49,11 +46,6 @@ export class ZoomAction {
     out: this.commands.keys('zoom.out'),
     in: this.commands.keys('zoom.in'),
     reset: this.commands.keys('zoom.reset'),
-  }));
-  protected readonly hints = computed(() => ({
-    out: this.hint('zoom.out'),
-    in: this.hint('zoom.in'),
-    reset: this.hint('zoom.reset', 'Reset'),
   }));
 
   protected show(): void {
