@@ -4,9 +4,6 @@
 // The mock starts with three tabs: mock-1 is the New tab page and is active, mock-2 shows
 // https://tides.example/za/hout-bay (bookmarked in the seed as "Tide times") and mock-3 shows
 // http://radio.example/live (not bookmarked). The seed's downloads include one in progress with a known size.
-//
-// Not here: the button of a question that was put aside. Only the prompt layer puts a question aside, and that
-// is not built yet; the unit specs cover the button.
 
 /** While a web page shows, the page is a native view outside this document: no main landmark, no heading. */
 const WEB_PAGE = ['landmark-one-main', 'page-has-heading-one'];
@@ -64,6 +61,17 @@ export const STATES = [
     viewport: { width: 480, height: 360 },
     steps: async (page, mock) => crowd(mock),
     proof: 'ori-toolbar-actions .private-label--compact',
+  },
+  {
+    // A question that was put aside without an answer waits behind a button of its own.
+    name: 'a question put aside',
+    skip: WEB_PAGE,
+    steps: async (page, mock) => {
+      await showWebPage(mock);
+      await mock.set('prompts', { prompts: [(await mock.prompts('mock-2')).permission] });
+      await page.locator('ori-permission-prompt').getByRole('button', { name: 'Dismiss' }).click();
+    },
+    proof: 'ori-toolbar-actions button[aria-label="Show the request from this site"]',
   },
   {
     name: 'private window on the new tab page',

@@ -6,10 +6,8 @@
 // is then a native view outside this document, so those states skip the two rules that ask for a main landmark
 // and a level-one heading. The dialog states open over the New tab page and skip nothing.
 //
-// The confirmation dialog (shared/confirm.ts) has no state here: nothing in the window opens one until the
-// Downloads page or the toolbar's downloads popup calls `DownloadActions.open`. Its state belongs with them:
-// "Open" on orchard-notes-setup.dmg, the seed's download that can run programs, with the proof
-// `mat-dialog-container[role=alertdialog]`.
+// The confirmation dialog (shared/confirm.ts) has its state with what opens it: the Downloads page, in
+// pages-lists.mjs.
 
 /** While a web page shows, the page is a native view outside this document: no main landmark, no heading. */
 const WEB_PAGE = ['landmark-one-main', 'page-has-heading-one'];

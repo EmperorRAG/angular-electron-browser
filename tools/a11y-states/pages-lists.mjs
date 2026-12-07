@@ -353,6 +353,30 @@ export const STATES = [
     proof: `${DOWNLOADS} >> role=button[name="Remove from list: ${LONG_FILE}"]`,
   },
   {
+    // A file that can run programs is opened only after the person has said so (shared/confirm.ts).
+    name: 'downloads, asking before a file that can run programs is opened',
+    steps: async (page, mock) => {
+      await openDownloads(page, mock);
+      await page
+        .locator(DOWNLOADS)
+        .getByRole('button', { name: 'orchard-notes-setup.dmg', exact: true })
+        .click();
+    },
+    proof: 'mat-dialog-container[role=alertdialog]',
+  },
+  {
+    name: 'downloads, asking before a file that can run programs is opened, in the smallest window',
+    viewport: NARROW,
+    steps: async (page, mock) => {
+      await openDownloads(page, mock);
+      await page
+        .locator(DOWNLOADS)
+        .getByRole('button', { name: 'orchard-notes-setup.dmg', exact: true })
+        .click();
+    },
+    proof: 'mat-dialog-container[role=alertdialog]',
+  },
+  {
     // With nothing listed there is nothing finished either, so "Clear finished" shows as unavailable.
     name: 'downloads, none yet',
     steps: async (page, mock) => {
