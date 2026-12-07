@@ -148,7 +148,12 @@ test.describe('what outlives the browser', () => {
 });
 
 test.describe('the last session', () => {
-  const PLACE: Place = { x: 120, y: 90, width: 900, height: 700 };
+  /**
+   * Somewhere a person might leave a window: not where a new one opens, and not the whole of the screen. It
+   * fits the smallest screen the tests run on, 1024 by 768 less a menu bar and a Dock. A place that does not fit
+   * is not kept: the system moves the window as it is put there, or the browser does when it brings it back.
+   */
+  const PLACE: Place = { x: 60, y: 60, width: 880, height: 600 };
 
   test('comes back after a relaunch: the window where it was, its tabs with their histories, and nothing visited twice', async ({
     profile,
@@ -332,6 +337,9 @@ test.describe('the last session', () => {
   }) => {
     const maximized = await run(profile, async (app, ui) => {
       await visit(app, ui, HELLO);
+      // On a screen smaller than a new window, the window opens as large as the screen: to macOS that is a
+      // maximized window already, and maximizing it changes nothing. It starts from a place of its own.
+      await moveWindow(app, PLACE);
       await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]?.maximize());
       const done = await expect
         .poll(
