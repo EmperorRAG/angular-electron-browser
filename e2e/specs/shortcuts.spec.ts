@@ -202,8 +202,9 @@ test.describe('shortcuts', () => {
       page.evaluate(() => {
         (globalThis as { mark?: boolean }).mark = true;
       });
+    // A page that is reloading has lost its mark; asking it mid-way fails, which says the same.
     const marked = (page: Page): Promise<boolean> =>
-      page.evaluate(() => (globalThis as { mark?: boolean }).mark === true);
+      page.evaluate(() => (globalThis as { mark?: boolean }).mark === true).catch(() => false);
 
     // F5 is the second shortcut of Reload: an item of the menu that is not shown.
     const hello = await show(app, ui, HELLO);
