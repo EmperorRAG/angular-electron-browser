@@ -56,8 +56,11 @@ export interface BookmarksStore extends Store<BookmarksState> {
   update(change: BookmarkChange): boolean;
   move(move: BookmarkMove): boolean;
   remove(id: string): boolean;
-  /** Puts back what `remove` took last. */
-  undoRemove(): boolean;
+  /**
+   * Puts back the item with this id that `remove` took, and nothing else. `false` when it is not kept any
+   * more: only the last few removals are.
+   */
+  undoRemove(id: string): boolean;
 }
 
 export interface Visit {

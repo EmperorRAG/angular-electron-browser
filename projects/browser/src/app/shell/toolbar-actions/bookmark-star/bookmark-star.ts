@@ -2,7 +2,13 @@ import { CdkConnectedOverlay, CdkOverlayOrigin } from '@angular/cdk/overlay';
 import { Component, computed, inject, input, linkedSignal, signal, viewChild } from '@angular/core';
 import { MatIconButton } from '@angular/material/button';
 import { MatIcon } from '@angular/material/icon';
-import { bookmarkForUrl, findBookmark, placeOfBookmark, type TabState } from '@oriel/contract';
+import {
+  bookmarkForUrl,
+  findBookmark,
+  fitText,
+  placeOfBookmark,
+  type TabState,
+} from '@oriel/contract';
 import { OriToolbarAction } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../../bridge/bridge';
 import { UiCommands } from '../../../commands/ui-commands';
@@ -104,7 +110,12 @@ export class BookmarkStar {
     const tab = this.tab();
     this.adding.set(true);
     try {
-      const id = await this.bridge.invoke('bookmarks:add', { title: tab.title, url: tab.url });
+      // A page's title can be any length, and the main process takes a bookmark's name only so long: an
+      // over-long title would have the page refused as a bookmark for good, with no word of why.
+      const id = await this.bridge.invoke('bookmarks:add', {
+        title: fitText(tab.title),
+        url: tab.url,
+      });
       // The answer took a moment: the person may be on another tab by now.
       if (this.tab().id === tab.id) {
         this.edit(id, true, tab.title);

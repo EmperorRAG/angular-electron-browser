@@ -15,6 +15,8 @@ export interface BookmarkPlace {
 
 export interface RemovedBookmark extends BookmarkPlace {
   readonly node: OriBookmark;
+  /** The sibling that came right after it, or `null` when it was the last of its folder. */
+  readonly beforeId: string | null;
 }
 
 /** Folders deeper than this are refused: nobody means to nest that far, and it bounds every walk. */
@@ -158,12 +160,30 @@ export function removeBookmark(
   if (!node || !place) {
     return null;
   }
+  const siblings = place.parentId === null ? tree : findBookmark(tree, place.parentId)?.children;
   return {
     tree: withChildren(tree, place.parentId, (children) =>
       children.filter((each) => each.id !== id),
     ),
-    removed: { node, ...place },
+    removed: { node, ...place, beforeId: siblings?.[place.index + 1]?.id ?? null },
   };
+}
+
+/**
+ * Puts back what `removeBookmark` took, into the tree as it is by now: in its folder, before the sibling that
+ * followed it when that one is still there, and otherwise at the index it had. So removals that are put back in
+ * another order than they were made still come back in the order they had. When its folder has gone, or lies too
+ * deep by now, it comes back at the end of the bookmarks bar itself. `null` when its id is in the tree again.
+ */
+export function restoreBookmark(tree: BookmarkTree, removed: RemovedBookmark): BookmarkTree | null {
+  const { node, parentId, index, beforeId } = removed;
+  const siblings = parentId === null ? tree : findBookmark(tree, parentId)?.children;
+  const before =
+    beforeId === null ? -1 : (siblings ?? []).findIndex((each) => each.id === beforeId);
+  return (
+    insertBookmark(tree, node, parentId, before >= 0 ? before : index) ??
+    insertBookmark(tree, node, null)
+  );
 }
 
 /** Moves a node to `index` among the children of `parentId`, counted without the node itself. */

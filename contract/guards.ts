@@ -28,6 +28,33 @@ const MAX_INSET = 100_000;
 
 export type Guard = (value: unknown) => boolean;
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/**
+ * Text cut to a length a guard lets through: at most `max` UTF-16 units, the measure the guards use, and cut
+ * between two characters as a person counts them, never inside one. For text the window UI passes on and did
+ * not write, like the title of a page, which can be any length.
+ */
+export function fitText(value: string, max = MAX_TEXT_LENGTH): string {
+  if (value.length <= max) {
+    return value;
+  }
+  let end = 0;
+  for (const { index, segment } of graphemes.segment(value)) {
+    if (index + segment.length > max) {
+      break;
+    }
+    end = index + segment.length;
+  }
+  if (end > 0) {
+    return value.slice(0, end);
+  }
+  // One "character" longer than the whole allowance (a letter under a pile of marks): cut by units, but not
+  // between the two halves of a code point.
+  const first = value.charCodeAt(max - 1);
+  return value.slice(0, first >= 0xd800 && first <= 0xdbff ? max - 1 : max);
+}
+
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -137,7 +164,7 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
   'bookmarks:update': shape({ id, title: optional(text()), url: optional(url) }),
   'bookmarks:move': shape({ id, parentId: nullable(id), index }),
   'bookmarks:remove': itemRef,
-  'bookmarks:undo-remove': nothing,
+  'bookmarks:undo-remove': itemRef,
 
   'downloads:pause': itemRef,
   'downloads:resume': itemRef,

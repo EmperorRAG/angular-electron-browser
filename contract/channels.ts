@@ -165,12 +165,20 @@ export interface Invokes {
   /** Each resolves the new item's id. */
   'bookmarks:add': [NewBookmark, string];
   'bookmarks:add-folder': [NewBookmarkFolder, string];
+  /**
+   * A change, a move and a removal each reject when they could not be made: the item is not there (it was
+   * removed in another window, say), or the folder it should go to is not.
+   */
   'bookmarks:update': [BookmarkChange, void];
   'bookmarks:move': [BookmarkMove, void];
   /** Removes a bookmark, or a folder with everything in it. */
   'bookmarks:remove': [ItemRef, void];
-  /** Puts back what `bookmarks:remove` took last. Resolves `false` when there is nothing to put back. */
-  'bookmarks:undo-remove': [undefined, boolean];
+  /**
+   * Puts back the bookmark or folder with this id that `bookmarks:remove` took: where it was, or on the bar
+   * when its folder has gone. Resolves `false` when it is not kept any more (only the last few removals are)
+   * or has been put back already. It never puts back anything but what it was asked for.
+   */
+  'bookmarks:undo-remove': [ItemRef, boolean];
 
   'downloads:pause': [ItemRef, void];
   'downloads:resume': [ItemRef, void];

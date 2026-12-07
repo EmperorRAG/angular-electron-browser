@@ -14,6 +14,7 @@ import {
   named,
   NO_MOTION,
   openDialog,
+  recordAnnouncements,
   refuse,
   sent,
   settle,
@@ -31,7 +32,8 @@ const READING: OriBookmark = { id: 'f1', title: 'Reading', children: [LATER] };
 const TREE: BookmarkTree = [TIDES, READING];
 
 async function open(data: BookmarkEditorData, items: BookmarkTree = TREE) {
-  TestBed.configureTestingModule({ providers: [NO_MOTION] });
+  const announcements = recordAnnouncements();
+  TestBed.configureTestingModule({ providers: [NO_MOTION, announcements.provider] });
   await loadState();
   mockBridge().set('bookmarks', { items });
   const app = TestBed.inject(ApplicationRef);
@@ -44,7 +46,7 @@ async function open(data: BookmarkEditorData, items: BookmarkTree = TREE) {
   const closed: (BookmarkEditorResult | undefined)[] = [];
   ref.afterClosed().subscribe((result) => closed.push(result));
   await settle(app);
-  return { app, dialog: openDialog(), closed };
+  return { app, dialog: openDialog(), closed, said: announcements.said };
 }
 
 function errors(dialog: HTMLElement): readonly string[] {
@@ -226,6 +228,104 @@ describe('BookmarkEditor', () => {
       await settle(app);
       expect(sent('bookmarks:update')).toEqual([]);
       expect(closed).toEqual([undefined]);
+    });
+
+    it('takes an address it would not take from the keyboard, as long as it is left as it was', async () => {
+      // The star bookmarks the page of a file, and an address of any length.
+      const file: OriBookmark = { id: 'b9', title: 'Notes', url: 'file:///Users/crew/notes.html' };
+      const { app, dialog, closed } = await open({ kind: 'edit', node: file }, [file]);
+      type(field(dialog, 'Name'), 'Crew notes');
+      named(dialog, 'button', 'Save').click();
+      await settle(app);
+
+      expect(errors(dialog)).toEqual([]);
+      // Only the name is sent: the address is neither changed nor read again.
+      expect(sent('bookmarks:update')).toEqual([{ id: 'b9', title: 'Crew notes' }]);
+      expect(closed).toEqual([{ id: 'b9' }]);
+    });
+
+    it('holds an address that was changed to the rule for new ones', async () => {
+      const file: OriBookmark = { id: 'b9', title: 'Notes', url: 'file:///Users/crew/notes.html' };
+      const { app, dialog, closed } = await open({ kind: 'edit', node: file }, [file]);
+      type(field(dialog, 'Address'), 'file:///Users/crew/other.html');
+      named(dialog, 'button', 'Save').click();
+      await settle(app);
+
+      expect(errors(dialog)).toEqual(['Use a full address that starts with https://']);
+      expect(sent('bookmarks:update')).toEqual([]);
+      expect(closed).toEqual([]);
+    });
+
+    it('says at once when the bookmark has been removed meanwhile, and asks for nothing', async () => {
+      const { app, dialog, closed, said } = await open({ kind: 'edit', node: TIDES });
+      type(field(dialog, 'Name'), 'Tides');
+      // Another window removes it.
+      mockBridge().set('bookmarks', { items: [READING] });
+      await settle(app);
+
+      const gone =
+        'This bookmark has been removed, so it cannot be saved. Cancel, then add it again.';
+      expect(textOf(dialog.querySelector('[role=alert]'))).toBe(gone);
+      expect(said).toEqual([]);
+
+      named(dialog, 'button', 'Save').click();
+      await settle(app);
+      expect(sent('bookmarks:update')).toEqual([]);
+      expect(closed).toEqual([]);
+      // The press is answered: the reason is said again.
+      expect(said).toEqual([gone]);
+      // What was typed is still there, to copy from.
+      expect(field(dialog, 'Name').value).toBe('Tides');
+
+      named(dialog, 'button', 'Cancel').click();
+      await settle(app);
+      expect(closed).toEqual([undefined]);
+    });
+
+    it('says that a folder has been removed in the words for a folder', async () => {
+      const { app, dialog } = await open({ kind: 'edit', node: READING });
+      mockBridge().set('bookmarks', { items: [TIDES] });
+      await settle(app);
+      expect(textOf(dialog.querySelector('[role=alert]'))).toBe(
+        'This folder has been removed, so it cannot be renamed. Cancel, then add it again.',
+      );
+    });
+
+    it('gives the removal as the reason when the main process refuses because of it', async () => {
+      const { app, dialog, closed } = await open({ kind: 'edit', node: TIDES });
+      type(field(dialog, 'Name'), 'Tides');
+      // It is removed while the request is on its way: the news of that arrives before the refusal does.
+      const bridge = mockBridge();
+      const invoke = bridge.invoke.bind(bridge);
+      vi.spyOn(bridge, 'invoke').mockImplementation(((channel: string, arg?: unknown) => {
+        if (channel === 'bookmarks:update') {
+          bridge.set('bookmarks', { items: [READING] });
+        }
+        return (invoke as (channel: string, arg?: unknown) => Promise<unknown>)(channel, arg);
+      }) as typeof bridge.invoke);
+
+      named(dialog, 'button', 'Save').click();
+      await settle(app);
+
+      expect(sent('bookmarks:update')).toEqual([{ id: 'b1', title: 'Tides' }]);
+      expect(textOf(dialog.querySelector('[role=alert]'))).toBe(
+        'This bookmark has been removed, so it cannot be saved. Cancel, then add it again.',
+      );
+      expect(closed).toEqual([]);
+    });
+
+    it('keeps what the dialog shows when another window has changed the bookmark meanwhile', async () => {
+      const { app, dialog, closed } = await open({ kind: 'edit', node: TIDES });
+      // Renamed elsewhere. The dialog still shows the name it opened with, and "Save" means that name.
+      mockBridge().set('bookmarks', { items: [{ ...TIDES, title: 'Tides' }, READING] });
+      await settle(app);
+      expect(field(dialog, 'Name').value).toBe('Tide times');
+
+      named(dialog, 'button', 'Save').click();
+      await settle(app);
+
+      expect(sent('bookmarks:update')).toEqual([{ id: 'b1', title: 'Tide times' }]);
+      expect(closed).toEqual([{ id: 'b1' }]);
     });
 
     it('renames a folder, and says so when the main process refuses', async () => {

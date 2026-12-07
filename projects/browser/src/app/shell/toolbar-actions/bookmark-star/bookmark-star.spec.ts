@@ -1,5 +1,6 @@
+import { LiveAnnouncer } from '@angular/cdk/a11y';
 import { TestBed } from '@angular/core/testing';
-import type { OriBookmark } from '@oriel/contract';
+import { MAX_TEXT_LENGTH, type OriBookmark } from '@oriel/contract';
 import { mockBridge } from '../../../../testing/mock';
 import { Notifier } from '../../../state/notifier';
 import {
@@ -8,6 +9,7 @@ import {
   overlay,
   overlayButton,
   PAGE,
+  patchTab,
   pressEscape,
   renderActions,
   settle,
@@ -232,10 +234,101 @@ describe('BookmarkStar', () => {
     expect(notice?.message).toBe('Bookmark removed');
     expect(notice?.action?.label).toBe('Undo');
 
+    const announce = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
     notice?.action?.run();
     await settle(fixture);
-    expect(callsTo('bookmarks:undo-remove')).toEqual([undefined]);
+    // It asks for its own bookmark back, by id, and says that it is back: the editor has gone by now.
+    expect(callsTo('bookmarks:undo-remove')).toEqual([{ id: 'b1' }]);
     expect(star.getAttribute('aria-label')).toBe('Edit bookmark');
+    expect(announce).toHaveBeenCalledWith('Bookmark put back');
+  });
+
+  it('says so when "Undo" can no longer put the bookmark back', async () => {
+    const fixture = await renderPage(TREE);
+    action(fixture, 'Edit bookmark').click();
+    await settle(fixture);
+    overlayButton('Remove').click();
+    await settle(fixture);
+    const notifier = TestBed.inject(Notifier);
+    const removed = notifier.current();
+    // Something else is removed after it, in another window. The main process is asked for this one by id.
+    await mockBridge().invoke('bookmarks:remove', { id: 'f1' });
+    await settle(fixture);
+
+    const announce = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
+    // The main process no longer has it (it keeps only the last few removals), and answers `false`.
+    const invoke = vi.spyOn(mockBridge(), 'invoke').mockResolvedValueOnce(false);
+    removed?.action?.run();
+    await settle(fixture);
+    notifier.dismiss();
+
+    expect(invoke).toHaveBeenCalledWith('bookmarks:undo-remove', { id: 'b1' });
+    // Nothing else came back in its place, and the person is told what to do.
+    expect(mockBridge().slice('bookmarks').items).toEqual([]);
+    expect(notifier.current()?.message).toBe(
+      'The bookmark was not put back. Bookmark the page again.',
+    );
+    expect(announce).not.toHaveBeenCalledWith('Bookmark put back');
+  });
+
+  it('takes the bookmark for put back when it is there again already', async () => {
+    const fixture = await renderPage(TREE);
+    const star = action(fixture, 'Edit bookmark');
+    star.click();
+    await settle(fixture);
+    overlayButton('Remove').click();
+    await settle(fixture);
+    const notifier = TestBed.inject(Notifier);
+    const removed = notifier.current();
+    // Another window's "Undo" was quicker: the main process has nothing left to put back.
+    await mockBridge().invoke('bookmarks:undo-remove', { id: 'b1' });
+    await settle(fixture);
+
+    const announce = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
+    removed?.action?.run();
+    await settle(fixture);
+    notifier.dismiss();
+
+    expect(star.getAttribute('aria-label')).toBe('Edit bookmark');
+    expect(announce).toHaveBeenCalledWith('Bookmark put back');
+    expect(notifier.current()).toBeNull();
+  });
+
+  it('bookmarks a page whose title is longer than a name may be, under a name cut to fit', async () => {
+    const fixture = await renderPage();
+    // A wave is two units long, and the words before them an odd number: a cut at the very limit would fall
+    // inside a wave, so the name ends one unit short of it, on a whole wave.
+    const words = 'Tide tables: ';
+    const wave = '\u{1F30A}';
+    const long = words + wave.repeat(MAX_TEXT_LENGTH);
+    const whole = Math.floor((MAX_TEXT_LENGTH - words.length) / wave.length);
+    await patchTab(fixture, { title: long });
+
+    action(fixture, 'Bookmark this tab').click();
+    await settle(fixture);
+
+    const [added] = callsTo('bookmarks:add') as { title: string; url: string }[];
+    expect(added?.url).toBe(PAGE);
+    expect(words.length % 2).toBe(1);
+    expect(added?.title).toBe(words + wave.repeat(whole));
+    expect(added?.title).toHaveLength(MAX_TEXT_LENGTH - 1);
+    // The main process took it: the page is bookmarked and its editor is open.
+    expect(heading()).toBe('Bookmark added');
+    expect(TestBed.inject(Notifier).current()).toBeNull();
+  });
+
+  it('holds a name to the length the main process takes, and says so', async () => {
+    const fixture = await renderPage(TREE);
+    action(fixture, 'Edit bookmark').click();
+    await settle(fixture);
+
+    typeName('x'.repeat(MAX_TEXT_LENGTH + 1));
+    overlayButton('Done').click();
+    await settle(fixture);
+
+    expect(callsTo('bookmarks:update')).toEqual([]);
+    expect(overlay('[role="dialog"] mat-error')?.textContent?.trim()).toBe('Use a shorter name.');
+    expect(document.activeElement).toBe(nameField());
   });
 
   it('carries out the bookmarks.add command as the star would, and closes onto the star', async () => {

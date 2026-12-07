@@ -10,6 +10,7 @@ import {
   named,
   NO_MOTION,
   openDialog,
+  recordAnnouncements,
   refuse,
   sent,
   settle,
@@ -32,7 +33,8 @@ const RECIPES: OriBookmark = { id: 'f3', title: 'Recipes', children: [] };
 const TREE: BookmarkTree = [TIDES, READING, RECIPES];
 
 async function open(node: OriBookmark, items: BookmarkTree = TREE) {
-  TestBed.configureTestingModule({ providers: [NO_MOTION] });
+  const announcements = recordAnnouncements();
+  TestBed.configureTestingModule({ providers: [NO_MOTION, announcements.provider] });
   await loadState();
   mockBridge().set('bookmarks', { items });
   const app = TestBed.inject(ApplicationRef);
@@ -44,7 +46,7 @@ async function open(node: OriBookmark, items: BookmarkTree = TREE) {
   const closed: (BookmarkMoveResult | undefined)[] = [];
   ref.afterClosed().subscribe((result) => closed.push(result));
   await settle(app);
-  return { app, dialog: openDialog(), closed };
+  return { app, dialog: openDialog(), closed, said: announcements.said };
 }
 
 function places(dialog: HTMLElement): HTMLInputElement[] {
@@ -131,6 +133,41 @@ describe('BookmarkMove', () => {
     await settle(app);
     expect(sent('bookmarks:move')).toEqual([]);
     expect(closed).toEqual([]);
+  });
+
+  it('says at once when it has been removed meanwhile, and asks for no move', async () => {
+    const { app, dialog, closed, said } = await open(TIDES);
+    field(dialog, 'Reading').click();
+    await settle(app);
+    // Another window removes it.
+    mockBridge().set('bookmarks', { items: [READING, RECIPES] });
+    await settle(app);
+
+    const gone = '“Tide times” has been removed, so it cannot be moved. Cancel, then add it again.';
+    expect(textOf(dialog.querySelector('[role=alert]'))).toBe(gone);
+
+    named(dialog, 'button', 'Move').click();
+    await settle(app);
+    expect(sent('bookmarks:move')).toEqual([]);
+    expect(closed).toEqual([]);
+    // The press is answered: the reason is said again.
+    expect(said).toEqual([gone]);
+  });
+
+  it('goes by where it is now, not where it was when the dialog opened', async () => {
+    const { app, dialog, closed } = await open(TIDES);
+    // Another window moves it into "Recipes". The dialog still has the bookmarks bar chosen.
+    mockBridge().set('bookmarks', {
+      items: [READING, { ...RECIPES, children: [TIDES] }],
+    });
+    await settle(app);
+    expect(field(dialog, 'Bookmarks bar').checked).toBe(true);
+
+    // "Move" with the bar chosen is a move by now: what the dialog shows is where it ends up.
+    named(dialog, 'button', 'Move').click();
+    await settle(app);
+    expect(sent('bookmarks:move')).toEqual([{ id: 'b1', parentId: null, index: 2 }]);
+    expect(closed).toEqual([{ parentId: null, label: 'Bookmarks bar' }]);
   });
 
   it('shows a refusal by the main process and stays open for another try', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BookmarkTree } from '@oriel/contract';
-import { createBookmarksStore, readBookmarks } from './bookmarks-store';
+import { createBookmarksStore, KEPT_REMOVALS, readBookmarks } from './bookmarks-store';
 
 function store(saved?: unknown) {
   let n = 0;
@@ -47,7 +47,7 @@ describe('bookmarks store', () => {
     expect(bookmarks.update({ id: 'nowhere', title: 'x' })).toBe(false);
     expect(bookmarks.move({ id: 'nowhere', parentId: null, index: 0 })).toBe(false);
     expect(bookmarks.remove('nowhere')).toBe(false);
-    expect(bookmarks.undoRemove()).toBe(false);
+    expect(bookmarks.undoRemove('nowhere')).toBe(false);
     expect(saves).toHaveLength(0);
   });
 
@@ -60,15 +60,36 @@ describe('bookmarks store', () => {
     ]);
   });
 
-  it('puts back the last removal once, where it was', () => {
+  it('puts back a removal once, where it was', () => {
     const { bookmarks } = store();
     const first = bookmarks.add({ title: 'A', url: 'https://a.example/' }) ?? '';
     bookmarks.add({ title: 'B', url: 'https://b.example/' });
     const before = bookmarks.get().items;
     expect(bookmarks.remove(first)).toBe(true);
-    expect(bookmarks.undoRemove()).toBe(true);
+    expect(bookmarks.undoRemove(first)).toBe(true);
     expect(bookmarks.get().items).toEqual(before);
-    expect(bookmarks.undoRemove()).toBe(false);
+    expect(bookmarks.undoRemove(first)).toBe(false);
+  });
+
+  it('puts back the removal it is asked for, never another', () => {
+    const { bookmarks, saves } = store();
+    const a = bookmarks.add({ title: 'A', url: 'https://a.example/' }) ?? '';
+    const b = bookmarks.add({ title: 'B', url: 'https://b.example/' }) ?? '';
+    const c = bookmarks.add({ title: 'C', url: 'https://c.example/' }) ?? '';
+    // One window removes A; then another removes B.
+    bookmarks.remove(a);
+    bookmarks.remove(b);
+    const saved = saves.length;
+
+    // The first window's "Undo" brings back A, not what was removed last.
+    expect(bookmarks.undoRemove(a)).toBe(true);
+    expect(bookmarks.get().items.map((node) => node.id)).toEqual([a, c]);
+    // The second window's "Undo" still has its own.
+    expect(bookmarks.undoRemove(b)).toBe(true);
+    expect(bookmarks.get().items.map((node) => node.id)).toEqual([a, b, c]);
+    // What is in the tree was never removed: asking for it changes nothing.
+    expect(bookmarks.undoRemove(c)).toBe(false);
+    expect(saves).toHaveLength(saved + 2);
   });
 
   it('puts a removed bookmark on the bar when its folder has gone meanwhile', () => {
@@ -77,13 +98,35 @@ describe('bookmarks store', () => {
     const inside =
       bookmarks.add({ title: 'Signals', url: 'https://docs.example/', parentId: folder }) ?? '';
     bookmarks.remove(inside);
-    createBookmarksStore(); // an unrelated store changes nothing here
-    const removedFolder = bookmarks.get().items;
-    expect(removedFolder).toHaveLength(1);
-    // Removing the folder replaces what undo would restore, so undo brings the folder back, not the bookmark.
     bookmarks.remove(folder);
-    expect(bookmarks.undoRemove()).toBe(true);
-    expect(bookmarks.get().items.map((node) => node.id)).toEqual([folder]);
+    expect(bookmarks.get().items).toEqual([]);
+
+    expect(bookmarks.undoRemove(inside)).toBe(true);
+    expect(bookmarks.get().items.map((node) => node.id)).toEqual([inside]);
+    // The folder comes back as it was when it was removed: without the bookmark that had left it already.
+    expect(bookmarks.undoRemove(folder)).toBe(true);
+    expect(bookmarks.get().items).toEqual([
+      { id: folder, title: 'Reading', children: [] },
+      { id: inside, title: 'Signals', url: 'https://docs.example/' },
+    ]);
+  });
+
+  it('keeps only the last removals', () => {
+    const { bookmarks } = store();
+    const ids = Array.from(
+      { length: KEPT_REMOVALS + 1 },
+      (_, n) => bookmarks.add({ title: `Page ${n}`, url: `https://example.com/${n}` }) ?? '',
+    );
+    for (const id of ids) {
+      bookmarks.remove(id);
+    }
+    const [oldest, ...kept] = ids;
+
+    expect(bookmarks.undoRemove(oldest ?? '')).toBe(false);
+    for (const id of kept) {
+      expect(bookmarks.undoRemove(id)).toBe(true);
+    }
+    expect(bookmarks.get().items).toHaveLength(KEPT_REMOVALS);
   });
 
   it('reads a saved tree and drops what is not a bookmark', () => {

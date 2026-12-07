@@ -1,11 +1,12 @@
+import { LiveAnnouncer } from '@angular/cdk/a11y';
 import { Component, computed, inject, input, linkedSignal, output, signal } from '@angular/core';
-import { form, FormField, FormRoot, required, validate } from '@angular/forms/signals';
+import { form, FormField, FormRoot, maxLength, required, validate } from '@angular/forms/signals';
 import { MatButton } from '@angular/material/button';
 import { MatOption } from '@angular/material/core';
 import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
 import { MatInput } from '@angular/material/input';
 import { MatSelect, MatSelectTrigger } from '@angular/material/select';
-import { type BookmarkTree, findBookmark } from '@oriel/contract';
+import { type BookmarkTree, findBookmark, MAX_TEXT_LENGTH } from '@oriel/contract';
 import { OriAutoSelect } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../../bridge/bridge';
 import { OpensToChoose } from '../../../shared/opens-to-choose';
@@ -79,6 +80,7 @@ export class BookmarkEditor {
   private readonly bridge = inject(ORIEL_BRIDGE);
   private readonly state = inject(BrowserState);
   private readonly notifier = inject(Notifier);
+  private readonly announcer = inject(LiveAnnouncer);
   protected readonly titleId = `ori-bookmark-editor-title-${nextId++}`;
 
   readonly bookmark = input.required<EditedBookmark>();
@@ -105,6 +107,8 @@ export class BookmarkEditor {
           ? undefined
           : { kind: 'blank', message: 'Enter a name for this bookmark.' },
       );
+      // The main process takes a name only so long. Said here, not left to a refusal that names no reason.
+      maxLength(path.name, MAX_TEXT_LENGTH, { message: 'Use a shorter name.' });
     },
     {
       submission: {
@@ -141,8 +145,22 @@ export class BookmarkEditor {
       this.finished.emit();
       this.notifier.show({
         message: 'Bookmark removed',
-        action: { label: 'Undo', run: () => void this.bridge.invoke('bookmarks:undo-remove') },
+        action: { label: 'Undo', run: () => void this.putBack(id) },
       });
+    }
+  }
+
+  /**
+   * "Undo" on the notice: asks for this bookmark back, by its id, and says how that went. The editor itself is
+   * gone by then; the star filling in again is all there is to see, so the outcome is said as well.
+   */
+  private async putBack(id: string): Promise<void> {
+    const restored = await this.bridge.invoke('bookmarks:undo-remove', { id }).catch(() => false);
+    // Back already (another window's "Undo" was quicker) is back all the same.
+    if (restored || findBookmark(this.state.bookmarks(), id)) {
+      void this.announcer.announce('Bookmark put back');
+    } else {
+      this.notifier.show({ message: 'The bookmark was not put back. Bookmark the page again.' });
     }
   }
 

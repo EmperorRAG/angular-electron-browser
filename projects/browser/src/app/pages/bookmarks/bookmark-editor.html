@@ -35,10 +35,10 @@
       </mat-form-field>
     }
 
-    @if (refused()) {
+    @if (problem()) {
       <p class="bookmark-editor__refused" role="alert">
         <mat-icon svgIcon="ori:error" aria-hidden="true" />
-        {{ refused() }}
+        {{ problem() }}
       </p>
     }
   </mat-dialog-content>

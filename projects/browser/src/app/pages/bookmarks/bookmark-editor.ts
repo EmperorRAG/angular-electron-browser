@@ -1,3 +1,4 @@
+import { LiveAnnouncer } from '@angular/cdk/a11y';
 import {
   afterRenderEffect,
   Component,
@@ -21,7 +22,7 @@ import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
 import { MatIcon } from '@angular/material/icon';
 import { MatInput } from '@angular/material/input';
 import { MatSelect } from '@angular/material/select';
-import { isWebAddress, MAX_TEXT_LENGTH, type OriBookmark } from '@oriel/contract';
+import { findBookmark, isWebAddress, MAX_TEXT_LENGTH, type OriBookmark } from '@oriel/contract';
 import { OriAutoSelect } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { OpensToChoose } from '../../shared/opens-to-choose';
@@ -47,27 +48,33 @@ interface Words {
   readonly confirm: string;
   /** Shown when the main process refuses: what happened, and what to do. */
   readonly refused: string;
+  /** Shown when what is being changed has been removed meanwhile. Empty for what is only being added. */
+  readonly gone: string;
 }
 
 const ADD_BOOKMARK: Words = {
   title: 'Add bookmark',
   confirm: 'Add',
   refused: 'The bookmark was not added. Choose another folder, or try again.',
+  gone: '',
 };
 const ADD_FOLDER: Words = {
   title: 'Add folder',
   confirm: 'Add',
   refused: 'The folder was not added. Choose another folder, or try again.',
+  gone: '',
 };
 const EDIT_BOOKMARK: Words = {
   title: 'Edit bookmark',
   confirm: 'Save',
   refused: 'The bookmark was not saved. Try again.',
+  gone: 'This bookmark has been removed, so it cannot be saved. Cancel, then add it again.',
 };
 const RENAME_FOLDER: Words = {
   title: 'Rename folder',
   confirm: 'Rename',
   refused: 'The folder was not renamed. Try again.',
+  gone: 'This folder has been removed, so it cannot be renamed. Cancel, then add it again.',
 };
 
 /** The bookmarks bar in the folder field. A real folder's id is never empty. */
@@ -106,6 +113,7 @@ export class BookmarkEditor {
   private readonly dialogRef =
     inject<MatDialogRef<BookmarkEditor, BookmarkEditorResult>>(MatDialogRef);
   private readonly data = inject<BookmarkEditorData>(MAT_DIALOG_DATA);
+  private readonly announcer = inject(LiveAnnouncer);
 
   /** A folder has no address. */
   protected readonly hasAddress =
@@ -131,7 +139,28 @@ export class BookmarkEditor {
     folder: this.data.kind === 'edit' ? BAR : (this.data.parentId ?? BAR),
   });
   /** Why the main process refused the last try, in words. Empty when it has not. */
-  protected readonly refused = signal('');
+  private readonly refused = signal('');
+
+  /**
+   * What is being changed, as the tree has it now. The tree can change while the dialog is open (another window
+   * removes the bookmark, say), and the dialog must not go by what was true when it opened.
+   */
+  private readonly live = computed(() =>
+    this.data.kind === 'edit' ? findBookmark(this.state.bookmarks(), this.data.node.id) : undefined,
+  );
+  /** What is being changed is no longer there: said at once, since nothing typed from now on can be saved. */
+  private readonly gone = computed(() =>
+    this.data.kind === 'edit' && !this.live() ? this.words.gone : '',
+  );
+  /** What stands in the way of saving, in words, or `''`. */
+  protected readonly problem = computed(() => this.gone() || this.refused());
+
+  /**
+   * The address a bookmark had when the dialog opened. Left as it is, it is taken as it is: the star bookmarks
+   * pages whose address this field would not accept from the keyboard (a file's, a very long one), and they
+   * must still be open to a new name.
+   */
+  private readonly keptAddress = this.data.kind === 'edit' ? (this.data.node.url ?? '') : null;
 
   private readonly content = viewChild.required(MatDialogContent, {
     read: ElementRef<HTMLElement>,
@@ -141,7 +170,7 @@ export class BookmarkEditor {
    * content scrolls to its end, so the refusal is seen as well as heard.
    */
   private readonly showRefusal = afterRenderEffect(() => {
-    if (this.refused()) {
+    if (this.problem()) {
       const content = this.content().nativeElement;
       content.scrollTop = content.scrollHeight;
     }
@@ -161,7 +190,10 @@ export class BookmarkEditor {
       required(path.address, { message: 'Enter an address.', when: () => this.hasAddress });
       validate(path.address, ({ value }) => {
         const address = value().trim();
-        return !this.hasAddress || address === '' || isWebAddress(address)
+        return !this.hasAddress ||
+          address === '' ||
+          address === this.keptAddress ||
+          isWebAddress(address)
           ? undefined
           : { kind: 'webAddress', message: 'Use a full address that starts with https://' };
       });
@@ -177,10 +209,17 @@ export class BookmarkEditor {
       submission: {
         action: async () => {
           this.refused.set('');
+          const gone = this.gone();
+          if (gone) {
+            // It is on show already, and was said when it appeared: a press of the button gets an answer too.
+            void this.announcer.announce(gone, 'assertive');
+            return undefined;
+          }
           try {
             this.dialogRef.close(await this.save());
           } catch {
-            // Not a validation error: the same values may well be accepted on a second try.
+            // Not a validation error: the same values may well be accepted on a second try. (When the
+            // refusal was for a bookmark removed a moment ago, `gone` says so in its place.)
             this.refused.set(this.words.refused);
           }
           return undefined;
@@ -209,8 +248,10 @@ export class BookmarkEditor {
   private async save(): Promise<BookmarkEditorResult | undefined> {
     const { name, address, folder } = this.model();
     const title = name.trim();
-    // The address is sent the way a tab reports it, so the star in the address bar finds the bookmark.
-    const url = this.hasAddress ? new URL(address.trim()).href : '';
+    const entered = address.trim();
+    // The address is sent the way a tab reports it, so the star in the address bar finds the bookmark. One
+    // that was left as it was is not read again: see `keptAddress`.
+    const url = !this.hasAddress || entered === this.keptAddress ? entered : new URL(entered).href;
     const parentId = folder === BAR ? null : folder;
     const parent = parentId === null ? {} : { parentId };
     const { data } = this;
@@ -226,7 +267,9 @@ export class BookmarkEditor {
           parentId,
         };
       case 'edit': {
-        const { node } = data;
+        // Against what it is now, not what it was when the dialog opened: what the dialog shows is what is
+        // kept, also when another window has changed the bookmark meanwhile.
+        const node = this.live() ?? data.node;
         const change = {
           ...(title === node.title ? {} : { title }),
           ...(!this.hasAddress || url === node.url ? {} : { url }),

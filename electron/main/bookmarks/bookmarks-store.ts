@@ -7,6 +7,7 @@ import {
   type OriBookmark,
   type RemovedBookmark,
   removeBookmark,
+  restoreBookmark,
   updateBookmark,
 } from '@oriel/contract';
 import type { BookmarksStore } from '../services';
@@ -20,6 +21,12 @@ export interface BookmarksStoreDeps {
   /** Makes an id no other bookmark has. Tests pass a counter. */
   readonly newId?: () => string;
 }
+
+/**
+ * How many removals can still be undone. "Undo" is offered by a notice that shows for a few seconds, in the
+ * window that removed; a few windows and a few removals in a row are covered, and nothing is kept for long.
+ */
+export const KEPT_REMOVALS = 16;
 
 let counter = 0;
 const defaultId = (): string => `bm-${Date.now().toString(36)}-${(++counter).toString(36)}`;
@@ -53,7 +60,8 @@ export function readBookmarks(value: unknown, seen = new Set<string>(), depth = 
 export function createBookmarksStore(deps: BookmarksStoreDeps = {}): BookmarksStore {
   const newId = deps.newId ?? defaultId;
   const store = createStore<BookmarksState>({ items: readBookmarks(deps.saved) });
-  let lastRemoved: RemovedBookmark | null = null;
+  /** What was removed lately, by the id of the removed item, oldest first. */
+  const removed = new Map<string, RemovedBookmark>();
 
   /** Keeps a change that could be made; says whether it could. */
   function commit(items: BookmarkTree | null): boolean {
@@ -96,20 +104,20 @@ export function createBookmarksStore(deps: BookmarksStoreDeps = {}): BookmarksSt
       if (!result) {
         return false;
       }
-      lastRemoved = result.removed;
+      removed.set(id, result.removed);
+      const oldest = removed.keys().next();
+      if (removed.size > KEPT_REMOVALS && !oldest.done) {
+        removed.delete(oldest.value);
+      }
       return commit(result.tree);
     },
-    undoRemove() {
-      if (!lastRemoved) {
+    undoRemove(id) {
+      const taken = removed.get(id);
+      if (!taken) {
         return false;
       }
-      const { node, parentId, index } = lastRemoved;
-      lastRemoved = null;
-      // Its folder may be gone by now: then it comes back on the bar itself.
-      return (
-        commit(insertBookmark(store.get().items, node, parentId, index)) ||
-        commit(insertBookmark(store.get().items, node, null))
-      );
+      removed.delete(id);
+      return commit(restoreBookmark(store.get().items, taken));
     },
   };
 }

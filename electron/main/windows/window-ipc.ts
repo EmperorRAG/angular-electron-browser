@@ -76,16 +76,12 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     'bookmarks:add': (bookmark) => required(bookmarks.add(bookmark), 'bookmarks:add'),
     'bookmarks:add-folder': (folder) =>
       required(bookmarks.addFolder(folder), 'bookmarks:add-folder'),
-    'bookmarks:update': (change) => {
-      bookmarks.update(change);
-    },
-    'bookmarks:move': (move) => {
-      bookmarks.move(move);
-    },
-    'bookmarks:remove': ({ id }) => {
-      bookmarks.remove(id);
-    },
-    'bookmarks:undo-remove': () => bookmarks.undoRemove(),
+    // The store answers `false` for a change it could not make. The UI must hear that: it would otherwise
+    // tell the person that a bookmark removed in another window had been saved, moved or removed just now.
+    'bookmarks:update': (change) => made(bookmarks.update(change), 'bookmarks:update'),
+    'bookmarks:move': (move) => made(bookmarks.move(move), 'bookmarks:move'),
+    'bookmarks:remove': ({ id }) => made(bookmarks.remove(id), 'bookmarks:remove'),
+    'bookmarks:undo-remove': ({ id }) => bookmarks.undoRemove(id),
 
     'downloads:pause': ({ id }) => profile.downloads.pause(id),
     'downloads:resume': ({ id }) => profile.downloads.resume(id),
@@ -140,4 +136,11 @@ function required<T>(value: T | null, channel: string): T {
     throw new Error(`${channel}: there is no such folder`);
   }
   return value;
+}
+
+/** A change that could not be made is answered with an error, never with silence. */
+function made(change: boolean, channel: string): void {
+  if (!change) {
+    throw new Error(`${channel}: there is no such bookmark or folder`);
+  }
 }

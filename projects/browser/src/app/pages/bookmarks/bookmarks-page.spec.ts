@@ -277,7 +277,7 @@ describe('BookmarksPage', () => {
       notifier.current()?.action?.run();
       await settle(fixture);
 
-      expect(sent('bookmarks:undo-remove')).toHaveLength(1);
+      expect(sent('bookmarks:undo-remove')).toEqual([{ id: 'b2' }]);
       expect(titlesIn(list(page, 'Bookmarks bar'))).toEqual([
         'Orchard Notes',
         'Tide times',
@@ -303,21 +303,65 @@ describe('BookmarksPage', () => {
       expect(focused()).toBe('Add bookmark');
     });
 
-    it('can only put back what was removed last, and says so', async () => {
+    it('shows the newest removal in place of the one before, and each "Undo" puts back its own', async () => {
       const { fixture, page, notifier } = await render();
       await choose(fixture, page, 'Orchard Notes', 'Remove');
       const first = notifier.current();
       await choose(fixture, page, 'Tide times', 'Remove');
-      // The first notice made way for the second.
+      // The first notice made way for the second: removals in a row leave one notice, not a row of them.
       expect(notifier.current()?.message).toBe('“Tide times” removed');
+      const second = notifier.current();
+      notifier.dismiss();
+      expect(notifier.current()).toBeNull();
 
+      // Whichever "Undo" is chosen asks for its own bookmark, and each comes back where it was.
       first?.action?.run();
       await settle(fixture);
-      expect(sent('bookmarks:undo-remove')).toEqual([]);
+      expect(sent('bookmarks:undo-remove')).toEqual([{ id: 'b1' }]);
+      expect(titlesIn(list(page, 'Bookmarks bar'))).toEqual([
+        'Orchard Notes',
+        'Reading',
+        'Fieldwork Mail',
+      ]);
+      second?.action?.run();
+      await settle(fixture);
+      expect(titlesIn(list(page, 'Bookmarks bar'))).toEqual([
+        'Orchard Notes',
+        'Tide times',
+        'Reading',
+        'Fieldwork Mail',
+      ]);
+    });
+
+    it('says so when a removal can no longer be put back, and puts nothing else back', async () => {
+      const { fixture, page, notifier } = await render();
+      await choose(fixture, page, 'Orchard Notes', 'Remove');
+      const removed = notifier.current();
       notifier.dismiss();
-      expect(notifier.current()?.message).toBe(
-        '“Orchard Notes” cannot be put back: something else was removed after it. Add it again.',
-      );
+      // The main process keeps only the last few removals; this one it no longer has.
+      const invoke = vi.spyOn(mockBridge(), 'invoke').mockResolvedValueOnce(false);
+
+      removed?.action?.run();
+      await settle(fixture);
+
+      expect(invoke).toHaveBeenCalledWith('bookmarks:undo-remove', { id: 'b1' });
+      expect(notifier.current()?.message).toBe('“Orchard Notes” was not put back. Add it again.');
+      expect(titlesIn(list(page, 'Bookmarks bar'))).not.toContain('Orchard Notes');
+    });
+
+    it('goes to a bookmark that another window has put back already, with no complaint', async () => {
+      const { fixture, page, notifier } = await render();
+      await choose(fixture, page, 'Tide times', 'Remove');
+      const removed = notifier.current();
+      notifier.dismiss();
+      await mockBridge().invoke('bookmarks:undo-remove', { id: 'b2' });
+      await settle(fixture);
+
+      removed?.action?.run();
+      await settle(fixture);
+
+      expect(notifier.current()).toBeNull();
+      expect(focused()).toBe('More actions for Tide times');
     });
 
     it('says so when the main process refuses, and leaves the row where it is', async () => {

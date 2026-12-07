@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { INVOKE_CHANNELS, type InvokeArg, type InvokeChannel } from './channels';
-import { INVOKE_GUARDS, MAX_IDS, MAX_TEXT_LENGTH, MAX_URL_LENGTH } from './guards';
+import { fitText, INVOKE_GUARDS, MAX_IDS, MAX_TEXT_LENGTH, MAX_URL_LENGTH } from './guards';
 
 // One valid argument per channel. The type makes each sample follow the contract, so a guard that refuses
 // its sample has drifted from the type it guards.
@@ -47,7 +47,7 @@ const SAMPLES: { readonly [K in InvokeChannel]: readonly InvokeArg<K>[] } = {
     { id: 'b1', parentId: 'f1', index: 2 },
   ],
   'bookmarks:remove': [{ id: 'b1' }],
-  'bookmarks:undo-remove': [undefined],
+  'bookmarks:undo-remove': [{ id: 'bm-1' }],
   'downloads:pause': [{ id: 'd1' }],
   'downloads:resume': [{ id: 'd1' }],
   'downloads:cancel': [{ id: 'd1' }],
@@ -121,6 +121,8 @@ describe('INVOKE_GUARDS', () => {
       ['bookmarks:add', { title: 'No address' }],
       ['bookmarks:move', { id: 'b1', index: 0 }],
       ['bookmarks:move', { id: 'b1', parentId: '', index: 0 }],
+      ['bookmarks:undo-remove', undefined],
+      ['bookmarks:undo-remove', { id: '' }],
       ['prompt:permission', { id: 'p1', allow: 'yes', remember: false }],
       ['permissions:set', { origin: 'https://meet.example', permission: 'usb', setting: 'allow' }],
       ['permissions:set', { origin: 'https://meet.example', permission: 'camera', setting: 'x' }],
@@ -143,5 +145,42 @@ describe('INVOKE_GUARDS', () => {
     for (const [channel, value] of refused) {
       expect(INVOKE_GUARDS[channel](value), `${channel} ${JSON.stringify(value)}`).toBe(false);
     }
+  });
+});
+
+describe('fitText', () => {
+  it('leaves text that fits as it is', () => {
+    expect(fitText('')).toBe('');
+    expect(fitText('Tide tables')).toBe('Tide tables');
+    expect(fitText('x'.repeat(MAX_TEXT_LENGTH))).toHaveLength(MAX_TEXT_LENGTH);
+  });
+
+  it('cuts longer text to what the guard for text takes', () => {
+    const title = 'x'.repeat(5 * MAX_TEXT_LENGTH);
+    const fitted = fitText(title);
+    expect(fitted).toBe('x'.repeat(MAX_TEXT_LENGTH));
+    expect(INVOKE_GUARDS['bookmarks:add']({ title: fitted, url: 'https://example.com/' })).toBe(
+      true,
+    );
+    expect(INVOKE_GUARDS['bookmarks:add']({ title, url: 'https://example.com/' })).toBe(false);
+  });
+
+  it('never cuts inside a character', () => {
+    // A wave is two UTF-16 units: an odd allowance cannot end between its halves.
+    expect(fitText('\u{1F30A}'.repeat(10), 5)).toBe('\u{1F30A}'.repeat(2));
+    // A family is one character to a person and eleven units: it stays whole or goes.
+    const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}';
+    expect(fitText(`ab${family}cd`, 6)).toBe('ab');
+    expect(fitText(`ab${family}cd`, 13)).toBe(`ab${family}`);
+    // A letter and the mark on it stay together.
+    expect(fitText('e\u0301e\u0301e\u0301', 3)).toBe('e\u0301');
+  });
+
+  it('cuts by units when a single character is longer than the whole allowance', () => {
+    const piled = `e${'\u0301'.repeat(40)}`;
+    expect(fitText(piled, 8)).toBe(piled.slice(0, 8));
+    // And still not between the halves of a code point.
+    const wave = '\u{1F30A}' + '\u200D\u{1F30A}'.repeat(10);
+    expect(fitText(wave, 4)).toBe('\u{1F30A}\u200D');
   });
 });

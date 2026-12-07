@@ -9,6 +9,7 @@ import {
   moveBookmark,
   placeOfBookmark,
   removeBookmark,
+  restoreBookmark,
   updateBookmark,
 } from './bookmark-tree';
 
@@ -94,19 +95,94 @@ describe('bookmark tree', () => {
   it('removes a node with everything in it and says where it was', () => {
     const result = removeBookmark(TREE, 'g');
     expect(ids(result?.tree ?? [])).toBe('a f[b] d');
-    expect(result?.removed).toMatchObject({ parentId: 'f', index: 1 });
+    expect(result?.removed).toMatchObject({ parentId: 'f', index: 1, beforeId: null });
     expect(result?.removed.node.children).toHaveLength(1);
+    expect(removeBookmark(TREE, 'b')?.removed).toMatchObject({ parentId: 'f', beforeId: 'g' });
+    expect(removeBookmark(TREE, 'a')?.removed).toMatchObject({ parentId: null, beforeId: 'f' });
     expect(removeBookmark(TREE, 'zz')).toBeNull();
   });
 
-  it('puts a removed node back where it was', () => {
-    const result = removeBookmark(TREE, 'b');
-    const { node, parentId, index } = result?.removed ?? {
-      node: TREE[0]!,
-      parentId: null,
-      index: 0,
-    };
-    expect(insertBookmark(result?.tree ?? [], node, parentId, index)).toEqual(TREE);
+  describe('putting a removed node back', () => {
+    /** Removes `id` and gives the tree without it and what was taken. */
+    function take(tree: BookmarkTree, id: string) {
+      const result = removeBookmark(tree, id);
+      if (!result) {
+        throw new Error(`nothing to remove: ${id}`);
+      }
+      return result;
+    }
+
+    it('puts it back where it was', () => {
+      for (const id of ['a', 'b', 'c', 'd', 'f', 'g']) {
+        const { tree, removed } = take(TREE, id);
+        expect(restoreBookmark(tree, removed)).toEqual(TREE);
+      }
+    });
+
+    it('keeps the order two removals had, whichever is put back first', () => {
+      const first = take(TREE, 'a');
+      const second = take(first.tree, 'f');
+      expect(ids(second.tree)).toBe('d');
+
+      // In the order they were removed, and in the other order.
+      const forwards = restoreBookmark(
+        restoreBookmark(second.tree, first.removed) ?? [],
+        second.removed,
+      );
+      const backwards = restoreBookmark(
+        restoreBookmark(second.tree, second.removed) ?? [],
+        first.removed,
+      );
+      expect(forwards).toEqual(TREE);
+      expect(backwards).toEqual(TREE);
+    });
+
+    it('goes by its old index when the sibling that followed it has gone', () => {
+      const { tree, removed } = take(TREE, 'a');
+      const withoutNext = take(tree, 'f').tree;
+      expect(ids(restoreBookmark(withoutNext, removed) ?? [])).toBe('a d');
+
+      // Its index is past the end by now: it comes back last.
+      const last = take(TREE, 'd');
+      const shorter = take(take(last.tree, 'a').tree, 'f').tree;
+      expect(ids(restoreBookmark(shorter, last.removed) ?? [])).toBe('d');
+    });
+
+    it('comes back at the end of the bar when its folder has gone', () => {
+      const { tree, removed } = take(TREE, 'c');
+      const withoutFolder = take(tree, 'g').tree;
+      expect(ids(restoreBookmark(withoutFolder, removed) ?? [])).toBe('a f[b] d c');
+    });
+
+    it('comes back on the bar when its folder lies too deep for it by now', () => {
+      // A folder two levels tall, taken out of a folder that is then moved to the deepest level allowed.
+      const nest = (depth: number, inner: BookmarkTree): BookmarkTree =>
+        depth === 0
+          ? inner
+          : [{ id: `n${depth}`, title: 'Folder', children: nest(depth - 1, inner) }];
+      const tall = {
+        id: 'tall',
+        title: 'Tall',
+        children: [{ id: 'low', title: 'Low', children: [] }],
+      };
+      const start: BookmarkTree = [
+        { id: 'home', title: 'Home', children: [tall] },
+        ...nest(MAX_BOOKMARK_DEPTH - 2, []),
+      ];
+      const { tree, removed } = take(start, 'tall');
+      // "Home" goes to the bottom of the chain of folders: nothing two levels tall fits in it there.
+      const deep = moveBookmark(tree, 'home', 'n1', 0);
+      expect(deep).not.toBeNull();
+      expect(insertBookmark(deep ?? [], tall, 'home')).toBeNull();
+
+      const back = restoreBookmark(deep ?? [], removed) ?? [];
+      expect(back.at(-1)?.id).toBe('tall');
+    });
+
+    it('refuses what is in the tree again', () => {
+      const { removed } = take(TREE, 'b');
+      expect(restoreBookmark(TREE, removed)).toBeNull();
+    });
   });
 
   it('moves within a folder, between folders and to the top', () => {

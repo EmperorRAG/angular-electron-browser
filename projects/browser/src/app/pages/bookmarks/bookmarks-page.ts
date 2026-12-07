@@ -148,7 +148,7 @@ export class BookmarksPage {
   });
 
   private readonly wish = signal<FocusWish | null>(null);
-  /** The notice of the last removal: only that one can still be undone. */
+  /** The notice of this page's last removal: the next removal takes its place. */
   private readonly lastRemoval = signal<Notice | null>(null);
 
   /** Carries out the wish once the tree shows the change and the page has been drawn from it. */
@@ -322,8 +322,8 @@ export class BookmarksPage {
   }
 
   private sayRemoved(node: OriBookmark, around: readonly string[]): void {
-    // The main process can put back only what it removed last: an older notice's "Undo" would bring back this
-    // one instead of its own.
+    // One removal notice at a time: the newest takes the place of the one on show, so that several removals in
+    // a row do not leave a row of notices to sit through. Each "Undo" asks for its own bookmark by id.
     const previous = this.lastRemoval();
     if (previous && this.notifier.current() === previous) {
       this.notifier.dismiss();
@@ -334,28 +334,21 @@ export class BookmarksPage {
       message: inside
         ? `${title} and the ${counted(inside, 'item')} in it removed`
         : `${title} removed`,
-      action: { label: 'Undo', run: () => void this.undoRemoval(notice, node, around) },
+      action: { label: 'Undo', run: () => void this.undoRemoval(node, around) },
     };
     this.lastRemoval.set(notice);
     this.notifier.show(notice);
   }
 
-  private async undoRemoval(
-    notice: Notice,
-    node: OriBookmark,
-    around: readonly string[],
-  ): Promise<void> {
-    const title = `“${shortTitle(node.title)}”`;
-    if (this.lastRemoval() !== notice) {
+  private async undoRemoval(node: OriBookmark, around: readonly string[]): Promise<void> {
+    const restored = await this.bridge
+      .invoke('bookmarks:undo-remove', { id: node.id })
+      .catch(() => false);
+    // Back already (another window's "Undo" was quicker) is back all the same.
+    if (!restored && !findBookmark(this.tree(), node.id)) {
       this.notifier.show({
-        message: `${title} cannot be put back: something else was removed after it. Add it again.`,
+        message: `“${shortTitle(node.title)}” was not put back. Add it again.`,
       });
-      return;
-    }
-    this.lastRemoval.set(null);
-    const restored = await this.bridge.invoke('bookmarks:undo-remove').catch(() => false);
-    if (!restored) {
-      this.notifier.show({ message: `${title} could not be put back. Add it again.` });
       return;
     }
     if (!this.searching()) {

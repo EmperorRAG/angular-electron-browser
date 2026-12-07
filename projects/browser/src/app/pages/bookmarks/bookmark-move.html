@@ -19,10 +19,10 @@
         {{ problem.message }}
       </p>
     }
-    @if (refused()) {
+    @if (problem()) {
       <p class="bookmark-move__problem" role="alert">
         <mat-icon svgIcon="ori:error" aria-hidden="true" />
-        {{ refused() }}
+        {{ problem() }}
       </p>
     }
   </mat-dialog-content>

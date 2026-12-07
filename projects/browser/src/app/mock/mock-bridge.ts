@@ -31,8 +31,9 @@ import {
   type OrielBridge,
   type OriBookmark,
   parseInternalUrl,
-  type RemovedBookmark,
   removeBookmark,
+  type RemovedBookmark,
+  restoreBookmark,
   sanitizeSettings,
   securityOf,
   settingsProblems,
@@ -143,7 +144,8 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
   const calls: MockCall[] = [];
   let created = 0;
   let closedUrls: readonly string[] = [];
-  let lastRemoved: RemovedBookmark | null = null;
+  /** What was removed, by the id of the removed item: each can be put back once, as in the main process. */
+  const removedBookmarks = new Map<string, RemovedBookmark>();
   let visits: readonly HistoryEntry[] = options.history ?? [];
 
   function makeTab(url: string): TabState {
@@ -452,31 +454,36 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       }
       return node.id;
     },
+    // As in the main process, a change that cannot be made is refused with an error.
     'bookmarks:update': ({ id, title, url }) => {
-      commitBookmarks(
-        updateBookmark(slices.bookmarks.items, id, {
-          ...(title?.trim() ? { title: title.trim() } : {}),
-          ...(url === undefined ? {} : { url }),
-        }),
-      );
+      const changed = updateBookmark(slices.bookmarks.items, id, {
+        ...(title?.trim() ? { title: title.trim() } : {}),
+        ...(url === undefined ? {} : { url }),
+      });
+      if (!commitBookmarks(changed)) {
+        throw new Error('bookmarks:update: there is no such bookmark or folder');
+      }
     },
     'bookmarks:move': ({ id, parentId, index }) => {
-      commitBookmarks(moveBookmark(slices.bookmarks.items, id, parentId, index));
+      if (!commitBookmarks(moveBookmark(slices.bookmarks.items, id, parentId, index))) {
+        throw new Error('bookmarks:move: there is no such bookmark or folder');
+      }
     },
     'bookmarks:remove': ({ id }) => {
       const result = removeBookmark(slices.bookmarks.items, id);
-      if (result) {
-        lastRemoved = result.removed;
-        commitBookmarks(result.tree);
+      if (!result) {
+        throw new Error('bookmarks:remove: there is no such bookmark or folder');
       }
+      removedBookmarks.set(id, result.removed);
+      commitBookmarks(result.tree);
     },
-    'bookmarks:undo-remove': () => {
-      if (!lastRemoved) {
+    'bookmarks:undo-remove': ({ id }) => {
+      const taken = removedBookmarks.get(id);
+      if (!taken) {
         return false;
       }
-      const { node, parentId, index } = lastRemoved;
-      lastRemoved = null;
-      return commitBookmarks(insertBookmark(slices.bookmarks.items, node, parentId, index));
+      removedBookmarks.delete(id);
+      return commitBookmarks(restoreBookmark(slices.bookmarks.items, taken));
     },
 
     'downloads:pause': ({ id }) => patchDownload(id, { state: 'paused', bytesPerSecond: 0 }),

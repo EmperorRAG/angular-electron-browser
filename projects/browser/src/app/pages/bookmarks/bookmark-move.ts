@@ -1,3 +1,4 @@
+import { LiveAnnouncer } from '@angular/cdk/a11y';
 import {
   afterRenderEffect,
   Component,
@@ -68,6 +69,7 @@ export class BookmarkMove {
   private readonly state = inject(BrowserState);
   private readonly dialogRef = inject<MatDialogRef<BookmarkMove, BookmarkMoveResult>>(MatDialogRef);
   private readonly node = inject<BookmarkMoveData>(MAT_DIALOG_DATA).node;
+  private readonly announcer = inject(LiveAnnouncer);
 
   protected readonly title = shortTitle(this.node.title);
   protected readonly labelId = `ori-bookmark-move-${++dialogs}`;
@@ -82,11 +84,23 @@ export class BookmarkMove {
     }));
   });
 
-  /** Where it is when the dialog opens. */
-  private readonly from = placeOfBookmark(this.state.bookmarks(), this.node.id)?.parentId ?? null;
-  protected readonly model = signal({ folder: this.from ?? BAR });
+  /**
+   * Where it is now, or `undefined` once it has been removed. The tree can change while the dialog is open
+   * (another window moves or removes the bookmark), and the dialog must not go by where it was when it opened.
+   */
+  private readonly place = computed(() => placeOfBookmark(this.state.bookmarks(), this.node.id));
+  /** The choice starts on the folder it is in when the dialog opens. */
+  protected readonly model = signal({ folder: this.place()?.parentId ?? BAR });
   /** Why the main process refused the last try, in words. Empty when it has not. */
-  protected readonly refused = signal('');
+  private readonly refused = signal('');
+  /** It is no longer there: said at once, since no choice made from now on can be carried out. */
+  private readonly gone = computed(() =>
+    this.place()
+      ? ''
+      : `“${this.title}” has been removed, so it cannot be moved. Cancel, then add it again.`,
+  );
+  /** What stands in the way of the move, in words, or `''`. */
+  protected readonly problem = computed(() => this.gone() || this.refused());
 
   private readonly content = viewChild.required(MatDialogContent, {
     read: ElementRef<HTMLElement>,
@@ -96,7 +110,7 @@ export class BookmarkMove {
    * content scrolls to its end, so the refusal is seen as well as heard.
    */
   private readonly showRefusal = afterRenderEffect(() => {
-    if (this.refused()) {
+    if (this.problem()) {
       const content = this.content().nativeElement;
       content.scrollTop = content.scrollHeight;
     }
@@ -116,6 +130,12 @@ export class BookmarkMove {
       submission: {
         action: async () => {
           this.refused.set('');
+          const gone = this.gone();
+          if (gone) {
+            // It is on show already, and was said when it appeared: a press of the button gets an answer too.
+            void this.announcer.announce(gone, 'assertive');
+            return undefined;
+          }
           try {
             this.dialogRef.close(await this.move());
           } catch {
@@ -136,7 +156,9 @@ export class BookmarkMove {
   private async move(): Promise<BookmarkMoveResult | undefined> {
     const { folder } = this.model();
     const parentId = folder === BAR ? null : folder;
-    if (parentId === this.from) {
+    // Where it is now: another window may have moved it since the dialog opened, and then the folder that
+    // is chosen here, the one it was in, is a move to ask for.
+    if (parentId === (this.place()?.parentId ?? null)) {
       return undefined;
     }
     const label = this.places().find((place) => place.value === folder)?.label ?? '';
