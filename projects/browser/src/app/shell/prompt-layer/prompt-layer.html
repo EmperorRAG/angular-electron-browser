@@ -28,6 +28,9 @@
             [server]="prompt.host"
             [realm]="prompt.realm"
             [proxy]="prompt.proxy"
+            [insecure]="prompt.insecure"
+            [retry]="prompt.retry"
+            [tried]="prompt.username"
             (answered)="signIn(prompt.id, $event)"
             (cancelled)="cancel(prompt.id)"
           />

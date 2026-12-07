@@ -19,6 +19,9 @@ const SIGN_IN: Prompt = {
   host: 'example.com:443',
   realm: 'Staff',
   proxy: false,
+  insecure: false,
+  retry: false,
+  username: '',
 };
 const EXTERNAL: Prompt = {
   kind: 'external',

@@ -12,7 +12,7 @@ import {
   parseShortcuts,
   type OriPlatform,
 } from '../../../projects/oriel-ui/src/lib/shortcut/keys';
-import { createKeyMatcher, matchesInput, type KeyInput } from './key-match';
+import { createKeyMatcher, matchesInput, movesFocus, type KeyInput } from './key-match';
 
 type Modifier = 'shift' | 'control' | 'alt' | 'meta';
 
@@ -217,6 +217,23 @@ describe('matchesInput', () => {
         parseShortcut('Alt+ArrowRight', 'other'),
       ),
     ).toBe(false);
+  });
+});
+
+describe('movesFocus', () => {
+  it('is Tab going down, alone or with Shift', () => {
+    expect(movesFocus(press('Tab', 'Tab'))).toBe(true);
+    expect(movesFocus(press('Tab', 'Tab', 'shift'))).toBe(true);
+  });
+
+  it('is not Tab as part of a shortcut, another key, or a key coming up', () => {
+    expect(movesFocus(press('Tab', 'Tab', 'control'))).toBe(false);
+    expect(movesFocus(press('Tab', 'Tab', 'control', 'shift'))).toBe(false);
+    expect(movesFocus(press('Tab', 'Tab', 'alt'))).toBe(false);
+    expect(movesFocus(press('Tab', 'Tab', 'meta'))).toBe(false);
+    expect(movesFocus(press('ArrowDown', 'ArrowDown'))).toBe(false);
+    expect(movesFocus(press('t', 'KeyT'))).toBe(false);
+    expect(movesFocus({ ...press('Tab', 'Tab'), type: 'keyUp' })).toBe(false);
   });
 });
 

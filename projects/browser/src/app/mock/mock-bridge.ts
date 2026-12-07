@@ -134,6 +134,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     command: new Set(),
     notice: new Set(),
     invalidate: new Set(),
+    page: new Set(),
   };
   const revisions = Object.fromEntries(SLICE_NAMES.map((name) => [name, 1])) as Record<
     SliceName,

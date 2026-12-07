@@ -1,9 +1,29 @@
 <h2 class="prompt-card__title" [id]="titleId">Sign in</h2>
 
+<!-- All of it describes the dialog, so it is read when focus arrives, and it is what the layer announces. -->
 <div class="prompt-card__request" [id]="requestId">
+  @if (retry()) {
+    <p class="prompt-card__sentence sign-in__note sign-in__note--refused">
+      <mat-icon class="sign-in__note-icon" svgIcon="ori:error" aria-hidden="true" />
+      <span>That user name and password were not accepted. Try again.</span>
+    </p>
+  }
   <p class="prompt-card__sentence">{{ request() }}</p>
-  @if (said()) {
-    <p class="prompt-card__detail">{{ said() }}</p>
+  @if (quoted()) {
+    <!-- The realm is the server's text: isolated, so that its direction cannot reorder the words around it. -->
+    <p class="prompt-card__detail">
+      {{ speaker() }} says: “<bdi>{{ quoted() }}</bdi
+      >”
+    </p>
+  }
+  @if (insecure()) {
+    <p class="prompt-card__detail sign-in__note">
+      <mat-icon class="sign-in__note-icon" svgIcon="ori:warning" aria-hidden="true" />
+      <span>
+        The connection to this site is not secure. Others may be able to see the user name and
+        password you send.
+      </span>
+    </p>
   }
 </div>
 
@@ -19,6 +39,7 @@
       spellcheck="false"
       [formField]="detailsForm.username"
     />
+    <mat-error>{{ detailsForm.username().errors()[0]?.message }}</mat-error>
   </mat-form-field>
 
   <mat-form-field class="sign-in__field">
@@ -30,6 +51,7 @@
       autocomplete="current-password"
       [formField]="detailsForm.password"
     />
+    <mat-error>{{ detailsForm.password().errors()[0]?.message }}</mat-error>
   </mat-form-field>
 
   <div class="prompt-card__actions">

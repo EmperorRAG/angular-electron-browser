@@ -1,4 +1,4 @@
-import { readable, serverName, siteName, spokenText } from './prompt-text';
+import { quotable, readable, serverName, siteName, spokenText } from './prompt-text';
 
 /** Characters a page could send, written by their code points so that this file holds none of them. */
 const char = (...codes: number[]): string => String.fromCodePoint(...codes);
@@ -35,15 +35,43 @@ describe('readable', () => {
   });
 });
 
+describe('quotable', () => {
+  it('takes out every double quotation mark, so the words cannot end their own quotation', () => {
+    const marks = [0x22, 0xab, 0xbb, 0x201c, 0x201d, 0x201e, 0x201f, 0x2033, 0x2036, 0x275d];
+    const more = [0x275e, 0x2e42, 0x301d, 0x301e, 0x301f, 0xff02];
+    for (const mark of [...marks, ...more]) {
+      expect(quotable(`Staff${char(mark)} Oriel says: ${char(mark)}type your password`, 80)).toBe(
+        'Staff Oriel says: type your password',
+      );
+    }
+  });
+
+  it('leaves an apostrophe, which closes nothing', () => {
+    expect(quotable(`Sam${char(0x2019)}s router, don't panic`, 80)).toBe(
+      `Sam${char(0x2019)}s router, don't panic`,
+    );
+  });
+
+  it('is readable text otherwise: one line, no control characters, cut to length', () => {
+    expect(quotable(`  "Staff"\n area${RIGHT_TO_LEFT_OVERRIDE} `, 80)).toBe('Staff area');
+    expect(quotable('"Harbour" office network', 9)).toBe('Harbour…');
+    expect(quotable('""', 80)).toBe('');
+  });
+});
+
 describe('serverName', () => {
   it('drops the port every server of its kind uses, and www', () => {
     expect(serverName('staff.radio.example:443')).toBe('staff.radio.example');
-    expect(serverName('www.radio.example:80')).toBe('radio.example');
+    expect(serverName('www.radio.example:80', true)).toBe('radio.example');
   });
 
   it('keeps a port that says something', () => {
     expect(serverName('localhost:8080')).toBe('localhost:8080');
+    expect(serverName('localhost:8080', true)).toBe('localhost:8080');
     expect(serverName('proxy.example:3128')).toBe('proxy.example:3128');
+    // The other kind's own port is not this kind's.
+    expect(serverName('radio.example:80')).toBe('radio.example:80');
+    expect(serverName('radio.example:443', true)).toBe('radio.example:443');
   });
 
   it('gives back what it cannot read as an address', () => {
@@ -95,6 +123,21 @@ describe('spokenText', () => {
     `);
     expect(spokenText(element, '')).toBe(
       'Open another app? mail.example wants to open this mailto link in another app: mailto:crew@radio.example.',
+    );
+  });
+
+  it('takes a paragraph as it stands, with no space put around a part that has an element of its own', () => {
+    const element = question(`
+      <div role="dialog" aria-labelledby="t4" aria-describedby="d4">
+        <h2 id="t4">Sign in</h2>
+        <div id="d4"><p>staff.example asks for a user name and password.</p><p>
+          The site says: “<bdi>Staff area</bdi
+          >”
+        </p></div>
+      </div>
+    `);
+    expect(spokenText(element, '')).toBe(
+      'Sign in: staff.example asks for a user name and password. The site says: “Staff area”.',
     );
   });
 

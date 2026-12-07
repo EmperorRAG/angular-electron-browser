@@ -73,6 +73,29 @@ export const STATES = [
     proof: 'ori-sign-in-prompt:has-text("The proxy says")',
   },
   {
+    // The server refused the first answer, over a connection that is not encrypted: both notes show.
+    name: 'sign-in question after a refused answer, on a connection that is not secure',
+    skip: WEB_PAGE,
+    steps: ask(({ signIn }) => ({
+      ...signIn,
+      host: 'router.harbour-office.example:80',
+      insecure: true,
+      retry: true,
+      username: 'keeper',
+    })),
+    proof: 'ori-sign-in-prompt:has-text("were not accepted"):has-text("is not secure")',
+  },
+  {
+    name: 'sign-in question with a password that is too long',
+    skip: WEB_PAGE,
+    steps: async (page, mock) => {
+      await ask(({ signIn }) => ({ ...signIn, realm: '' }))(page, mock);
+      await page.getByLabel('Password').fill('x'.repeat(4097));
+      await page.getByRole('button', { name: 'Sign in' }).click();
+    },
+    proof: 'ori-sign-in-prompt mat-error:has-text("Use a password of 4,096 characters or fewer.")',
+  },
+  {
     name: 'sign-in question with both fields filled',
     skip: WEB_PAGE,
     steps: async (page, mock) => {

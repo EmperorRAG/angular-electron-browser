@@ -55,8 +55,15 @@ function setUp(queue: PromptQueue = createPromptQueue()) {
         tabs.delete(contents);
       }
     },
-    /** A challenge as Electron raises it. `answers` fills with the arguments of every call of its callback. */
-    challenge(contents: WebContents | null, authInfo: AuthInfo = server()) {
+    /**
+     * A challenge as Electron raises it. `answers` fills with the arguments of every call of its callback.
+     * `details` changes what Electron says of the request: its address, and whether an answer was refused.
+     */
+    challenge(
+      contents: WebContents | null,
+      authInfo: AuthInfo = server(),
+      details: Partial<LoginArguments[2]> = {},
+    ) {
       const preventDefault = vi.fn();
       const answers: unknown[][] = [];
       heard[0]?.(
@@ -67,6 +74,7 @@ function setUp(queue: PromptQueue = createPromptQueue()) {
           pid: 1,
           isRequestForNavigation: true,
           firstAuthAttempt: true,
+          ...details,
         } as LoginArguments[2],
         authInfo,
         (...given) => answers.push(given),
@@ -91,6 +99,9 @@ const staff = (tabId = 'tab-1', realm = 'Staff') => ({
   host: 'intranet.example:443',
   realm,
   proxy: false,
+  insecure: false,
+  retry: false,
+  username: '',
 });
 
 describe('sign-in challenges', () => {
@@ -162,9 +173,29 @@ describe('sign-in challenges', () => {
     challenge(tab('tab-3'), server('Fixture', { host: '127.0.0.1', port: 80, scheme: 'digest' }));
     await settled();
     expect(asked()).toEqual([
-      { kind: 'signIn', tabId: 'tab-1', host: 'proxy.example:3128', realm: '', proxy: true },
-      { kind: 'signIn', tabId: 'tab-2', host: '[::1]:8080', realm: 'Router', proxy: false },
-      { kind: 'signIn', tabId: 'tab-3', host: '127.0.0.1:80', realm: 'Fixture', proxy: false },
+      { ...staff('tab-1', ''), host: 'proxy.example:3128', proxy: true },
+      { ...staff('tab-2', 'Router'), host: '[::1]:8080' },
+      { ...staff('tab-3', 'Fixture'), host: '127.0.0.1:80' },
+    ]);
+  });
+
+  it('says when the answer would travel without encryption, except for a proxy', async () => {
+    const { tab, challenge, asked } = setUp();
+    const plain = { url: 'http://intranet.example/reports' };
+    challenge(tab('tab-1'), server('Staff', { port: 80 }), plain);
+    challenge(tab('tab-2'), server('Staff'), { url: 'wss://intranet.example/feed' });
+    challenge(tab('tab-3'), server('Staff'), { url: 'ws://intranet.example/feed' });
+    // Nothing says how a proxy is reached, so nothing is said about it.
+    challenge(tab('tab-4'), server('Staff', { isProxy: true, host: 'proxy.example' }), plain);
+    // An address that cannot be read is not taken to be safe.
+    challenge(tab('tab-5'), server('Staff'), { url: 'not an address' });
+    await settled();
+    expect(asked().map((prompt) => 'insecure' in prompt && prompt.insecure)).toEqual([
+      true,
+      false,
+      true,
+      false,
+      true,
     ]);
   });
 
@@ -223,9 +254,7 @@ describe('sign-in challenges', () => {
     await settled();
     expect(other.answers).toEqual([['other', 'o']]);
     expect(second.answers).toEqual([['two', '2']]);
-    expect(asked()).toEqual([
-      { kind: 'signIn', tabId: 'tab-1', host: 'proxy.example:443', realm: 'Staff', proxy: true },
-    ]);
+    expect(asked()).toEqual([{ ...staff(), host: 'proxy.example:443', proxy: true }]);
 
     answer('three', '3');
     await settled();
@@ -257,7 +286,7 @@ describe('sign-in challenges', () => {
     expect(asked()).toEqual([staff('tab-2'), { ...staff(), host: 'other.example:443' }]);
   });
 
-  it('asks again when the server refuses what was typed', async () => {
+  it('asks again when the server refuses what was typed, and says so, with the name that was tried', async () => {
     const { tab, challenge, asked, answer } = setUp();
     const contents = tab();
     const first = challenge(contents);
@@ -266,11 +295,53 @@ describe('sign-in challenges', () => {
     await settled();
     expect(first.answers).toEqual([['oriel', 'wrong']]);
 
-    // Nothing of the first answer is kept: the same challenge is a new question.
-    const second = challenge(contents);
+    // Electron says that an answer to this challenge was refused. The password is kept nowhere.
+    const second = challenge(contents, server(), { firstAuthAttempt: false });
+    await settled();
+    expect(asked()).toEqual([{ ...staff(), retry: true, username: 'oriel' }]);
+    expect(JSON.stringify(asked())).not.toContain('wrong');
+    expect(second.answers).toEqual([]);
+
+    answer('keeper', 'wrong again');
+    await settled();
+    challenge(contents, server(), { firstAuthAttempt: false });
+    await settled();
+    expect(asked()).toEqual([{ ...staff(), retry: true, username: 'keeper' }]);
+  });
+
+  it('starts from no name when the question is new, was cancelled, or is another server’s', async () => {
+    const { tab, challenge, asked, answer, prompts } = setUp();
+    const contents = tab();
+    challenge(contents);
+    await settled();
+    answer('oriel', 'wrong');
+    await settled();
+
+    // The same challenge, asked for the first time again: the name of an earlier visit is not offered.
+    challenge(contents);
     await settled();
     expect(asked()).toEqual([staff()]);
-    expect(second.answers).toEqual([]);
+    answer('oriel', 'wrong');
+    await settled();
+
+    // Another place on the server refuses: the name tried for "Staff" was not tried there.
+    challenge(contents, server('Archive'), { firstAuthAttempt: false });
+    await settled();
+    expect(asked()).toEqual([{ ...staff('tab-1', 'Archive'), retry: true }]);
+    prompts.cancel(prompts.get().prompts[0]?.id ?? '');
+    await settled();
+
+    // A cancelled question leaves nothing behind.
+    challenge(contents, server(), { firstAuthAttempt: false });
+    await settled();
+    expect(asked()).toEqual([{ ...staff(), retry: true }]);
+
+    // Another tab's page never sees the name.
+    answer('oriel', 'wrong');
+    await settled();
+    challenge(tab('tab-2'), server(), { firstAuthAttempt: false });
+    await settled();
+    expect(asked()).toEqual([{ ...staff('tab-2'), retry: true }]);
   });
 
   it('drops a challenge that stood in line when its tab closed or went elsewhere', async () => {

@@ -3,9 +3,11 @@ import {
   afterRenderEffect,
   Component,
   computed,
+  DestroyRef,
   effect,
   ElementRef,
   inject,
+  InjectionToken,
   signal,
   untracked,
   viewChild,
@@ -20,7 +22,9 @@ import {
 } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
+import { takesText } from '../../focus/hand-off';
 import { Raise, RaiseWhile } from '../../overlay/raise';
+import { BrowserState } from '../../state/browser-state';
 import { PromptView } from '../../state/prompt-view';
 import { ExternalPrompt } from './external-prompt';
 import { spokenText } from './prompt-text';
@@ -35,13 +39,22 @@ const OVERLAY = '.cdk-overlay-pane';
 const SPOKEN_FOR_MS = 10_000;
 
 /**
+ * How long a question has to be on show before a yes to it counts, in milliseconds. A page knows where its
+ * question will be drawn and can ask at the moment a person is about to click or press a key there for another
+ * reason: a yes that comes sooner than a person can have read the question is not an answer to it. Half a
+ * second is the time Chromium keeps its own permission prompts from being answered.
+ */
+export const ANSWER_DELAY = new InjectionToken<number>('ANSWER_DELAY', { factory: () => 500 });
+
+/**
  * What a page asks of the person, drawn over the top of the page area: a permission, a user name and password,
  * leave to open another app. One question shows at a time, the oldest of the active tab.
  *
- * None of them is modal. A question takes keyboard focus only when focus is already in the window UI; a person
- * who is in the page is told about it instead and comes here with F6. An answer goes to the main process and
- * focus goes back to the page. A question can also be put aside without an answer (Escape or × on a permission,
- * a press on the page beside any of them): it then waits behind the toolbar's button.
+ * None of them is modal. A question takes keyboard focus only when focus is already in the window UI, and not
+ * from someone who is typing there; a person who is in the page, or typing, is told about it instead and comes
+ * here with F6. An answer goes to the main process and focus goes back to the page. A question can also be put
+ * aside without an answer (Escape or × on a permission, a press on the page beside any of them, Tab pressed in
+ * the page under it): it then waits behind the toolbar's button.
  */
 @Component({
   selector: 'ori-prompt-layer',
@@ -56,10 +69,12 @@ const SPOKEN_FOR_MS = 10_000;
 export class PromptLayer {
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
   private readonly bridge = inject(ORIEL_BRIDGE);
+  private readonly state = inject(BrowserState);
   private readonly view = inject(PromptView);
   private readonly raise = inject(Raise);
   private readonly announcer = inject(LiveAnnouncer);
   private readonly commands = inject(UiCommands);
+  private readonly answerDelay = inject(ANSWER_DELAY);
   private readonly platform = detectPlatform();
 
   /** A question waits for the person: the window UI has to be above the page to show it. */
@@ -83,6 +98,8 @@ export class PromptLayer {
   private readonly returnTo = signal<HTMLElement | null>(null);
   /** A question the person is done with (answered, or pressed away): once it has gone, focus is the page's. */
   private readonly toPage = signal<string | null>(null);
+  /** The question that has been on show long enough for a yes to it to count (see `ANSWER_DELAY`). */
+  private readonly settled = signal<string | null>(null);
 
   /** "Press F6 to answer.", with the key the main process listens for. */
   private readonly hint = computed(() => {
@@ -110,13 +127,43 @@ export class PromptLayer {
       }
       // Put aside from the keyboard, a change of tab, or the page withdrew its question.
       if (this.element.contains(this.element.ownerDocument.activeElement)) {
-        this.giveFocusBack();
+        // With another question on its way, focus stays in the window UI for it: handed to the page, it
+        // would leave that question neither focused nor announced.
+        this.giveFocusBack(next === null);
       }
       if (next === null) {
         this.returnTo.set(null);
       }
     });
   });
+
+  /** Starts the wait before a yes counts, for every question as it comes on show. */
+  private readonly settling = effect((onCleanup) => {
+    const id = this.shownId();
+    untracked(() => this.settled.set(null));
+    if (id !== null) {
+      const timer = setTimeout(() => this.settled.set(id), this.answerDelay);
+      onCleanup(() => clearTimeout(timer));
+    }
+  });
+
+  /**
+   * The person tabs on in the page while its question lies over it. The question steps aside, so that nothing
+   * they tab to is hidden under it (WCAG 2.4.11), and they are told where it went.
+   */
+  private readonly steppingAside = inject(DestroyRef).onDestroy(
+    this.bridge.on('page', ({ kind, tabId }) => {
+      const prompt = this.view.showing();
+      if (kind === 'tabbed' && prompt?.tabId === tabId) {
+        this.view.putAside(prompt.id);
+        void this.announcer.announce(
+          'The site’s question is waiting in the toolbar.',
+          'polite',
+          SPOKEN_FOR_MS,
+        );
+      }
+    }),
+  );
 
   /** A question has been drawn: take the person to it, or tell them about it. */
   private readonly arriving = afterRenderEffect({
@@ -129,6 +176,9 @@ export class PromptLayer {
   });
 
   protected decide(id: string, rememberable: boolean, decision: OriPermissionDecision): void {
+    if (decision.allow && this.settled() !== id) {
+      return;
+    }
     this.answer(id, () =>
       this.bridge.invoke('prompt:permission', {
         id,
@@ -143,6 +193,9 @@ export class PromptLayer {
   }
 
   protected openApp(id: string, allow: boolean): void {
+    if (allow && this.settled() !== id) {
+      return;
+    }
     this.answer(id, () => this.bridge.invoke('prompt:external', { id, allow }));
   }
 
@@ -188,6 +241,11 @@ export class PromptLayer {
       if (this.toPage() === id) {
         this.toPage.set(null);
       }
+      void this.announcer.announce(
+        'Your answer could not be sent. Try again.',
+        'assertive',
+        SPOKEN_FOR_MS,
+      );
     });
   }
 
@@ -196,7 +254,7 @@ export class PromptLayer {
     const active = owner.activeElement;
     // The document has focus when the person is in the window UI. In the page (or in another window) it has
     // none, and a question that took focus would pull them out of what they are doing.
-    if (!owner.hasFocus() || active?.closest(OVERLAY)) {
+    if (!owner.hasFocus() || active?.closest(OVERLAY) || (takesText(active) && !this.awaited())) {
       void this.announcer.announce(spokenText(question, this.hint()), 'assertive', SPOKEN_FOR_MS);
       return;
     }
@@ -211,8 +269,28 @@ export class PromptLayer {
     }
   }
 
-  /** Focus goes back to where the question took it from, or to the page when that is gone. */
-  private giveFocusBack(): void {
+  /**
+   * Whether the question on show is the answer to something the person is waiting for: a sign-in that a server
+   * wants before it gives the page they just sent this tab to. Only that question may take focus from a field
+   * they are typing in, which is then the address bar they sent the tab from.
+   *
+   * Any other question arrives when its page chooses. Focus that moved to it from a text field would put what
+   * the person types next, and the Enter that follows, into the question: a page could have a search or a
+   * password sent to its own server as a user name.
+   */
+  private awaited(): boolean {
+    const prompt = this.shown()[0];
+    return (
+      prompt?.kind === 'signIn' &&
+      this.state.tabs().some((tab) => tab.id === prompt.tabId && tab.pendingUrl !== null)
+    );
+  }
+
+  /**
+   * Focus goes back to where the question took it from. When that is gone it goes to the page, unless another
+   * question is about to take it (`toPage` false).
+   */
+  private giveFocusBack(toPage: boolean): void {
     const target = this.returnTo();
     this.returnTo.set(null);
     if (target?.isConnected) {
@@ -221,6 +299,8 @@ export class PromptLayer {
         return;
       }
     }
-    void this.bridge.invoke('focus:page');
+    if (toPage) {
+      void this.bridge.invoke('focus:page');
+    }
   }
 }

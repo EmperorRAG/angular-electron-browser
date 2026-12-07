@@ -152,6 +152,15 @@ export type Prompt =
       readonly realm: string;
       /** It is a proxy asking, not the site. */
       readonly proxy: boolean;
+      /**
+       * What is typed would travel to the site without encryption (plain http). Never `true` for a proxy:
+       * nothing says how a proxy is reached.
+       */
+      readonly insecure: boolean;
+      /** The server refused the answer it was given: this is the same question again. */
+      readonly retry: boolean;
+      /** The user name of the answer that was refused, to start again from. Empty the first time. */
+      readonly username: string;
     }
   | {
       readonly kind: 'external';

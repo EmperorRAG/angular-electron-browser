@@ -35,7 +35,14 @@ test.describe('sign-in challenges', () => {
       host: new URL(SITE).host,
       realm: 'Fixture',
       proxy: false,
+      // The fixture site is plain http: what is typed would travel unprotected, and the card says so.
+      insecure: true,
+      retry: false,
+      username: '',
     });
+    await expect(ui.locator('ori-sign-in-prompt')).toContainText(
+      'The connection to this site is not secure.',
+    );
 
     await invoke(ui, 'prompt:sign-in', {
       id: prompt.id,
@@ -57,6 +64,13 @@ test.describe('sign-in challenges', () => {
       .poll(async () => (await slice(ui, 'prompts')).prompts.map((prompt) => prompt.id))
       .toEqual([expect.not.stringMatching(`^${first.id}$`)]);
     const second = await onlyPrompt(ui);
+    // It says that the answer was refused, and starts from the name that was tried. Never the password.
+    expect(second).toMatchObject({ kind: 'signIn', retry: true, username: 'oriel' });
+    expect(JSON.stringify(second)).not.toContain('harbour');
+    const card = ui.locator('ori-sign-in-prompt');
+    await expect(card).toContainText('That user name and password were not accepted. Try again.');
+    await expect(card.getByLabel('User name')).toHaveValue('oriel');
+    await expect(card.getByLabel('Password')).toHaveValue('');
     await invoke(ui, 'prompt:sign-in', {
       id: second.id,
       username: 'oriel',

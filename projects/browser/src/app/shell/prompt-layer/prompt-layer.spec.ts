@@ -5,13 +5,14 @@ import type { Prompt } from '@oriel/contract';
 import { mockBridge } from '../../../testing/mock';
 import { BrowserState } from '../../state/browser-state';
 import { PromptView } from '../../state/prompt-view';
-import { PromptLayer } from './prompt-layer';
+import { ANSWER_DELAY, PromptLayer } from './prompt-layer';
 
 /** The layer where the shell puts it: inside the page area, with the chrome beside it. */
 @Component({
   imports: [PromptLayer],
   template: `
     <button id="reload" type="button">Reload</button>
+    <input id="address" type="text" aria-label="Address and search bar" />
     <div id="page-area">
       <button id="to-page" type="button">Go to page content</button>
       <ori-prompt-layer />
@@ -37,6 +38,9 @@ const signIn = {
   host: 'staff.radio.example:443',
   realm: 'Staff area',
   proxy: false,
+  insecure: false,
+  retry: false,
+  username: '',
 } as const satisfies Prompt;
 const external = {
   kind: 'external',
@@ -118,6 +122,10 @@ const answers = (): string[] =>
     .filter((channel) => ANSWERS.includes(channel));
 
 describe('PromptLayer', () => {
+  // A yes counts at once here; the wait before it does has specs of its own at the end of this file.
+  beforeEach(() =>
+    TestBed.configureTestingModule({ providers: [{ provide: ANSWER_DELAY, useValue: 0 }] }),
+  );
   // The document is shared by every spec: a spy on it must not outlive the spec that made it.
   afterEach(() => vi.restoreAllMocks());
 
@@ -235,7 +243,56 @@ describe('PromptLayer', () => {
     });
   });
 
+  describe('an answer that does not arrive', () => {
+    it('is said, and the question stays to be answered again', async () => {
+      const fixture = await render();
+      need(fixture, '#reload').focus();
+      await ask(fixture, permission);
+      const announce = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
+      vi.spyOn(mockBridge(), 'invoke').mockRejectedValueOnce(
+        new Error('prompt:permission: refused'),
+      );
+
+      button(fixture, 'Block').click();
+      await settle(fixture);
+
+      expect(announce).toHaveBeenCalledWith(
+        'Your answer could not be sent. Try again.',
+        'assertive',
+        10_000,
+      );
+      const question = need(fixture, 'ori-permission-prompt');
+      expect(question.contains(document.activeElement)).toBe(true);
+
+      button(fixture, 'Block').click();
+      await settle(fixture);
+
+      // The first try never reached the main process; the second is the one it answered.
+      expect(sent('prompt:permission')).toEqual([{ id: 'seed-p1', allow: false, remember: false }]);
+      expect(find(fixture, 'ori-permission-prompt')).toBeNull();
+    });
+  });
+
   describe('a sign-in', () => {
+    it('tells the card what the main process knows of the challenge', async () => {
+      const fixture = await render({
+        ...signIn,
+        host: 'router.example:80',
+        insecure: true,
+        retry: true,
+        username: 'keeper',
+      });
+      const question = need(fixture, 'ori-sign-in-prompt');
+      const words = question.textContent?.replace(/\s+/g, ' ') ?? '';
+
+      expect(words).toContain('That user name and password were not accepted. Try again.');
+      expect(words).toContain('router.example asks for a user name and password.');
+      expect(words).toContain('The connection to this site is not secure.');
+      expect(need<HTMLInputElement>(fixture, 'input[autocomplete="username"]').value).toBe(
+        'keeper',
+      );
+    });
+
     it('is a dialog named by its heading and described by who asks', async () => {
       const fixture = await render(signIn);
       const question = need(fixture, 'ori-sign-in-prompt');
@@ -382,7 +439,114 @@ describe('PromptLayer', () => {
     });
   });
 
+  describe('Tab pressed in the page', () => {
+    /** The keyboard is in the page's own view: this document has no focus at all. */
+    function inThePage(): void {
+      (document.activeElement as HTMLElement | null)?.blur();
+      vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    }
+
+    it('puts the question that lies over the page aside, and says where it went', async () => {
+      const fixture = await render();
+      inThePage();
+      await ask(fixture, signIn);
+      const announce = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
+
+      mockBridge().emit('page', { kind: 'tabbed', tabId: TAB });
+      await settle(fixture);
+
+      expect(find(fixture, 'ori-sign-in-prompt')).toBeNull();
+      expect(TestBed.inject(PromptView).waiting()?.id).toBe('seed-p2');
+      expect(announce).toHaveBeenCalledTimes(1);
+      expect(announce).toHaveBeenCalledWith(
+        'The site’s question is waiting in the toolbar.',
+        'polite',
+        10_000,
+      );
+      // Unanswered, and the person stays where they are: in the page.
+      expect(answers()).toEqual([]);
+      expect(sent('focus:page')).toEqual([]);
+    });
+
+    it('in another tab’s page, or with no question on show, changes nothing', async () => {
+      const fixture = await render();
+      inThePage();
+      const announce = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
+
+      mockBridge().emit('page', { kind: 'tabbed', tabId: TAB });
+      await ask(fixture, permission);
+      announce.mockClear();
+      mockBridge().emit('page', { kind: 'tabbed', tabId: 'elsewhere' });
+      await settle(fixture);
+
+      expect(find(fixture, 'ori-permission-prompt')).not.toBeNull();
+      expect(announce).not.toHaveBeenCalled();
+    });
+  });
+
   describe('focus', () => {
+    it('stays in a field the person is typing in: the question is announced instead', async () => {
+      const fixture = await render();
+      const address = need<HTMLInputElement>(fixture, '#address');
+      const announce = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
+      address.focus();
+
+      // A page chooses the moment it asks. What the person types next must not land in its question.
+      await ask(fixture, signIn);
+
+      expect(find(fixture, 'ori-sign-in-prompt')).not.toBeNull();
+      expect(document.activeElement).toBe(address);
+      expect(announce).toHaveBeenCalledTimes(1);
+      expect(announce).toHaveBeenCalledWith(
+        'Sign in: staff.radio.example asks for a user name and password. The site says: “Staff area”. Press F6 to answer.',
+        'assertive',
+        10_000,
+      );
+    });
+
+    it('moves from the address bar into the sign-in of a page the person just sent the tab to', async () => {
+      const fixture = await render();
+      const address = need<HTMLInputElement>(fixture, '#address');
+      const announce = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
+      address.focus();
+      // The person typed an address and pressed Enter: the tab is on its way there, by their own doing.
+      mockBridge().patchTab(TAB, { pendingUrl: 'https://staff.radio.example/' });
+
+      await ask(fixture, signIn);
+
+      expect(document.activeElement).toBe(need(fixture, 'input[autocomplete="username"]'));
+      expect(announce).not.toHaveBeenCalled();
+    });
+
+    it('stays in the address bar for any other question, wherever the tab is on its way to', async () => {
+      const fixture = await render();
+      const address = need<HTMLInputElement>(fixture, '#address');
+      address.focus();
+      mockBridge().patchTab(TAB, { pendingUrl: 'https://staff.radio.example/' });
+
+      // The page that is still on show asks: that is not what the person is waiting for.
+      await ask(fixture, permission);
+
+      expect(document.activeElement).toBe(address);
+    });
+
+    it('stays in the window UI for the next question when the one that had it is withdrawn', async () => {
+      const fixture = await render();
+      // Nowhere to go back to: focus was on nothing in particular when the first question took it.
+      (document.activeElement as HTMLElement | null)?.blur();
+      await ask(fixture, permission);
+      expect(document.activeElement).toBe(need(fixture, 'ori-permission-prompt'));
+      const announce = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
+
+      // The page withdraws its question and another takes its place.
+      await ask(fixture, external);
+
+      // Handed to the page, focus would have left the new question neither focused nor announced.
+      expect(sent('focus:page')).toEqual([]);
+      expect(document.activeElement).toBe(need(fixture, 'ori-external-prompt'));
+      expect(announce).not.toHaveBeenCalled();
+    });
+
     it('moves into a question when it is in the window UI, and back when the question is put aside', async () => {
       const fixture = await render();
       const reload = need(fixture, '#reload');
@@ -467,5 +631,100 @@ describe('PromptLayer', () => {
       expect(document.activeElement).toBe(reload);
       expect(answers()).toEqual([]);
     });
+  });
+});
+
+describe('PromptLayer: a yes that comes too soon', () => {
+  /** Lets `ms` pass. Change detection runs on timers too, so this is also what renders. */
+  const pass = (ms = 50) => vi.advanceTimersByTimeAsync(ms);
+
+  /** The layer with time held still from the moment the question is asked. */
+  async function renderAndAsk(...prompts: Prompt[]): Promise<Shown> {
+    await TestBed.inject(BrowserState).load();
+    const fixture = TestBed.createComponent(Shell);
+    await fixture.whenStable();
+    vi.useFakeTimers();
+    mockBridge().set('prompts', { prompts });
+    await pass();
+    return fixture;
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('does not count: "Allow" waits half a second from when the question is drawn', async () => {
+    const fixture = await renderAndAsk(permission);
+    expect(find(fixture, 'ori-permission-prompt')).not.toBeNull();
+
+    // A page asks at the moment the person is about to click there for another reason.
+    button(fixture, 'Allow').click();
+    await pass(400);
+    button(fixture, 'Allow').click();
+    await pass(0);
+
+    expect(sent('prompt:permission')).toEqual([]);
+    expect(find(fixture, 'ori-permission-prompt')).not.toBeNull();
+
+    await pass(100);
+    button(fixture, 'Allow').click();
+    await pass();
+
+    expect(sent('prompt:permission')).toEqual([{ id: 'seed-p1', allow: true, remember: false }]);
+  });
+
+  it('does not count for "Open" either', async () => {
+    const fixture = await renderAndAsk(external);
+
+    button(fixture, 'Open').click();
+    await pass(0);
+    expect(sent('prompt:external')).toEqual([]);
+
+    await pass(500);
+    button(fixture, 'Open').click();
+    await pass();
+    expect(sent('prompt:external')).toEqual([{ id: 'seed-p3', allow: true }]);
+  });
+
+  it('lets a no through at once: nothing is given by it', async () => {
+    const fixture = await renderAndAsk(permission, external);
+
+    button(fixture, 'Block').click();
+    await pass();
+    expect(sent('prompt:permission')).toEqual([{ id: 'seed-p1', allow: false, remember: false }]);
+
+    button(fixture, 'Cancel').click();
+    await pass();
+    expect(sent('prompt:external')).toEqual([{ id: 'seed-p3', allow: false }]);
+  });
+
+  it('starts again for the next question, and for one that is brought back', async () => {
+    const fixture = await renderAndAsk(permission, external);
+    await pass(600);
+
+    // The first question has waited; the one that follows it has only just been drawn.
+    button(fixture, 'Block').click();
+    await pass();
+    expect(find(fixture, 'ori-external-prompt')).not.toBeNull();
+    button(fixture, 'Open').click();
+    await pass(0);
+    expect(sent('prompt:external')).toEqual([]);
+
+    // Put aside and brought back, it is drawn anew.
+    await pass(600);
+    const view = TestBed.inject(PromptView);
+    view.putAside('seed-p3');
+    await pass();
+    view.bringBack();
+    await pass();
+    button(fixture, 'Open').click();
+    await pass(0);
+    expect(sent('prompt:external')).toEqual([]);
+
+    await pass(500);
+    button(fixture, 'Open').click();
+    await pass();
+    expect(sent('prompt:external')).toEqual([{ id: 'seed-p3', allow: true }]);
   });
 });

@@ -19,6 +19,16 @@ export interface KeyInput {
   readonly meta: boolean;
 }
 
+/**
+ * Whether a key press moves keyboard focus to the next or the previous thing in a page: Tab, alone or with
+ * Shift. With another modifier Tab is a shortcut (`Ctrl+Tab` changes tab), not a step through the page.
+ */
+export function movesFocus(input: KeyInput): boolean {
+  return (
+    input.type === 'keyDown' && input.key === 'Tab' && !input.control && !input.alt && !input.meta
+  );
+}
+
 /** Where a US keyboard has each punctuation key of the grammar: the `KeyboardEvent.code` of its position. */
 const PUNCTUATION_CODES: ReadonlyMap<string, string> = new Map([
   ['[', 'BracketLeft'],

@@ -13,8 +13,14 @@ import { DEFAULT_SETTINGS, type SettingName, SETTING_NAMES } from './settings';
 
 /** Chromium refuses longer addresses. */
 export const MAX_URL_LENGTH = 2 * 1024 * 1024;
-/** Titles, search text, user names and passwords. */
+/** Titles and search text. */
 export const MAX_TEXT_LENGTH = 1024;
+/**
+ * A user name or a password for a server's sign-in. Longer than other text: a token used as a password runs to
+ * a few thousand characters. The sign-in card holds the person to the same length, so no answer is refused here
+ * that the card let through.
+ */
+export const MAX_CREDENTIAL_LENGTH = 4096;
 export const MAX_ORIGIN_LENGTH = 2048;
 /** How many ids one request may name. */
 export const MAX_IDS = 1000;
@@ -143,7 +149,11 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
   'downloads:clear': nothing,
 
   'prompt:permission': shape({ id, allow: flag, remember: flag }),
-  'prompt:sign-in': shape({ id, username: text(), password: text() }),
+  'prompt:sign-in': shape({
+    id,
+    username: text(MAX_CREDENTIAL_LENGTH),
+    password: text(MAX_CREDENTIAL_LENGTH),
+  }),
   'prompt:external': shape({ id, allow: flag }),
   'prompt:cancel': itemRef,
 

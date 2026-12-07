@@ -1,6 +1,6 @@
 import type { ElectronApplication, Page } from '@playwright/test';
 import type { Prompt } from '@oriel/contract';
-import { expect, invoke, pageByUrl, SITE, slice, test } from '../support/app';
+import { expect, invoke, pageByUrl, pressKey, SITE, slice, test } from '../support/app';
 
 const PERMISSION = `${SITE}/permission`;
 
@@ -31,6 +31,31 @@ async function askForNotifications(page: Page): Promise<void> {
 }
 
 test.describe('site permissions', () => {
+  test('a question steps aside when the person tabs on in the page under it', async ({
+    app,
+    ui,
+  }) => {
+    const page = await load(app, ui, PERMISSION);
+    await askForNotifications(page);
+    const prompt = await onlyPrompt(ui);
+    const question = ui.locator('ori-permission-prompt');
+    await expect(question).toBeVisible();
+
+    // Other keys are the page's own business: the question stays.
+    await pressKey(app, PERMISSION, 'A');
+    await pressKey(app, PERMISSION, 'Tab', 'control');
+    await expect(question).toBeVisible();
+
+    await pressKey(app, PERMISSION, 'Tab');
+
+    // Out of the way of what the person tabs to, unanswered, and one press away in the toolbar.
+    await expect(question).toHaveCount(0);
+    expect((await slice(ui, 'prompts')).prompts.map((each) => each.id)).toEqual([prompt.id]);
+    await expect(page.locator('#result')).toHaveText('asking');
+    await ui.getByRole('button', { name: 'Show the request from this site' }).click();
+    await expect(question).toBeVisible();
+  });
+
   test('a site asks, and the person’s answer reaches the page', async ({ app, ui }) => {
     const page = await load(app, ui, PERMISSION);
     const { activeId } = await slice(ui, 'tabs');

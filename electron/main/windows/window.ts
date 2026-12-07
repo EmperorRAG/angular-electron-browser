@@ -14,6 +14,7 @@ import {
   type TabsState,
   type WindowState,
 } from '@oriel/contract';
+import { movesFocus } from '../commands/key-match';
 import { createReservedMatcher } from '../commands/shortcuts';
 import { showPageMenu } from '../context-menu/page-menu';
 import { withBookmarkIcons } from '../favicons/bookmark-icons';
@@ -217,7 +218,15 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     onPageLeft: (tabId) => services.prompts.cancelForTab(tabId),
     onPopupBlocked: () => window.notify({ message: 'Pop-up blocked' }),
     onExternal: (request) => services.openExternal(request),
-    onKey: (input) => takeKey(input, 'page'),
+    onKey: (input) => {
+      // The person tabs on in the page while one of its questions lies over it: the UI is told, and puts the
+      // question aside so that nothing they tab to is hidden under it.
+      const tabId = tabs.activeId();
+      if (tabId && asking.has(tabId) && movesFocus(input)) {
+        emit('page', { kind: 'tabbed', tabId });
+      }
+      return takeKey(input, 'page');
+    },
     animatesFullscreen: mac,
     confirmLeave: (page) => {
       const { message, detail, buttons } = leaveQuestion(page);
@@ -257,6 +266,8 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   });
 
   let promptIds = '';
+  /** The tabs of this window with a question open. */
+  let asking: ReadonlySet<string> = new Set();
   const stopListening = [
     services.bookmarks.subscribe(() => publisher.set('bookmarks', bookmarksShown())),
     services.favicons.subscribe(() => publisher.set('bookmarks', bookmarksShown())),
@@ -269,6 +280,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       const ids = own.prompts.map((prompt) => prompt.id).join(' ');
       if (ids !== promptIds) {
         promptIds = ids;
+        asking = new Set(own.prompts.map((prompt) => prompt.tabId));
         publisher.set('prompts', own);
       }
     }),

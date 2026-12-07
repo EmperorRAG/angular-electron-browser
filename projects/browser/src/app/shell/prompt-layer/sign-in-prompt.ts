@@ -1,9 +1,19 @@
-import { Component, computed, ElementRef, input, output, signal, viewChild } from '@angular/core';
-import { form, FormField, FormRoot } from '@angular/forms/signals';
+import {
+  Component,
+  computed,
+  ElementRef,
+  input,
+  linkedSignal,
+  output,
+  viewChild,
+} from '@angular/core';
+import { form, FormField, FormRoot, validate } from '@angular/forms/signals';
 import { MatButton } from '@angular/material/button';
-import { MatFormField, MatLabel } from '@angular/material/form-field';
+import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
+import { MatIcon } from '@angular/material/icon';
 import { MatInput } from '@angular/material/input';
-import { readable, serverName } from './prompt-text';
+import { MAX_CREDENTIAL_LENGTH } from '@oriel/contract';
+import { quotable, serverName } from './prompt-text';
 
 /** What the person typed, for as long as it takes to hand it on. */
 export interface SignInDetails {
@@ -14,6 +24,8 @@ export interface SignInDetails {
 const NOTHING: SignInDetails = { username: '', password: '' };
 /** A realm is the server's own choice of words: this much of it is quoted. */
 const REALM_LENGTH = 80;
+/** The longest user name or password, as people write the number. */
+const LONGEST = MAX_CREDENTIAL_LENGTH.toLocaleString('en');
 
 let nextId = 0;
 
@@ -27,7 +39,7 @@ let nextId = 0;
  */
 @Component({
   selector: 'ori-sign-in-prompt',
-  imports: [FormField, FormRoot, MatButton, MatFormField, MatInput, MatLabel],
+  imports: [FormField, FormRoot, MatButton, MatError, MatFormField, MatIcon, MatInput, MatLabel],
   templateUrl: './sign-in-prompt.html',
   styleUrls: ['./prompt-card.scss', './sign-in-prompt.scss'],
   host: {
@@ -45,6 +57,12 @@ export class SignInPrompt {
   readonly realm = input('');
   /** It is a proxy asking, not the site. */
   readonly proxy = input(false);
+  /** What is typed would travel to the site without encryption. */
+  readonly insecure = input(false);
+  /** The server refused the answer it was given before: this is the same question again. */
+  readonly retry = input(false);
+  /** The user name of the answer that was refused. The person starts again from it. */
+  readonly tried = input('');
 
   /** "Sign in" was chosen. */
   readonly answered = output<SignInDetails>();
@@ -55,37 +73,62 @@ export class SignInPrompt {
   protected readonly requestId = `ori-sign-in-request-${nextId++}`;
 
   protected readonly request = computed(() => {
-    const name = serverName(this.server());
+    const name = serverName(this.server(), this.insecure());
     return this.proxy()
       ? `The proxy ${name} asks for a user name and password.`
       : `${name} asks for a user name and password.`;
   });
 
-  /** The realm, in quotation marks and with its speaker named: the words are the server's, not Oriel's. */
-  protected readonly said = computed(() => {
-    const realm = readable(this.realm(), REALM_LENGTH);
-    return realm ? `${this.proxy() ? 'The proxy' : 'The site'} says: “${realm}”` : '';
-  });
+  /** Whose words the realm is: they are the server's, not Oriel's, and the card says so. */
+  protected readonly speaker = computed(() => (this.proxy() ? 'The proxy' : 'The site'));
+  /** The realm, fit to stand between quotation marks. Empty when the server names no place. */
+  protected readonly quoted = computed(() => quotable(this.realm(), REALM_LENGTH));
 
-  private readonly details = signal<SignInDetails>(NOTHING);
+  private readonly details = linkedSignal<SignInDetails>(() => ({
+    username: this.tried(),
+    password: '',
+  }));
   // No rule makes either field required: a server may accept an empty user name or password, and it is the
-  // server that says whether the answer was right.
-  protected readonly detailsForm = form(this.details, {
-    submission: {
-      action: async (field) => {
-        const { username, password } = field().value();
-        field().reset(NOTHING);
-        this.answered.emit({ username, password });
-        return undefined;
+  // server that says whether the answer was right. The length is held to what the main process takes. It is a
+  // rule that says so, not the field's own `maxlength`: that would cut a pasted password short without a word.
+  protected readonly detailsForm = form(
+    this.details,
+    (path) => {
+      validate(path.username, ({ value }) =>
+        value().length > MAX_CREDENTIAL_LENGTH
+          ? { kind: 'tooLong', message: `Use a user name of ${LONGEST} characters or fewer.` }
+          : undefined,
+      );
+      validate(path.password, ({ value }) =>
+        value().length > MAX_CREDENTIAL_LENGTH
+          ? { kind: 'tooLong', message: `Use a password of ${LONGEST} characters or fewer.` }
+          : undefined,
+      );
+    },
+    {
+      submission: {
+        action: async (field) => {
+          const { username, password } = field().value();
+          field().reset(NOTHING);
+          this.answered.emit({ username, password });
+          return undefined;
+        },
+        // WCAG 3.3.1: take the person to the problem instead of leaving them at the button.
+        onInvalid: (field) => field().errorSummary()[0]?.fieldTree().focusBoundControl(),
       },
     },
-  });
+  );
 
   private readonly username = viewChild.required<ElementRef<HTMLInputElement>>('username');
 
-  /** Puts focus in the user name field, where a person starts. */
+  /**
+   * Puts focus in the user name field, where a person starts. A name that is there from the last try is
+   * selected: typing replaces it, Tab keeps it.
+   */
   focus(): void {
-    this.username().nativeElement.focus();
+    const field = this.username().nativeElement;
+    field.focus();
+    field.select();
   }
 
   protected cancel(event?: Event): void {

@@ -147,6 +147,9 @@ export function seedPrompts(tabId: string): {
       host: 'staff.radio.example:443',
       realm: 'Staff area',
       proxy: false,
+      insecure: false,
+      retry: false,
+      username: '',
     },
     external: {
       kind: 'external',

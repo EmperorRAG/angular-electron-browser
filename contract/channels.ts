@@ -217,6 +217,8 @@ export interface Events {
   notice: NoticeEvent;
   /** What the UI fetched with a request may be out of date: ask again if it is on screen. */
   invalidate: InvalidateEvent;
+  /** Something the person did in a page, where the window UI cannot see it for itself. */
+  page: PageEvent;
 }
 
 export interface CommandEvent {
@@ -234,6 +236,15 @@ export interface NoticeEvent {
 
 export interface InvalidateEvent {
   readonly topic: 'history';
+}
+
+export interface PageEvent {
+  /**
+   * `tabbed`: the person moved keyboard focus on inside the page with Tab. Sent only while the page has a
+   * question open, which then gets out of the way of what they tab to.
+   */
+  readonly kind: 'tabbed';
+  readonly tabId: string;
 }
 
 export type InvokeChannel = keyof Invokes;
@@ -312,6 +323,7 @@ export const EVENT_CHANNELS = [
   'command',
   'notice',
   'invalidate',
+  'page',
 ] as const satisfies readonly EventChannel[];
 
 type Missing<All, Listed> = Exclude<All, Listed>;

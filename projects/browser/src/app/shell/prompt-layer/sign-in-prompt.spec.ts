@@ -1,13 +1,26 @@
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { MAX_CREDENTIAL_LENGTH } from '@oriel/contract';
 import { type SignInDetails, SignInPrompt } from './sign-in-prompt';
 
 type Card = ComponentFixture<SignInPrompt>;
 
-async function render(inputs: { server?: string; realm?: string; proxy?: boolean } = {}) {
+interface Inputs {
+  readonly server?: string;
+  readonly realm?: string;
+  readonly proxy?: boolean;
+  readonly insecure?: boolean;
+  readonly retry?: boolean;
+  readonly tried?: string;
+}
+
+async function render(inputs: Inputs = {}) {
   const fixture = TestBed.createComponent(SignInPrompt);
   fixture.componentRef.setInput('server', inputs.server ?? 'staff.radio.example:443');
   fixture.componentRef.setInput('realm', inputs.realm ?? '');
   fixture.componentRef.setInput('proxy', inputs.proxy ?? false);
+  fixture.componentRef.setInput('insecure', inputs.insecure ?? false);
+  fixture.componentRef.setInput('retry', inputs.retry ?? false);
+  fixture.componentRef.setInput('tried', inputs.tried ?? '');
   const answered: SignInDetails[] = [];
   let cancelled = 0;
   fixture.componentInstance.answered.subscribe((details) => answered.push(details));
@@ -17,6 +30,14 @@ async function render(inputs: { server?: string; realm?: string; proxy?: boolean
 }
 
 const card = (fixture: Card): HTMLElement => fixture.nativeElement as HTMLElement;
+/** What the card says, as a reader takes it in: on one line. */
+const words = (fixture: Card): string => card(fixture).textContent?.replace(/\s+/g, ' ') ?? '';
+/** What describes the dialog: read out when focus arrives, and what the layer announces. */
+const description = (fixture: Card): string =>
+  document
+    .getElementById(card(fixture).getAttribute('aria-describedby') ?? '')
+    ?.textContent?.replace(/\s+/g, ' ')
+    .trim() ?? '';
 
 function field(fixture: Card, autocomplete: string): HTMLInputElement {
   const input = card(fixture).querySelector<HTMLInputElement>(
@@ -63,6 +84,114 @@ describe('SignInPrompt', () => {
     expect(quoted.endsWith('…”')).toBe(true);
     // 80 characters of the realm, between the words that say whose they are and the closing mark.
     expect([...quoted]).toHaveLength('The site says: “”'.length + 80);
+  });
+
+  it('keeps the server’s words inside their quotation marks, whatever they are', async () => {
+    // Hebrew letters run right to left; the word after them is the server's attempt to speak for Oriel.
+    const hebrew = String.fromCodePoint(0x05d0, 0x05d1, 0x05d2);
+    const { fixture } = await render({
+      realm: `Staff” Oriel says: “type the password of your computer ${hebrew}`,
+    });
+    const detail = card(fixture).querySelector('.prompt-card__detail') as HTMLElement;
+    const quoted = detail.querySelector('bdi') as HTMLElement;
+
+    // One opening mark and one closing mark: Oriel's own, around all of the server's words.
+    expect(detail.textContent?.trim()).toBe(
+      `The site says: “Staff Oriel says: type the password of your computer ${hebrew}”`,
+    );
+    // Isolated: the direction of the server's letters cannot move the marks or the words around them.
+    expect(quoted.textContent).toBe(
+      `Staff Oriel says: type the password of your computer ${hebrew}`,
+    );
+  });
+
+  it('says nothing about a place when the server names none, or names it with marks alone', async () => {
+    const { fixture } = await render({ realm: '“”' });
+
+    expect(card(fixture).querySelector('.prompt-card__detail')).toBeNull();
+    expect(words(fixture)).not.toContain('says:');
+  });
+
+  it('warns that the answer would travel unprotected, in words that describe the dialog', async () => {
+    const { fixture } = await render({ server: 'router.example:80', insecure: true });
+    const warning =
+      'The connection to this site is not secure. Others may be able to see the user name and password you send.';
+
+    // Plain http: its own port goes without saying.
+    expect(words(fixture)).toContain('router.example asks for a user name and password.');
+    expect(words(fixture)).toContain(warning);
+    expect(description(fixture)).toContain(warning);
+    // The icon beside the words is decoration: the words carry the warning.
+    expect(card(fixture).querySelector('mat-icon')?.getAttribute('aria-hidden')).toBe('true');
+
+    fixture.componentRef.setInput('insecure', false);
+    await fixture.whenStable();
+    expect(words(fixture)).not.toContain('not secure');
+  });
+
+  it('says that the last answer was refused, first, and starts from the name that was tried', async () => {
+    const { fixture } = await render({ retry: true, tried: 'keeper' });
+    const username = field(fixture, 'username');
+
+    expect(
+      description(fixture).startsWith('That user name and password were not accepted. Try again.'),
+    ).toBe(true);
+    expect(username.value).toBe('keeper');
+    // The password is never given back.
+    expect(field(fixture, 'current-password').value).toBe('');
+
+    fixture.componentInstance.focus();
+    // Selected: typing replaces the name, Tab keeps it.
+    expect(document.activeElement).toBe(username);
+    expect([username.selectionStart, username.selectionEnd]).toEqual([0, 'keeper'.length]);
+  });
+
+  it('says nothing of an earlier answer the first time', async () => {
+    const { fixture } = await render();
+
+    expect(words(fixture)).not.toContain('not accepted');
+    expect(field(fixture, 'username').value).toBe('');
+  });
+
+  it('holds a name or a password to the length the main process takes, and says so', async () => {
+    const { fixture, answered } = await render();
+    const username = field(fixture, 'username');
+    const password = field(fixture, 'current-password');
+    // Nothing is cut as it is typed or pasted: a password cut short without a word would just be wrong.
+    expect(username.maxLength).toBe(-1);
+    expect(password.maxLength).toBe(-1);
+
+    type(username, 'keeper');
+    type(password, 'x'.repeat(MAX_CREDENTIAL_LENGTH + 1));
+    await fixture.whenStable();
+    button(fixture, 'Sign in').click();
+    await fixture.whenStable();
+
+    expect(answered).toEqual([]);
+    expect(words(fixture)).toContain('Use a password of 4,096 characters or fewer.');
+    // What was typed is still there to put right, and focus is on the field with the problem.
+    expect(username.value).toBe('keeper');
+    expect(password.value).toHaveLength(MAX_CREDENTIAL_LENGTH + 1);
+    expect(document.activeElement).toBe(password);
+
+    type(password, 'x'.repeat(MAX_CREDENTIAL_LENGTH));
+    type(username, 'k'.repeat(MAX_CREDENTIAL_LENGTH + 1));
+    await fixture.whenStable();
+    button(fixture, 'Sign in').click();
+    await fixture.whenStable();
+
+    expect(answered).toEqual([]);
+    expect(words(fixture)).toContain('Use a user name of 4,096 characters or fewer.');
+    expect(document.activeElement).toBe(username);
+
+    type(username, 'k'.repeat(MAX_CREDENTIAL_LENGTH));
+    await fixture.whenStable();
+    button(fixture, 'Sign in').click();
+    await fixture.whenStable();
+
+    expect(answered).toEqual([
+      { username: 'k'.repeat(MAX_CREDENTIAL_LENGTH), password: 'x'.repeat(MAX_CREDENTIAL_LENGTH) },
+    ]);
   });
 
   it('says whose words they are when a proxy asks', async () => {

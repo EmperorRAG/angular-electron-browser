@@ -23,12 +23,30 @@ export function readable(text: string, max: number): string {
 }
 
 /**
+ * Double quotation marks, in every form Unicode has. Words that are shown between such marks must not bring
+ * their own: one in the middle would end the quotation early, and the rest would read as Oriel's words. An
+ * apostrophe closes nothing and stays.
+ */
+const DOUBLE_QUOTATION_MARKS =
+  /["\u00AB\u00BB\u201C-\u201F\u2033\u2036\u275D\u275E\u2E42\u301D-\u301F\uFF02]+/g;
+
+/**
+ * Text that a page or a server chose, made fit to stand between quotation marks: `readable`, and without a
+ * double quotation mark of its own.
+ */
+export function quotable(text: string, max: number): string {
+  return readable(text.replace(DOUBLE_QUOTATION_MARKS, ' '), max);
+}
+
+/**
  * A server as people read it, from the contract's `host:port`: `staff.example:443` is `staff.example`, and a
  * port that says something stays (`localhost:8080`).
+ *
+ * @param insecure The server is reached over plain http, whose own port is 80. Otherwise the port that goes
+ *   without saying is 443.
  */
-export function serverName(hostAndPort: string): string {
-  // The contract gives no scheme. Port 80 is http's own; everything else is read as https, whose own is 443.
-  const address = `${hostAndPort.endsWith(':80') ? 'http' : 'https'}://${hostAndPort}`;
+export function serverName(hostAndPort: string, insecure = false): string {
+  const address = `${insecure ? 'http' : 'https'}://${hostAndPort}`;
   return URL.canParse(address) ? toDisplayUrl(address, 'host') : hostAndPort;
 }
 
@@ -42,19 +60,31 @@ export function siteName(origin: string): string {
     : '';
 }
 
+/** The elements that start a line of their own: a break between two of them is a pause when read out. */
+const PARAGRAPH = 'p, div, li, section, header, h1, h2, h3, h4, h5, h6';
+
 /**
  * What a screen reader says when focus enters a question, as one text: its name, then its description. The
  * layer says this when it must not move focus, so both ways of learning of a question use the same words.
  */
 export function spokenText(question: HTMLElement, hint: string): string {
   const owner = question.ownerDocument;
-  // Piece by piece, with a space between: `textContent` runs the last word of one paragraph into the first
-  // word of the next.
+  // Paragraph by paragraph, with a space between: `textContent` runs the last word of one paragraph into the
+  // first word of the next. Within a paragraph the text is taken as it stands, so that a part of a sentence
+  // that has an element of its own (a quoted name, say) stays against the marks around it.
   const words = (element: Element | null): string[] => {
     const pieces: string[] = [];
+    let paragraph: Element | null | undefined;
     const walker = element ? owner.createTreeWalker(element, NodeFilter.SHOW_TEXT) : null;
     while (walker?.nextNode()) {
-      pieces.push(walker.currentNode.textContent ?? '');
+      const text = walker.currentNode.textContent ?? '';
+      const within = walker.currentNode.parentElement?.closest(PARAGRAPH) ?? null;
+      if (within === paragraph && pieces.length) {
+        pieces[pieces.length - 1] += text;
+      } else {
+        pieces.push(text);
+      }
+      paragraph = within;
     }
     return pieces;
   };

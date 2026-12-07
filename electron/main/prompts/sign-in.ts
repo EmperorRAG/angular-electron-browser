@@ -28,6 +28,11 @@ type SignIn = PromptAnswers['signIn'];
 
 const MAX_REALM_LENGTH = 200;
 
+/** Whether what is sent to an address travels encrypted. An address that cannot be read is taken not to. */
+function isEncrypted(url: string): boolean {
+  return URL.canParse(url) && ['https:', 'wss:'].includes(new URL(url).protocol);
+}
+
 /**
  * A realm is the server's own words, and the prompt shows them. Characters that draw nothing or turn the text
  * around are taken out and a long realm is cut: it may name the place, it may not rewrite the prompt.
@@ -50,10 +55,16 @@ export function watchSignIn(deps: SignInDeps): void {
   const lines = new Map<string, Promise<unknown>>();
   /** The questions that are open or in line, by tab and challenge. The same challenge again shares the answer. */
   const asked = new Map<string, Promise<SignIn | null>>();
+  /**
+   * The user name a page's last challenge was answered with, and which challenge that was. A server that
+   * refuses the answer asks again, and the person starts from the name they gave. Never the password.
+   */
+  const tried = new WeakMap<WebContents, { readonly key: string; readonly username: string }>();
 
   function answerTo(
     contents: WebContents,
     tab: TabOwner,
+    details: AuthenticationResponseDetails,
     authInfo: AuthInfo,
   ): Promise<SignIn | null> {
     const { isProxy, scheme, host, port, realm } = authInfo;
@@ -62,8 +73,11 @@ export function watchSignIn(deps: SignInDeps): void {
     if (same) {
       return same;
     }
-    const before = lines.get(tab.tabId) ?? Promise.resolve();
-    const mine: Promise<SignIn | null> = before
+    // Electron says when the server has already refused an answer to this challenge.
+    const retry = details.firstAuthAttempt === false;
+    const before = tried.get(contents);
+    const line = lines.get(tab.tabId) ?? Promise.resolve();
+    const mine: Promise<SignIn | null> = line
       .then(() => {
         // While it stood in line the tab may have closed or gone to another page: nobody is left to ask for.
         const now = deps.ownerOf(contents);
@@ -74,8 +88,19 @@ export function watchSignIn(deps: SignInDeps): void {
               host: `${host}:${port}`,
               realm: shownRealm(realm),
               proxy: isProxy,
+              insecure: !isProxy && !isEncrypted(details.url),
+              retry,
+              username: retry && before?.key === key ? before.username : '',
             })
           : null;
+      })
+      .then((answer) => {
+        if (answer) {
+          tried.set(contents, { key, username: answer.username });
+        } else {
+          tried.delete(contents);
+        }
+        return answer;
       })
       .catch(() => null)
       .finally(() => {
@@ -89,7 +114,7 @@ export function watchSignIn(deps: SignInDeps): void {
     return mine;
   }
 
-  source.on('login', (event, contents, _details, authInfo, callback) => {
+  source.on('login', (event, contents, details, authInfo, callback) => {
     const tab = contents ? deps.ownerOf(contents) : undefined;
     if (!contents || !tab) {
       return;
@@ -97,7 +122,7 @@ export function watchSignIn(deps: SignInDeps): void {
     event.preventDefault();
     // Once taken, a challenge is answered whatever happens: a request left unanswered would hang its page.
     void Promise.resolve()
-      .then(() => answerTo(contents, tab, authInfo))
+      .then(() => answerTo(contents, tab, details, authInfo))
       .catch(() => null)
       .then((answer) => {
         try {
