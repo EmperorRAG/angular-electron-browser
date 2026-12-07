@@ -164,6 +164,8 @@ export interface Ai extends Store<AiState> {
   remove(): void;
   /** Starts the model again after it stopped working. */
   restart(): void;
+  /** The browser is quitting: stops the download and keeps what has arrived of it. */
+  close(): void;
 }
 
 /** A page wants to open an address that belongs to another app: `mailto:`, `tel:`, an app's own scheme. */

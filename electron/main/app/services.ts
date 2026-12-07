@@ -1,8 +1,12 @@
 import { app, type Session, shell, type WebContents } from 'electron';
+import { readFileSync, statSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
 import { createAi } from '../ai/ai';
+import { CATALOGUE, type CatalogueModel, readCatalogue } from '../ai/catalogue';
+import { createModelStore } from '../ai/model-store';
+import { createNetHop } from '../ai/net-hop';
 import { createBookmarksStore } from '../bookmarks/bookmarks-store';
 import { createDownloads } from '../downloads/downloads';
 import { existingFolder, fileExists, freeBytes, markAsDownloaded } from '../downloads/files';
@@ -36,6 +40,43 @@ function fetchIcon(session: Session, url: string, signal: AbortSignal): Promise<
   return session.fetch(url, { signal, credentials: 'omit' });
 }
 
+/** The largest catalogue file read: a handful of models is a few kilobytes. */
+const MAX_CATALOGUE_BYTES = 64 * 1024;
+
+/**
+ * The models on offer, and whether they came from a test catalogue. An unpackaged Oriel (development and the
+ * end-to-end tests) reads its catalogue from the file `ORIEL_AI_CATALOGUE` names when there is one, so that a test
+ * fetches a small model from the fixture site, over plain http to this computer.
+ *
+ * A packaged Oriel ignores the variable. Its own catalogue pins each model to one file at one address, and that
+ * pin is what makes gigabytes from a third party fit to hand to native code. Whoever can set a variable for the
+ * app (a launcher, a shortcut, another program) could otherwise name any file on any server, and Oriel would
+ * fetch it and load it as the model.
+ *
+ * A test catalogue that cannot be read offers no model rather than the real ones: a test must never fetch
+ * gigabytes.
+ */
+function modelCatalogue(): { readonly models: readonly CatalogueModel[]; readonly test: boolean } {
+  const file = app.isPackaged ? undefined : process.env['ORIEL_AI_CATALOGUE'];
+  if (!file) {
+    return { models: CATALOGUE, test: false };
+  }
+  try {
+    if (statSync(file).size <= MAX_CATALOGUE_BYTES) {
+      const models = readCatalogue(JSON.parse(readFileSync(file, 'utf8')));
+      if (models) {
+        return { models, test: true };
+      }
+    }
+  } catch {
+    // Not there, not JSON: no catalogue either way.
+  }
+  console.error(
+    'Oriel: ORIEL_AI_CATALOGUE names no catalogue that can be read. No model is offered.',
+  );
+  return { models: [], test: true };
+}
+
 /** Call once, after the app is ready. */
 export function createServices(deps: ServicesDeps): Services {
   const { storage } = deps;
@@ -50,7 +91,25 @@ export function createServices(deps: ServicesDeps): Services {
     save: (items) => bookmarksFile.write(items),
   });
   const prompts = createPromptQueue();
-  const ai = createAi({ totalMemory: totalmem() });
+  const catalogue = modelCatalogue();
+  const storageFolder = storage.folder;
+  const ai = createAi({
+    totalMemory: totalmem(),
+    catalogue: catalogue.models,
+    // Without a folder on the disk there is nowhere to keep gigabytes: no model is fetched.
+    files:
+      storageFolder === null
+        ? null
+        : (model) =>
+            createModelStore({
+              model,
+              folder: path.join(storageFolder, 'models'),
+              record: storage.file('ai'),
+              hop: createNetHop(),
+              rule: { loopbackHttp: catalogue.test },
+              freeBytes,
+            }),
+  });
   let normal: Profile | undefined;
   let privateProfile: Profile | undefined;
   // An icon's key says nothing of the profile it was fetched in: look where it can be.
@@ -137,6 +196,8 @@ export function createServices(deps: ServicesDeps): Services {
       }
     },
     close() {
+      // A download in progress stops; what has arrived stays for the next run to go on from.
+      ai.close();
       // Closing the database folds its log into the one file, which is all that is left behind.
       normal?.history.close();
       privateProfile?.history.close();
