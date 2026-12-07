@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import type { HistoryEntry, InvokeChannel, WindowState } from '@oriel/contract';
 import { handClock } from '../../../testing/hand-clock';
+import { leaveAsChromium } from '../../../testing/leaving-focus';
 import { mockBridge } from '../../../testing/mock';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { createMockBridge, type MockBridge, type MockOptions } from '../../mock/mock-bridge';
@@ -618,6 +619,62 @@ describe('HistoryPage', () => {
       expect(selectedCount()).toBe('1 selected');
       expect(checkbox(0)?.checked).toBe(true);
       expect(checkbox(2)?.checked).toBe(false);
+    });
+
+    describe('with focus on a visit that goes', () => {
+      // As in the browser the page runs in: a control that leaves the page is told that it has lost focus.
+      let asBefore = (): void => undefined;
+      beforeEach(() => {
+        asBefore = leaveAsChromium();
+      });
+      afterEach(() => asBefore());
+
+      /** Another window removes visits: this page hears that the history changed, and asks again. */
+      async function removedElsewhere(
+        fixture: { whenStable(): Promise<unknown> },
+        ...ids: string[]
+      ): Promise<void> {
+        await mockBridge().invoke('history:remove', { ids });
+        await fixture.whenStable();
+      }
+      const focusedName = (): string | null | undefined =>
+        document.activeElement?.getAttribute('aria-label') ??
+        document.activeElement?.textContent?.trim();
+
+      it('goes to the same kind of control of the visit after it', async () => {
+        const { fixture, removeButton, checkbox, all } = await render({ history: VISITS });
+
+        removeButton(1)?.focus();
+        await removedElsewhere(fixture, 'v2');
+        expect(focusedName()).toBe('Remove Orchard Notes from history');
+
+        checkbox(0)?.focus();
+        await removedElsewhere(fixture, 'v1');
+        expect(focusedName()).toBe('Select Orchard Notes');
+
+        all('.history__link')[0]?.focus();
+        await removedElsewhere(fixture, 'v3');
+        expect(focusedName()).toBe('maps.example/route');
+      });
+
+      it('goes to the visit before the last one, and to the search field after the only one', async () => {
+        const { fixture, removeButton, input } = await render({ history: VISITS });
+
+        removeButton(3)?.focus();
+        await removedElsewhere(fixture, 'v4');
+        expect(focusedName()).toBe('Remove Orchard Notes from history');
+
+        await removedElsewhere(fixture, 'v1', 'v2', 'v3');
+        expect(document.activeElement).toBe(input);
+      });
+
+      it('leaves focus on a visit that stays', async () => {
+        const { fixture, removeButton } = await render({ history: VISITS });
+        const kept = removeButton(0);
+        kept?.focus();
+        await removedElsewhere(fixture, 'v3');
+        expect(document.activeElement).toBe(kept);
+      });
     });
 
     it('asks for nothing in a background tab, and catches up when its tab is shown', async () => {

@@ -320,13 +320,13 @@ export const STATES = [
   {
     name: 'downloads',
     steps: openDownloads,
-    proof: `${DOWNLOADS} [data-download="seed-d4"] [data-remove]`,
+    proof: `${DOWNLOADS} [data-ori-entry="seed-d4"] [data-ori-part="remove"]`,
   },
   {
     name: 'downloads in the smallest window',
     viewport: NARROW,
     steps: openDownloads,
-    proof: `${DOWNLOADS} [data-download="seed-d4"] [data-remove]`,
+    proof: `${DOWNLOADS} [data-ori-entry="seed-d4"] [data-ori-part="remove"]`,
   },
   {
     // The item swaps its buttons: a cancelled download offers "Retry".
@@ -348,7 +348,7 @@ export const STATES = [
         ),
       });
       await openDownloads(page, mock);
-      await page.locator(`${DOWNLOADS} [data-download="seed-d2"]`).scrollIntoViewIfNeeded();
+      await page.locator(`${DOWNLOADS} [data-ori-entry="seed-d2"]`).scrollIntoViewIfNeeded();
     },
     proof: `${DOWNLOADS} >> role=button[name="Remove from list: ${LONG_FILE}"]`,
   },

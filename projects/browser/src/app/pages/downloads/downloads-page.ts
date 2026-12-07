@@ -1,16 +1,5 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
-import {
-  afterRenderEffect,
-  Component,
-  computed,
-  DOCUMENT,
-  ElementRef,
-  inject,
-  input,
-  signal,
-  untracked,
-  viewChild,
-} from '@angular/core';
+import { Component, computed, ElementRef, inject, input, signal, viewChild } from '@angular/core';
 import { debounce, form, FormField, FormRoot } from '@angular/forms/signals';
 import { MatButton, MatIconButton } from '@angular/material/button';
 import { MatFormField, MatLabel, MatPrefix, MatSuffix } from '@angular/material/form-field';
@@ -21,7 +10,8 @@ import { type DownloadState, isWebAddress, quotableFileName, type TabState } fro
 import { OriDisplayUrl, OriDownloadItem } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { Confirm } from '../../shared/confirm';
-import { DownloadActions } from '../../shared/download-actions';
+import { DOWNLOAD_ITEM_ACTION, DownloadActions } from '../../shared/download-actions';
+import { ListFocus } from '../../shared/list-focus';
 import { PageHeading } from '../../shared/page-heading';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
@@ -43,19 +33,6 @@ const STEPS = {
 
 type Step = keyof typeof STEPS;
 
-/**
- * Where focus goes once the list shows a change the page asked for. The item swaps its buttons when its state
- * changes, and an entry that leaves the list takes its button with it: either way the button that was pressed
- * is gone, and focus with it.
- */
-interface FocusWish {
-  readonly ready: (downloads: readonly DownloadState[]) => boolean;
-  /** Entries to try, in order: the first one on the page takes focus. */
-  readonly entries: readonly string[];
-  /** The first of the item's own buttons, or the entry's "Remove from list". */
-  readonly part: 'action' | 'remove';
-}
-
 let pages = 0;
 
 /**
@@ -68,6 +45,11 @@ let pages = 0;
  * A download finishing or failing is announced by the item itself, through its own status region. The page
  * keeps one item per download for as long as it is listed, so the region is there to change, and it says
  * nothing while the page is hidden behind another tab.
+ *
+ * The item draws other buttons when its state changes, and an entry that leaves the list takes its buttons
+ * with it: either way the button that had focus is gone. `ListFocus` puts focus on the button that takes its
+ * place, or on the entry next to the one that left, whether the page asked for the change ("Pause", "Remove
+ * from list") or not (a download that finishes, an entry that another window removes).
  */
 @Component({
   selector: 'ori-downloads-page',
@@ -87,6 +69,7 @@ let pages = 0;
     OriDownloadItem,
     OriDisplayUrl,
     PageLink,
+    ListFocus,
   ],
   templateUrl: './downloads-page.html',
   styleUrl: './downloads-page.scss',
@@ -98,8 +81,6 @@ export class DownloadsPage {
   private readonly confirm = inject(Confirm);
   private readonly notifier = inject(Notifier);
   private readonly announcer = inject(LiveAnnouncer);
-  private readonly document = inject(DOCUMENT);
-  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
 
   /** The tab this page is shown in. */
   readonly tab = input.required<TabState>();
@@ -133,34 +114,17 @@ export class DownloadsPage {
   /** The first millisecond of the day it is. It moves on at midnight, while the page is open. */
   private readonly today = today();
   protected readonly days = computed(() => groupByDay(this.shown(), this.today()));
+  /** The ids of the downloads on the page, in the order they are listed: where focus goes from one that leaves. */
+  protected readonly listed = computed(() =>
+    this.days().flatMap((day) => day.downloads.map((download) => download.id)),
+  );
+  protected readonly itemAction = DOWNLOAD_ITEM_ACTION;
 
   protected readonly summary = computed(() => this.resultOf(this.query(), this.shown().length));
   /** Said by a screen reader once typing has paused. */
   protected readonly announcement = computed(() => {
     const said = this.searchForm.text().value().trim();
     return said ? this.resultOf(said, this.matching(said).length) : '';
-  });
-
-  private readonly wish = signal<FocusWish | null>(null);
-
-  /** Carries out the wish once the list shows the change and the page has been drawn from it. */
-  private readonly focusKeeper = afterRenderEffect(() => {
-    const wish = this.wish();
-    if (!wish || !wish.ready(this.downloads())) {
-      return;
-    }
-    untracked(() => {
-      this.wish.set(null);
-      // Only when focus went away with the button. A person who has moved on is left where they are.
-      const active = this.document.activeElement;
-      if (active && active !== this.document.body) {
-        return;
-      }
-      const control = wish.entries
-        .map((id) => this.control(id, wish.part))
-        .find((each) => each !== null);
-      (control ?? this.searchField()?.nativeElement)?.focus();
-    });
   });
 
   protected clearSearch(): void {
@@ -185,21 +149,12 @@ export class DownloadsPage {
   }
 
   /** "Pause", "Resume", "Cancel" and "Retry": the item's own buttons. */
-  protected async change(step: Step, download: DownloadState): Promise<void> {
+  protected change(step: Step, download: DownloadState): void {
     const { channel, refused } = STEPS[step];
-    const before = download.state;
-    const changed = await this.request(
+    void this.request(
       () => this.bridge.invoke(channel, { id: download.id }),
       `“${quotableFileName(download.fileName)}” ${refused}. Try again.`,
     );
-    if (changed) {
-      // The item draws other buttons for its new state: focus goes to the first of them.
-      this.wish.set({
-        ready: (list) => list.find((each) => each.id === download.id)?.state !== before,
-        entries: [download.id],
-        part: 'action',
-      });
-    }
   }
 
   protected open(download: DownloadState): void {
@@ -231,7 +186,6 @@ export class DownloadsPage {
         return;
       }
     }
-    const entries = this.entriesAround(download.id);
     const removed = await this.request(async () => {
       // As it is now: it may have finished while the question was open.
       const current = this.downloads().find((each) => each.id === download.id);
@@ -241,11 +195,6 @@ export class DownloadsPage {
       await this.bridge.invoke('downloads:remove', { id: download.id });
     }, `${name} was not removed from the list. Try again.`);
     if (removed) {
-      this.wish.set({
-        ready: (list) => !list.some((each) => each.id === download.id),
-        entries,
-        part: 'remove',
-      });
       // Nothing on the page says that it went, only that it is no longer there.
       void this.announcer.announce(`${name} removed from the list`);
     }
@@ -282,13 +231,6 @@ export class DownloadsPage {
       : `No downloads match “${query}”`;
   }
 
-  /** The entries after and before one of them, as the page lists them, to go to when it leaves. */
-  private entriesAround(id: string): readonly string[] {
-    const ids = this.days().flatMap((day) => day.downloads.map((download) => download.id));
-    const at = ids.indexOf(id);
-    return [ids[at + 1], ids[at - 1]].filter((each): each is string => each !== undefined);
-  }
-
   /** Asks the main process for a change. When it refuses, says so in a notice and resolves `false`. */
   private async request(change: () => Promise<unknown>, refused: string): Promise<boolean> {
     try {
@@ -298,19 +240,6 @@ export class DownloadsPage {
       this.notifier.show({ message: refused });
       return false;
     }
-  }
-
-  /** An entry's first button of the item (`action`) or its "Remove from list" (`remove`), if it is on the page. */
-  private control(id: string, part: 'action' | 'remove'): HTMLElement | null {
-    const entries = this.host.nativeElement.querySelectorAll<HTMLElement>('[data-download]');
-    for (const entry of entries) {
-      if (entry.dataset['download'] === id) {
-        return entry.querySelector<HTMLElement>(
-          part === 'remove' ? '[data-remove]' : 'ori-download-item button',
-        );
-      }
-    }
-    return null;
   }
 }
 

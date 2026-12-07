@@ -4,6 +4,13 @@ import { ORIEL_BRIDGE } from '../bridge/bridge';
 import { Confirm } from './confirm';
 
 /**
+ * The first of the buttons the library's download item draws for the state its download is in: "Pause",
+ * "Resume", "Show in folder" or "Retry". The item draws other buttons when the state changes, and this is the
+ * one that takes focus when the one that had it has gone. It is never the file's name, which opens the file.
+ */
+export const DOWNLOAD_ITEM_ACTION = '.ori-download-item__actions button';
+
+/**
  * What a person can do with a download, wherever it is listed (the toolbar's popup, the Downloads page).
  * Opening a file that can run code asks first.
  */

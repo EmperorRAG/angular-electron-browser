@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import type { DownloadState } from '@oriel/contract';
 import { handClock } from '../../../testing/hand-clock';
+import { leaveAsChromium } from '../../../testing/leaving-focus';
 import { mockBridge } from '../../../testing/mock';
 import { Confirm, type ConfirmRequest } from '../../shared/confirm';
 import { DAY_CLOCK, type DayClock } from '../../shared/today';
@@ -143,7 +144,7 @@ async function render(
 }
 
 function entry(page: HTMLElement, id: string): HTMLElement {
-  const found = page.querySelector<HTMLElement>(`[data-download="${id}"]`);
+  const found = page.querySelector<HTMLElement>(`[data-ori-entry="${id}"]`);
   if (!found) {
     throw new Error(`The download ${id} is not on the page`);
   }
@@ -339,6 +340,89 @@ describe('DownloadsPage', () => {
       expect(textOf(entry(page, 'd2').querySelector('[role=status]'))).toBe(
         'Download failed: cheatsheet.png. The disk is full.',
       );
+    });
+  });
+
+  describe('focus, when the list changes without the page asking', () => {
+    // As in the browser the page runs in: a button that leaves the page is told that it has lost focus.
+    let asBefore = (): void => undefined;
+    beforeEach(() => {
+      asBefore = leaveAsChromium();
+    });
+    afterEach(() => asBefore());
+
+    /** The main process sends the list again, as it does when a download moves on or the list is changed. */
+    async function listNow(
+      fixture: { whenStable(): Promise<unknown> },
+      items: readonly DownloadState[],
+    ): Promise<void> {
+      mockBridge().set('downloads', { items });
+      await settle(fixture);
+    }
+
+    it('stays with a download that finishes while one of its buttons has focus', async () => {
+      const { fixture, page } = await render();
+      named(page, 'button', 'Cancel tide-tables.pdf').focus();
+      await listNow(fixture, changed('d1', { state: 'complete', receivedBytes: 1_000 }));
+      // Not the file's name, which comes first and opens the file.
+      expect(focused()).toBe('Show tide-tables.pdf in folder');
+    });
+
+    it('stays with a download that fails', async () => {
+      const { fixture, page } = await render();
+      named(page, 'button', 'Resume cheatsheet.png').focus();
+      await listNow(fixture, changed('d2', { state: 'failed', error: 'The disk is full.' }));
+      expect(focused()).toBe('Retry cheatsheet.png');
+    });
+
+    it('goes to the next download when the one with focus is removed elsewhere', async () => {
+      const { fixture, page } = await render();
+      named(page, 'button', 'Remove from list: schedule.csv').focus();
+      await listNow(
+        fixture,
+        DOWNLOADS.filter((each) => each.id !== 'd3'),
+      );
+      expect(focused()).toBe('Remove from list: notes-setup.dmg');
+    });
+
+    it('goes to the first of the next download’s own buttons from one of the item’s', async () => {
+      const { fixture, page } = await render();
+      named(page, 'button', 'Cancel tide-tables.pdf').focus();
+      await listNow(
+        fixture,
+        DOWNLOADS.filter((each) => each.id !== 'd1'),
+      );
+      expect(focused()).toBe('Resume cheatsheet.png');
+    });
+
+    it('goes to the one before from the last, and to the search field when the list is cleared', async () => {
+      const { fixture, page } = await render();
+      named(page, 'button', 'Retry lighthouse-map.zip').focus();
+      await listNow(
+        fixture,
+        DOWNLOADS.filter((each) => each.id !== 'd5'),
+      );
+      expect(focused()).toBe('Show notes-setup.dmg in folder');
+
+      await listNow(fixture, []);
+      expect(document.activeElement).toBe(search(page));
+    });
+
+    it('leaves focus on a download that did not change', async () => {
+      const { fixture, page } = await render();
+      const remove = named(page, 'button', 'Remove from list: schedule.csv');
+      remove.focus();
+      await listNow(fixture, changed('d1', { state: 'complete', receivedBytes: 1_000 }));
+      expect(document.activeElement).toBe(remove);
+    });
+
+    it('takes no focus that the person has let go of', async () => {
+      const { fixture, page } = await render();
+      const pause = named(page, 'button', 'Pause tide-tables.pdf');
+      pause.focus();
+      pause.blur();
+      await listNow(fixture, changed('d1', { state: 'complete', receivedBytes: 1_000 }));
+      expect(document.activeElement).toBe(document.body);
     });
   });
 

@@ -4,7 +4,18 @@ import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
-import { expect, invoke, launchApp, pageByUrl, SITE, slice, test, uiOf } from '../support/app';
+import {
+  expect,
+  giveFocus,
+  invoke,
+  launchApp,
+  pageByUrl,
+  SITE,
+  slice,
+  test,
+  UI,
+  uiOf,
+} from '../support/app';
 
 const HELLO = `${SITE}/hello`;
 const CONTEXT = `${SITE}/context`;
@@ -617,5 +628,76 @@ test.describe('the page menu', () => {
       })
       .toBe(HELLO);
     expect(await menus.errors()).toEqual([]);
+  });
+});
+
+// A download draws other buttons when it pauses, resumes or finishes, and an entry that leaves a list takes its
+// buttons with it. The button that had focus is gone either way: focus stays with the download, or goes next door.
+test.describe('focus in the lists of downloads', () => {
+  test('stays with a download in the toolbar’s popup while its buttons change', async ({
+    app,
+    ui,
+    focus,
+    uiErrors,
+  }) => {
+    void focus;
+    await go(ui, SLOW);
+    const { id } = await newest(ui, 1);
+    await inState(ui, id, 'in-progress');
+    await giveFocus(app, UI);
+
+    await ui.getByRole('button', { name: /^Downloads/ }).click();
+    const popup = ui.getByRole('dialog', { name: 'Downloads' });
+
+    // With the pointer: the button that is clicked takes focus, and is gone a moment later.
+    await popup.getByRole('button', { name: 'Pause slow.bin' }).click();
+    await inState(ui, id, 'paused');
+    await expect(popup.getByRole('button', { name: 'Resume slow.bin' })).toBeFocused();
+
+    // With the keyboard, on the button that took its place.
+    await ui.keyboard.press('Enter');
+    await inState(ui, id, 'in-progress');
+    await expect(popup.getByRole('button', { name: 'Pause slow.bin' })).toBeFocused();
+
+    // Nobody asks for the last change: the download finishes.
+    await inState(ui, id, 'complete');
+    await expect(popup.getByRole('button', { name: 'Show slow.bin in folder' })).toBeFocused();
+
+    // The list empties under the keyboard: focus stays in the popup.
+    await invoke(ui, 'downloads:clear');
+    await expect(popup.getByRole('button', { name: 'Show all downloads' })).toBeFocused();
+    expect(uiErrors).toEqual([]);
+  });
+
+  test('stays in the list of the Downloads page when a download finishes or is taken off it', async ({
+    app,
+    ui,
+    focus,
+    uiErrors,
+  }) => {
+    void focus;
+    await go(ui, REPORT);
+    const report = await newest(ui, 1);
+    await inState(ui, report.id, 'complete');
+    await go(ui, SLOW);
+    const { id } = await newest(ui, 2);
+    await inState(ui, id, 'in-progress');
+    await go(ui, 'oriel://downloads');
+    await giveFocus(app, UI);
+
+    const cancel = ui.getByRole('button', { name: 'Cancel slow.bin' });
+    await cancel.focus();
+    await expect(cancel).toBeFocused();
+    await inState(ui, id, 'complete');
+    await expect(ui.getByRole('button', { name: 'Show slow.bin in folder' })).toBeFocused();
+
+    // As another window's page would: the main process is asked, and this page only hears of the change.
+    await ui.getByRole('button', { name: 'Remove from list: slow.bin' }).focus();
+    await invoke(ui, 'downloads:remove', { id });
+    await expect(ui.getByRole('button', { name: 'Remove from list: report.txt' })).toBeFocused();
+
+    await invoke(ui, 'downloads:clear');
+    await expect(ui.getByRole('searchbox', { name: 'Search downloads' })).toBeFocused();
+    expect(uiErrors).toEqual([]);
   });
 });

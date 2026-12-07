@@ -2,14 +2,14 @@
   @if (node.children; as children) {
     @let expanded = open().has(node.id);
     @let listId = uid + '-' + $index;
-    <li>
+    <li [attr.data-ori-entry]="node.id">
       <div class="page-row bookmark-list__row">
         <button
           type="button"
           class="bookmark-list__main bookmark-list__toggle"
           [attr.aria-expanded]="expanded"
           [attr.aria-controls]="expanded ? listId : null"
-          [attr.data-primary]="node.id"
+          data-ori-part="primary"
           (click)="toggled.emit(node.id)"
         >
           <mat-icon
@@ -36,7 +36,7 @@
             [matTooltip]="'More actions for ' + node.title"
             [matMenuTriggerFor]="menu()"
             [matMenuTriggerData]="{ node: node }"
-            [attr.data-more]="node.id"
+            data-ori-part="more"
           >
             <mat-icon svgIcon="ori:more_vert" aria-hidden="true" />
           </button>
@@ -56,7 +56,7 @@
       }
     </li>
   } @else {
-    <li class="page-row bookmark-list__row">
+    <li class="page-row bookmark-list__row" [attr.data-ori-entry]="node.id">
       @let folder = where()?.get(node.id);
       <span class="bookmark-list__main">
         @if (!where()) {
@@ -68,7 +68,7 @@
             class="page-row__title bookmark-list__link"
             [oriPageLink]="node.url ?? ''"
             [tabId]="tabId()"
-            [attr.data-primary]="node.id"
+            data-ori-part="primary"
             >{{ node.title }}</a
           >
           <span class="page-row__detail">{{ node.url | oriDisplayUrl }}</span>
@@ -90,7 +90,7 @@
           [matTooltip]="'More actions for ' + node.title"
           [matMenuTriggerFor]="menu()"
           [matMenuTriggerData]="{ node: node }"
-          [attr.data-more]="node.id"
+          data-ori-part="more"
         >
           <mat-icon svgIcon="ori:more_vert" aria-hidden="true" />
         </button>

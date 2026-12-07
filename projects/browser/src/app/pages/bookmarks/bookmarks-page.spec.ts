@@ -1,5 +1,6 @@
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import type { BookmarkTree } from '@oriel/contract';
+import { leaveAsChromium } from '../../../testing/leaving-focus';
 import { mockBridge } from '../../../testing/mock';
 import { Notifier } from '../../state/notifier';
 import { BookmarksPage } from './bookmarks-page';
@@ -85,7 +86,7 @@ async function choose(
   title: string,
   ...items: readonly string[]
 ): Promise<void> {
-  named(page, 'button[data-more]', `More actions for ${title}`).click();
+  named(page, 'button[data-ori-part="more"]', `More actions for ${title}`).click();
   await settle(fixture);
   for (const item of items) {
     named(openMenu(), '[role=menuitem]', item).click();
@@ -370,6 +371,115 @@ describe('BookmarksPage', () => {
       await choose(fixture, page, 'Tide times', 'Remove');
       expect(notifier.current()?.message).toBe('“Tide times” was not removed. Try again.');
       expect(titlesIn(list(page, 'Bookmarks bar'))).toContain('Tide times');
+    });
+  });
+
+  describe('focus, when the bookmarks change somewhere else', () => {
+    // As in the browser the page runs in: a control that leaves the page is told that it has lost focus.
+    let asBefore = (): void => undefined;
+    beforeEach(() => {
+      asBefore = leaveAsChromium();
+    });
+    afterEach(() => asBefore());
+
+    /** The main process sends the bookmarks again: another window, or the bookmarks bar, has changed them. */
+    async function treeNow(fixture: ComponentFixture<unknown>, items: BookmarkTree): Promise<void> {
+      mockBridge().set('bookmarks', { items });
+      await settle(fixture);
+    }
+    const more = (page: HTMLElement, title: string): HTMLElement =>
+      named(page, 'button[data-ori-part="more"]', `More actions for ${title}`);
+    const [NOTES, TIDES, READING, MAIL] = TREE;
+
+    it('goes to the row after one that is removed, on the same kind of control', async () => {
+      const { fixture, page } = await render();
+      more(page, 'Tide times').focus();
+      await treeNow(fixture, [NOTES, READING, MAIL] as BookmarkTree);
+      expect(focused()).toBe('More actions for Reading');
+
+      named(page, 'a', 'Orchard Notes').focus();
+      await treeNow(fixture, [READING, MAIL] as BookmarkTree);
+      expect(document.activeElement).toBe(folderButton(page, 'Reading'));
+    });
+
+    it('goes to the row before the last one of a folder, and then to the folder', async () => {
+      const { fixture, page } = await render();
+      folderButton(page, 'Reading').click();
+      await settle(fixture);
+      more(page, 'Later').focus();
+
+      const guide = { id: 'b3', title: 'Signals guide', url: 'https://docs.example/guide/signals' };
+      await treeNow(fixture, [
+        NOTES,
+        TIDES,
+        { id: 'f1', title: 'Reading', children: [guide] },
+        MAIL,
+      ] as BookmarkTree);
+      expect(focused()).toBe('More actions for Signals guide');
+
+      await treeNow(fixture, [
+        NOTES,
+        TIDES,
+        { id: 'f1', title: 'Reading', children: [] },
+        MAIL,
+      ] as BookmarkTree);
+      expect(focused()).toBe('More actions for Reading');
+    });
+
+    it('goes to "Add bookmark" when the last bookmark is removed', async () => {
+      const { fixture, page } = await render([NOTES] as BookmarkTree);
+      more(page, 'Orchard Notes').focus();
+      await treeNow(fixture, []);
+      expect(focused()).toBe('Add bookmark');
+    });
+
+    it('stays on a row that is moved among its siblings', async () => {
+      const { fixture, page } = await render();
+      more(page, 'Tide times').focus();
+      await treeNow(fixture, [TIDES, NOTES, READING, MAIL] as BookmarkTree);
+      expect(titlesIn(list(page, 'Bookmarks bar')).slice(0, 2)).toEqual([
+        'Tide times',
+        'Orchard Notes',
+      ]);
+      expect(focused()).toBe('More actions for Tide times');
+    });
+
+    it('finds a row that is moved into a folder that is open', async () => {
+      const { fixture, page } = await render();
+      folderButton(page, 'Reading').click();
+      await settle(fixture);
+      more(page, 'Tide times').focus();
+
+      await treeNow(fixture, [
+        NOTES,
+        { id: 'f1', title: 'Reading', children: [TIDES] },
+        MAIL,
+      ] as BookmarkTree);
+
+      expect(titlesIn(list(page, 'Reading'))).toEqual(['Tide times']);
+      expect(focused()).toBe('More actions for Tide times');
+    });
+
+    it('goes to the next result of a search, and to the search field when none is left', async () => {
+      const { fixture, page } = await render();
+      type(search(page), 'example');
+      await settle(fixture);
+      more(page, 'Tide times').focus();
+
+      await treeNow(fixture, [NOTES, READING, MAIL] as BookmarkTree);
+      expect(focused()).toBe('More actions for Signals guide');
+
+      await treeNow(fixture, []);
+      expect(document.activeElement).toBe(search(page));
+    });
+
+    it('takes no focus that the person has let go of', async () => {
+      const { fixture, page } = await render();
+      const button = more(page, 'Tide times');
+      button.focus();
+      button.blur();
+      await treeNow(fixture, [NOTES, READING, MAIL] as BookmarkTree);
+      expect(document.activeElement).toBe(document.body);
     });
   });
 

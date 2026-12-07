@@ -1,12 +1,13 @@
 import { CdkConnectedOverlay, CdkOverlayOrigin } from '@angular/cdk/overlay';
-import { Component, computed, inject, model, signal } from '@angular/core';
+import { Component, computed, ElementRef, inject, model, signal, viewChild } from '@angular/core';
 import { MatButton, MatIconButton } from '@angular/material/button';
 import { MatIcon } from '@angular/material/icon';
 import { MatProgressSpinner } from '@angular/material/progress-spinner';
 import { OriDownloadItem, OriToolbarAction } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../../bridge/bridge';
 import { UiCommands } from '../../../commands/ui-commands';
-import { DownloadActions } from '../../../shared/download-actions';
+import { DOWNLOAD_ITEM_ACTION, DownloadActions } from '../../../shared/download-actions';
+import { ListFocus } from '../../../shared/list-focus';
 import { BrowserState } from '../../../state/browser-state';
 import { TOOLBAR_POPUP, ToolbarPopup } from '../popup/popup';
 import { tooltipSide } from '../tooltip-side';
@@ -41,6 +42,7 @@ type DownloadChannel =
     OriDownloadItem,
     OriToolbarAction,
     ToolbarPopup,
+    ListFocus,
   ],
   templateUrl: './downloads.html',
   styleUrl: './downloads.scss',
@@ -62,6 +64,11 @@ export class DownloadsAction {
 
   protected readonly open = signal(false);
   protected readonly newest = computed(() => this.state.downloads().slice(0, LISTED));
+  /** Their ids, in the order they are listed: where focus goes from one that leaves the list. */
+  protected readonly listed = computed(() => this.newest().map((download) => download.id));
+  protected readonly itemAction = DOWNLOAD_ITEM_ACTION;
+  /** "Show all downloads": where focus goes when the list has emptied under it. */
+  protected readonly allButton = viewChild('all', { read: ElementRef<HTMLElement> });
   private readonly running = computed(() =>
     this.state.downloads().filter((download) => download.state === 'in-progress'),
   );

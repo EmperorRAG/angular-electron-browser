@@ -37,42 +37,49 @@
 <!-- Always here, so that a change of its words is announced. -->
 <p class="visually-hidden" role="status">{{ announcement() }}</p>
 
-@if (searching()) {
-  @if (found().length) {
-    <p class="page-lead">{{ summary() }}</p>
+<!--
+  A bookmark that is removed or moved in another window, or from the bookmarks bar, leaves this list: focus
+  goes to the row next to it (`ListFocus`). The element outlives the lists, so that it is there when the last
+  row goes.
+-->
+<div [oriListFocus]="neighbours()" [listOtherwise]="otherwise()">
+  @if (searching()) {
+    @if (found().length) {
+      <p class="page-lead">{{ summary() }}</p>
+      <ul
+        class="page-list"
+        aria-label="Search results"
+        [oriBookmarkList]="found()"
+        [where]="foundIn()"
+        [tabId]="tab().id"
+        [open]="open()"
+        [menu]="rowMenu"
+      ></ul>
+    } @else {
+      <p class="page-empty">{{ summary() }}</p>
+    }
+  } @else if (tree().length) {
     <ul
       class="page-list"
-      aria-label="Search results"
-      [oriBookmarkList]="found()"
-      [where]="foundIn()"
+      aria-label="Bookmarks bar"
+      [oriBookmarkList]="tree()"
       [tabId]="tab().id"
       [open]="open()"
       [menu]="rowMenu"
+      (toggled)="toggle($event)"
     ></ul>
   } @else {
-    <p class="page-empty">{{ summary() }}</p>
+    <div class="page-empty">
+      <p class="bookmarks__empty">Bookmarks you add appear here</p>
+      @if (addKeys(); as keys) {
+        <p class="bookmarks__empty bookmarks__empty--hint">
+          Press <kbd class="bookmarks__keys">{{ keys | oriKeys }}</kbd> to bookmark the page you are
+          on
+        </p>
+      }
+    </div>
   }
-} @else if (tree().length) {
-  <ul
-    class="page-list"
-    aria-label="Bookmarks bar"
-    [oriBookmarkList]="tree()"
-    [tabId]="tab().id"
-    [open]="open()"
-    [menu]="rowMenu"
-    (toggled)="toggle($event)"
-  ></ul>
-} @else {
-  <div class="page-empty">
-    <p class="bookmarks__empty">Bookmarks you add appear here</p>
-    @if (addKeys(); as keys) {
-      <p class="bookmarks__empty bookmarks__empty--hint">
-        Press <kbd class="bookmarks__keys">{{ keys | oriKeys }}</kbd> to bookmark the page you are
-        on
-      </p>
-    }
-  </div>
-}
+</div>
 
 <mat-menu #rowMenu="matMenu">
   <ng-template matMenuContent let-node="node">

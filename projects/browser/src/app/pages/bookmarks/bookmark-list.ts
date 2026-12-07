@@ -17,8 +17,9 @@ let lists = 0;
  * The page uses nested lists with disclosure buttons, and not the WAI-ARIA tree: a `treeitem` cannot hold a
  * link and a menu button that a keyboard reaches, and here every row has both.
  *
- * The rows carry `data-primary` (the link or the disclosure button) and `data-more` (the menu button), both
- * set to the bookmark's id, so the page can send focus to a row after a change.
+ * Each row is marked as an entry with the bookmark's id (`data-ori-entry`), and its controls by kind
+ * (`data-ori-part`): `primary` for the link or the disclosure button, `more` for the menu button. The page
+ * sends focus to a row by them after a change, and `ListFocus` keeps focus by them when a row leaves.
  */
 @Component({
   selector: 'ul[oriBookmarkList]',

@@ -1,6 +1,7 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
 import { TestBed } from '@angular/core/testing';
 import type { DownloadState } from '@oriel/contract';
+import { leaveAsChromium } from '../../../../testing/leaving-focus';
 import { mockBridge } from '../../../../testing/mock';
 import { DownloadsOnShow } from '../../../state/downloads-on-show';
 import {
@@ -190,6 +191,109 @@ describe('DownloadsAction', () => {
     await settle(fixture);
     expect(actionNames(fixture)).toEqual(['Oriel menu']);
     expect(document.activeElement).toBe(action(fixture, 'Oriel menu'));
+  });
+});
+
+describe('DownloadsAction, when the list changes under the keyboard', () => {
+  // As in the browser the popup runs in: a button that leaves the page is told that it has lost focus.
+  let asBefore = (): void => undefined;
+  beforeEach(() => {
+    asBefore = leaveAsChromium();
+  });
+  afterEach(() => asBefore());
+
+  /** The popup, open on these downloads. */
+  async function opened(items: readonly DownloadState[]) {
+    const fixture = await renderWith(items);
+    const button = (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>(
+      'button[aria-haspopup=dialog]',
+    );
+    button?.focus();
+    button?.click();
+    await settle(fixture);
+    return fixture;
+  }
+  /** The main process sends the list again. */
+  async function listNow(
+    fixture: Awaited<ReturnType<typeof renderWith>>,
+    items: readonly DownloadState[],
+  ): Promise<void> {
+    mockBridge().set('downloads', { items });
+    await settle(fixture);
+  }
+  const focused = (): string | null | undefined =>
+    document.activeElement?.getAttribute('aria-label') ??
+    document.activeElement?.textContent?.trim();
+
+  it('goes to the button that takes the place of the one that was pressed', async () => {
+    const fixture = await opened([running('run', 10), download('done')]);
+
+    const pause = overlayButton('Pause run.zip');
+    pause.focus();
+    pause.click();
+    await settle(fixture);
+    expect(focused()).toBe('Resume run.zip');
+
+    overlayButton('Resume run.zip').click();
+    await settle(fixture);
+    expect(focused()).toBe('Pause run.zip');
+
+    const cancel = overlayButton('Cancel run.zip');
+    cancel.focus();
+    cancel.click();
+    await settle(fixture);
+    expect(focused()).toBe('Retry run.zip');
+  });
+
+  it('stays with a download that finishes while one of its buttons has focus', async () => {
+    const fixture = await opened([running('run', 10), download('done')]);
+    overlayButton('Cancel run.zip').focus();
+
+    await listNow(fixture, [download('run'), download('done')]);
+
+    // Not the file's name, which comes first and opens the file.
+    expect(focused()).toBe('Show run.zip in folder');
+  });
+
+  it('goes to the next download when the one with focus leaves the list, or to the one before', async () => {
+    const fixture = await opened([download('c'), download('b'), download('a')]);
+    overlayButton('Show b.zip in folder').focus();
+
+    await listNow(fixture, [download('c'), download('a')]);
+    expect(focused()).toBe('Show a.zip in folder');
+
+    await listNow(fixture, [download('c')]);
+    expect(focused()).toBe('Show c.zip in folder');
+  });
+
+  it('goes to the one before when a new download pushes the last off the list', async () => {
+    const five = ['e', 'd', 'c', 'b', 'a'].map((id) => download(id));
+    const fixture = await opened(five);
+    overlayButton('Show a.zip in folder').focus();
+
+    await listNow(fixture, [running('f', 10), ...five]);
+
+    expect(listed()).toEqual(['f.zip', 'e.zip', 'd.zip', 'c.zip', 'b.zip']);
+    expect(focused()).toBe('Show b.zip in folder');
+  });
+
+  it('goes to "Show all downloads" when the list empties', async () => {
+    const fixture = await opened([download('a')]);
+    overlayButton('Show a.zip in folder').focus();
+
+    await listNow(fixture, []);
+
+    expect(focused()).toBe('Show all downloads');
+  });
+
+  it('leaves focus on a download that did not change', async () => {
+    const fixture = await opened([running('run', 10), download('done')]);
+    const show = overlayButton('Show done.zip in folder');
+    show.focus();
+
+    await listNow(fixture, [download('run'), download('done')]);
+
+    expect(document.activeElement).toBe(show);
   });
 });
 

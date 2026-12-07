@@ -54,12 +54,19 @@
   (backdropClick)="open.set(false)"
   (detach)="closed()"
 >
-  <ori-toolbar-popup [labelledBy]="titleId">
+  <!-- A download that pauses, resumes or finishes draws other buttons: focus stays with it (`ListFocus`). -->
+  <ori-toolbar-popup
+    [labelledBy]="titleId"
+    [oriListFocus]="listed()"
+    [listControl]="itemAction"
+    [listOtherwise]="allButton()?.nativeElement"
+  >
     <h2 class="downloads__title" [id]="titleId">Downloads</h2>
     @if (newest().length) {
       <div class="downloads__list" role="list" [attr.aria-labelledby]="titleId">
         @for (download of newest(); track download.id) {
           <ori-download-item
+            [attr.data-ori-entry]="download.id"
             [download]="download"
             (pause)="send('downloads:pause', $event)"
             (resume)="send('downloads:resume', $event)"
@@ -74,7 +81,7 @@
       <p class="downloads__empty">No downloads</p>
     }
     <div class="downloads__footer">
-      <button matButton type="button" (click)="showAll()">Show all downloads</button>
+      <button #all matButton type="button" (click)="showAll()">Show all downloads</button>
     </div>
   </ori-toolbar-popup>
 </ng-template>

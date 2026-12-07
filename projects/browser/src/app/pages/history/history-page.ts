@@ -36,6 +36,7 @@ import { OriDisplayUrl, OriFavicon } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
 import { Confirm } from '../../shared/confirm';
+import { ListFocus } from '../../shared/list-focus';
 import { PageLink } from '../../shared/page-link';
 import { PageHeading } from '../../shared/page-heading';
 import { today } from '../../shared/today';
@@ -120,6 +121,7 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
     OriDisplayUrl,
     OriFavicon,
     PageLink,
+    ListFocus,
   ],
   templateUrl: './history-page.html',
   styleUrl: './history-page.scss',
@@ -191,6 +193,8 @@ export class HistoryPage {
     computation: (fresh, previous) => fresh ?? previous?.value,
   });
   private readonly entries = computed(() => this.listing()?.entries ?? NO_ENTRIES);
+  /** The ids of the visits on show, in order: where focus goes from one that another window removes. */
+  protected readonly listed = computed(() => this.entries().map((entry) => entry.id));
 
   /** The first millisecond of the day it is. It moves on at midnight, while the page is open. */
   private readonly today = today();

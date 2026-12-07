@@ -30,6 +30,7 @@ import { OriKeys } from 'oriel-ui';
 import { firstValueFrom } from 'rxjs';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
+import { listControl, listEntry, ListFocus } from '../../shared/list-focus';
 import { PageHeading } from '../../shared/page-heading';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
@@ -94,6 +95,7 @@ interface FocusWish {
     MatTooltip,
     OriKeys,
     BookmarkList,
+    ListFocus,
   ],
   templateUrl: './bookmarks-page.html',
   styleUrl: './bookmarks-page.scss',
@@ -148,6 +150,21 @@ export class BookmarksPage {
     const terms = searchTerms(said);
     return terms.length ? this.resultOf(said, searchBookmarks(this.tree(), terms).length) : '';
   });
+
+  /**
+   * Where focus goes from a row that has left the page without the page asking for it (`ListFocus`). The
+   * results of a search are one flat list, in order. The tree says itself which rows are next to one: the same
+   * ones the page tries after a removal of its own.
+   */
+  protected readonly neighbours = computed(() => {
+    if (this.searching()) {
+      return this.found().map((node) => node.id);
+    }
+    const tree = this.tree();
+    return (id: string): readonly string[] => neighboursOf(tree, id);
+  });
+  /** Where it goes when no row is left to take it. */
+  protected readonly otherwise = computed(() => this.fallback(this.searching() ? 'search' : 'add'));
 
   private readonly wish = signal<FocusWish | null>(null);
   /** Carries out the wish once the tree shows the change and the page has been drawn from it. */
@@ -430,13 +447,8 @@ export class BookmarksPage {
 
   /** A row's link or disclosure button (`primary`) or its menu button (`more`), if the row is on the page. */
   private control(id: string, part: 'primary' | 'more'): HTMLElement | null {
-    const controls = this.host.nativeElement.querySelectorAll<HTMLElement>(`[data-${part}]`);
-    for (const control of controls) {
-      if (control.dataset[part] === id) {
-        return control;
-      }
-    }
-    return null;
+    const row = listEntry(this.host.nativeElement, id);
+    return row && listControl(row, part);
   }
 
   private fallback(place: 'add' | 'search' | null): HTMLElement | null {

@@ -5,6 +5,7 @@
       <mat-label>Search history</mat-label>
       <mat-icon matPrefix svgIcon="ori:search" aria-hidden="true" />
       <input
+        #searchField
         class="history__input"
         matInput
         type="search"
@@ -38,42 +39,54 @@
   <p class="page-empty">Loading history…</p>
 }
 
-@for (day of days(); track day.key) {
-  <section class="page-section">
-    <h2 class="page-section__title">{{ day.label }}</h2>
-    <ul class="page-list history__list">
-      @for (visit of day.visits; track visit.id) {
-        <li class="page-row history__row">
-          <mat-checkbox
-            [checked]="selected().has(visit.id)"
-            [aria-label]="'Select ' + visit.title"
-            (change)="select(visit.id, $event.checked)"
-          />
-          <time class="history__time" [attr.datetime]="visit.iso">{{ visit.time }}</time>
-          <img [oriFavicon]="visit.favicon" />
-          <span class="page-row__text history__text">
-            <a class="page-row__title history__link" [oriPageLink]="visit.url" [tabId]="tab().id">{{
-              visit.title
-            }}</a>
-            <span class="page-row__detail history__address">{{ visit.url | oriDisplayUrl }}</span>
-          </span>
-          <span class="page-row__actions">
-            <button
-              #remove
-              matIconButton
-              type="button"
-              matTooltip="Remove from history"
-              [attr.aria-label]="'Remove ' + visit.title + ' from history'"
-              (click)="removeOne(visit)"
-            >
-              <mat-icon svgIcon="ori:close" aria-hidden="true" />
-            </button>
-          </span>
-        </li>
-      }
-    </ul>
-  </section>
-}
+<!--
+  A visit that another window removes leaves this list: focus goes to the visit next to it, on the same kind of
+  control (`ListFocus`). The element outlives the list, so that it is there when the last visit goes.
+-->
+<div [oriListFocus]="listed()" [listOtherwise]="searchField">
+  @for (day of days(); track day.key) {
+    <section class="page-section">
+      <h2 class="page-section__title">{{ day.label }}</h2>
+      <ul class="page-list history__list">
+        @for (visit of day.visits; track visit.id) {
+          <li class="page-row history__row" [attr.data-ori-entry]="visit.id">
+            <mat-checkbox
+              data-ori-part="select"
+              [checked]="selected().has(visit.id)"
+              [aria-label]="'Select ' + visit.title"
+              (change)="select(visit.id, $event.checked)"
+            />
+            <time class="history__time" [attr.datetime]="visit.iso">{{ visit.time }}</time>
+            <img [oriFavicon]="visit.favicon" />
+            <span class="page-row__text history__text">
+              <a
+                class="page-row__title history__link"
+                data-ori-part="link"
+                [oriPageLink]="visit.url"
+                [tabId]="tab().id"
+                >{{ visit.title }}</a
+              >
+              <span class="page-row__detail history__address">{{ visit.url | oriDisplayUrl }}</span>
+            </span>
+            <span class="page-row__actions">
+              <button
+                #remove
+                matIconButton
+                type="button"
+                data-ori-part="remove"
+                matTooltip="Remove from history"
+                [attr.aria-label]="'Remove ' + visit.title + ' from history'"
+                (click)="removeOne(visit)"
+              >
+                <mat-icon svgIcon="ori:close" aria-hidden="true" />
+              </button>
+            </span>
+          </li>
+        }
+      </ul>
+    </section>
+  }
+</div>
 
 <p class="visually-hidden" role="status">{{ added() }}</p>
 
