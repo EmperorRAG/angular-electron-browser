@@ -99,11 +99,7 @@ test.describe('browsing', () => {
       const child = window?.contentView.children.find(
         (each) => 'webContents' in each && each.webContents === contents,
       );
-      return {
-        bounds: child?.getBounds(),
-        visible: child?.getVisible(),
-        focused: contents?.isFocused(),
-      };
+      return { bounds: child?.getBounds(), visible: child?.getVisible() };
     }, `${SITE}/hello`);
     expect(view.visible).toBe(true);
     expect(view.bounds).toEqual({
@@ -112,8 +108,26 @@ test.describe('browsing', () => {
       width: slot?.width,
       height: slot?.height,
     });
-    // The page took keyboard focus when it loaded from the address bar.
-    expect(view.focused).toBe(true);
+  });
+
+  test('a page loaded from the address bar takes keyboard focus', async ({ app, ui, focus }) => {
+    void focus;
+    const address = ui.getByRole('combobox', { name: 'Address and search bar' });
+    await address.fill(`${SITE}/hello`);
+    await address.press('Enter');
+    await pageByUrl(app, `${SITE}/hello`);
+    await expect
+      .poll(() =>
+        app.evaluate(
+          ({ webContents }, url) =>
+            webContents
+              .getAllWebContents()
+              .find((each) => each.getURL() === url)
+              ?.isFocused() ?? false,
+          `${SITE}/hello`,
+        ),
+      )
+      .toBe(true);
   });
 
   test('a web page gets no bridge', async ({ app, ui }) => {

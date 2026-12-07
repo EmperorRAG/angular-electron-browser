@@ -1,4 +1,10 @@
-import { type ElectronApplication, _electron, type Page, test as base } from '@playwright/test';
+import {
+  type ElectronApplication,
+  _electron,
+  expect,
+  type Page,
+  test as base,
+} from '@playwright/test';
 import type {
   InvokeArg,
   InvokeChannel,
@@ -27,6 +33,12 @@ export interface OrielFixtures {
   readonly ui: Page;
   /** Console errors and uncaught exceptions of the window UI, collected from launch. */
   readonly uiErrors: string[];
+  /**
+   * Ask for this in a test that asserts where keyboard focus is. It brings the app's window to the front, and
+   * skips the test when the operating system will not let it have focus (a locked screen, or a person typing in
+   * another app). Continuous integration never skips: there the test fails instead.
+   */
+  readonly focus: void;
 }
 
 /**
@@ -142,6 +154,28 @@ export const test = base.extend<OrielFixtures>({
   ui: async ({ app, uiErrors: _uiErrors }, use) => {
     await use(await uiOf(app));
   },
+
+  focus: async ({ app, ui: _ui }, use, testInfo) => {
+    const focused = (): Promise<boolean> =>
+      app.evaluate(({ app: electron, BaseWindow }) => {
+        const [window] = BaseWindow.getAllWindows();
+        if (window && !window.isFocused()) {
+          electron.focus({ steal: true });
+          window.focus();
+        }
+        return window?.isFocused() ?? false;
+      });
+    let has = await focused();
+    for (let attempt = 0; !has && attempt < 10; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      has = await focused();
+    }
+    if (!has && !process.env['CI']) {
+      testInfo.skip(true, 'The operating system would not give the app keyboard focus.');
+    }
+    expect(has, 'the app window has keyboard focus').toBe(true);
+    await use();
+  },
 });
 
-export { expect } from '@playwright/test';
+export { expect };
