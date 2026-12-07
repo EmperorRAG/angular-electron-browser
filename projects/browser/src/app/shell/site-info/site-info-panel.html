@@ -1,0 +1,62 @@
+<!-- Not a <header>: outside an article or a section, a header is a banner landmark, and the window has one. -->
+<div class="site-info-panel__header">
+  <h2 class="site-info-panel__name" [id]="nameId">{{ facts().name }}</h2>
+  <button
+    matIconButton
+    type="button"
+    aria-label="Close"
+    matTooltip="Close"
+    (click)="dismiss.emit()"
+  >
+    <mat-icon svgIcon="ori:close" aria-hidden="true" />
+  </button>
+</div>
+
+<div
+  class="site-info-panel__connection"
+  [class.site-info-panel__connection--warning]="facts().connection.warning"
+  [id]="connectionId"
+>
+  <mat-icon [svgIcon]="facts().connection.icon" aria-hidden="true" />
+  <p class="site-info-panel__connection-label">{{ facts().connection.label }}</p>
+  <p class="site-info-panel__detail">{{ facts().connection.meaning }}</p>
+</div>
+
+@if (facts().origin) {
+  <div class="site-info-panel__section">
+    <h3 class="site-info-panel__title" [id]="permissionsId">Permissions</h3>
+    @if (rows().length) {
+      <ul class="site-info-panel__permissions" [attr.aria-labelledby]="permissionsId">
+        @for (row of rows(); track row.kind) {
+          <li class="site-info-panel__permission">
+            <span class="site-info-panel__permission-name">
+              <mat-icon [svgIcon]="row.icon" aria-hidden="true" />
+              {{ row.label }}
+            </span>
+            <ori-permission-choice
+              [label]="row.label"
+              [formField]="choicesForm[row.kind]"
+              (valueChange)="choose(row.kind, $event)"
+            />
+          </li>
+        }
+      </ul>
+      @if (facts().permissionsNote; as note) {
+        <p class="site-info-panel__detail">{{ note }}</p>
+      }
+    } @else {
+      <p class="site-info-panel__detail">{{ facts().noPermissions }}</p>
+    }
+  </div>
+
+  <mat-action-list class="site-info-panel__actions">
+    <button mat-list-item type="button" (click)="clearData.emit()">
+      <mat-icon matListItemIcon svgIcon="ori:cookie" aria-hidden="true" />
+      Clear cookies and site data
+    </button>
+    <button mat-list-item type="button" (click)="openSettings.emit()">
+      <mat-icon matListItemIcon svgIcon="ori:settings" aria-hidden="true" />
+      Site settings
+    </button>
+  </mat-action-list>
+}
