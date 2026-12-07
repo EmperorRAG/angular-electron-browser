@@ -1,4 +1,4 @@
-import { BaseWindow, type Input, nativeTheme, WebContentsView } from 'electron';
+import { BaseWindow, dialog, type Input, nativeTheme, WebContentsView } from 'electron';
 import {
   type BookmarksState,
   type CommandId,
@@ -21,6 +21,7 @@ import { createPublisher } from '../ipc/publisher';
 import { registerInvokeHandlers } from '../ipc/register';
 import { PRELOAD_PATH } from '../paths';
 import type { Profile, Services } from '../services';
+import { LEAVE_BUTTON, leaveQuestion, STAY_BUTTON } from '../tabs/leave-question';
 import { createTabController, type TabController } from '../tabs/tab-controller';
 import { createPageArea } from './page-area';
 import { createWindowHandlers } from './window-ipc';
@@ -42,6 +43,8 @@ export interface OrielWindow {
    * the tab it would close or leave is out of reach behind what is open.
    */
   isModal(): boolean;
+  /** Puts the window in full screen, or takes it out. */
+  toggleFullscreen(): void;
 }
 
 export interface WindowDeps {
@@ -143,6 +146,12 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     }
   }
 
+  // Full screen has two owners. The person can put the window there (the command; on macOS also the green
+  // button). A page can take the whole screen for itself, and Electron then puts the window in full screen for
+  // it. Only the first kind stays when a page gives the screen back.
+  let pageFullscreen = false;
+  let ownFullscreen = false;
+
   const windowState = (): WindowState => {
     const fullscreen = base.isFullScreen();
     return {
@@ -150,7 +159,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       private: profile.private,
       focused: base.isFocused(),
       fullscreen,
-      pageFullscreen: false,
+      pageFullscreen,
       titleBar: fullscreen
         ? { start: 0, end: 0 }
         : mac
@@ -209,6 +218,32 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     onPopupBlocked: () => window.notify({ message: 'Pop-up blocked' }),
     onExternal: (request) => services.openExternal(request),
     onKey: (input) => takeKey(input, 'page'),
+    animatesFullscreen: mac,
+    confirmLeave: (page) => {
+      const { message, detail, buttons } = leaveQuestion(page);
+      // The page waits for the answer, so the question cannot be one of the window UI's dialogs.
+      const choice = dialog.showMessageBoxSync(base, {
+        type: 'question',
+        message,
+        detail,
+        buttons: [...buttons],
+        defaultId: STAY_BUTTON,
+        cancelId: STAY_BUTTON,
+        noLink: true,
+      });
+      return choice === LEAVE_BUTTON;
+    },
+    onPageFullscreen: (full) => {
+      pageFullscreen = full;
+      area.setFullPage(full);
+      // Electron takes the window out of full screen when a page gives the screen back by itself. A page that
+      // was closed while it had the screen leaves the window there: bring it back, unless the person had put
+      // the window in full screen themselves.
+      if (!full && !ownFullscreen && base.isFullScreen()) {
+        base.setFullScreen(false);
+      }
+      publishWindow();
+    },
     onContextMenu: (tabId, contents, params, origin) =>
       showPageMenu(contents, params, {
         base,
@@ -276,6 +311,10 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       }
     },
     isModal: () => modal,
+    toggleFullscreen() {
+      ownFullscreen = !base.isFullScreen();
+      base.setFullScreen(ownFullscreen);
+    },
   };
 
   registerInvokeHandlers(
@@ -287,6 +326,11 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       snapshot: () => publisher.snapshot(),
       runCommand: (id) => deps.runCommand(id, window, 'ui'),
       onOverlay(open, hasKeyboard) {
+        if (open) {
+          // The window UI has something to show (a menu, a question from the page): a page that has the whole
+          // screen gives it back, so that what is asked is seen, and seen to come from the browser.
+          tabs.leaveFullscreen();
+        }
         area.setRaised(open);
         modal = hasKeyboard;
       },
@@ -302,8 +346,30 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     deps.onFocused(window);
   });
   base.on('blur', publishWindow);
-  base.on('enter-full-screen', publishWindow);
-  base.on('leave-full-screen', publishWindow);
+  base.on('enter-full-screen', () => {
+    // macOS can send a window to full screen from outside the browser (the green button, the Window menu).
+    // When a page is the reason, the page has said so before the window gets there. A page that has given the
+    // screen back since is no reason either, but then the window is on its way out again, and this is put right
+    // when it gets there.
+    if (mac && !pageFullscreen) {
+      ownFullscreen = true;
+    }
+    tabs.settleFullscreen(false);
+    publishWindow();
+  });
+  base.on('leave-full-screen', () => {
+    ownFullscreen = false;
+    tabs.settleFullscreen(true);
+    publishWindow();
+    // However the window left full screen, a page that had the whole screen has it no longer. Not from within
+    // this event: where the window leaves at once (Windows), the page that is the reason is still in the middle
+    // of giving the screen back, and would be sent a key it has no use for.
+    setImmediate(() => {
+      if (!base.isDestroyed()) {
+        tabs.leaveFullscreen();
+      }
+    });
+  });
 
   // The UI is one document for the life of the window: it never navigates, and a reload starts it lowered.
   ui.webContents.on('will-navigate', (event) => event.preventDefault());

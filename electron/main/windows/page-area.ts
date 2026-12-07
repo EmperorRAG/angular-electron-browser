@@ -23,8 +23,18 @@ export interface PageArea {
   /** Raised: the window UI covers the page, for menus, popups and dialogs. Lowered: the page is on top. */
   setRaised(raised: boolean): void;
   readonly raised: boolean;
+  /**
+   * The page on show has the whole screen (a video, a game): it fills the window and stays above the window UI,
+   * raised or not, until it gives the screen back.
+   */
+  setFullPage(full: boolean): void;
   /** Re-applies every bound. Call when the content area changes size. */
   layout(): void;
+  /**
+   * Gives the page on show its size again, by way of another size. Chromium tells a page what state it is in
+   * (whether it has the whole screen, for one) together with its size, and only when that size changes.
+   */
+  resync(): void;
 }
 
 /**
@@ -39,12 +49,20 @@ export function createPageArea(container: AreaContainer, ui: AreaView): PageArea
   let measured = false; // no page is shown until the UI has said where the page area is
   let page: AreaView | null = null;
   let raised = false;
+  let fullPage = false;
   let top: AreaView | null = null;
 
-  const bounds = (): Rect => pageBounds(container.getBounds(), insets);
+  const bounds = (): Rect => {
+    const size = container.getBounds();
+    return fullPage
+      ? { x: 0, y: 0, width: size.width, height: size.height }
+      : pageBounds(size, insets);
+  };
+  /** The UI covers the page: it was raised, and the page has not taken the whole screen. */
+  const covered = (): boolean => raised && !fullPage;
 
   function restack(): void {
-    const wanted = raised || !page || !measured ? ui : page;
+    const wanted = covered() || !page || !measured ? ui : page;
     if (wanted !== top) {
       container.addChildView(wanted);
       top = wanted;
@@ -87,7 +105,7 @@ export function createPageArea(container: AreaContainer, ui: AreaView): PageArea
         view.setBounds(bounds());
         view.setVisible(true);
       }
-      if (raised && view && measured) {
+      if (covered() && view && measured) {
         // Above every other tab, below the UI.
         container.addChildView(view);
         container.addChildView(ui);
@@ -111,6 +129,21 @@ export function createPageArea(container: AreaContainer, ui: AreaView): PageArea
       raised = next;
       restack();
     },
+    setFullPage(next) {
+      if (next === fullPage) {
+        return;
+      }
+      fullPage = next;
+      layout();
+      restack();
+    },
     layout,
+    resync() {
+      if (page && measured) {
+        const now = bounds();
+        page.setBounds({ ...now, height: now.height + 1 });
+        page.setBounds(now);
+      }
+    },
   };
 }

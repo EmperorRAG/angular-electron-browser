@@ -10,6 +10,16 @@ export interface CommandRunnerDeps {
 
 export type CommandRunner = (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
 
+/** Commands that act on the page alone: a page that has the whole screen keeps it. */
+const KEEPS_PAGE_FULLSCREEN: ReadonlySet<CommandId> = new Set([
+  'zoom.in',
+  'zoom.out',
+  'zoom.reset',
+  'nav.reload',
+  'nav.reloadHard',
+  'nav.stop',
+]);
+
 /**
  * Carries out a command from the table in the contract, whoever asked: a shortcut, the application menu, or
  * the window UI. Commands marked `handler: 'ui'` are passed to the window UI; the rest happen here.
@@ -18,6 +28,12 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
   const { services, windows } = deps;
 
   return (id, window, from) => {
+    // A page that has the whole screen (a video, a game) covers the window UI, where most commands show what
+    // they do. It gives the screen back first; for the full screen command, that is all there is to do.
+    const hadScreen = !KEEPS_PAGE_FULLSCREEN.has(id) && window.tabs.leaveFullscreen();
+    if (hadScreen && id === 'view.fullscreen') {
+      return;
+    }
     if (commandSpec(id).handler === 'ui') {
       window.sendCommand(id, from);
       return;
@@ -101,7 +117,7 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
         onActive((tabId) => tabs.print(tabId));
         break;
       case 'view.fullscreen':
-        window.base.setFullScreen(!window.base.isFullScreen());
+        window.toggleFullscreen();
         break;
       case 'view.devtools':
         onActive((tabId) => tabs.toggleDevTools(tabId));

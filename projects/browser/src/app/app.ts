@@ -48,6 +48,11 @@ import { BrowserState } from './state/browser-state';
   ],
   templateUrl: './app.html',
   styleUrl: './app.scss',
+  host: {
+    // A page that has the whole screen covers the window UI. Until it gives the screen back, nothing here can
+    // be reached, by the keyboard or by assistive technology: acting on what cannot be seen helps nobody.
+    '[attr.inert]': "pageFullscreen() ? '' : null",
+  },
 })
 export class App {
   private readonly bridge = inject(ORIEL_BRIDGE);
@@ -59,6 +64,7 @@ export class App {
   protected readonly siteInfoOpen = signal(false);
 
   protected readonly titleBar = computed(() => this.state.window().titleBar);
+  protected readonly pageFullscreen = computed(() => this.state.window().pageFullscreen);
   protected readonly settings = this.state.settings;
   protected readonly tabs = this.state.tabs;
   protected readonly active = this.state.activeTab;

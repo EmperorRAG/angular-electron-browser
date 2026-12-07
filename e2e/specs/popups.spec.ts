@@ -1,5 +1,5 @@
 import type { ElectronApplication, Page } from '@playwright/test';
-import { expect, invoke, pageByUrl, SITE, slice, test } from '../support/app';
+import { expect, giveFocus, invoke, pageByUrl, pressKey, SITE, slice, test } from '../support/app';
 
 const LINKS = `${SITE}/links`;
 
@@ -38,6 +38,21 @@ test.describe('windows that pages open', () => {
     await ui.keyboard.press('Delete');
     await expect(ui.getByRole('tab')).toHaveText(['Second page', 'New tab']);
     expect(app.windows().some((each) => each.url() === `${SITE}/second`)).toBe(true);
+  });
+
+  test("a window opened from the keyboard is the person's doing as much as one opened by a click", async ({
+    app,
+    ui,
+  }) => {
+    const page = await load(app, ui, LINKS);
+    await giveFocus(app, LINKS);
+    await page.getByRole('button', { name: 'Open the second page in a new window' }).focus();
+
+    // Space: a button acts on it when the key comes up, with no text typed in between.
+    await pressKey(app, LINKS, 'Space');
+
+    await expect(ui.getByRole('tab')).toHaveText(['Links', 'Second page']);
+    expect((await slice(ui, 'tabs')).tabs[0]?.blockedPopups).toBe(0);
   });
 
   test('a link to a new tab opens one, without a way back to the page', async ({ app, ui }) => {

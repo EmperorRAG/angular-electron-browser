@@ -27,6 +27,7 @@ import type { Favicons } from '../favicons/favicons';
 import type { ExternalRequest, HistoryStore, TabOwner } from '../services';
 import { type NavigationVerdict, navigationVerdict } from '../sessions/url-policy';
 import type { PageArea } from '../windows/page-area';
+import { clampMoveIndex, indexAfterPinChange, insertIndex } from './tab-order';
 
 export interface TabControllerDeps {
   readonly session: Session;
@@ -57,6 +58,19 @@ export interface TabControllerDeps {
    * (a reserved shortcut) and the page must not get it.
    */
   readonly onKey: (input: Input) => boolean;
+  /**
+   * A page asks the person before it is left (`beforeunload`), usually because it holds work that is not saved.
+   * `closing`: its tab is being closed; otherwise the tab is going elsewhere or reloading. `true` lets the page
+   * go. The page waits for the answer, so it has to be there when this returns.
+   */
+  readonly confirmLeave: (page: { readonly title: string; readonly closing: boolean }) => boolean;
+  /** The page on show took the whole screen (a video, a game), or gave it back. */
+  readonly onPageFullscreen: (fullscreen: boolean) => void;
+  /**
+   * The window takes time to go into full screen and to come out of it, as macOS has it do. A page that gives
+   * the screen back on the way is not told so by Electron, and has to be told afterwards (`settleFullscreen`).
+   */
+  readonly animatesFullscreen: boolean;
   /** The last tab was closed. */
   readonly onEmpty: () => void;
   readonly now?: () => number;
@@ -83,6 +97,10 @@ export type ZoomChange = 'in' | 'out' | 'reset';
 export interface TabController {
   /** Opens a tab and returns its id. An address that may not load opens the new tab page instead. */
   open(url?: string, options?: OpenOptions): string;
+  /**
+   * Closes a tab. A web page is asked first and may have the person confirm (`confirmLeave`), so the tab can
+   * still be there afterwards. Asked again while the page has not answered, the tab closes without its leave.
+   */
   close(id: string): void;
   /** `false` when there is no such tab. */
   activate(id: string): boolean;
@@ -116,6 +134,13 @@ export interface TabController {
   openBlockedPopup(id: string): void;
   /** Moves keyboard focus into the active tab's page, when a web page is showing. */
   focusPage(): boolean;
+  /** Brings a page that has the whole screen back into the window. `false` when none had it. */
+  leaveFullscreen(): boolean;
+  /**
+   * The window has arrived in full screen, or (`out`) has come back out of it: a page that gave the screen back
+   * on the way can be told now.
+   */
+  settleFullscreen(out: boolean): void;
   activeId(): string | null;
   has(id: string): boolean;
   /** The tab a page belongs to, if it is one of this window's. */
@@ -152,6 +177,15 @@ interface Tab {
   lastInputAt: number;
   /** History to load when the tab is first shown: a restored tab costs nothing until then. */
   waiting: TabHistory | null;
+  /** Its page has the whole screen (HTML full screen). */
+  fullscreen: boolean;
+  /**
+   * When its page gave the whole screen back, for as long as the page may not have been told that it did (see
+   * `settle`). `null`: it knows.
+   */
+  leftScreenAt: number | null;
+  /** The tab was asked to close: what to keep of it for "Reopen closed tab" once its page has gone. */
+  closing: ClosedTab | null;
 }
 
 interface ClosedTab extends TabHistory {
@@ -168,6 +202,11 @@ const CLOSED_TABS_KEPT = 25;
 const BLOCKED_POPUPS_KEPT = 10;
 /** How long after a key or a click a page may open a window: Chromium's own allowance for user activation. */
 const POPUP_GRACE_MS = 5000;
+/**
+ * A window is at rest again within this long of a page giving the whole screen back: macOS takes most of a second
+ * to move a window into full screen, and as long again to bring it out.
+ */
+const FULLSCREEN_SETTLE_MS = 3000;
 
 /** What every tab's page runs with. A page opened by another page gets the same, whatever it asked for. */
 const PAGE_PREFERENCES = {
@@ -226,6 +265,8 @@ export function createTabController(deps: TabControllerDeps): TabController {
   let activeId: string | null = null;
   let pending = false;
   let disposed = false;
+  /** The page on show has the whole screen. */
+  let fullscreen = false;
 
   const find = (id: string): Tab | undefined => tabs.find((tab) => tab.id === id);
   const active = (): Tab | undefined => (activeId ? find(activeId) : undefined);
@@ -282,12 +323,54 @@ export function createTabController(deps: TabControllerDeps): TabController {
       restore(tab, { entries, index });
     }
     const page = tab?.content.kind === 'web' ? tab : undefined;
+    // Only the page on show may have the whole screen: one that is put away gives it back.
+    for (const other of tabs) {
+      if (other.fullscreen && other !== page) {
+        exitFullscreen(other);
+      }
+    }
     deps.area.show(page?.view ?? null);
+    const full = page?.fullscreen ?? false;
+    if (full !== fullscreen) {
+      fullscreen = full;
+      deps.onPageFullscreen(full);
+    }
+    settle(false);
     if (page?.wantsFocus) {
       page.wantsFocus = false;
       page.view.webContents.focus();
     }
     changed();
+  }
+
+  /**
+   * Tells the page on show that it has the whole screen no longer, when it may not have heard. Chromium sends a
+   * page that news together with its size, and while the window is on its way into full screen or out of it
+   * Electron goes on saying that the page has the screen. Nothing is sent once the window has arrived, so a page
+   * that gave the screen back on the way would keep laying itself out for a screen it does not have. Being given
+   * its size again, when the window arrives and when the page is next on show, is what tells it.
+   */
+  function settle(atRest: boolean): void {
+    const tab = active();
+    if (tab?.content.kind !== 'web' || tab.leftScreenAt === null) {
+      return;
+    }
+    deps.area.resync();
+    if (atRest || now() - tab.leftScreenAt > FULLSCREEN_SETTLE_MS) {
+      tab.leftScreenAt = null;
+    }
+  }
+
+  /**
+   * Has a page give the whole screen back. Escape is how a person does that, and Chromium takes the key before
+   * the page can, so sending one is the way out that no page can refuse.
+   */
+  function exitFullscreen(tab: Tab): void {
+    const contents = tab.view.webContents;
+    if (!contents.isDestroyed()) {
+      contents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+      contents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    }
   }
 
   function load(tab: Tab, url: string): void {
@@ -471,22 +554,65 @@ export function createTabController(deps: TabControllerDeps): TabController {
       }
     });
     contents.on('input-event', (_event, input) => {
-      if (input.type === 'mouseDown' || input.type === 'keyDown' || input.type === 'touchEnd') {
+      // A key reaches this event as `rawKeyDown`. Escape does not count: it is how a person, or the browser for
+      // them, takes the screen back from a page, and no sign that they want the page to open anything.
+      const key = input.type === 'rawKeyDown' || input.type === 'keyDown';
+      if (
+        input.type === 'mouseDown' ||
+        input.type === 'touchEnd' ||
+        (key && (input as Partial<Input>).key !== 'Escape')
+      ) {
         tab.lastInputAt = now();
       }
+    });
+    contents.on('enter-html-full-screen', () => {
+      tab.fullscreen = true;
+      tab.leftScreenAt = null;
+      sync();
+    });
+    contents.on('leave-html-full-screen', () => {
+      tab.fullscreen = false;
+      tab.leftScreenAt = deps.animatesFullscreen ? now() : null;
+      sync();
+    });
+    // A page with work that is not saved may ask before it is left (`beforeunload`). Electron wants the answer
+    // before this listener returns, which is why this is the browser's one native dialog.
+    contents.on('will-prevent-unload', (event) => {
+      const closing = tab.closing !== null;
+      // The person sees the page they are asked about.
+      activate(tab.id);
+      if (deps.confirmLeave({ title: tab.title, closing })) {
+        event.preventDefault();
+        return;
+      }
+      // The page stays: what was on its way is off.
+      tab.closing = null;
+      tab.pendingUrl = null;
+      tab.typed = false;
+      tab.wantsFocus = false;
+      changed();
     });
     contents.on('render-process-gone', (_event, details) => {
       if (details.reason !== 'clean-exit') {
         tab.loading = false;
         tab.content = { kind: 'crashed', reason: details.reason };
+        // Nothing is left of the page to have the screen, or to be told that it lost it.
+        tab.fullscreen = false;
+        tab.leftScreenAt = null;
         sync();
       }
     });
-    // A page closed itself (`window.close()`), or the contents went away under us.
+    // The tab was closed, its page closed itself (`window.close()`), or the contents went away under us.
     contents.on('destroyed', () => {
-      if (tabs.includes(tab)) {
-        forget(tab);
+      if (!tabs.includes(tab)) {
+        return;
       }
+      if (tab.closing) {
+        closed = [...closed, tab.closing].slice(-CLOSED_TABS_KEPT);
+      }
+      tab.fullscreen = false;
+      deps.area.detach(tab.view);
+      forget(tab);
     });
 
     contents.on('context-menu', (_event, params) => {
@@ -567,6 +693,9 @@ export function createTabController(deps: TabControllerDeps): TabController {
       blockedPopups: [],
       lastInputAt: 0,
       waiting: null,
+      fullscreen: false,
+      leftScreenAt: null,
+      closing: null,
     };
     watch(tab);
     return tab;
@@ -574,15 +703,14 @@ export function createTabController(deps: TabControllerDeps): TabController {
 
   /** Where a new tab goes: pinned tabs keep to the start of the strip, and nothing else may sit among them. */
   function placeFor(options: OpenOptions): number {
+    if (options.index === undefined) {
+      return insertIndex(tabs, options);
+    }
+    // A place that was asked for (a reopened tab goes back where it was) is kept on its own side of the line.
     const pinned = pinnedCount();
-    if (options.pinned) {
-      return Math.min(options.index ?? pinned, pinned);
-    }
-    if (options.index !== undefined) {
-      return Math.min(Math.max(options.index, pinned), tabs.length);
-    }
-    const opener = options.afterId ? tabs.findIndex((tab) => tab.id === options.afterId) : -1;
-    return opener < 0 ? tabs.length : Math.max(opener + 1, pinned);
+    return options.pinned
+      ? Math.min(options.index, pinned)
+      : Math.min(Math.max(options.index, pinned), tabs.length);
   }
 
   /** Puts a new tab in the strip, and on show unless it was opened in the background. */
@@ -624,13 +752,6 @@ export function createTabController(deps: TabControllerDeps): TabController {
     return tab.id;
   }
 
-  function destroy(tab: Tab): void {
-    deps.area.detach(tab.view);
-    if (!tab.view.webContents.isDestroyed()) {
-      tab.view.webContents.close();
-    }
-  }
-
   function activate(id: string): boolean {
     if (!find(id)) {
       return false;
@@ -651,12 +772,17 @@ export function createTabController(deps: TabControllerDeps): TabController {
       if (!tab) {
         return;
       }
-      closed = [
-        ...closed,
-        { ...historyOf(tab), position: tabs.indexOf(tab), pinned: tab.pinned },
-      ].slice(-CLOSED_TABS_KEPT);
-      forget(tab);
-      destroy(tab);
+      // Only a web page that has loaded can have something to say. A page that was asked and has not answered
+      // (it hangs) is not asked twice.
+      const ask = tab.content.kind === 'web' && !tab.waiting && !tab.closing;
+      tab.closing ??= { ...historyOf(tab), position: tabs.indexOf(tab), pinned: tab.pinned };
+      if (tab.fullscreen) {
+        // The page gives the whole screen back first, as it would for any other reason: that is what has
+        // Electron bring the window out of full screen, wherever the window is on its way to.
+        exitFullscreen(tab);
+      }
+      // The tab leaves the strip when its page has gone (`destroyed`): at once, unless the page asks the person.
+      tab.view.webContents.close({ waitForBeforeUnload: ask });
     },
     activateRelative(by) {
       const index = tabs.findIndex((tab) => tab.id === activeId);
@@ -672,14 +798,8 @@ export function createTabController(deps: TabControllerDeps): TabController {
       }
     },
     move({ id, toIndex }) {
-      const tab = find(id);
-      if (!tab) {
-        return;
-      }
       // A tab stays on its own side of the line between pinned and unpinned tabs.
-      const pinned = pinnedCount();
-      const to = tab.pinned ? Math.min(toIndex, pinned - 1) : Math.max(toIndex, pinned);
-      tabs = moveItem(tabs, id, to);
+      tabs = moveItem(tabs, id, clampMoveIndex(tabs, id, toIndex));
       changed();
     },
     pin(id, pinned) {
@@ -687,11 +807,10 @@ export function createTabController(deps: TabControllerDeps): TabController {
       if (!tab || tab.pinned === pinned) {
         return;
       }
-      const rest = tabs.filter((each) => each !== tab);
-      tab.pinned = pinned;
       // Pinning puts it last among the pinned tabs; unpinning puts it first among the others.
-      const at = rest.filter((each) => each.pinned).length;
-      tabs = [...rest.slice(0, at), tab, ...rest.slice(at)];
+      const to = indexAfterPinChange(tabs, id, pinned);
+      tab.pinned = pinned;
+      tabs = moveItem(tabs, id, to);
       changed();
     },
     mute(id, muted) {
@@ -832,6 +951,12 @@ export function createTabController(deps: TabControllerDeps): TabController {
       tab.view.webContents.focus();
       return true;
     },
+    leaveFullscreen() {
+      const full = tabs.filter((tab) => tab.fullscreen);
+      full.forEach(exitFullscreen);
+      return full.length > 0;
+    },
+    settleFullscreen: (out) => settle(out),
     ownerOf(contents) {
       const tab = tabs.find((each) => each.view.webContents === contents);
       return tab ? { tabId: tab.id, url: tab.url } : undefined;

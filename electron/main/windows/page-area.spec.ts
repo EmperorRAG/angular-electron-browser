@@ -5,6 +5,8 @@ import { type AreaContainer, type AreaView, createPageArea } from './page-area';
 interface FakeView extends AreaView {
   readonly name: string;
   bounds: Rect | null;
+  /** Every height the view was given, in order. */
+  readonly heights: number[];
   visible: boolean;
 }
 
@@ -12,9 +14,11 @@ function view(name: string): FakeView {
   const self: FakeView = {
     name,
     bounds: null,
+    heights: [],
     visible: true,
     setBounds: (bounds) => {
       self.bounds = bounds;
+      self.heights.push(bounds.height);
     },
     setVisible: (visible) => {
       self.visible = visible;
@@ -144,6 +148,77 @@ describe('page area', () => {
     area.setInsets({ ...INSETS, top: 120 });
     expect(adds()).toBe(before);
     expect(a.bounds?.y).toBe(120);
+  });
+
+  it('gives a page that has the whole screen the whole window, above the UI', () => {
+    const { area, order } = setup();
+    const a = view('a');
+    area.setInsets(INSETS);
+    area.attach(a);
+    area.show(a);
+    area.setFullPage(true);
+    expect(a.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 700 });
+    expect(order()).toBe('ui < a');
+
+    // The UI cannot cover it, and where the page area is does not matter, until the page gives the screen back.
+    area.setRaised(true);
+    area.setInsets({ ...INSETS, top: 120 });
+    expect(order()).toBe('ui < a');
+    expect(a.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 700 });
+
+    area.setFullPage(false);
+    expect(a.bounds).toEqual({ x: 0, y: 120, width: 1000, height: 580 });
+    expect(order()).toBe('a < ui');
+    area.setRaised(false);
+    expect(order()).toBe('ui < a');
+  });
+
+  it('shows another page above the UI while the first has the whole screen', () => {
+    const { area, order } = setup();
+    const [a, b] = [view('a'), view('b')];
+    area.setInsets(INSETS);
+    area.attach(a);
+    area.attach(b);
+    area.show(a);
+    area.setRaised(true);
+    area.setFullPage(true);
+    area.show(b);
+    expect(order()).toBe('ui < a < b');
+    expect(b.bounds).toEqual({ x: 0, y: 0, width: 1000, height: 700 });
+  });
+
+  it('gives the page on show its size again by way of another size', () => {
+    const { area, ui } = setup();
+    const [a, b] = [view('a'), view('b')];
+    area.setInsets(INSETS);
+    area.attach(a);
+    area.attach(b);
+    area.show(a);
+    a.heights.length = 0;
+    ui.heights.length = 0;
+
+    area.resync();
+
+    expect(a.heights).toEqual([601, 600]);
+    expect(a.bounds).toEqual({ x: 0, y: 100, width: 1000, height: 600 });
+    // Only the page on show: the UI and the tabs that are put away keep what they have.
+    expect(ui.heights).toEqual([]);
+    expect(b.heights).toEqual([]);
+  });
+
+  it('has nothing to give a size to while no page shows', () => {
+    const { area } = setup();
+    const a = view('a');
+    area.attach(a);
+    area.show(a); // the UI has not said where the page area is yet
+    area.resync();
+    expect(a.heights).toEqual([]);
+
+    area.setInsets(INSETS);
+    area.show(null);
+    a.heights.length = 0;
+    area.resync();
+    expect(a.heights).toEqual([]);
   });
 
   it('forgets a detached view', () => {
