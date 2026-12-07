@@ -19,7 +19,10 @@ export class DownloadActions {
   private readonly bridge = inject(ORIEL_BRIDGE);
   private readonly confirm = inject(Confirm);
 
-  /** Opens the file with the system's app for it. A file of a kind that can run programs is asked about first. */
+  /**
+   * Opens the file with the system's app for it. A file of a kind that can run programs, or change how the
+   * computer is set up, is asked about first.
+   */
   open(download: DownloadState): void {
     if (!download.risky) {
       this.send(download.id);
@@ -31,7 +34,7 @@ export class DownloadActions {
         // says what opening the file does, is always in sight.
         title: `Open “${quotableFileName(download.fileName)}”?`,
         message:
-          'Files of this kind can run programs on your computer, so open it only if you trust where it came from.',
+          'Files of this kind can run programs on your computer or change how it is set up, so open it only if you trust where it came from.',
         confirm: 'Open',
         // Not something to undo: once the file runs, it has run.
         destructive: true,

@@ -63,7 +63,7 @@ describe('DownloadActions', () => {
       {
         title: 'Open “orchard-notes-setup.dmg”?',
         message:
-          'Files of this kind can run programs on your computer, so open it only if you trust where it came from.',
+          'Files of this kind can run programs on your computer or change how it is set up, so open it only if you trust where it came from.',
         confirm: 'Open',
         destructive: true,
       },

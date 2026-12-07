@@ -37,8 +37,12 @@ const COMPRESSION = /^\.(?:gz|bz2?|xz|z|zst|lz4?|lzma|br)$/i;
 const INNER_EXTENSION = /\.[a-z][a-z0-9]{0,7}$/i;
 
 /**
- * Extensions of files that run code, or change the system, when they are opened. HTML, SVG and PDF are not here
- * (they open in a sandbox), and neither are archives (opening one runs nothing).
+ * Extensions of files that run code, change the system, or reach for another computer when they are opened.
+ * HTML, SVG and PDF are not here (they open in a sandbox), and neither are archives (opening one runs nothing).
+ *
+ * The window UI asks before it opens one of these. That question is the UI's alone: the main process opens what
+ * the UI asks for. What still stands between such a file and the person when the question is not asked is the
+ * system's own check of a file that came from the internet (see `quarantine.ts`).
  */
 const RISKY_EXTENSIONS: ReadonlySet<string> = new Set([
   // Windows: programs, installers and Control Panel items
@@ -49,14 +53,20 @@ const RISKY_EXTENSIONS: ReadonlySet<string> = new Set([
   ...['vb', 'vbe', 'vbs', 'js', 'jse', 'ws', 'wsc', 'wsf', 'wsh', 'hta', 'sct'],
   // Windows: shortcuts, registry and shell files that start something else
   ...['lnk', 'url', 'website', 'scf', 'reg', 'chm', 'hlp', 'settingcontent-ms', 'diagcab'],
+  ...['appcontent-ms', 'diagcfg', 'diagpkg', 'xbap', 'vsto', 'msu', 'ppkg'],
+  // Windows: files that connect to another computer, or look something up on one, as they open
+  ...['rdp', 'library-ms', 'search-ms', 'searchconnector-ms', 'theme', 'themepack'],
+  ...['deskthemepack', 'iqy', 'slk'],
   // Java
   ...['jar', 'jnlp'],
   // macOS
   ...['app', 'command', 'tool', 'terminal', 'workflow', 'action', 'scpt', 'scptd', 'applescript'],
-  ...['pkg', 'mpkg', 'prefpane', 'inetloc', 'fileloc'],
+  ...['pkg', 'mpkg', 'prefpane', 'xip', 'shortcut', 'wflow', 'mobileconfig'],
+  // macOS: locations the Finder keeps as files, which open whatever address is in them
+  ...['inetloc', 'fileloc', 'webloc', 'ftploc', 'afploc', 'mailloc'],
   // Linux, and shell scripts anywhere
   ...['desktop', 'appimage', 'run', 'deb', 'rpm', 'snap', 'flatpak', 'flatpakref'],
-  ...['sh', 'bash', 'zsh', 'csh', 'ksh', 'fish'],
+  ...['flatpakrepo', 'sh', 'bash', 'zsh', 'csh', 'tcsh', 'ksh', 'fish'],
   // Scripts that their interpreter runs on a double click
   ...['py', 'pyc', 'pyw', 'pyz', 'pyzw', 'pl', 'rb'],
   // Office files that carry macros or add-ins
@@ -74,9 +84,9 @@ const RISKY_EXTENSIONS: ReadonlySet<string> = new Set([
     'ppsm',
     'sldm',
   ],
-  ...['accdb', 'accde', 'accdr', 'mdb', 'mde', 'ade', 'adp'],
+  ...['accdb', 'accde', 'accdr', 'accda', 'mdb', 'mde', 'mda', 'mdz', 'ade', 'adp'],
   // Disk images: they mount with one click, and what is inside is not marked as downloaded
-  ...['iso', 'img', 'vhd', 'vhdx', 'dmg'],
+  ...['iso', 'img', 'vhd', 'vhdx', 'dmg', 'dmgpart', 'sparseimage', 'cdr', 'toast', 'udif', 'smi'],
 ]);
 
 /**
