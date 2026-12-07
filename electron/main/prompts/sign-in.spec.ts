@@ -1,0 +1,376 @@
+import type { AuthInfo, WebContents } from 'electron';
+import type { Prompt } from '@oriel/contract';
+import { describe, expect, it, vi } from 'vitest';
+import type { PromptQueue, TabOwner } from '../services';
+import { createPromptQueue } from './prompt-queue';
+import { type LoginListener, watchSignIn } from './sign-in';
+
+type LoginArguments = Parameters<LoginListener>;
+
+const PAGE = 'https://intranet.example/reports';
+
+/** Lets every promise that is ready run to its end. */
+const settled = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+/** A page: the listener only ever hands it to `ownerOf`. */
+const page = (): WebContents => ({}) as WebContents;
+
+const server = (realm = 'Staff', more: Partial<AuthInfo> = {}): AuthInfo => ({
+  isProxy: false,
+  scheme: 'basic',
+  host: 'intranet.example',
+  port: 443,
+  realm,
+  ...more,
+});
+
+function setUp(queue: PromptQueue = createPromptQueue()) {
+  const heard: LoginListener[] = [];
+  const tabs = new Map<WebContents, TabOwner>();
+  watchSignIn({
+    prompts: queue,
+    ownerOf: (contents) => tabs.get(contents),
+    app: {
+      on: (event, listener) => {
+        expect(event).toBe('login');
+        heard.push(listener);
+      },
+    },
+  });
+  return {
+    prompts: queue,
+    heard,
+    /** Opens a tab on a page and returns the page. */
+    tab(tabId = 'tab-1', url = PAGE): WebContents {
+      const contents = page();
+      tabs.set(contents, { tabId, url });
+      return contents;
+    },
+    /** The tab now shows another address, or is closed when no address is given. */
+    moved(contents: WebContents, url?: string): void {
+      const tab = tabs.get(contents);
+      if (tab && url) {
+        tabs.set(contents, { ...tab, url });
+      } else {
+        tabs.delete(contents);
+      }
+    },
+    /** A challenge as Electron raises it. `answers` fills with the arguments of every call of its callback. */
+    challenge(contents: WebContents | null, authInfo: AuthInfo = server()) {
+      const preventDefault = vi.fn();
+      const answers: unknown[][] = [];
+      heard[0]?.(
+        { preventDefault } as unknown as LoginArguments[0],
+        contents,
+        {
+          url: PAGE,
+          pid: 1,
+          isRequestForNavigation: true,
+          firstAuthAttempt: true,
+        } as LoginArguments[2],
+        authInfo,
+        (...given) => answers.push(given),
+      );
+      return { preventDefault, answers };
+    },
+    /** The questions on show, without their ids. */
+    asked: (): readonly Omit<Prompt, 'id'>[] =>
+      queue.get().prompts.map(({ id: _id, ...prompt }) => prompt),
+    /** Answers the oldest question as the window UI would. */
+    answer(username: string, password: string): void {
+      const first = queue.get().prompts[0];
+      expect(first, 'a prompt to answer').toBeDefined();
+      queue.answer(first?.id ?? '', 'signIn', { username, password });
+    },
+  };
+}
+
+const staff = (tabId = 'tab-1', realm = 'Staff') => ({
+  kind: 'signIn',
+  tabId,
+  host: 'intranet.example:443',
+  realm,
+  proxy: false,
+});
+
+describe('sign-in challenges', () => {
+  it('listens to Electron’s login event, once', () => {
+    expect(setUp().heard).toHaveLength(1);
+  });
+
+  it('asks the person for a tab’s challenge and gives the server what they typed', async () => {
+    const { tab, challenge, asked, answer } = setUp();
+    const { preventDefault, answers } = challenge(tab());
+    // Electron cancels a challenge nobody takes: it is taken before anything else happens.
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    await settled();
+    expect(asked()).toEqual([staff()]);
+    expect(answers).toEqual([]);
+
+    answer('oriel', 'lighthouse');
+    await settled();
+    expect(answers).toEqual([['oriel', 'lighthouse']]);
+    expect(asked()).toEqual([]);
+  });
+
+  it('gives exactly what was typed, an empty name or password included', async () => {
+    const { tab, challenge, answer } = setUp();
+    const { answers } = challenge(tab());
+    await settled();
+    answer('', ' pass word ');
+    await settled();
+    expect(answers).toEqual([['', ' pass word ']]);
+  });
+
+  it('cancels the challenge when the question is cancelled or its tab goes away', async () => {
+    const { tab, challenge, prompts, asked } = setUp();
+    const contents = tab();
+
+    const cancelled = challenge(contents);
+    await settled();
+    prompts.cancel(prompts.get().prompts[0]?.id ?? '');
+    await settled();
+    // Called with nothing: Electron cancels the request and the page gets the server's refusal.
+    expect(cancelled.answers).toEqual([[]]);
+
+    const left = challenge(contents);
+    await settled();
+    prompts.cancelForTab('tab-1');
+    await settled();
+    expect(left.answers).toEqual([[]]);
+    expect(asked()).toEqual([]);
+  });
+
+  it('leaves alone a challenge that does not come from a tab', async () => {
+    const { tab, challenge, asked } = setUp();
+    tab();
+    // The window UI, a page we do not know, and a request no page made.
+    for (const contents of [page(), null]) {
+      const { preventDefault, answers } = challenge(contents);
+      await settled();
+      // Untouched, so Electron cancels it; and the callback is not ours to call.
+      expect(preventDefault).not.toHaveBeenCalled();
+      expect(answers).toEqual([]);
+    }
+    expect(asked()).toEqual([]);
+  });
+
+  it('names the host with its port, and says when a proxy is asking', async () => {
+    const { tab, challenge, asked } = setUp();
+    challenge(tab('tab-1'), server('', { isProxy: true, host: 'proxy.example', port: 3128 }));
+    challenge(tab('tab-2'), server('Router', { host: '[::1]', port: 8080 }));
+    challenge(tab('tab-3'), server('Fixture', { host: '127.0.0.1', port: 80, scheme: 'digest' }));
+    await settled();
+    expect(asked()).toEqual([
+      { kind: 'signIn', tabId: 'tab-1', host: 'proxy.example:3128', realm: '', proxy: true },
+      { kind: 'signIn', tabId: 'tab-2', host: '[::1]:8080', realm: 'Router', proxy: false },
+      { kind: 'signIn', tabId: 'tab-3', host: '127.0.0.1:80', realm: 'Fixture', proxy: false },
+    ]);
+  });
+
+  it('shows the server’s realm as plain text of a sensible length', async () => {
+    const { tab, challenge, asked } = setUp();
+    const realms = [
+      // Line breaks and tabs.
+      'Staff\r\n\tonly',
+      // Text that turns the line around or draws nothing.
+      'gro.knab‮​⁦ Bank',
+      '\u0000\u001B[31mred\u0007',
+      '  spaced   out  ',
+      '  ',
+      'Mañana 日本語 🙂',
+      // Longer than any honest realm; the cut does not split a character.
+      '🙂'.repeat(500),
+    ];
+    for (const [index, realm] of realms.entries()) {
+      challenge(tab(`tab-${index}`), server(realm));
+    }
+    await settled();
+    expect(asked().map((prompt) => 'realm' in prompt && prompt.realm)).toEqual([
+      'Staff only',
+      'gro.knab Bank',
+      '[31mred',
+      'spaced out',
+      '',
+      'Mañana 日本語 🙂',
+      '🙂'.repeat(200),
+    ]);
+  });
+
+  it('asks a tab one question at a time, in the order the challenges came', async () => {
+    const { tab, challenge, asked, answer } = setUp();
+    const contents = tab();
+    const first = challenge(contents, server('Staff'));
+    const second = challenge(contents, server('Archive'));
+    const third = challenge(contents, server('Staff', { isProxy: true, host: 'proxy.example' }));
+    // Another tab does not wait for this one.
+    const other = challenge(tab('tab-2'), server('Staff'));
+    await settled();
+    expect(asked()).toEqual([staff(), staff('tab-2')]);
+    // Each was taken at once, long before its question is shown.
+    for (const each of [first, second, third, other]) {
+      expect(each.preventDefault).toHaveBeenCalledTimes(1);
+    }
+
+    answer('one', '1');
+    await settled();
+    expect(first.answers).toEqual([['one', '1']]);
+    expect(second.answers).toEqual([]);
+    expect(asked()).toEqual([staff('tab-2'), staff('tab-1', 'Archive')]);
+
+    answer('other', 'o');
+    answer('two', '2');
+    await settled();
+    expect(other.answers).toEqual([['other', 'o']]);
+    expect(second.answers).toEqual([['two', '2']]);
+    expect(asked()).toEqual([
+      { kind: 'signIn', tabId: 'tab-1', host: 'proxy.example:443', realm: 'Staff', proxy: true },
+    ]);
+
+    answer('three', '3');
+    await settled();
+    expect(third.answers).toEqual([['three', '3']]);
+    expect(asked()).toEqual([]);
+  });
+
+  it('asks once for the same challenge raised twice, and answers both', async () => {
+    const { tab, challenge, asked, answer } = setUp();
+    const contents = tab();
+    // A page and the pictures in it are all refused by the same server at the same moment.
+    const first = challenge(contents);
+    const second = challenge(contents);
+    await settled();
+    const third = challenge(contents);
+    // The same words from another server, or for another tab, are another question.
+    const elsewhere = challenge(contents, server('Staff', { host: 'other.example' }));
+    const other = challenge(tab('tab-2'));
+    await settled();
+    expect(asked()).toEqual([staff(), staff('tab-2')]);
+
+    answer('oriel', 'lighthouse');
+    await settled();
+    for (const each of [first, second, third]) {
+      expect(each.answers).toEqual([['oriel', 'lighthouse']]);
+    }
+    expect(elsewhere.answers).toEqual([]);
+    expect(other.answers).toEqual([]);
+    expect(asked()).toEqual([staff('tab-2'), { ...staff(), host: 'other.example:443' }]);
+  });
+
+  it('asks again when the server refuses what was typed', async () => {
+    const { tab, challenge, asked, answer } = setUp();
+    const contents = tab();
+    const first = challenge(contents);
+    await settled();
+    answer('oriel', 'wrong');
+    await settled();
+    expect(first.answers).toEqual([['oriel', 'wrong']]);
+
+    // Nothing of the first answer is kept: the same challenge is a new question.
+    const second = challenge(contents);
+    await settled();
+    expect(asked()).toEqual([staff()]);
+    expect(second.answers).toEqual([]);
+  });
+
+  it('drops a challenge that stood in line when its tab closed or went elsewhere', async () => {
+    const gone = setUp();
+    const contents = gone.tab();
+    const first = gone.challenge(contents, server('Staff'));
+    const waiting = gone.challenge(contents, server('Archive'));
+    await settled();
+    // The tab goes to another page: the tab controller cancels the question on show.
+    gone.moved(contents, 'https://elsewhere.example/');
+    gone.prompts.cancelForTab('tab-1');
+    await settled();
+    expect(first.answers).toEqual([[]]);
+    expect(waiting.answers).toEqual([[]]);
+    expect(gone.asked()).toEqual([]);
+
+    const closed = setUp();
+    const tab = closed.tab();
+    closed.challenge(tab, server('Staff'));
+    const queued = closed.challenge(tab, server('Archive'));
+    await settled();
+    closed.moved(tab);
+    closed.answer('oriel', 'lighthouse');
+    await settled();
+    expect(queued.answers).toEqual([[]]);
+    expect(closed.asked()).toEqual([]);
+
+    // The line is free again for whatever the tab asks next.
+    const next = gone.challenge(contents, server('Elsewhere'));
+    await settled();
+    expect(gone.asked()).toEqual([staff('tab-1', 'Elsewhere')]);
+    expect(next.answers).toEqual([]);
+  });
+
+  it('answers a challenge once, whatever the window sends', async () => {
+    const { tab, challenge, prompts } = setUp();
+    const { answers } = challenge(tab());
+    await settled();
+    const id = prompts.get().prompts[0]?.id ?? '';
+    prompts.answer(id, 'signIn', { username: 'oriel', password: 'lighthouse' });
+    prompts.answer(id, 'signIn', { username: 'mallory', password: 'x' });
+    prompts.cancel(id);
+    await settled();
+    expect(answers).toEqual([['oriel', 'lighthouse']]);
+  });
+
+  it('lets nothing escape when the request is already gone', async () => {
+    const { tab, heard, answer, asked } = setUp();
+    const contents = tab();
+    // Electron throws when the callback of a request that went away with its page is called.
+    heard[0]?.(
+      { preventDefault: vi.fn() } as unknown as LoginArguments[0],
+      contents,
+      {} as LoginArguments[2],
+      server(),
+      () => {
+        throw new Error('One-time callback was called more than once');
+      },
+    );
+    await settled();
+    answer('oriel', 'lighthouse');
+    await settled();
+    expect(asked()).toEqual([]);
+  });
+
+  it('cancels a challenge whose details are not what Electron promises, and throws nothing', async () => {
+    const { tab, heard, asked } = setUp();
+    const contents = tab();
+    for (const authInfo of [undefined, null]) {
+      const answers: unknown[][] = [];
+      expect(() =>
+        heard[0]?.(
+          { preventDefault: vi.fn() } as unknown as LoginArguments[0],
+          contents,
+          {} as LoginArguments[2],
+          authInfo as unknown as AuthInfo,
+          (...given) => void answers.push(given),
+        ),
+      ).not.toThrow();
+      await settled();
+      expect(answers, String(authInfo)).toEqual([[]]);
+    }
+    expect(asked()).toEqual([]);
+  });
+
+  it('cancels the challenge when the question cannot be asked', async () => {
+    const real = createPromptQueue();
+    const { tab, challenge } = setUp({
+      ...real,
+      ask: () => {
+        throw new Error('the queue is broken');
+      },
+    });
+    const contents = tab();
+    const first = challenge(contents);
+    await settled();
+    expect(first.answers).toEqual([[]]);
+    // And the tab's line is not left blocked behind it.
+    const second = challenge(contents, server('Archive'));
+    await settled();
+    expect(second.answers).toEqual([[]]);
+  });
+});
