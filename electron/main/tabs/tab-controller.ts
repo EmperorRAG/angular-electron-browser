@@ -212,6 +212,11 @@ interface Tab {
   pinned: boolean;
   content: TabContent;
   pendingUrl: string | null;
+  /**
+   * The address the whole tab is on its way to, whoever sent it there, as it stands after any redirect. Until
+   * the page arrives or the load gives up. A server there may ask the person to sign in (`TabOwner.goingTo`).
+   */
+  goingTo: string | null;
   /** The person sent this tab somewhere from the address bar: its page takes keyboard focus once it shows. */
   wantsFocus: boolean;
   /** The navigation on its way was typed by the person. */
@@ -558,9 +563,20 @@ export function createTabController(deps: TabControllerDeps): TabController {
       tab.loading = true;
       changed();
     });
+    contents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) {
+        tab.goingTo = details.url;
+      }
+    });
+    contents.on('did-redirect-navigation', (details) => {
+      if (details.isMainFrame) {
+        tab.goingTo = details.url;
+      }
+    });
     contents.on('did-stop-loading', () => {
       tab.loading = false;
       tab.pendingUrl = null;
+      tab.goingTo = null;
       // Nothing is on its way any more: what arrives from here on was not started by a step or a reload.
       tab.awaited = null;
       // The find bar stays open across pages: the new one is searched for the same words. Whether the load
@@ -574,6 +590,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
     contents.on('did-navigate', (_event, url) => {
       tab.url = url;
       tab.pendingUrl = null;
+      tab.goingTo = null;
       tab.content = contentFor(url);
       tab.title = titleFor(tab.content, contents, url);
       tab.favicon = deps.favicons.ofPage(url);
@@ -621,6 +638,10 @@ export function createTabController(deps: TabControllerDeps): TabController {
       if (isMainFrame && (code !== ABORTED || tab.awaited?.has(failedUrl))) {
         // The step or the reload came to nothing. What arrives next is something else.
         tab.awaited = null;
+      }
+      // A load that another one replaced fails after that one has set out: only its own address is cleared.
+      if (isMainFrame && tab.goingTo === failedUrl) {
+        tab.goingTo = null;
       }
       if (!isMainFrame || code === ABORTED) {
         return;
@@ -812,7 +833,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
         // no opener comes without a page, and its tab loads the address itself.
         createWindow: (made) => {
           const guest = (made as { readonly webContents?: WebContents }).webContents;
-          const opened = guest ? adopt(guest, options) : find(open(url, options));
+          const opened = guest ? adopt(guest, options, url) : find(open(url, options));
           return (opened ?? tab).view.webContents;
         },
       };
@@ -841,6 +862,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       pinned,
       content,
       pendingUrl: null,
+      goingTo: null,
       wantsFocus: false,
       typed: false,
       find: null,
@@ -882,10 +904,14 @@ export function createTabController(deps: TabControllerDeps): TabController {
     }
   }
 
-  /** A tab for the page Chromium made when a page opened a window. The page loads on its own. */
-  function adopt(contents: WebContents, options: OpenOptions): Tab {
+  /**
+   * A tab for the page Chromium made when a page opened a window. The page loads on its own, and may have set
+   * out for `url` before anything here could hear of it.
+   */
+  function adopt(contents: WebContents, options: OpenOptions, url: string): Tab {
     const tab = create(contents.getURL() || 'about:blank', false, contents);
     tab.loading = contents.isLoading();
+    tab.goingTo = tab.loading ? url : null;
     place(tab, options);
     sync();
     return tab;
@@ -1157,7 +1183,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
     settleFullscreen: (out) => settle(out),
     ownerOf(contents) {
       const tab = tabs.find((each) => each.view.webContents === contents);
-      return tab ? { tabId: tab.id, url: tab.url } : undefined;
+      return tab ? { tabId: tab.id, url: tab.url, goingTo: tab.goingTo } : undefined;
     },
     records: () =>
       tabs.map((tab) => ({ ...historyOf(tab), pinned: tab.pinned, active: tab.id === activeId })),

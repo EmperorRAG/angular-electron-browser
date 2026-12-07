@@ -42,6 +42,7 @@ describe('module boundaries', () => {
       'electron/main/bookmarks/bookmarks-store.ts',
       'electron/main/history/history-store.ts',
       'electron/main/prompts/prompt-queue.ts',
+      'electron/main/prompts/sign-in-rules.ts',
       'electron/main/persistence/memory-storage.ts',
       'electron/main/commands/accelerator.ts',
       'electron/main/commands/key-match.ts',

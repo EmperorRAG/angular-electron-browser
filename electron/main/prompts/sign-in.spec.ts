@@ -40,10 +40,10 @@ function setUp(queue: PromptQueue = createPromptQueue()) {
   return {
     prompts: queue,
     heard,
-    /** Opens a tab on a page and returns the page. */
-    tab(tabId = 'tab-1', url = PAGE): WebContents {
+    /** Opens a tab on a page and returns the page. `goingTo`: the address the whole tab is on its way to. */
+    tab(tabId = 'tab-1', url = PAGE, goingTo: string | null = null): WebContents {
       const contents = page();
-      tabs.set(contents, { tabId, url });
+      tabs.set(contents, { tabId, url, goingTo });
       return contents;
     },
     /** The tab now shows another address, or is closed when no address is given. */
@@ -187,16 +187,68 @@ describe('sign-in challenges', () => {
     challenge(tab('tab-3'), server('Staff'), { url: 'ws://intranet.example/feed' });
     // Nothing says how a proxy is reached, so nothing is said about it.
     challenge(tab('tab-4'), server('Staff', { isProxy: true, host: 'proxy.example' }), plain);
-    // An address that cannot be read is not taken to be safe.
-    challenge(tab('tab-5'), server('Staff'), { url: 'not an address' });
     await settled();
     expect(asked().map((prompt) => 'insecure' in prompt && prompt.insecure)).toEqual([
       true,
       false,
       true,
       false,
-      true,
     ]);
+  });
+
+  it('asks for the page the whole tab is going to, whatever page it shows', async () => {
+    const { tab, challenge, asked } = setUp();
+    const staff2 = 'https://staff.example/rota';
+    const going = challenge(
+      tab('tab-1', 'https://elsewhere.example/', staff2),
+      server('Rota', { host: 'staff.example' }),
+      { url: staff2, isRequestForNavigation: true },
+    );
+    await settled();
+    expect(going.preventDefault).toHaveBeenCalledTimes(1);
+    expect(asked()).toEqual([{ ...staff('tab-1', 'Rota'), host: 'staff.example:443' }]);
+    expect(going.answers).toEqual([]);
+  });
+
+  it('asks nothing for what comes from another server than the page, and cancels it', async () => {
+    const { tab, challenge, asked } = setUp();
+    const elsewhere = server('Your bank', { host: 'elsewhere.example' });
+    const refused = [
+      // An image, a script, a request the page makes.
+      challenge(tab('tab-1'), elsewhere, {
+        url: 'https://elsewhere.example/pixel.png',
+        isRequestForNavigation: false,
+      }),
+      // A frame of the page that goes to the other server.
+      challenge(tab('tab-2'), elsewhere, {
+        url: 'https://elsewhere.example/frame',
+        isRequestForNavigation: true,
+      }),
+      // The same frame while the tab itself is on its way somewhere else.
+      challenge(tab('tab-3', PAGE, 'https://intranet.example/next'), elsewhere, {
+        url: 'https://elsewhere.example/frame',
+        isRequestForNavigation: true,
+      }),
+      // An address that cannot be read is on no server.
+      challenge(tab('tab-4'), server('Staff'), { url: 'not an address' }),
+    ];
+    await settled();
+    expect(asked()).toEqual([]);
+    for (const { preventDefault, answers } of refused) {
+      // Taken and cancelled: the request gets the server's refusal, as if the person had said no.
+      expect(preventDefault).toHaveBeenCalledTimes(1);
+      expect(answers).toEqual([[]]);
+    }
+  });
+
+  it('asks for a part of the page that comes from the page’s own server', async () => {
+    const { tab, challenge, asked } = setUp();
+    challenge(tab(), server('Charts'), {
+      url: 'https://intranet.example/charts/tide.png',
+      isRequestForNavigation: false,
+    });
+    await settled();
+    expect(asked()).toEqual([staff('tab-1', 'Charts')]);
   });
 
   it('shows the server’s realm as plain text of a sensible length', async () => {
@@ -369,8 +421,10 @@ describe('sign-in challenges', () => {
     expect(queued.answers).toEqual([[]]);
     expect(closed.asked()).toEqual([]);
 
-    // The line is free again for whatever the tab asks next.
-    const next = gone.challenge(contents, server('Elsewhere'));
+    // The line is free again for whatever the tab asks next, on the page it shows now.
+    const next = gone.challenge(contents, server('Elsewhere'), {
+      url: 'https://elsewhere.example/staff',
+    });
     await settled();
     expect(gone.asked()).toEqual([staff('tab-1', 'Elsewhere')]);
     expect(next.answers).toEqual([]);
@@ -395,7 +449,7 @@ describe('sign-in challenges', () => {
     heard[0]?.(
       { preventDefault: vi.fn() } as unknown as LoginArguments[0],
       contents,
-      {} as LoginArguments[2],
+      { url: PAGE, pid: 1, isRequestForNavigation: true, firstAuthAttempt: true },
       server(),
       () => {
         throw new Error('One-time callback was called more than once');

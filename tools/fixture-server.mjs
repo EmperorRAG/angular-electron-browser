@@ -444,6 +444,24 @@ const ROUTES = {
       );
     }
   },
+  '/auth-embed': ({ request, response, url }) => {
+    // A page with a frame that needs a name and a password: from this site's other name (another server to a
+    // browser), or with `?from=own` from the name the page itself was asked for under.
+    const asked = request.headers.host ?? '';
+    const own = /^[\w.:-]+$/.test(asked) ? asked : `127.0.0.1:${request.socket.localPort}`;
+    const other = `${own.startsWith('localhost') ? '127.0.0.1' : 'localhost'}:${request.socket.localPort}`;
+    const host = url.searchParams.get('from') === 'own' ? own : other;
+    send(
+      response,
+      200,
+      page(
+        'Embedded sign-in',
+        `<p>The frame below is kept behind a name and a password at ${host}.</p>` +
+          '<p id="state">waiting</p>' +
+          `<iframe title="Staff area" src="http://${host}/auth" width="480" height="160" onload="document.getElementById('state').textContent = 'answered'"></iframe>`,
+      ),
+    );
+  },
   '/favicon.svg': ({ response }) => sendFile(response, 'image/svg+xml', FAVICON),
   '/tracked-icon': ({ request, response, url }) => {
     const other = (request.headers.host ?? '').startsWith('localhost') ? '127.0.0.1' : 'localhost';

@@ -141,6 +141,8 @@ export interface TabOwner {
   readonly tabId: string;
   /** The address the tab shows, not the frame that asked. */
   readonly url: string;
+  /** The address the whole tab is on its way to, from when it sets out until it arrives or gives up. */
+  readonly goingTo?: string | null;
 }
 
 export interface Permissions extends Store<SitePermissionsState> {

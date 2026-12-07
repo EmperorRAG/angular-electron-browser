@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import type { Prompt } from '@oriel/contract';
+import type { OrielBridge, Prompt } from '@oriel/contract';
 import { expect, invoke, pageByUrl, SITE, slice, test } from '../support/app';
 
 const AUTH = `${SITE}/auth`;
@@ -88,5 +88,106 @@ test.describe('sign-in challenges', () => {
     const page = await pageByUrl(app, AUTH);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Sign in needed');
     expect((await slice(ui, 'prompts')).prompts).toEqual([]);
+  });
+
+  test('a page the tab is sent on to asks too: the tab is on its way there', async ({
+    app,
+    ui,
+  }) => {
+    // From the new tab page, which is on no server, by way of an address that sends the tab on.
+    const { activeId } = await slice(ui, 'tabs');
+    await invoke(ui, 'nav:go', { id: activeId ?? '', url: `${SITE}/redirect?to=/auth` });
+    const prompt = await onlyPrompt(ui);
+    expect(prompt).toMatchObject({ kind: 'signIn', tabId: activeId, host: new URL(SITE).host });
+
+    await invoke(ui, 'prompt:sign-in', {
+      id: prompt.id,
+      username: 'oriel',
+      password: 'lighthouse',
+    });
+    const page = await pageByUrl(app, AUTH);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Signed in');
+  });
+
+  test('a window a page opens at another server asks in its own tab', async ({ app, ui }) => {
+    const HELLO = `${SITE}/hello`;
+    const OTHER_AUTH = `${AUTH.replace('127.0.0.1', 'localhost')}`;
+    const { activeId } = await slice(ui, 'tabs');
+    await invoke(ui, 'nav:go', { id: activeId ?? '', url: HELLO });
+    const page = await pageByUrl(app, HELLO);
+    // A button of the page's own, and a real click on it: a window opened without one is stopped.
+    await page.evaluate((url) => {
+      const button = document.createElement('button');
+      button.textContent = 'Open the staff area';
+      button.addEventListener('click', () => window.open(url));
+      document.body.append(button);
+    }, OTHER_AUTH);
+    await page.getByRole('button', { name: 'Open the staff area' }).click();
+
+    const prompt = await onlyPrompt(ui);
+    const { tabs, activeId: opened } = await slice(ui, 'tabs');
+    expect(tabs).toHaveLength(2);
+    expect(opened).not.toBe(activeId);
+    // The new tab asks, in the name of the server it is going to.
+    expect(prompt).toMatchObject({
+      kind: 'signIn',
+      tabId: opened,
+      host: new URL(OTHER_AUTH).host,
+    });
+
+    await invoke(ui, 'prompt:sign-in', {
+      id: prompt.id,
+      username: 'oriel',
+      password: 'lighthouse',
+    });
+    const staff = await pageByUrl(app, OTHER_AUTH);
+    await expect(staff.getByRole('heading', { level: 1 })).toHaveText('Signed in');
+  });
+
+  test('a frame from another server cannot ask the person for a password', async ({ app, ui }) => {
+    const EMBED = `${SITE}/auth-embed`;
+    const { activeId } = await slice(ui, 'tabs');
+    // Every question the window is told of from now on, however briefly it is there.
+    await ui.evaluate(() => {
+      const scope = globalThis as unknown as { oriel: OrielBridge; asked: Prompt[] };
+      scope.asked = [];
+      scope.oriel.on('state', (event) => {
+        if (event.slice === 'prompts') {
+          scope.asked.push(...event.value.prompts);
+        }
+      });
+    });
+    await invoke(ui, 'nav:go', { id: activeId ?? '', url: EMBED });
+    const page = await pageByUrl(app, EMBED);
+
+    // The frame gets the server's refusal, as if the person had said no.
+    await expect(page.locator('#state')).toHaveText('answered');
+    await expect(page.frameLocator('iframe').getByRole('heading', { level: 1 })).toHaveText(
+      'Sign in needed',
+    );
+    expect((await slice(ui, 'prompts')).prompts).toEqual([]);
+    const asked = await ui.evaluate(() => (globalThis as unknown as { asked: Prompt[] }).asked);
+    expect(asked).toEqual([]);
+  });
+
+  test('a frame from the page’s own server may ask, and names that server', async ({ app, ui }) => {
+    const EMBED = `${SITE}/auth-embed?from=own`;
+    const { activeId } = await slice(ui, 'tabs');
+    await invoke(ui, 'nav:go', { id: activeId ?? '', url: EMBED });
+    const page = await pageByUrl(app, EMBED);
+
+    const prompt = await onlyPrompt(ui);
+    expect(prompt).toMatchObject({ kind: 'signIn', host: new URL(SITE).host, realm: 'Fixture' });
+    await expect(page.locator('#state')).toHaveText('waiting');
+
+    await invoke(ui, 'prompt:sign-in', {
+      id: prompt.id,
+      username: 'oriel',
+      password: 'lighthouse',
+    });
+    await expect(page.locator('#state')).toHaveText('answered');
+    await expect(page.frameLocator('iframe').getByRole('heading', { level: 1 })).toHaveText(
+      'Signed in',
+    );
   });
 });

@@ -6,6 +6,7 @@ import {
   type WebContents,
 } from 'electron';
 import type { PromptAnswers, PromptQueue, TabOwner } from '../services';
+import { mayAskToSignIn } from './sign-in-rules';
 
 /** A listener of Electron's `login` event. */
 export type LoginListener = (
@@ -47,7 +48,9 @@ function shownRealm(realm: string): string {
 
 /**
  * Answers a server's or a proxy's request for a user name and password by asking the person. Only a tab is
- * answered: a challenge from anything else is left alone, and Electron then cancels it.
+ * answered: a challenge from anything else is left alone, and Electron then cancels it. And a tab is asked
+ * only for what is its own (`mayAskToSignIn`): a part of a page that comes from another server is cancelled
+ * without a question.
  */
 export function watchSignIn(deps: SignInDeps): void {
   const source = deps.app ?? electronApp;
@@ -122,7 +125,18 @@ export function watchSignIn(deps: SignInDeps): void {
     event.preventDefault();
     // Once taken, a challenge is answered whatever happens: a request left unanswered would hang its page.
     void Promise.resolve()
-      .then(() => answerTo(contents, tab, details, authInfo))
+      .then(() =>
+        mayAskToSignIn(
+          {
+            url: details.url,
+            navigation: details.isRequestForNavigation,
+            proxy: authInfo.isProxy,
+          },
+          tab,
+        )
+          ? answerTo(contents, tab, details, authInfo)
+          : null,
+      )
       .catch(() => null)
       .then((answer) => {
         try {
