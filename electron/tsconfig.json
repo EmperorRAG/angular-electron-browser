@@ -1,0 +1,14 @@
+/* Electron main process. Type-check only: tools/electron-build.mjs bundles it with esbuild. */
+/* DOM is in `lib` because main reuses the library's pure shortcut grammar, whose file also types KeyboardEvent. */
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "importHelpers": false,
+    "experimentalDecorators": false,
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"]
+  },
+  "include": ["main/**/*.ts", "testing/**/*.ts"],
+  "exclude": ["**/*.spec.ts"]
+}

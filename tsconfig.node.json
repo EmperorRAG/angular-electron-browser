@@ -1,0 +1,19 @@
+/* Node-side code that is not bundled: the Vitest specs of contract/ and electron/, the Playwright suite and both runner configs. */
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "importHelpers": false,
+    "experimentalDecorators": false,
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"]
+  },
+  "include": [
+    "contract/**/*.spec.ts",
+    "electron/**/*.spec.ts",
+    "electron/main/globals.d.ts",
+    "e2e/**/*.ts",
+    "vitest.config.mts",
+    "playwright.config.ts"
+  ]
+}

@@ -1,0 +1,57 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+const ROOT = path.resolve(__dirname, '..', '..');
+
+function sources(folder: string): string[] {
+  return readdirSync(folder, { withFileTypes: true, recursive: true })
+    .filter(
+      (entry) => entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.spec.ts'),
+    )
+    .map((entry) => path.join(entry.parentPath, entry.name));
+}
+
+const importsElectron = (file: string): boolean =>
+  /from 'electron'|require\('electron'\)/.test(readFileSync(file, 'utf8'));
+const relative = (file: string): string => path.relative(ROOT, file);
+
+describe('module boundaries', () => {
+  it('keeps the contract free of Electron and of Angular', () => {
+    for (const file of sources(path.join(ROOT, 'contract'))) {
+      const text = readFileSync(file, 'utf8');
+      expect(/from '(electron|@angular\/[^']+|node:[^']+)'/.test(text), relative(file)).toBe(false);
+    }
+  });
+
+  // Pure modules hold the rules (what may load, where views go, what a permission gets). They take plain data
+  // so they can be tested without Electron; this list is the promise that they stay that way.
+  it('keeps the pure main-process modules free of Electron', () => {
+    const pure = [
+      'electron/main/permissions/policy.ts',
+      'electron/main/sessions/csp.ts',
+      'electron/main/sessions/placeholder-protocol.ts',
+      'electron/main/sessions/ui-protocol.ts',
+      'electron/main/sessions/url-policy.ts',
+      'electron/main/sessions/user-agent.ts',
+      'electron/main/windows/layout.ts',
+      'electron/main/windows/page-area.ts',
+      'electron/main/ipc/publisher.ts',
+    ];
+    for (const file of pure) {
+      expect(importsElectron(path.join(ROOT, file)), file).toBe(false);
+    }
+  });
+
+  it('lets the preload import nothing but Electron and the contract', () => {
+    for (const file of sources(path.join(ROOT, 'electron', 'preload'))) {
+      const imports = [...readFileSync(file, 'utf8').matchAll(/from '([^']+)'/g)].map(
+        (match) => match[1],
+      );
+      expect(
+        imports.filter((name) => name !== 'electron' && name !== '@oriel/contract'),
+        relative(file),
+      ).toEqual([]);
+    }
+  });
+});

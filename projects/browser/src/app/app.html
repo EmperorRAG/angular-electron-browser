@@ -1,0 +1,47 @@
+<header class="shell__chrome">
+  <!-- The strip is the window's title bar: its padding leaves room for the window buttons. -->
+  <div
+    class="shell__strip"
+    [style.padding-inline-start.px]="titleBar().start"
+    [style.padding-inline-end.px]="titleBar().end"
+  >
+    <ori-tab-strip
+      dragRegion
+      [shortcuts]="false"
+      [tabs]="tabs()"
+      [selected]="selectedId()"
+      (selectedChange)="activate($event)"
+      (closeTab)="closeTab($event)"
+      (newTab)="newTab()"
+      (moveTab)="moveTab($event)"
+    />
+  </div>
+  <ori-nav-toolbar
+    [canGoBack]="active()?.canGoBack ?? false"
+    [canGoForward]="active()?.canGoForward ?? false"
+    [loading]="active()?.loading ?? false"
+    (back)="back()"
+    (forward)="forward()"
+    (reload)="reload()"
+    (stop)="stop()"
+    (home)="home()"
+  >
+    <ori-omnibox
+      [url]="address()"
+      [security]="active()?.security ?? 'internal'"
+      [(query)]="query"
+      (navigate)="go($event)"
+    />
+  </ori-nav-toolbar>
+</header>
+
+<div class="shell__page" oriPageSlot role="region" aria-label="Page content">
+  @if (notice(); as notice) {
+    <main class="shell__notice">
+      <h1>{{ notice.heading }}</h1>
+      @if (notice.detail) {
+        <p>{{ notice.detail }}</p>
+      }
+    </main>
+  }
+</div>

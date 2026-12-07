@@ -1,0 +1,43 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.shell__chrome {
+  flex: none;
+}
+
+.shell__strip {
+  background: var(--mat-sys-surface-container);
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+// Transparent: the tab's native view sits exactly here. Oriel's own pages paint over it.
+.shell__page {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.shell__notice {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: 48px;
+  background: var(--mat-sys-surface-container-lowest);
+  color: var(--mat-sys-on-surface);
+
+  h1 {
+    margin: 0 0 8px;
+    font: var(--mat-sys-headline-small);
+  }
+
+  p {
+    margin: 0;
+    color: var(--mat-sys-on-surface-variant);
+    font: var(--mat-sys-body-large);
+    overflow-wrap: anywhere;
+  }
+}

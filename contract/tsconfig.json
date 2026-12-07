@@ -1,0 +1,14 @@
+/* The contract is shared by the Electron main process, the preload and the Angular UI. */
+/* No DOM and no Node types here: if this compiles, the contract is plain TypeScript both sides can load. */
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "importHelpers": false,
+    "experimentalDecorators": false,
+    "lib": ["ES2023"],
+    "types": []
+  },
+  "include": ["**/*.ts"],
+  "exclude": ["**/*.spec.ts"]
+}

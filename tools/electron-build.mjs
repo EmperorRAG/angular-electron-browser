@@ -1,0 +1,45 @@
+// Bundles the Electron side of the browser:
+//   electron/main/main.ts          -> dist/electron/main.js      (main process, Node 24)
+//   electron/preload/ui-preload.ts -> dist/electron/preload.js   (the window UI's preload)
+//
+//   npm run build:electron                 production bundles
+//   node tools/electron-build.mjs --dev    source maps and __ORIEL_DEV__ (tools/dev.mjs watches with these)
+//
+// The preload is ONE CommonJS file built for the "browser" platform on purpose: a sandboxed preload may require
+// only `electron`, so an import from Node fails this build instead of failing when the window opens.
+import { pathToFileURL } from 'node:url';
+import { build, context } from 'esbuild';
+
+const OUT = 'dist/electron';
+
+export function targets(dev = false) {
+  const shared = {
+    bundle: true,
+    format: 'cjs',
+    external: ['electron'],
+    minify: false,
+    legalComments: 'none',
+    logLevel: 'info',
+    sourcemap: dev ? 'linked' : false,
+    define: { __ORIEL_DEV__: String(dev) },
+  };
+  return {
+    main: { ...shared, entryPoints: ['electron/main/main.ts'], outfile: `${OUT}/main.js`, platform: 'node', target: 'node24', tsconfig: 'electron/tsconfig.json' },
+    preload: { ...shared, entryPoints: ['electron/preload/ui-preload.ts'], outfile: `${OUT}/preload.js`, platform: 'browser', target: 'chrome156', tsconfig: 'electron/tsconfig.preload.json' },
+  };
+}
+
+/** Rebuilds on every change. `onEnd(name, result)` runs after each build, the first one included. */
+export async function watch(onEnd) {
+  const contexts = await Promise.all(
+    Object.entries(targets(true)).map(([name, options]) =>
+      context({ ...options, plugins: [{ name: 'notify', setup: (b) => b.onEnd((result) => onEnd(name, result)) }] }),
+    ),
+  );
+  await Promise.all(contexts.map((c) => c.watch()));
+  return () => Promise.all(contexts.map((c) => c.dispose()));
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await Promise.all(Object.values(targets(process.argv.includes('--dev'))).map((options) => build(options)));
+}
