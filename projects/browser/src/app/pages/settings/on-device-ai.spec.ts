@@ -403,7 +403,6 @@ describe('OnDeviceAi', () => {
         { kind: 'partial', receivedBytes: SOME },
         { kind: 'ready' },
       ] as const) {
-        publish(status);
         const fixture = await render(status);
         expect(progressBar(fixture), status.kind).toBeNull();
         fixture.destroy();
