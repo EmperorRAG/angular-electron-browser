@@ -33,6 +33,9 @@
 //   /keys                     prevents the default of every keydown and puts the key in the title: key:Meta+t
 //   /drag                     the whole body is `app-region: drag`; its button changes the title when clicked
 //   /icon, /favicon.svg       a page with <link rel="icon" href="/favicon.svg">, and that icon
+//   /tracked-icon?id=<id>     a page whose icon is /tracked-icon.svg?id=<id> on the site's other loopback name;
+//                             that icon sets the cookie `icon=1`, and /tracked-icon/cookie?id=<id> prints the
+//                             Cookie header the request for it carried (404 until the icon has been asked for)
 //   /audio                    a button that plays a 3-second tone with Web Audio
 //   /cookies/set              sets the cookie `fixture=1; Path=/; SameSite=None; Secure`
 //   /cookies/show             prints the request's Cookie header
@@ -50,6 +53,8 @@ export const FIXTURE_PORT = Number(process.env.ORIEL_FIXTURE_PORT ?? 4310);
 
 const KIB = 1024;
 const SLOWEST = 10_000;
+/** The Cookie header that each request for a tracked icon carried, by the icon's id. Both listeners share it. */
+const ICON_COOKIES = new Map();
 const SIGNED_IN = `Basic ${Buffer.from('oriel:lighthouse').toString('base64')}`;
 
 const page = (title, body = '', head = '') =>
@@ -404,6 +409,38 @@ const ROUTES = {
     }
   },
   '/favicon.svg': ({ response }) => sendFile(response, 'image/svg+xml', FAVICON),
+  '/tracked-icon': ({ request, response, url }) => {
+    const other = (request.headers.host ?? '').startsWith('localhost') ? '127.0.0.1' : 'localhost';
+    const id = encodeURIComponent(url.searchParams.get('id') ?? '');
+    const icon = `http://${other}:${request.socket.localPort}/tracked-icon.svg?id=${id}`;
+    send(
+      response,
+      200,
+      page(
+        'Tracked icon',
+        `<p>This page takes its icon from this site under its other name, ${other}, which notes the cookies it is sent.</p>`,
+        `<link rel="icon" href="${icon}">`,
+      ),
+    );
+  },
+  '/tracked-icon.svg': ({ request, response, url }) => {
+    ICON_COOKIES.set(url.searchParams.get('id') ?? '', request.headers.cookie ?? '');
+    response
+      .writeHead(200, {
+        'content-type': 'image/svg+xml',
+        'cache-control': 'no-store',
+        'set-cookie': 'icon=1; Path=/; SameSite=None; Secure',
+      })
+      .end(FAVICON);
+  },
+  '/tracked-icon/cookie': ({ response, url }) => {
+    const cookie = ICON_COOKIES.get(url.searchParams.get('id') ?? '');
+    if (cookie === undefined) {
+      send(response, 404, page('Not found'));
+    } else {
+      sendFile(response, 'text/plain; charset=utf-8', cookie);
+    }
+  },
   '/image.svg': ({ response }) => sendFile(response, 'image/svg+xml', IMAGE),
   '/cookies/set': ({ response }) =>
     send(response, 200, page('Cookie set', '<p><a href="/cookies/show">Show the cookies</a></p>'), {

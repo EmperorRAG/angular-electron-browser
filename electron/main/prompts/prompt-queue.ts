@@ -55,5 +55,15 @@ export function createPromptQueue(): PromptQueue {
     cancelForTab(tabId) {
       settle((each) => each.prompt.tabId === tabId, null);
     },
+    within: (its) => ({
+      answer: (id, kind, answer) =>
+        settle(
+          ({ prompt }) => prompt.id === id && prompt.kind === kind && its(prompt.tabId),
+          answer,
+        ),
+      cancel(id) {
+        settle(({ prompt }) => prompt.id === id && its(prompt.tabId), null);
+      },
+    }),
   };
 }

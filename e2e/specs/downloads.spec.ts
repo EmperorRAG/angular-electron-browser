@@ -40,6 +40,10 @@ async function go(ui: Page, url: string): Promise<void> {
   await invoke(ui, 'nav:go', { id: activeId ?? '', url });
 }
 
+/** The window UIs of the app: one per window. */
+const windowUis = (app: ElectronApplication): Page[] =>
+  app.windows().filter((page) => UI.test(page.url()));
+
 const listed = async (ui: Page): Promise<readonly DownloadState[]> =>
   (await slice(ui, 'downloads')).items;
 
@@ -435,6 +439,38 @@ test.describe('downloads', () => {
     const when = Number.parseInt((await quarantineOf(file)).split(';')[1] ?? '', 16);
     expect(when).toBeGreaterThanOrEqual(before - 1);
     expect(when).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+  });
+
+  test('news of a download is told in a window of its own profile, and in no other', async ({
+    app,
+    ui,
+  }) => {
+    await invoke(ui, 'command:run', { id: 'window.newPrivate' });
+    await expect.poll(() => windowUis(app).length).toBe(2);
+    const privateUi = windowUis(app).find((page) => page !== ui);
+    if (!privateUi) {
+      throw new Error('The private window did not open.');
+    }
+    await privateUi.waitForSelector('ori-root [role="tab"]');
+    expect((await slice(privateUi, 'window')).private).toBe(true);
+    const inNormal = await watchNotices(ui);
+    const inPrivate = await watchNotices(privateUi);
+
+    // The private window is the one opened last. The normal window's download is still that window's news.
+    await go(ui, REPORT);
+    const first = await newest(ui, 1);
+    await inState(ui, first.id, 'complete');
+    await expect.poll(inNormal).toEqual([told('Downloaded “report.txt”')]);
+    expect(await inPrivate()).toEqual([]);
+    expect(await listed(privateUi)).toEqual([]);
+
+    // The private window's download is told there, and the normal window hears nothing of it.
+    await go(privateUi, REPORT);
+    const second = await newest(privateUi, 1);
+    await inState(privateUi, second.id, 'complete');
+    await expect.poll(inPrivate).toEqual([told('Downloaded “report (1).txt”')]);
+    expect(await inNormal()).toHaveLength(1);
+    expect(await listed(ui)).toHaveLength(1);
   });
 
   test('removing and clearing change the list and leave the files', async ({ ui, profile }) => {

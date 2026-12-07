@@ -129,6 +129,7 @@ Every page is a complete document with one `h1`, fictional content and no outsid
 | `/redirect?to=<path>`, `/slow?ms=<n>`, `/status/404`, `/status/500`, `/auth` | Redirects, slow loads, error statuses and HTTP sign-in (`oriel` / `lighthouse`). |
 | `/permission`, `/beforeunload`, `/fullscreen`, `/keys`, `/drag`, `/audio`, `/icon` | What a page may ask of a browser: permissions, a question before it is left, full screen, every key, a drag region, sound and an icon. |
 | `/cookies/set`, `/cookies/show`, `/third-party`, `/echo/headers` | Cookies as the first party and as a third party, and the request's headers as JSON. |
+| `/tracked-icon?id=<id>`, `/tracked-icon/cookie?id=<id>` | A page whose icon comes from the site's other name and sets a cookie, and the `Cookie` header the request for that icon carried: the browser fetches icons itself, and must send none. |
 | `/bridge`, `/__ready` | The bridge check (a web page must not get `window.oriel`) and Playwright's check that the server is up. |
 
 `/permission` writes `granted`, `denied` or the error's name. Its camera button needs a camera: start the app with `--use-fake-device-for-media-stream`, or it writes an error's name such as `NotFoundError`.

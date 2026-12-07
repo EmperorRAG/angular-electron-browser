@@ -13,6 +13,7 @@ import { createCommandRunner } from './commands/run-command';
 import { UI_ROOT } from './paths';
 import { openStorage } from './persistence/storage';
 import { watchSignIn } from './prompts/sign-in';
+import { guardClientCertificates } from './security/client-certificates';
 import { guardAllWebContents } from './security/web-contents-guard';
 import type { Services } from './services';
 import { createSessionKeeper, type SessionKeeper } from './session-restore/session-keeper';
@@ -63,6 +64,7 @@ if (app.isPackaged) {
 
 app.userAgentFallback = browserUserAgent(app.userAgentFallback);
 guardAllWebContents();
+guardClientCertificates();
 
 /** Development only: `tools/dev.mjs` rebuilds the UI into `dist/browser`; show the new build at once. */
 function reloadUiWhenRebuilt(windows: WindowManager): void {
@@ -105,7 +107,7 @@ async function start(): Promise<void> {
   const services: Services = createServices({
     storage,
     ownerOf: (contents) => windows.ownerOf(contents),
-    notify: (notice) => windows.notify(notice),
+    notify: (notice, isPrivate) => windows.notify(notice, isPrivate),
   });
   // What the last run left is read here, before this run has a window to write about.
   const session: SessionKeeper = createSessionKeeper({

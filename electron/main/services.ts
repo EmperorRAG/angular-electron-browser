@@ -126,7 +126,15 @@ export interface PromptQueue extends Store<PromptsState> {
   cancel(id: string): void;
   /** The tab closed or went to another page: whatever it was asking is over. */
   cancelForTab(tabId: string): void;
+  /**
+   * The queue as one window may use it: it answers and cancels only the questions of the tabs that are `its`.
+   * A question of another window's tab is left as it is, and `answer` says `false`.
+   */
+  within(its: (tabId: string) => boolean): PromptAnswerer;
 }
+
+/** The part of the queue that settles questions. */
+export type PromptAnswerer = Pick<PromptQueue, 'answer' | 'cancel'>;
 
 /** The tab a page belongs to, for services that are handed a `WebContents` by Electron. */
 export interface TabOwner {
@@ -190,7 +198,12 @@ export interface Services {
   /** The browser is quitting: lets go of every file a profile holds open. Nothing is recorded after this. */
   close(): void;
   /** Says something in a snack bar of the window that has focus. */
-  notify(notice: NoticeEvent): void;
+  /**
+   * Tells the person something, in the window they used last. News of one profile (`isPrivate` given) goes
+   * to that profile's windows only: a private window's download is not named in a normal window, nor the
+   * other way round.
+   */
+  notify(notice: NoticeEvent, isPrivate?: boolean): void;
   /** Asks the person, then hands the address to the system. Never opens anything unasked. */
   openExternal(request: ExternalRequest): void;
 }

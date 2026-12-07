@@ -90,3 +90,38 @@ test.describe('third-party cookies', () => {
     expect(await cookieOfOtherSite(app, ui)).toBe('fixture=1');
   });
 });
+
+test.describe('the icon of a page', () => {
+  const SERVED = /^oriel:\/\/chrome\/_favicon\/[0-9a-f]{32}$/;
+
+  /** What the other site was sent with the request for the icon `id`, or `null` while nobody has asked for it. */
+  async function cookieSentForIcon(id: string): Promise<string | null> {
+    const answer = await fetch(`${OTHER}/tracked-icon/cookie?id=${id}`);
+    return answer.ok ? answer.text() : null;
+  }
+
+  for (const blocked of [true, false]) {
+    test(`is asked for without cookies, and sets none, with third-party cookies ${blocked ? 'blocked' : 'allowed'}`, async ({
+      app,
+      ui,
+    }) => {
+      await invoke(ui, 'settings:set', { blockThirdPartyCookies: blocked });
+      await setCookieOnOtherSite(app, ui);
+      expect(await cookieOfOtherSite(app, ui)).toBe('fixture=1');
+
+      // The page takes its icon from the other site: a tracker's way of being asked on every page.
+      const id = `icon-${blocked ? 'blocked' : 'allowed'}-${Date.now()}`;
+      const { activeId } = await slice(ui, 'tabs');
+      await invoke(ui, 'nav:go', { id: activeId ?? '', url: `${SITE}/tracked-icon?id=${id}` });
+      await pageByUrl(app, `${SITE}/tracked-icon?id=${id}`);
+      await expect
+        .poll(async () => (await slice(ui, 'tabs')).tabs[0]?.favicon ?? '')
+        .toMatch(SERVED);
+
+      // The browser asked for the icon itself. It sent the other site nothing that says who is asking,
+      expect(await cookieSentForIcon(id)).toBe('');
+      // and it did not keep the cookie the icon came with.
+      expect(await cookieOfOtherSite(app, ui)).toBe('fixture=1');
+    });
+  }
+});

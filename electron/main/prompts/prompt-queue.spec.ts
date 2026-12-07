@@ -60,6 +60,46 @@ describe('prompt queue', () => {
     expect(await other).toBeNull();
   });
 
+  it('lets a window answer the questions of its own tabs and no others', async () => {
+    const queue = createPromptQueue();
+    const mine = queue.ask(camera('tab-1'));
+    const theirs = queue.ask(camera('tab-2'));
+    const [first, second] = queue.get().prompts;
+    const window = queue.within((tabId) => tabId === 'tab-1');
+
+    // Another window's question stays where it is, whatever this window says of it.
+    expect(window.answer(second?.id ?? '', 'permission', { allow: true, remember: true })).toBe(
+      false,
+    );
+    window.cancel(second?.id ?? '');
+    expect(queue.get().prompts.map((prompt) => prompt.tabId)).toEqual(['tab-1', 'tab-2']);
+
+    // Its own it answers, once, and only as the kind of question it is.
+    expect(window.answer(first?.id ?? '', 'signIn', { username: 'ada', password: 'x' })).toBe(
+      false,
+    );
+    expect(window.answer(first?.id ?? '', 'permission', { allow: true, remember: false })).toBe(
+      true,
+    );
+    expect(await mine).toEqual({ allow: true, remember: false });
+    expect(window.answer(first?.id ?? '', 'permission', { allow: true, remember: false })).toBe(
+      false,
+    );
+    expect(queue.get().prompts.map((prompt) => prompt.tabId)).toEqual(['tab-2']);
+
+    // The other window settles its own.
+    queue.within((tabId) => tabId === 'tab-2').cancel(second?.id ?? '');
+    expect(await theirs).toBeNull();
+    expect(queue.get().prompts).toEqual([]);
+  });
+
+  it('lets a window cancel a question of its own tabs', async () => {
+    const queue = createPromptQueue();
+    const asked = queue.ask(camera('tab-1'));
+    queue.within((tabId) => tabId === 'tab-1').cancel(queue.get().prompts[0]?.id ?? '');
+    expect(await asked).toBeNull();
+  });
+
   it('tells listeners when the list changes', () => {
     const queue = createPromptQueue();
     let told = 0;

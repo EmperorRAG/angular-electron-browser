@@ -49,7 +49,8 @@ export interface WindowManager {
   ownerOf(contents: WebContents): TabOwner | undefined;
   /** The window that holds a page, as a tab or as its UI. */
   windowOf(contents: WebContents): OrielWindow | undefined;
-  notify(notice: NoticeEvent): void;
+  /** Tells the window used last. With `isPrivate`, the window of that profile used last, or nobody. */
+  notify(notice: NoticeEvent, isPrivate?: boolean): void;
   /** The windows a saved session keeps, as they are now, the one used last at the end. Never a private one. */
   snapshots(): readonly SavedWindow[];
 }
@@ -143,8 +144,12 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     },
     windowOf: (contents) =>
       windows.find((window) => window.ui.webContents === contents || window.tabs.ownerOf(contents)),
-    notify(notice) {
-      current()?.notify(notice);
+    notify(notice, isPrivate) {
+      const window =
+        isPrivate === undefined
+          ? current()
+          : windows.findLast((each) => each.profile.private === isPrivate);
+      window?.notify(notice);
     },
     snapshots: () =>
       windows.filter((window) => !window.profile.private).map((window) => window.snapshot()),

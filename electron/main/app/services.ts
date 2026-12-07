@@ -1,4 +1,4 @@
-import { app, shell, type WebContents } from 'electron';
+import { app, type Session, shell, type WebContents } from 'electron';
 import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
 import { createBookmarksStore } from '../bookmarks/bookmarks-store';
@@ -20,7 +20,18 @@ export interface ServicesDeps {
   readonly storage: Storage;
   /** Which tab a page belongs to. The windows know; they are made after the services. */
   readonly ownerOf: (contents: WebContents) => TabOwner | undefined;
-  readonly notify: (notice: NoticeEvent) => void;
+  /** Tells the person something. With `isPrivate`, only in a window of that profile. */
+  readonly notify: (notice: NoticeEvent, isPrivate?: boolean) => void;
+}
+
+/**
+ * Asks for a site's icon. A page names the address, and the main process asks for it: no page is behind the
+ * request, so the network would take it for the browser's own and send the site's cookies along, whatever the
+ * person chose about third-party cookies. An icon needs none. It is asked for without cookies and without a
+ * saved sign-in, and what it tries to set is not kept.
+ */
+function fetchIcon(session: Session, url: string, signal: AbortSignal): Promise<Response> {
+  return session.fetch(url, { signal, credentials: 'omit' });
 }
 
 /** Call once, after the app is ready. */
@@ -45,7 +56,7 @@ export function createServices(deps: ServicesDeps): Services {
   );
   // The normal profile's icons exist before the profile does: the bookmarks of any window show them.
   const favicons: Favicons = createFavicons({
-    request: (url, signal) => services.profile(false).session.fetch(url, { signal }),
+    request: (url, signal) => fetchIcon(services.profile(false).session, url, signal),
     folder: storage.folder === null ? null : path.join(storage.folder, 'favicons'),
     sites: storage.file('favicon-sites'),
   });
@@ -62,7 +73,8 @@ export function createServices(deps: ServicesDeps): Services {
       freeBytes,
       // A private window's files are marked too. The mark holds no address, and nothing else is recorded.
       mark: (file) => markAsDownloaded(file, app.getName()),
-      notify: deps.notify,
+      // News of a download names its file: it is told in a window of the profile that downloaded it.
+      notify: (notice) => deps.notify(notice, isPrivate),
       file: isPrivate ? null : storage.file('downloads'),
     });
     downloads.watch(session);
@@ -79,7 +91,10 @@ export function createServices(deps: ServicesDeps): Services {
       downloads,
       permissions,
       favicons: isPrivate
-        ? createFavicons({ request: (url, signal) => session.fetch(url, { signal }), folder: null })
+        ? createFavicons({
+            request: (url, signal) => fetchIcon(session, url, signal),
+            folder: null,
+          })
         : favicons,
       certificateExceptions: new Set(),
     };

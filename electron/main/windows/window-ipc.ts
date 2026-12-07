@@ -25,7 +25,9 @@ export interface WindowHandlerDeps {
 export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
   const { window, services, area } = deps;
   const { tabs, profile } = window;
-  const { bookmarks, prompts, settings } = services;
+  const { bookmarks, settings } = services;
+  // Every window's questions share one queue. A window answers the ones of its own tabs and no others.
+  const prompts = services.prompts.within((tabId) => tabs.has(tabId));
 
   return {
     'state:get': deps.snapshot,
