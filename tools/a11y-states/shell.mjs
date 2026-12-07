@@ -19,6 +19,16 @@ export const STATES = [
     proof: 'role=region[name="Page content"]',
   },
   {
+    // The list of suggestions hangs from the address bar, over the page area.
+    name: 'address bar suggestions',
+    skip: WEB_PAGE,
+    steps: async (page, mock) => {
+      await mock.invoke('tab:activate', { id: 'mock-2' });
+      await page.getByRole('combobox', { name: 'Address and search bar' }).fill('tide');
+    },
+    proof: 'ori-omnibox [role="option"]',
+  },
+  {
     name: 'new tab page',
     proof: 'main:not([hidden]) ori-new-tab-page h1',
   },

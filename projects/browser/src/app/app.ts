@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 import { type OriTabMove, parseInternalUrl, resolveNavigation } from '@oriel/contract';
 import { OriNavToolbar, OriOmnibox, OriTabStrip } from 'oriel-ui';
+import { AddressSuggestions } from './address/suggestions';
 import { ORIEL_BRIDGE } from './bridge/bridge';
 import { UiCommands } from './commands/ui-commands';
 import { OmniboxRaise } from './overlay/omnibox-raise';
@@ -52,6 +53,7 @@ export class App {
   private readonly bridge = inject(ORIEL_BRIDGE);
   private readonly state = inject(BrowserState);
   private readonly commands = inject(UiCommands);
+  private readonly suggester = inject(AddressSuggestions);
   private readonly omnibox = viewChild.required(OriOmnibox);
   protected readonly omniboxElement = viewChild(OriOmnibox, { read: ElementRef<HTMLElement> });
   protected readonly siteInfoOpen = signal(false);
@@ -63,6 +65,8 @@ export class App {
   /** Follows the main process, and shows a click at once while its answer is on the way. */
   protected readonly selectedId = linkedSignal(() => this.state.activeId() ?? undefined);
   protected readonly query = signal('');
+  /** What the address bar offers for the text typed so far. */
+  protected readonly suggestions = computed(() => this.suggester.matching(this.query()));
   /** A web page is showing: the page area holds the tab's native view, not something the UI draws. */
   protected readonly showsWebPage = computed(() => this.active()?.content.kind === 'web');
 
@@ -124,6 +128,14 @@ export class App {
 
   protected duplicateTab(id: string): void {
     void this.bridge.invoke('tab:duplicate', { id });
+  }
+
+  /**
+   * The address bar has focus, or is being typed in: have the history at hand. Focus alone is not enough, since
+   * the field keeps it while the person reads the page they went to from it.
+   */
+  protected refreshSuggestions(): void {
+    this.suggester.refresh();
   }
 
   protected go(text: string): void {

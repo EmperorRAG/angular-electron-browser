@@ -36,6 +36,9 @@
       [url]="address()"
       [security]="active()?.security ?? 'internal'"
       [(query)]="query"
+      [suggestions]="suggestions()"
+      (focusin)="refreshSuggestions()"
+      (input)="refreshSuggestions()"
       (navigate)="go($event)"
       (siteInfo)="siteInfoOpen.set(true)"
     />
