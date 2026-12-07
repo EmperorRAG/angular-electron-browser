@@ -5,12 +5,21 @@ function setUp(windowFocused = true) {
   const window = { focused: windowFocused };
   /** Where the keyboard was sent, oldest first: a page's name, or `ui`. */
   const sent: string[] = [];
+  /** What waits for the moment to be over. */
+  let waiting: (() => void)[] = [];
   const keyboard = createKeyboard<string>({
     windowFocused: () => window.focused,
     focusPage: (page) => sent.push(page),
     focusUi: () => sent.push('ui'),
+    afterThisMoment: (done) => waiting.push(done),
   });
-  return { keyboard, sent, window };
+  /** The system has said all it had to say: whatever happens next is something else. */
+  const momentOver = (): void => {
+    const due = waiting;
+    waiting = [];
+    due.forEach((done) => done());
+  };
+  return { keyboard, sent, window, momentOver };
 }
 
 describe('keyboard', () => {
@@ -45,11 +54,12 @@ describe('keyboard', () => {
   });
 
   it('moves nothing when the window UI has the keyboard', () => {
-    const { keyboard, sent } = setUp();
+    const { keyboard, sent, momentOver } = setUp();
     keyboard.shown('a');
     keyboard.pageFocused('a');
     // The person goes to the address bar, then another tab is shown, then a failed page.
     keyboard.uiFocused();
+    momentOver();
     keyboard.shown('b');
     keyboard.shown(null);
     expect(sent).toEqual([]);
@@ -89,6 +99,84 @@ describe('keyboard', () => {
     keyboard.pageFocused('a');
     keyboard.shown(null);
     expect(sent).toEqual(['ui', 'ui']);
+  });
+
+  describe('where the system gives the keyboard to the window UI as the view that has it is destroyed', () => {
+    it('hands the keyboard on to the page behind the one that closed', () => {
+      const { keyboard, sent, momentOver } = setUp();
+      keyboard.shown('a');
+      keyboard.pageFocused('a');
+
+      // Windows and Linux, as the tab of "a" closes: the window UI has the keyboard, then "a" is gone.
+      keyboard.uiFocused();
+      keyboard.shown('b');
+      momentOver();
+
+      expect(sent).toEqual(['b']);
+    });
+
+    it('tells the window UI that it has the keyboard when it draws what is behind the page that closed', () => {
+      const { keyboard, sent, momentOver } = setUp();
+      keyboard.shown('a');
+      keyboard.pageFocused('a');
+
+      keyboard.uiFocused();
+      keyboard.shown(null);
+      momentOver();
+
+      expect(sent).toEqual(['ui']);
+    });
+
+    it('hands the keyboard on once', () => {
+      const { keyboard, sent, momentOver } = setUp();
+      keyboard.shown('a');
+      keyboard.pageFocused('a');
+      keyboard.uiFocused();
+      keyboard.shown('b');
+      keyboard.shown('b');
+      momentOver();
+      keyboard.shown('b');
+      expect(sent).toEqual(['b']);
+    });
+
+    it('still hands it on when the page is shown once more before it is gone', () => {
+      const { keyboard, sent } = setUp();
+      keyboard.shown('a');
+      keyboard.pageFocused('a');
+      keyboard.uiFocused();
+      // Something else about the tabs changed in the same moment.
+      keyboard.shown('a');
+      expect(sent).toEqual([]);
+      keyboard.shown('b');
+      expect(sent).toEqual(['b']);
+    });
+
+    it('hands it on from a page the person went back into, as from any other', () => {
+      const { keyboard, sent } = setUp();
+      keyboard.shown('a');
+      keyboard.pageFocused('a');
+      // Into the window UI and back into the page, all within a moment. Then the page fails.
+      keyboard.uiFocused();
+      keyboard.pageFocused('a');
+      keyboard.shown(null);
+      expect(sent).toEqual(['ui']);
+    });
+
+    it('holds the keyboard back in a window behind others, and hands it on when the window comes forward', () => {
+      const { keyboard, sent, window, momentOver } = setUp();
+      keyboard.shown('a');
+      keyboard.pageFocused('a');
+      window.focused = false;
+
+      keyboard.uiFocused();
+      keyboard.shown('b');
+      momentOver();
+      expect(sent).toEqual([]);
+
+      window.focused = true;
+      keyboard.settle();
+      expect(sent).toEqual(['b']);
+    });
   });
 
   describe('in a window behind others', () => {

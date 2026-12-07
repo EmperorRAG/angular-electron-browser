@@ -346,6 +346,9 @@ export function createTabController(deps: TabControllerDeps): TabController {
     focusUi: () => {
       keyboardLeft = true;
     },
+    afterThisMoment: (done) => {
+      setImmediate(done);
+    },
   });
   const pinnedCount = (): number => tabs.filter((tab) => tab.pinned).length;
 

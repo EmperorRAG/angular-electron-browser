@@ -171,6 +171,24 @@ test.describe('the keyboard follows the page area', () => {
     await expect.poll(() => uiHasFocus(app)).toBe(true);
   });
 
+  test('closing the tab of a page sends it into the page of the tab behind it', async ({
+    app,
+    ui,
+    focus,
+  }) => {
+    void focus;
+    await show(app, ui, HELLO);
+    await invoke(ui, 'tab:new', { url: LONG });
+    await expect.poll(() => stackTop(app)).toBe(LONG);
+    await giveFocus(app, LONG);
+    await expect.poll(() => hasFocus(app, LONG)).toBe(true);
+
+    await pressKey(app, LONG, 'W', MOD);
+
+    await expect.poll(() => activeUrl(ui)).toBe(HELLO);
+    await expect.poll(() => hasFocus(app, HELLO)).toBe(true);
+  });
+
   test('a find bar that leaves with its tab sends it into the page of the next tab', async ({
     app,
     ui,
