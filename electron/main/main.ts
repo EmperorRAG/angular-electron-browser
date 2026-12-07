@@ -45,6 +45,20 @@ for (const [name, variable] of [
   }
 }
 
+// Nobody drives a packaged browser from outside. Chromium's own debugging switches would hand any program that
+// can start Oriel its pages, cookies and all, and no fuse covers them (the fuses cover Node's `--inspect`), so
+// they are dropped before Chromium reads them. Unpackaged, the end-to-end tests start the app with them.
+if (app.isPackaged) {
+  for (const name of [
+    'remote-debugging-port',
+    'remote-debugging-pipe',
+    'remote-debugging-address',
+    'remote-allow-origins',
+  ]) {
+    app.commandLine.removeSwitch(name);
+  }
+}
+
 app.userAgentFallback = browserUserAgent(app.userAgentFallback);
 guardAllWebContents();
 

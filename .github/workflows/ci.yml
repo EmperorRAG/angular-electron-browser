@@ -69,6 +69,13 @@ jobs:
       - name: End-to-end tests
         if: runner.os != 'Linux'
         run: npm run e2e
+      # Packages the build, hardens its fuses and starts the packaged app once.
+      - name: Package and smoke start (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24" npm run package
+      - name: Package and smoke start
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        run: npm run package
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -92,6 +99,9 @@ jobs:
       - run: npx install-electron
       - run: npm run build
       - run: npm run e2e
+      - name: Package and smoke start
+        if: ${{ !cancelled() }}
+        run: npm run package
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

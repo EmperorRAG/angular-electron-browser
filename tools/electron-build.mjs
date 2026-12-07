@@ -7,6 +7,7 @@
 //
 // The preload is ONE CommonJS file built for the "browser" platform on purpose: a sandboxed preload may require
 // only `electron`, so an import from Node fails this build instead of failing when the window opens.
+import { rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { build, context } from 'esbuild';
 
@@ -58,7 +59,12 @@ export async function watch(onEnd) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await Promise.all(
-    Object.values(targets(process.argv.includes('--dev'))).map((options) => build(options)),
-  );
+  const dev = process.argv.includes('--dev');
+  if (!dev) {
+    // A development build leaves source maps beside the bundles; a production build must not ship them.
+    for (const { outfile } of Object.values(targets())) {
+      rmSync(`${outfile}.map`, { force: true });
+    }
+  }
+  await Promise.all(Object.values(targets(dev)).map((options) => build(options)));
 }
