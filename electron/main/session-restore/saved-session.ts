@@ -6,12 +6,18 @@
 import { MAX_URL_LENGTH } from '@oriel/contract';
 import { navigationVerdict } from '../sessions/url-policy';
 
-/** One page in a tab's back and forward list. */
+/**
+ * One page in a tab's back and forward list: where it is and what it is called, and nothing of what it held.
+ *
+ * Electron would also hand over the page's state (`NavigationEntry.pageState`): how far it was scrolled and what
+ * its forms held. That is one sealed piece of Chromium's, which this module cannot read. It can hold what a form
+ * sent, a password included, and it names files that the restored page would then be let read. So it is kept
+ * in memory, for a duplicated or reopened tab, and never on disk: a page opened again after a restart starts
+ * from its top, with its forms empty.
+ */
 export interface SavedEntry {
   readonly url: string;
   readonly title: string;
-  /** Electron's `NavigationEntry.pageState`, in base64: the page's scroll position and form fields. */
-  readonly pageState?: string;
 }
 
 export interface SavedTab {
@@ -57,12 +63,8 @@ export const MAX_SAVED_TABS = 500;
 /** Entries a tab keeps, around the one on show. */
 export const MAX_SAVED_ENTRIES = 50;
 export const MAX_SAVED_TITLE_LENGTH = 1024;
-/** Characters of base64, which are bytes: 256 KiB. */
-export const MAX_PAGE_STATE_LENGTH = 256 * 1024;
 /** The smallest width and height a window is given back. */
 export const MIN_WINDOW_SIZE = 200;
-
-const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 type Fields = Readonly<Record<string, unknown>>;
 
@@ -103,16 +105,11 @@ function readEntry(value: unknown): SavedEntry | null {
     return null;
   }
   const title = own(fields, 'title');
-  const pageState = own(fields, 'pageState');
-  const keepState =
-    typeof pageState === 'string' &&
-    pageState.length <= MAX_PAGE_STATE_LENGTH &&
-    BASE64.test(pageState);
+  // Only these two: whatever else the entry holds (a page's state above all) goes no further.
   return {
     url,
     // A title is only shown until the page loads again: one that is not text costs the entry nothing.
     title: typeof title === 'string' ? cut(title, MAX_SAVED_TITLE_LENGTH) : '',
-    ...(keepState ? { pageState } : {}),
   };
 }
 
@@ -221,8 +218,8 @@ function readWindow(value: unknown): SavedWindow | null {
  * - At most `MAX_SAVED_WINDOWS` windows, `MAX_SAVED_TABS` tabs a window and `MAX_SAVED_ENTRIES` entries a tab,
  *   the first ones found, and for entries the ones around the entry on show.
  * - An entry stays only when its address is one the browser itself may open in a tab (`navigationVerdict`) and
- *   no longer than `MAX_URL_LENGTH`. Its title is cut at `MAX_SAVED_TITLE_LENGTH` characters; its `pageState` is
- *   kept only as base64 of at most `MAX_PAGE_STATE_LENGTH` characters.
+ *   no longer than `MAX_URL_LENGTH`. Its title is cut at `MAX_SAVED_TITLE_LENGTH` characters. Nothing else of
+ *   an entry is kept, a page's state least of all (see `SavedEntry`).
  * - A tab's `index` is clamped, and points again at the same page when entries before it were dropped.
  * - Pinned tabs come first. Exactly one tab of a window is active: the first that says so, else the first tab.
  * - Bounds are whole numbers, at least `MIN_WINDOW_SIZE` wide and high, or `null`.

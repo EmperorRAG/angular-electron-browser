@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_URL_LENGTH } from '@oriel/contract';
 import {
-  MAX_PAGE_STATE_LENGTH,
   MAX_SAVED_ENTRIES,
   MAX_SAVED_TABS,
   MAX_SAVED_TITLE_LENGTH,
@@ -16,8 +15,7 @@ import {
   visibleBounds,
 } from './saved-session';
 
-const entry = (url: string, title = 'Page', pageState?: string): SavedEntry =>
-  pageState === undefined ? { url, title } : { url, title, pageState };
+const entry = (url: string, title = 'Page'): SavedEntry => ({ url, title });
 const tab = (
   entries: readonly SavedEntry[],
   index = entries.length - 1,
@@ -62,9 +60,7 @@ describe('readSavedSession', () => {
           bounds: null,
           maximized: false,
           fullscreen: true,
-          tabs: [
-            tab([entry('file:///home/sam/notes.html', 'Notes', 'AAEC/+==')], 0, { active: true }),
-          ],
+          tabs: [tab([entry('file:///home/sam/notes.html', 'Notes')], 0, { active: true })],
         },
       ];
       const saved = toSavedSession(windows);
@@ -394,29 +390,32 @@ describe('readSavedSession', () => {
       });
     });
 
+    // What a page held is one sealed piece of Chromium's. It can hold a password a form sent, and it names
+    // files the restored page would be let read: none of it is read back, and so none of it is written.
     describe('page state', () => {
-      const stateOf = (pageState: unknown): unknown =>
-        readTab({ entries: [{ url: page(1).url, title: 'Tide 1', pageState }], index: 0 })
-          ?.entries[0]?.pageState;
-
-      it('is kept as base64 text', () => {
-        expect(stateOf('AAECAwQF+/9=')).toBe('AAECAwQF+/9=');
-        expect(stateOf('A'.repeat(MAX_PAGE_STATE_LENGTH))).toBe('A'.repeat(MAX_PAGE_STATE_LENGTH));
-      });
-
       it.each([
-        ['longer than it may be', 'A'.repeat(MAX_PAGE_STATE_LENGTH + 1)],
+        ['base64 text, as Electron gives it', 'AAECAwQF+/9='],
+        ['long', 'A'.repeat(300_000)],
         ['not base64', 'not base64!'],
-        ['base64 with a line break', 'AAEC\nAwQF'],
-        ['empty', ''],
         ['a number', 42],
         ['an object', { scroll: 10 }],
-      ])('is dropped when it is %s, and the entry kept', (_what, pageState) => {
-        expect(stateOf(pageState)).toBeUndefined();
-        expect(
-          readTab({ entries: [{ url: page(1).url, title: 'Tide 1', pageState }], index: 0 })
-            ?.entries[0],
-        ).toEqual(page(1));
+      ])('is never kept (%s), and the entry stays', (_what, pageState) => {
+        const read = readTab({
+          entries: [{ url: page(1).url, title: 'Tide 1', pageState }],
+          index: 0,
+        })?.entries[0];
+        expect(read).toEqual(page(1));
+        expect(Object.keys(read ?? {})).toEqual(['url', 'title']);
+      });
+
+      it('keeps nothing else an entry holds either', () => {
+        const read = readTab({
+          entries: [
+            { url: page(1).url, title: 'Tide 1', referrer: 'https://x.example/', post: 'p=1' },
+          ],
+          index: 0,
+        })?.entries[0];
+        expect(Object.keys(read ?? {})).toEqual(['url', 'title']);
       });
     });
   });

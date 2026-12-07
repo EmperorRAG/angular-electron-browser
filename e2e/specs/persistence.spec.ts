@@ -181,6 +181,8 @@ test.describe('the last session', () => {
       place: { bounds: PLACE },
     });
     expect(JSON.stringify(savedSession(profile))).not.toContain(LINKS);
+    // Where each page is and what it is called: nothing of what a page held, which could be a form's password.
+    expect(JSON.stringify(savedSession(profile))).not.toContain('pageState');
 
     await run(profile, async (app, ui) => {
       expect(windowUis(app)).toHaveLength(1);

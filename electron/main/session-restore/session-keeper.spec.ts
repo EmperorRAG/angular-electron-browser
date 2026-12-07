@@ -114,6 +114,31 @@ describe('createSessionKeeper', () => {
       expect(writes).toHaveLength(1);
     });
 
+    it('writes where each page is and what it is called, and nothing a page held', () => {
+      const { keeper, state, last } = keeping();
+      // As Electron hands a tab's history over: each entry with the page's state, a form's password in it.
+      const entries = [
+        {
+          url: 'https://bank.example/sign-in',
+          title: 'Sign in',
+          pageState: 'cGFzc3dvcmQ9aHVudGVyMg==',
+        },
+        { url: 'https://bank.example/account', title: 'Account', pageState: 'c2Nyb2xsPTEyMA==' },
+      ];
+      state.open = [window([{ entries, index: 1, pinned: false, active: true }])];
+      keeper.closing();
+      expect(last()?.windows[0]?.tabs[0]).toEqual({
+        entries: [
+          { url: 'https://bank.example/sign-in', title: 'Sign in' },
+          { url: 'https://bank.example/account', title: 'Account' },
+        ],
+        index: 1,
+        pinned: false,
+        active: true,
+      });
+      expect(JSON.stringify(last())).not.toMatch(/pageState|cGFzc3dvcmQ|c2Nyb2xs/);
+    });
+
     it('writes what the next run would read: nothing it would drop', () => {
       const { keeper, state, last } = keeping();
       state.open = [
