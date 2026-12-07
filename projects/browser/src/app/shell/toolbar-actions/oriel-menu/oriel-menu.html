@@ -1,0 +1,87 @@
+<button
+  matIconButton
+  type="button"
+  oriToolbarAction="Oriel menu"
+  [actionShortcut]="menuKeys()"
+  [tooltipPosition]="side()"
+  [matMenuTriggerFor]="menu"
+  (menuOpened)="open.set(true)"
+  (menuClosed)="open.set(false)"
+>
+  <mat-icon svgIcon="ori:more_vert" aria-hidden="true" />
+</button>
+<mat-menu #menu="matMenu" class="ori-oriel-menu" aria-label="Oriel menu" xPosition="before">
+  <!-- Built when the menu opens: until then its items would only listen for keys they do not handle. -->
+  <ng-template matMenuContent>
+    @for (group of groups(); track $index) {
+      @if (!$first) {
+        <mat-divider />
+      }
+      @if (group === 'zoom') {
+        <!-- Named "Zoom 110%": the percentage is heard on entering the row, and each step announces the next. -->
+        <div
+          class="ori-oriel-menu__zoom"
+          role="group"
+          [attr.aria-labelledby]="zoomLabelId + ' ' + percentId"
+        >
+          <span class="ori-oriel-menu__zoom-label" aria-hidden="true" [id]="zoomLabelId">Zoom</span>
+          <button
+            mat-menu-item
+            type="button"
+            class="ori-oriel-menu__step"
+            aria-label="Zoom out"
+            oriShortcutScope="none"
+            [oriShortcut]="zoomOutKeys()"
+            [matTooltip]="zoomOutHint()"
+            (click)="step($event, 'zoom.out')"
+          >
+            <span aria-hidden="true">−</span>
+          </button>
+          <span class="ori-oriel-menu__percent" aria-hidden="true" [id]="percentId">{{
+            percentText()
+          }}</span>
+          <button
+            mat-menu-item
+            type="button"
+            class="ori-oriel-menu__step"
+            aria-label="Zoom in"
+            oriShortcutScope="none"
+            [oriShortcut]="zoomInKeys()"
+            [matTooltip]="zoomInHint()"
+            (click)="step($event, 'zoom.in')"
+          >
+            <span aria-hidden="true">+</span>
+          </button>
+          <button
+            mat-menu-item
+            type="button"
+            oriShortcutScope="none"
+            [oriShortcut]="fullScreenKeys()"
+            [matTooltip]="fullScreenHint()"
+            (click)="fullScreen()"
+          >
+            <span>{{ fullScreenLabel }}</span>
+          </button>
+        </div>
+      } @else {
+        @for (item of group; track item.id) {
+          <button
+            mat-menu-item
+            type="button"
+            disabledInteractive
+            oriShortcutScope="none"
+            [disabled]="!item.available"
+            [oriShortcut]="item.keys"
+            (click)="run(item)"
+          >
+            <mat-icon aria-hidden="true" [svgIcon]="item.icon" />
+            <span>{{ item.label }}</span>
+            @if (item.keys) {
+              <kbd class="ori-menu-shortcut" aria-hidden="true">{{ item.keys | oriKeys }}</kbd>
+            }
+          </button>
+        }
+      }
+    }
+  </ng-template>
+</mat-menu>

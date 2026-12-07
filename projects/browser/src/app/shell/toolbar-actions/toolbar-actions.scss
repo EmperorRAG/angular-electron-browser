@@ -1,0 +1,6 @@
+// Each action draws its button straight into this row: the action components have no box of their own.
+:host {
+  display: flex;
+  align-items: center;
+  gap: 4px; // 40px buttons and 4px gaps: 44px of target each (WCAG 2.5.5), as in the navigation buttons
+}

@@ -1,0 +1,80 @@
+<span class="downloads">
+  <button
+    matIconButton
+    type="button"
+    cdkOverlayOrigin
+    #origin="cdkOverlayOrigin"
+    aria-haspopup="dialog"
+    [oriToolbarAction]="label()"
+    [tooltipPosition]="side()"
+    [attr.aria-expanded]="open()"
+    (click)="show()"
+  >
+    <mat-icon svgIcon="ori:download" aria-hidden="true" />
+  </button>
+  <!--
+    The rings sit beside the button, not inside it: a progress bar can take focus, and nothing that can may be
+    inside a button. They are hidden from assistive technology because the button's name says the same.
+  -->
+  @if (busy()) {
+    @let known = progress();
+    @if (known === null) {
+      <mat-progress-spinner
+        class="downloads__ring downloads__ring--turning"
+        aria-hidden="true"
+        mode="indeterminate"
+        diameter="40"
+        strokeWidth="3"
+      />
+      <!-- For people who asked for less motion: the same ring, whole and still. -->
+      <mat-progress-spinner
+        class="downloads__ring downloads__ring--still"
+        aria-hidden="true"
+        mode="determinate"
+        diameter="40"
+        strokeWidth="3"
+        [value]="100"
+      />
+    } @else {
+      <mat-progress-spinner
+        class="downloads__ring"
+        aria-hidden="true"
+        mode="determinate"
+        diameter="40"
+        strokeWidth="3"
+        [value]="known"
+      />
+    }
+  }
+</span>
+<ng-template
+  [cdkConnectedOverlay]="popup"
+  [cdkConnectedOverlayOrigin]="origin"
+  [cdkConnectedOverlayOpen]="open()"
+  (backdropClick)="open.set(false)"
+  (detach)="closed()"
+>
+  <ori-toolbar-popup [labelledBy]="titleId">
+    <h2 class="downloads__title" [id]="titleId">Downloads</h2>
+    @if (newest().length) {
+      <div class="downloads__list" role="list" [attr.aria-labelledby]="titleId">
+        @for (download of newest(); track download.id) {
+          <ori-download-item
+            [download]="download"
+            (pause)="send('downloads:pause', $event)"
+            (resume)="send('downloads:resume', $event)"
+            (cancel)="send('downloads:cancel', $event)"
+            (retry)="send('downloads:retry', $event)"
+            (openFile)="openFile($event)"
+            (showInFolder)="send('downloads:show', $event)"
+          />
+        }
+      </div>
+    } @else {
+      <p class="downloads__empty">No downloads</p>
+    }
+    <div class="downloads__footer">
+      <button matButton type="button" (click)="showAll()">Show all downloads</button>
+    </div>
+  </ori-toolbar-popup>
+</ng-template>

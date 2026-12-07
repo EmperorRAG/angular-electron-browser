@@ -1,0 +1,58 @@
+<!-- The name holds the visible text (WCAG 2.5.3), and says what the number is. -->
+<button
+  matButton
+  type="button"
+  class="zoom__button"
+  cdkOverlayOrigin
+  #origin="cdkOverlayOrigin"
+  aria-haspopup="dialog"
+  [oriToolbarAction]="'Zoom: ' + percentText()"
+  [tooltipPosition]="side()"
+  [attr.aria-expanded]="open()"
+  (click)="show()"
+>
+  {{ percentText() }}
+</button>
+<ng-template
+  [cdkConnectedOverlay]="popup"
+  [cdkConnectedOverlayOrigin]="origin"
+  [cdkConnectedOverlayOpen]="open()"
+  (backdropClick)="open.set(false)"
+  (detach)="closed()"
+>
+  <ori-toolbar-popup label="Zoom">
+    <div class="zoom__steps">
+      <button
+        matButton
+        type="button"
+        oriShortcutScope="none"
+        [oriShortcut]="keys().out"
+        [matTooltip]="hints().out"
+        (click)="commands.run('zoom.out')"
+      >
+        Zoom out
+      </button>
+      <span class="zoom__percent" role="status">{{ percentText() }}</span>
+      <button
+        matButton
+        type="button"
+        oriShortcutScope="none"
+        [oriShortcut]="keys().in"
+        [matTooltip]="hints().in"
+        (click)="commands.run('zoom.in')"
+      >
+        Zoom in
+      </button>
+      <button
+        matButton="outlined"
+        type="button"
+        oriShortcutScope="none"
+        [oriShortcut]="keys().reset"
+        [matTooltip]="hints().reset"
+        (click)="reset()"
+      >
+        Reset
+      </button>
+    </div>
+  </ori-toolbar-popup>
+</ng-template>

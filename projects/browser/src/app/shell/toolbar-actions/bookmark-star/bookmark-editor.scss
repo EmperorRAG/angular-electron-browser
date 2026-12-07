@@ -1,0 +1,29 @@
+:host {
+  display: contents;
+}
+
+.bookmark-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 320px;
+  max-width: 100%;
+  padding: 16px;
+}
+
+.bookmark-editor__title {
+  margin: 0 0 8px;
+  font: var(--mat-sys-title-medium);
+}
+
+.bookmark-editor__problem {
+  margin: 0;
+  color: var(--mat-sys-error);
+}
+
+.bookmark-editor__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

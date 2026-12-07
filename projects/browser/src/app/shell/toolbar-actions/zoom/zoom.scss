@@ -1,0 +1,34 @@
+@use '@angular/material' as mat;
+
+:host {
+  display: contents;
+}
+
+// As quiet as the icon buttons beside it, and as wide as "500%" needs (fit.ts counts on 56px).
+.zoom__button {
+  @include mat.button-overrides(
+    (
+      text-label-text-color: var(--mat-sys-on-surface),
+      text-state-layer-color: var(--mat-sys-on-surface),
+      text-horizontal-padding: 8px,
+    )
+  );
+  flex: none;
+  min-width: 56px;
+  font-variant-numeric: tabular-nums;
+}
+
+.zoom__steps {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 12px;
+}
+
+// Fixed, so the buttons do not move under the pointer while the number changes.
+.zoom__percent {
+  min-width: 56px;
+  text-align: center;
+  font: var(--mat-sys-title-medium);
+  font-variant-numeric: tabular-nums;
+}

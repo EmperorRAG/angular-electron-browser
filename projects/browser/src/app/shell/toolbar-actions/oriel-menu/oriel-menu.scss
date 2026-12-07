@@ -1,0 +1,47 @@
+// Not encapsulated (see oriel-menu.ts): every selector starts with a class of this component.
+
+.ori-oriel-menu-action {
+  display: contents;
+}
+
+// Material keeps a menu at 280px. A command with its shortcut beside it needs more, and never more than the window.
+.ori-oriel-menu.mat-mdc-menu-panel {
+  min-width: min(304px, calc(100vw - 16px));
+  max-width: min(360px, calc(100vw - 16px));
+}
+
+.ori-oriel-menu__zoom {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding-inline-start: 12px;
+}
+
+.ori-oriel-menu__zoom-label {
+  flex: 1 1 auto;
+  // In line with the text of the items above and below: an icon and its gap wide.
+  padding-inline-start: 36px;
+  font: var(--mat-sys-label-large);
+}
+
+.ori-oriel-menu__percent {
+  flex: none;
+  min-width: 48px;
+  text-align: center;
+  font: var(--mat-sys-label-large);
+  font-variant-numeric: tabular-nums;
+}
+
+// The row's items are as tall as every menu item and as wide as what they hold.
+.ori-oriel-menu__zoom .mat-mdc-menu-item {
+  flex: none;
+  justify-content: center;
+  width: auto;
+  min-width: 48px;
+}
+
+// A minus and a plus the size of the icons in the other items. Three classes, to come before Material's own
+// rule for an item's text whichever of the two stylesheets the document gets first.
+.ori-oriel-menu__zoom .ori-oriel-menu__step .mat-mdc-menu-item-text {
+  font: var(--mat-sys-title-large);
+}
