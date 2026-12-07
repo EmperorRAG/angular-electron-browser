@@ -225,7 +225,14 @@ test.describe('browsing', () => {
     await expect(ui.getByRole('heading', { level: 1, name: 'New tab' })).toBeVisible();
 
     await ui.getByRole('tab', { name: 'Second page' }).click();
-    await ui.keyboard.press('Delete');
+    await expect(ui.getByRole('tab', { name: 'Second page' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    // By its close button. A click on the tab of a page sends the keyboard into the page, so a key pressed
+    // after it is the page's: Delete on a tab is checked where the keyboard is put on the tab first
+    // (`tools/a11y-kit.mjs`).
+    await ui.getByRole('button', { name: 'Close Second page' }).click();
     await expect(ui.getByRole('tab')).toHaveText(['New tab']);
     expect(app.windows().some((page) => page.url() === `${SITE}/second`)).toBe(false);
   });

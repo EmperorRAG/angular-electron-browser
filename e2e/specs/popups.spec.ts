@@ -44,8 +44,7 @@ test.describe('windows that pages open', () => {
     expect(await opened.evaluate(() => (window.opener as Window).location.pathname)).toBe('/links');
 
     // Closing the tab that opened it leaves it open.
-    await ui.getByRole('tab', { name: 'Links' }).click();
-    await ui.keyboard.press('Delete');
+    await ui.getByRole('button', { name: 'Close Links' }).click();
     await expect(ui.getByRole('tab')).toHaveText(['Second page', 'New tab']);
     expect(app.windows().some((each) => each.url() === `${SITE}/second`)).toBe(true);
   });
