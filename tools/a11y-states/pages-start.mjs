@@ -213,7 +213,7 @@ export const STATES = [
       await answerHistory(page, 'fail');
       await page.getByRole('button', { name: 'Load more' }).click();
     },
-    proof: `${HISTORY} section ~ [role=alert]`,
+    proof: `${HISTORY}:has(section) [role=alert]`,
   },
 
   {
