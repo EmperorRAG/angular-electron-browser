@@ -1,5 +1,5 @@
 import type { ElectronApplication, Page } from '@playwright/test';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_SETTINGS, type OriClearDataRequest } from '@oriel/contract';
 import { expect, invoke, launchApp, pageByUrl, SITE, slice, test, UI, uiOf } from '../support/app';
@@ -210,6 +210,72 @@ test.describe('the last session', () => {
     });
   });
 
+  test('a tab that is not shown in a run keeps its history for the next one', async ({
+    profile,
+  }) => {
+    /** The addresses each saved tab holds, in order. */
+    const savedAddresses = (): string[][] => {
+      const saved = savedSession(profile) as {
+        windows: { tabs: { entries: { url: string }[] }[] }[];
+      };
+      return (saved.windows[0]?.tabs ?? []).map((tab) => tab.entries.map((entry) => entry.url));
+    };
+
+    await run(profile, async (app, ui) => {
+      await visit(app, ui, HELLO);
+      await visit(app, ui, SECOND);
+      await invoke(ui, 'tab:new', { url: ICON });
+      await pageByUrl(app, ICON);
+    });
+    const [first] = savedAddresses();
+    expect(first?.slice(-2)).toEqual([HELLO, SECOND]);
+
+    // The first tab stays in the strip, unshown. Something else changes, so the session is written again.
+    await run(profile, async (app, ui) => {
+      await pageByUrl(app, ICON);
+      await visit(app, ui, LINKS);
+      expect(app.windows().map((page) => page.url())).not.toContain(SECOND);
+    });
+    expect(savedAddresses()).toEqual([first, expect.arrayContaining([ICON, LINKS])]);
+
+    await run(profile, async (app, ui) => {
+      const [tab] = (await slice(ui, 'tabs')).tabs;
+      await invoke(ui, 'tab:activate', { id: tab?.id ?? '' });
+      await pageByUrl(app, SECOND);
+      await invoke(ui, 'nav:back', { id: tab?.id ?? '' });
+      await pageByUrl(app, HELLO);
+    });
+  });
+
+  test('a page that keeps changing its title does not have the session written each time', async ({
+    profile,
+  }) => {
+    const file = path.join(storageOf(profile), 'session.json');
+    await run(profile, async (app, ui) => {
+      await visit(app, ui, HELLO);
+      await expect
+        .poll(() => existsSync(file) && readFileSync(file, 'utf8').includes(HELLO))
+        .toBe(true);
+      // Whatever the load still had to say has been written by now.
+      await ui.waitForTimeout(1500);
+
+      const page = await pageByUrl(app, HELLO);
+      await page.evaluate(() => {
+        let ticks = 0;
+        setInterval(() => {
+          document.title = `Tick ${++ticks}`;
+        }, 100);
+      });
+      await expect.poll(async () => (await slice(ui, 'tabs')).tabs[0]?.title).toMatch(/^Tick \d+$/);
+      const written = statSync(file).mtimeMs;
+      await ui.waitForTimeout(2500);
+      expect(statSync(file).mtimeMs).toBe(written);
+      expect(readFileSync(file, 'utf8')).not.toContain('Tick');
+    });
+    // Quitting writes the windows as they are, the title of the moment with them.
+    expect(JSON.stringify(savedSession(profile))).toMatch(/Tick \d+/);
+  });
+
   test('with "Continue where you left off" turned off, keeps no tab on disk and opens one new tab where the window was', async ({
     profile,
   }) => {
@@ -227,6 +293,37 @@ test.describe('the last session', () => {
     await run(profile, async (app, ui) => {
       await expect(ui.getByRole('tab')).toHaveText(['New tab']);
       await expect.poll(() => placeOf(app)).toEqual(PLACE);
+    });
+  });
+
+  test('turned off from a private window, with no other window open, it leaves no tab on disk either', async ({
+    profile,
+  }) => {
+    await run(profile, async (app, ui) => {
+      await visit(app, ui, HELLO);
+      await moveWindow(app, PLACE);
+      await invoke(ui, 'command:run', { id: 'window.newPrivate' });
+      await expect.poll(() => windowUis(app).length).toBe(2);
+      const privateUi = windowUis(app).find((page) => page !== ui);
+      await privateUi?.waitForSelector('ori-root [role="tab"]');
+      if (!privateUi) {
+        throw new Error('The private window did not open.');
+      }
+
+      // The window with the tab closes: it is the session now, as the last one of its kind to close.
+      await invoke(ui, 'command:run', { id: 'window.close' }).catch(() => undefined);
+      await expect.poll(() => windowUis(app).length).toBe(1);
+      const file = path.join(storageOf(profile), 'session.json');
+      await expect
+        .poll(() => (existsSync(file) ? readFileSync(file, 'utf8') : ''))
+        .toContain(HELLO);
+
+      await invoke(privateUi, 'settings:set', { restoreTabs: false });
+    });
+    expect(savedSession(profile)).toEqual({
+      version: 1,
+      windows: [],
+      place: { bounds: PLACE, maximized: false },
     });
   });
 

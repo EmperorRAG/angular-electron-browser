@@ -24,6 +24,7 @@ import { PRELOAD_PATH } from '../paths';
 import type { Profile, Services } from '../services';
 import type { SavedBounds, SavedWindow } from '../session-restore/saved-session';
 import { LEAVE_BUTTON, leaveQuestion, STAY_BUTTON } from '../tabs/leave-question';
+import { keptOfTabs } from '../session-restore/kept-tabs';
 import { createTabController, type TabController, type TabRecord } from '../tabs/tab-controller';
 import { createPageArea } from './page-area';
 import { createWindowHandlers } from './window-ipc';
@@ -229,6 +230,8 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     return true;
   };
 
+  /** What a saved session keeps of the tabs as they were last published (`keptOfTabs`). */
+  let keptTabs = '';
   const tabs = createTabController({
     session: profile.session,
     area,
@@ -237,7 +240,12 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     certificateExceptions: profile.certificateExceptions,
     publish: (state) => {
       publisher.set('tabs', state);
-      deps.onChanged(window);
+      // Most of what is published is nothing a session keeps: a title, a sound, a search of the page.
+      const kept = keptOfTabs(state);
+      if (kept !== keptTabs) {
+        keptTabs = kept;
+        deps.onChanged(window);
+      }
     },
     onPageLeft: (tabId) => services.prompts.cancelForTab(tabId),
     windowFocused: () => !base.isDestroyed() && base.isFocused(),

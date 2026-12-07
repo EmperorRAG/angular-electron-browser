@@ -52,7 +52,8 @@ export interface SessionKeeper {
 /**
  * The session is the windows that are open. A window that is closed while others stay open leaves it. The last
  * window to close stays in it, as it was when it closed: closing it is how most people leave the browser. But a
- * window that closes because its last tab was closed has nothing left to open again.
+ * window that closes because its last tab was closed has nothing left to open again, and a window that stays
+ * in the session this way leaves it when "Continue where you left off" is turned off.
  */
 export function createSessionKeeper(deps: SessionKeeperDeps): SessionKeeper {
   const delayMs = deps.delayMs ?? LOOK_DELAY_MS;
@@ -64,6 +65,15 @@ export function createSessionKeeper(deps: SessionKeeperDeps): SessionKeeper {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let ended = false;
 
+  /** Writes a session, unless it is what was written last. */
+  function write(next: SavedSession): void {
+    const text = JSON.stringify(next);
+    if (text !== written) {
+      written = text;
+      deps.file.write(next);
+    }
+  }
+
   function look(): void {
     clearTimeout(timer);
     timer = undefined;
@@ -73,17 +83,16 @@ export function createSessionKeeper(deps: SessionKeeperDeps): SessionKeeper {
     const open = deps.windows();
     const last = open.at(-1);
     if (!last) {
-      // The last window has closed. What it held when it closed is the session.
+      // The last window has closed. What it held when it closed is the session, for as long as tabs are kept:
+      // the setting can be turned off from a private window, with no other window open.
+      if (!deps.keepsTabs()) {
+        write(toSavedSession([], place));
+      }
       return;
     }
     place = readSavedPlace(toSavedSession([], { bounds: last.bounds, maximized: last.maximized }));
     const kept = deps.keepsTabs() ? readSavedSession(toSavedSession(open)) : null;
-    const next = toSavedSession(kept?.windows ?? [], place);
-    const text = JSON.stringify(next);
-    if (text !== written) {
-      written = text;
-      deps.file.write(next);
-    }
+    write(toSavedSession(kept?.windows ?? [], place));
   }
 
   return {

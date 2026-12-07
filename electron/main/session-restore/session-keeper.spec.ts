@@ -244,6 +244,51 @@ describe('createSessionKeeper', () => {
       vi.advanceTimersByTime(DELAY);
       expect(last()?.windows).toEqual([]);
     });
+
+    it('turned off with no window open: the window that closed last leaves the session too', () => {
+      const { keeper, state, writes, last } = keeping();
+      state.open = [window([TIDES], 40, true)];
+      keeper.closing();
+      state.open = [];
+      keeper.closing();
+      expect(last()?.windows).toEqual([window([TIDES], 40, true)]);
+
+      // From a private window, which the keeper is never told of.
+      state.keepsTabs = false;
+      keeper.changed();
+      vi.advanceTimersByTime(DELAY);
+      expect(last()).toEqual({ version: 1, windows: [], place: placeOf(window([], 40, true)) });
+
+      // Once is enough, and turning it on again brings nothing back.
+      const written = writes.length;
+      keeper.changed();
+      vi.advanceTimersByTime(DELAY);
+      state.keepsTabs = true;
+      keeper.changed();
+      vi.advanceTimersByTime(DELAY);
+      expect(writes).toHaveLength(written);
+    });
+
+    it('off with no window open, and nothing written yet: what the last run left is taken out', () => {
+      const left = {
+        version: 1,
+        windows: [window([TIDES])],
+        place: placeOf(window([])),
+      };
+      const { keeper, state, last } = keeping({ found: structuredClone(left) });
+      state.keepsTabs = false;
+      keeper.changed();
+      vi.advanceTimersByTime(DELAY);
+      expect(last()).toEqual({ version: 1, windows: [], place: left.place });
+    });
+
+    it('on with no window open: nothing is written', () => {
+      const { keeper, writes } = keeping();
+      keeper.changed();
+      vi.advanceTimersByTime(DELAY);
+      keeper.closing();
+      expect(writes).toEqual([]);
+    });
   });
 
   describe('quitting', () => {
