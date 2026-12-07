@@ -89,7 +89,9 @@ const NO_TABS: TabsState = { tabs: [], activeId: null, canReopenClosed: false };
 export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {}): OrielWindow {
   const { services, profile } = deps;
   const mac = deps.platform === 'mac';
-  const chrome = nativeTheme.shouldUseDarkColors ? CHROME.dark : CHROME.light;
+  const chromeNow = (): (typeof CHROME)['light' | 'dark'] =>
+    nativeTheme.shouldUseDarkColors ? CHROME.dark : CHROME.light;
+  const chrome = chromeNow();
 
   const base = new BaseWindow({
     width: 1280,
@@ -319,7 +321,19 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     show();
   });
 
+  // The system, or the appearance setting, went from light to dark or back: what shows around and before the
+  // UI's own paint follows.
+  const followTheme = (): void => {
+    const { color, symbol: symbolColor } = chromeNow();
+    base.setBackgroundColor(color);
+    if (!mac) {
+      base.setTitleBarOverlay({ color, symbolColor, height: STRIP_HEIGHT });
+    }
+  };
+  nativeTheme.on('updated', followTheme);
+
   base.on('closed', () => {
+    nativeTheme.off('updated', followTheme);
     clearTimeout(showAnyway);
     for (const stop of stopListening) {
       stop();

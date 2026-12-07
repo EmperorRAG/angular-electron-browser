@@ -3,7 +3,7 @@
  * intents back. Start-up order matters and is fixed here: scheme privileges, sandbox and paths before the app
  * is ready; services, guards and the first window after.
  */
-import { app, protocol } from 'electron';
+import { app, nativeTheme, protocol } from 'electron';
 import { mkdirSync, watch } from 'node:fs';
 import path from 'node:path';
 import { ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
@@ -105,6 +105,14 @@ async function start(): Promise<void> {
   });
   const runCommand = createCommandRunner({ services, windows });
   watchSignIn({ prompts: services.prompts, ownerOf: (contents) => windows.ownerOf(contents) });
+
+  // Light, dark or as the system has it. Electron applies the choice to every page too: a site that follows
+  // `prefers-color-scheme` follows the browser, as people expect of one.
+  const applyAppearance = (): void => {
+    nativeTheme.themeSource = services.settings.get().appearance;
+  };
+  applyAppearance();
+  services.settings.subscribe(applyAppearance);
 
   installAppMenu({
     platform,
