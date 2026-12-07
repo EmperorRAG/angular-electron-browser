@@ -4,6 +4,7 @@ import {
   type Session,
   type WebContents,
   WebContentsView,
+  type WebPreferences,
 } from 'electron';
 import {
   activeAfterClose,
@@ -63,6 +64,8 @@ export interface OpenOptions extends Omit<NewTabRequest, 'url'> {
   readonly history?: TabHistory;
   /** Where in the strip. Without it: after `afterId`, or last. */
   readonly index?: number;
+  /** Its page takes keyboard focus as soon as it shows: the person opened it from a page they were in. */
+  readonly focus?: boolean;
 }
 
 export type ZoomChange = 'in' | 'out' | 'reset';
@@ -153,6 +156,18 @@ const CLOSED_TABS_KEPT = 25;
 const BLOCKED_POPUPS_KEPT = 10;
 /** How long after a key or a click a page may open a window: Chromium's own allowance for user activation. */
 const POPUP_GRACE_MS = 5000;
+
+/** What every tab's page runs with. A page opened by another page gets the same, whatever it asked for. */
+const PAGE_PREFERENCES = {
+  sandbox: true,
+  contextIsolation: true,
+  nodeIntegration: false,
+  webviewTag: false,
+  safeDialogs: true,
+  // Focus moves when the person or the shell moves it, never because a page loaded.
+  focusOnNavigation: false,
+  autoplayPolicy: 'document-user-activation-required',
+} as const satisfies WebPreferences;
 
 // Pages may not declare parts of themselves a window drag region: Electron honours `app-region` in every page.
 const NO_DRAG_REGIONS =
@@ -469,29 +484,33 @@ export function createTabController(deps: TabControllerDeps): TabController {
         changed();
         return { action: 'deny' };
       }
-      setImmediate(() => {
-        if (!disposed) {
-          open(url, { background: disposition === 'background-tab', afterId: tab.id });
-        }
-      });
-      return { action: 'deny' };
+      const background = disposition === 'background-tab';
+      const options: OpenOptions = { background, afterId: tab.id, focus: !background };
+      return {
+        action: 'allow',
+        // A tab does not close because the tab that opened it did.
+        outlivesOpener: true,
+        overrideBrowserWindowOptions: { webPreferences: PAGE_PREFERENCES },
+        // Chromium has already made the page for the new window when it calls this. The tab takes that page
+        // over instead of loading the address afresh, which keeps `window.opener` and the name of the window:
+        // sign-in windows that report back to the page that opened them depend on both. A link that asks for
+        // no opener comes without a page, and its tab loads the address itself.
+        createWindow: (made) => {
+          const guest = (made as { readonly webContents?: WebContents }).webContents;
+          const opened = guest ? adopt(guest, options) : find(open(url, options));
+          return (opened ?? tab).view.webContents;
+        },
+      };
     });
   }
 
-  function create(url: string, pinned: boolean): Tab {
-    const view = new WebContentsView({
-      webPreferences: {
-        session: deps.session,
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        webviewTag: false,
-        safeDialogs: true,
-        // Focus moves when the person or the shell moves it, never because a page loaded.
-        focusOnNavigation: false,
-        autoplayPolicy: 'document-user-activation-required',
-      },
-    });
+  /** Makes a tab around a new page, or around `adopted`: the page Chromium made for a window a page opened. */
+  function create(url: string, pinned: boolean, adopted?: WebContents): Tab {
+    const view = new WebContentsView(
+      adopted
+        ? { webContents: adopted }
+        : { webPreferences: { session: deps.session, ...PAGE_PREFERENCES } },
+    );
     view.setBackgroundColor('#ffffff');
     deps.area.attach(view);
     const content = contentFor(url);
@@ -530,6 +549,25 @@ export function createTabController(deps: TabControllerDeps): TabController {
     return opener < 0 ? tabs.length : Math.max(opener + 1, pinned);
   }
 
+  /** Puts a new tab in the strip, and on show unless it was opened in the background. */
+  function place(tab: Tab, options: OpenOptions): void {
+    const at = placeFor(options);
+    tabs = [...tabs.slice(0, at), tab, ...tabs.slice(at)];
+    if (!options.background || !active()) {
+      activeId = tab.id;
+      tab.wantsFocus = options.focus ?? false;
+    }
+  }
+
+  /** A tab for the page Chromium made when a page opened a window. The page loads on its own. */
+  function adopt(contents: WebContents, options: OpenOptions): Tab {
+    const tab = create(contents.getURL() || 'about:blank', false, contents);
+    tab.loading = contents.isLoading();
+    place(tab, options);
+    sync();
+    return tab;
+  }
+
   function open(url: string = NEW_TAB_URL, options: OpenOptions = {}): string {
     const entry = options.history?.entries[options.history.index];
     const wanted = entry?.url ?? url;
@@ -538,12 +576,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
         ? wanted
         : NEW_TAB_URL;
     const tab = create(target, options.pinned ?? false);
-    const at = placeFor(options);
-    tabs = [...tabs.slice(0, at), tab, ...tabs.slice(at)];
-    const shown = !options.background || !active();
-    if (shown) {
-      activeId = tab.id;
-    }
+    place(tab, options);
     if (options.history && target === wanted) {
       tab.title = entry?.title || tab.title;
       // A tab opened in the background with a history (a restored session) loads when it is first shown.
