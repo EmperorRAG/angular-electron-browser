@@ -24,8 +24,22 @@ export function targets(dev = false) {
     define: { __ORIEL_DEV__: String(dev) },
   };
   return {
-    main: { ...shared, entryPoints: ['electron/main/main.ts'], outfile: `${OUT}/main.js`, platform: 'node', target: 'node24', tsconfig: 'electron/tsconfig.json' },
-    preload: { ...shared, entryPoints: ['electron/preload/ui-preload.ts'], outfile: `${OUT}/preload.js`, platform: 'browser', target: 'chrome156', tsconfig: 'electron/tsconfig.preload.json' },
+    main: {
+      ...shared,
+      entryPoints: ['electron/main/main.ts'],
+      outfile: `${OUT}/main.js`,
+      platform: 'node',
+      target: 'node24',
+      tsconfig: 'electron/tsconfig.json',
+    },
+    preload: {
+      ...shared,
+      entryPoints: ['electron/preload/ui-preload.ts'],
+      outfile: `${OUT}/preload.js`,
+      platform: 'browser',
+      target: 'chrome156',
+      tsconfig: 'electron/tsconfig.preload.json',
+    },
   };
 }
 
@@ -33,7 +47,10 @@ export function targets(dev = false) {
 export async function watch(onEnd) {
   const contexts = await Promise.all(
     Object.entries(targets(true)).map(([name, options]) =>
-      context({ ...options, plugins: [{ name: 'notify', setup: (b) => b.onEnd((result) => onEnd(name, result)) }] }),
+      context({
+        ...options,
+        plugins: [{ name: 'notify', setup: (b) => b.onEnd((result) => onEnd(name, result)) }],
+      }),
     ),
   );
   await Promise.all(contexts.map((c) => c.watch()));
@@ -41,5 +58,7 @@ export async function watch(onEnd) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await Promise.all(Object.values(targets(process.argv.includes('--dev'))).map((options) => build(options)));
+  await Promise.all(
+    Object.values(targets(process.argv.includes('--dev'))).map((options) => build(options)),
+  );
 }

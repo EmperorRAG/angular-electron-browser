@@ -14,7 +14,10 @@ const page = (title, body = '') =>
 const PAGES = {
   '/hello': page('Hello fixture', '<p>A plain page.</p><p><a href="/second">Second page</a></p>'),
   '/second': page('Second page', '<p><a href="/hello">Back to the first page</a></p>'),
-  '/bridge': page('Bridge check', '<p id="bridge"></p><script>document.getElementById("bridge").textContent = typeof window.oriel;</script>'),
+  '/bridge': page(
+    'Bridge check',
+    '<p id="bridge"></p><script>document.getElementById("bridge").textContent = typeof window.oriel;</script>',
+  ),
 };
 
 export function createFixtureServer() {
@@ -25,7 +28,10 @@ export function createFixtureServer() {
       return;
     }
     const html = PAGES[pathname];
-    response.writeHead(html ? 200 : 404, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    response.writeHead(html ? 200 : 404, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+    });
     response.end(html ?? page('Not found'));
   });
 }

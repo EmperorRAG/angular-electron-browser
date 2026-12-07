@@ -16,7 +16,14 @@ const UI_ENTRY = 'dist/browser/index.html';
 
 const ng = spawn(
   process.execPath,
-  [require.resolve('@angular/cli/bin/ng'), 'build', 'browser', '--configuration', 'development', '--watch'],
+  [
+    require.resolve('@angular/cli/bin/ng'),
+    'build',
+    'browser',
+    '--configuration',
+    'development',
+    '--watch',
+  ],
   { stdio: 'inherit' },
 );
 
