@@ -327,6 +327,96 @@ test.describe('the last session', () => {
     });
   });
 
+  test('a maximized window that is minimized when the browser quits comes back maximized', async ({
+    profile,
+  }) => {
+    const maximized = await run(profile, async (app, ui) => {
+      await visit(app, ui, HELLO);
+      await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]?.maximize());
+      const done = await expect
+        .poll(
+          () => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]?.isMaximized()),
+          {
+            timeout: 5000,
+          },
+        )
+        .toBe(true)
+        .then(
+          () => true,
+          () => false,
+        );
+      if (done) {
+        await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]?.minimize());
+        await expect
+          .poll(() =>
+            app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]?.isMinimized()),
+          )
+          .toBe(true);
+        // Minimized, the window itself says that it is not maximized.
+        expect(
+          await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]?.isMaximized()),
+        ).toBe(false);
+      }
+      return done;
+    });
+    // A display without a window manager (a bare X server) maximizes nothing: there is nothing to keep then.
+    test.skip(!maximized, 'This system did not maximize the window.');
+    expect(savedSession(profile)).toMatchObject({
+      windows: [{ maximized: true }],
+      place: { maximized: true },
+    });
+
+    await run(profile, async (app) => {
+      await pageByUrl(app, HELLO);
+      await expect
+        .poll(() => app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]?.isMaximized()))
+        .toBe(true);
+    });
+  });
+
+  test('every window comes back, in the order they were used, and each one shows', async ({
+    profile,
+  }) => {
+    /** The address of the page on show in each saved window, in the order they are kept. */
+    const savedPages = (): (string | undefined)[] => {
+      const saved = savedSession(profile) as {
+        windows: { tabs: { active: boolean; index: number; entries: { url: string }[] }[] }[];
+      };
+      return saved.windows.map((each) => {
+        const tab = each.tabs.find((one) => one.active);
+        return tab?.entries[tab.index]?.url;
+      });
+    };
+
+    await run(profile, async (app, ui) => {
+      await visit(app, ui, HELLO);
+      await invoke(ui, 'command:run', { id: 'window.new' });
+      await expect.poll(() => windowUis(app).length).toBe(2);
+      const second = windowUis(app).find((page) => page !== ui);
+      await second?.waitForSelector('ori-root [role="tab"]');
+      if (!second) {
+        throw new Error('The second window did not open.');
+      }
+      await visit(app, second, SECOND);
+    });
+    expect(savedPages()).toEqual([HELLO, SECOND]);
+
+    await run(profile, async (app) => {
+      await expect.poll(() => windowUis(app).length).toBe(2);
+      await pageByUrl(app, HELLO);
+      await pageByUrl(app, SECOND);
+      await expect
+        .poll(() =>
+          app.evaluate(({ BaseWindow }) =>
+            BaseWindow.getAllWindows().map((each) => each.isVisible()),
+          ),
+        )
+        .toEqual([true, true]);
+    });
+    // Coming back changed nothing of which window was used last.
+    expect(savedPages()).toEqual([HELLO, SECOND]);
+  });
+
   test('a window closed by closing its last tab is not opened again', async ({ profile }) => {
     await run(profile, async (app, ui) => {
       await visit(app, ui, HELLO);

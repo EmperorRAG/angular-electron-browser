@@ -11,6 +11,8 @@ import {
   type SavedEntry,
   type SavedTab,
   type SavedWindow,
+  cascadedBounds,
+  keptMaximized,
   toSavedSession,
   visibleBounds,
 } from './saved-session';
@@ -126,15 +128,29 @@ describe('readSavedSession', () => {
   });
 
   describe('windows', () => {
-    it(`keeps the first ${MAX_SAVED_WINDOWS} windows that hold a tab`, () => {
+    it(`keeps the last ${MAX_SAVED_WINDOWS} windows that hold a tab: the ones used last, in their order`, () => {
       const windows = Array.from({ length: MAX_SAVED_WINDOWS + 5 }, (_, n) =>
         savedWindow([tab([page(n)])]),
       );
-      const read = readSavedSession(session(null, savedWindow([]), ...windows));
+      const read = readSavedSession(session(...windows, null, savedWindow([])));
       expect(read?.windows).toHaveLength(MAX_SAVED_WINDOWS);
       expect(read?.windows.map((each) => each.tabs[0]?.entries[0]?.url)).toEqual(
-        Array.from({ length: MAX_SAVED_WINDOWS }, (_, n) => `https://tides.example/${n}`),
+        Array.from({ length: MAX_SAVED_WINDOWS }, (_, n) => `https://tides.example/${n + 5}`),
       );
+    });
+
+    it('reads no more windows than it keeps, however many the file lists', () => {
+      let read = 0;
+      const counted = (n: number): unknown => ({
+        ...savedWindow([tab([page(n)])]),
+        get tabs() {
+          read += 1;
+          return [tab([page(n)])];
+        },
+      });
+      const windows = Array.from({ length: MAX_SAVED_WINDOWS * 50 }, (_, n) => counted(n));
+      expect(readSavedSession(session(...windows))?.windows).toHaveLength(MAX_SAVED_WINDOWS);
+      expect(read).toBe(MAX_SAVED_WINDOWS);
     });
 
     it('drops a window that is malformed, and keeps the others', () => {
@@ -582,5 +598,88 @@ describe('visibleBounds', () => {
     ] as unknown as SavedBounds[];
     expect(visibleBounds(BOUNDS, odd)).toBeNull();
     expect(visibleBounds(BOUNDS, [...odd, PRIMARY])).toEqual(BOUNDS);
+  });
+});
+
+describe('cascadedBounds', () => {
+  const SCREEN: SavedBounds = { x: 0, y: 25, width: 1440, height: 875 };
+  const SECOND_SCREEN: SavedBounds = { x: 1440, y: 0, width: 1920, height: 1080 };
+  const STEP = 24;
+
+  it('is a step down and across, as large as the window it is opened from', () => {
+    expect(cascadedBounds({ x: 100, y: 100, width: 800, height: 600 }, [SCREEN], STEP)).toEqual({
+      x: 124,
+      y: 124,
+      width: 800,
+      height: 600,
+    });
+  });
+
+  it('may end exactly at the edges of the screen', () => {
+    const from = { x: 1440 - 800 - STEP, y: 25 + 875 - 600 - STEP, width: 800, height: 600 };
+    expect(cascadedBounds(from, [SCREEN], STEP)).toEqual({ ...from, x: 640, y: 300 });
+  });
+
+  it.each<[string, SavedBounds]>([
+    ['past the right edge', { x: 1440 - 800 - STEP + 1, y: 100, width: 800, height: 600 }],
+    ['past the bottom edge', { x: 100, y: 25 + 875 - 600 - STEP + 1, width: 800, height: 600 }],
+    ['past both', { x: 640, y: 300, width: 800, height: 600 }],
+  ])('starts again at the top left of the screen when the step would go %s', (_where, from) => {
+    expect(cascadedBounds(from, [SCREEN], STEP)).toEqual({ x: 0, y: 25, width: 800, height: 600 });
+  });
+
+  it('never ends where it started, so a row of windows walks across the screen again and again', () => {
+    let at: SavedBounds = { x: 0, y: 25, width: 800, height: 600 };
+    const seen = new Set<string>();
+    for (let n = 0; n < 40; n += 1) {
+      const next = cascadedBounds(at, [SCREEN], STEP);
+      expect(next).not.toEqual(at);
+      expect(next.x + next.width).toBeLessThanOrEqual(1440);
+      expect(next.y + next.height).toBeLessThanOrEqual(900);
+      seen.add(`${next.x},${next.y}`);
+      at = next;
+    }
+    // 11 steps fit before the bottom edge, and then it is back at the corner.
+    expect(seen.size).toBe(12);
+  });
+
+  it('keeps to the screen the window is on', () => {
+    const from = { x: 1440 + 1920 - 800 - 10, y: 100, width: 800, height: 600 };
+    expect(cascadedBounds(from, [SCREEN, SECOND_SCREEN], STEP)).toEqual({
+      x: 1440,
+      y: 0,
+      width: 800,
+      height: 600,
+    });
+  });
+
+  it('only moves a window that is on no screen, or whose bounds are no bounds', () => {
+    const off = { x: 9000, y: 9000, width: 800, height: 600 };
+    expect(cascadedBounds(off, [SCREEN], STEP)).toEqual({ ...off, x: 9024, y: 9024 });
+    expect(cascadedBounds(off, [], STEP)).toEqual({ ...off, x: 9024, y: 9024 });
+    const none = { x: 10, y: 10, width: 0, height: 0 };
+    expect(cascadedBounds(none, [SCREEN], STEP)).toEqual({ ...none, x: 34, y: 34 });
+  });
+});
+
+describe('keptMaximized', () => {
+  const at = (maximized: boolean, minimized = false, fullscreen = false) => ({
+    maximized,
+    minimized,
+    fullscreen,
+  });
+
+  it('is what the window says while it is neither minimized nor in full screen', () => {
+    expect(keptMaximized(at(true), false)).toBe(true);
+    expect(keptMaximized(at(false), true)).toBe(false);
+  });
+
+  it('is what the window was before, while it is minimized or in full screen', () => {
+    // A maximized window says it is not, once it is in the dock or has the whole screen.
+    expect(keptMaximized(at(false, true), true)).toBe(true);
+    expect(keptMaximized(at(false, false, true), true)).toBe(true);
+    expect(keptMaximized(at(false, true, true), true)).toBe(true);
+    expect(keptMaximized(at(false, true), false)).toBe(false);
+    expect(keptMaximized(at(false, false, true), false)).toBe(false);
   });
 });

@@ -2,6 +2,7 @@ import type { WebContents } from 'electron';
 import type { CommandId, NoticeEvent, OrielPlatform } from '@oriel/contract';
 import type { Services, TabOwner } from '../services';
 import {
+  cascadedBounds,
   type SavedBounds,
   type SavedPlace,
   type SavedWindow,
@@ -64,7 +65,8 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
 
   /**
    * Where a window opens that was given no place: a little down and across from the window it was opened from,
-   * as large as that one; with no window open, where the last one was.
+   * as large as that one, and back at the top left of the screen when it would leave it; with no window open,
+   * where the last one was.
    */
   function nextPlace(): WindowPlace | null {
     const from = current()?.base;
@@ -73,7 +75,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     }
     const { x, y, width, height } = from.getNormalBounds();
     return {
-      bounds: { x: x + CASCADE, y: y + CASCADE, width, height },
+      bounds: cascadedBounds({ x, y, width, height }, deps.workAreas(), CASCADE),
       maximized: from.isMaximized(),
     };
   }
@@ -102,6 +104,14 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
           runCommand: deps.runCommand,
           openWindow: (wanted) => manager.open(wanted),
           onUiReady: deps.onUiReady,
+          onShown(shown) {
+            // A window that opens without the keyboard still comes out on top of the others. The one in use
+            // goes back above it.
+            const front = current();
+            if (options.behind && front && front !== shown && front.base.isVisible()) {
+              front.base.moveTop();
+            }
+          },
           onFocused(focused) {
             windows = [...windows.filter((each) => each !== focused), focused];
             if (kept(focused)) {

@@ -22,7 +22,11 @@ import { createPublisher } from '../ipc/publisher';
 import { registerInvokeHandlers } from '../ipc/register';
 import { PRELOAD_PATH } from '../paths';
 import type { Profile, Services } from '../services';
-import type { SavedBounds, SavedWindow } from '../session-restore/saved-session';
+import {
+  keptMaximized,
+  type SavedBounds,
+  type SavedWindow,
+} from '../session-restore/saved-session';
 import { LEAVE_BUTTON, leaveQuestion, STAY_BUTTON } from '../tabs/leave-question';
 import { keptOfTabs } from '../session-restore/kept-tabs';
 import { createTabController, type TabController, type TabRecord } from '../tabs/tab-controller';
@@ -65,6 +69,8 @@ export interface WindowDeps {
   /** The window is about to close, with its tabs still in it. */
   readonly onClosing: (window: OrielWindow) => void;
   readonly onClosed: (window: OrielWindow) => void;
+  /** The window is on the screen for the first time. */
+  readonly onShown?: (window: OrielWindow) => void;
   /** The window UI has rendered for the first time. */
   readonly onUiReady?: () => void;
 }
@@ -84,6 +90,10 @@ export interface WindowOptions {
   readonly place?: WindowPlace | null;
   /** The tabs to open in place of the first tab: a session that comes back. */
   readonly tabs?: readonly TabRecord[];
+  /**
+   * The window opens without taking the keyboard: one of several that come back, and not the one used last.
+   */
+  readonly behind?: boolean;
 }
 
 /** Height of the tab strip, which is the window's title bar (`--ori-strip-height`). */
@@ -174,6 +184,11 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   // it. Only the first kind stays when a page gives the screen back.
   let pageFullscreen = false;
   let ownFullscreen = false;
+  /**
+   * The window was maximized when it last said so itself. Minimized or in full screen it says that it is not,
+   * whatever it goes back to (`keptMaximized`).
+   */
+  let maximized = false;
 
   const windowState = (): WindowState => {
     const fullscreen = base.isFullScreen();
@@ -337,12 +352,19 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       if (place?.maximized) {
         base.maximize();
       }
-      base.show();
+      if (options.behind) {
+        base.showInactive();
+      } else {
+        base.show();
+      }
       if (place?.fullscreen) {
         ownFullscreen = true;
         base.setFullScreen(true);
       }
-      ui.webContents.focus();
+      if (!options.behind) {
+        ui.webContents.focus();
+      }
+      deps.onShown?.(window);
     }
   };
   const showAnyway = setTimeout(show, SHOW_ANYWAY_AFTER_MS);
@@ -381,7 +403,14 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     snapshot: () => ({
       // Where the window is when it is neither maximized nor in full screen: where it goes back to from there.
       bounds: base.getNormalBounds(),
-      maximized: base.isMaximized(),
+      maximized: keptMaximized(
+        {
+          maximized: base.isMaximized(),
+          minimized: base.isMinimized(),
+          fullscreen: base.isFullScreen(),
+        },
+        maximized,
+      ),
       // A page that has the whole screen is no reason to open the window that way the next time.
       fullscreen: ownFullscreen && base.isFullScreen(),
       tabs: tabs.records(),
@@ -419,6 +448,12 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     tabs.settleKeyboard();
   });
   base.on('blur', publishWindow);
+  base.on('maximize', () => {
+    maximized = true;
+  });
+  base.on('unmaximize', () => {
+    maximized = false;
+  });
   for (const moved of ['resize', 'move', 'maximize', 'unmaximize'] as const) {
     // `on` is one signature per event name, and these four take the same listener.
     (base.on as (event: typeof moved, listener: () => void) => void)(moved, () =>

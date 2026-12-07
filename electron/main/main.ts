@@ -136,12 +136,18 @@ async function start(): Promise<void> {
     runCommand,
   });
 
-  if (session.saved) {
-    // "Continue where you left off": each window of the last run, where it was, with its tabs.
-    for (const { tabs, ...place } of session.saved.windows) {
-      windows.open({ place, tabs });
+  // "Continue where you left off": each window of the last run, where it was, with its tabs. The one used last
+  // is the last of them, and the only one that takes the keyboard.
+  const left = session.saved?.windows ?? [];
+  for (const [at, { tabs, ...place }] of left.entries()) {
+    try {
+      windows.open({ place, tabs, behind: at < left.length - 1 });
+    } catch (error) {
+      // One window that cannot be made keeps neither the others nor the browser from opening.
+      console.error('Oriel: a window of the last session could not be opened.', error);
     }
-  } else {
+  }
+  if (!windows.all().length) {
     // One window, where the last one was.
     windows.open();
   }

@@ -215,8 +215,8 @@ function readWindow(value: unknown): SavedWindow | null {
  * What is worth restoring from whatever `session.json` held, or `null`. Never throws.
  *
  * - The file must say `version: 1`.
- * - At most `MAX_SAVED_WINDOWS` windows, `MAX_SAVED_TABS` tabs a window and `MAX_SAVED_ENTRIES` entries a tab,
- *   the first ones found, and for entries the ones around the entry on show.
+ * - At most `MAX_SAVED_WINDOWS` windows, `MAX_SAVED_TABS` tabs a window and `MAX_SAVED_ENTRIES` entries a tab:
+ *   the windows listed last (the ones used last), the first tabs found, and the entries around the one on show.
  * - An entry stays only when its address is one the browser itself may open in a tab (`navigationVerdict`) and
  *   no longer than `MAX_URL_LENGTH`. Its title is cut at `MAX_SAVED_TITLE_LENGTH` characters. Nothing else of
  *   an entry is kept, a page's state least of all (see `SavedEntry`).
@@ -232,14 +232,13 @@ export function readSavedSession(value: unknown): SavedSession | null {
     if (!fields || own(fields, 'version') !== 1 || !Array.isArray(listed)) {
       return null;
     }
+    // The window used last is listed last: of too many, those used last stay. Read from the end, so that a file
+    // with any number of windows costs no more than the ones that are kept.
     const windows: SavedWindow[] = [];
-    for (const each of listed) {
-      const restored = readWindow(each);
+    for (let at = listed.length - 1; at >= 0 && windows.length < MAX_SAVED_WINDOWS; at -= 1) {
+      const restored = readWindow(listed[at]);
       if (restored) {
-        windows.push(restored);
-        if (windows.length === MAX_SAVED_WINDOWS) {
-          break;
-        }
+        windows.unshift(restored);
       }
     }
     return windows.length ? { version: 1, windows } : null;
@@ -304,18 +303,10 @@ const clamp = (value: number, low: number, high: number): number =>
   Math.min(Math.max(value, low), high);
 
 /**
- * Where to put a restored window so that it is on a screen: `bounds` moved and shrunk into the work area it
- * overlaps most, or `null` when it should open at the default place (its bounds are not usable, or it is on no
- * screen there is now). Of two work areas it overlaps as much, the first listed wins.
+ * The work area that `placed` overlaps most, cut to whole numbers, or `null` when it is on none of them. Of two
+ * it overlaps as much, the first listed wins.
  */
-export function visibleBounds(
-  bounds: SavedBounds,
-  workAreas: readonly SavedBounds[],
-): SavedBounds | null {
-  const placed = readBounds(bounds);
-  if (!placed) {
-    return null;
-  }
+function workAreaOf(placed: SavedBounds, workAreas: readonly SavedBounds[]): SavedBounds | null {
   let best: SavedBounds | null = null;
   let most = 0;
   for (const each of workAreas) {
@@ -326,7 +317,21 @@ export function visibleBounds(
       most = covered;
     }
   }
-  if (!best) {
+  return best;
+}
+
+/**
+ * Where to put a restored window so that it is on a screen: `bounds` moved and shrunk into the work area it
+ * overlaps most, or `null` when it should open at the default place (its bounds are not usable, or it is on no
+ * screen there is now).
+ */
+export function visibleBounds(
+  bounds: SavedBounds,
+  workAreas: readonly SavedBounds[],
+): SavedBounds | null {
+  const placed = readBounds(bounds);
+  const best = placed && workAreaOf(placed, workAreas);
+  if (!placed || !best) {
     return null;
   }
   const width = Math.min(placed.width, best.width);
@@ -337,4 +342,36 @@ export function visibleBounds(
     width,
     height,
   };
+}
+
+/**
+ * Where a window opens that is opened from the one at `from`: `step` down and across, so that both show their
+ * tabs. When that would leave the screen `from` is on, it starts again at that screen's top left corner: a row
+ * of new windows does not pile up in the bottom right one. Bounds that are on no screen are only moved.
+ */
+export function cascadedBounds(
+  from: SavedBounds,
+  workAreas: readonly SavedBounds[],
+  step: number,
+): SavedBounds {
+  const next = { ...from, x: from.x + step, y: from.y + step };
+  const placed = readBounds(from);
+  const area = placed && workAreaOf(placed, workAreas);
+  if (!area) {
+    return next;
+  }
+  const inside =
+    next.x + next.width <= area.x + area.width && next.y + next.height <= area.y + area.height;
+  return inside ? next : { ...from, x: area.x, y: area.y };
+}
+
+/**
+ * Whether a window counts as maximized for the session. A window that is minimized or in full screen says that
+ * it is not, whatever it goes back to from there: then it is what it was `before`.
+ */
+export function keptMaximized(
+  now: { readonly maximized: boolean; readonly minimized: boolean; readonly fullscreen: boolean },
+  before: boolean,
+): boolean {
+  return now.minimized || now.fullscreen ? before : now.maximized;
 }
