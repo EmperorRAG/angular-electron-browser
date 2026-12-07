@@ -18,7 +18,8 @@
 //   /download/report.txt      an attachment of about 2 KiB
 //   /download/slow.bin        an attachment of 256 KiB that takes about 5 s, with a content-length
 //   /download/no-length.bin   an attachment of 64 KiB in chunks over about 1 s, without a content-length
-//   /redirect?to=<path>       302 to a path on this server; anything else is a 400
+//   /redirect?to=<path>       302 to a path on this server, written in printable ASCII (percent-encode the
+//                             rest); anything else is a 400
 //   /slow?ms=<n>              a page that arrives after n ms (1000 if not given, 10 000 at most)
 //   /status/404, /status/500  small pages with that status
 //   /auth                     401 with `WWW-Authenticate: Basic realm="Fixture"`, unless the request carries the
@@ -319,8 +320,9 @@ const ROUTES = {
   },
   '/redirect': ({ response, url }) => {
     const to = url.searchParams.get('to') ?? '';
-    // A path on this server and nothing else: not //other.example, not /\other.example.
-    if (/^\/(?![/\\])/.test(to)) {
+    // A path on this server and nothing else: not //other.example, not /\other.example. Only printable ASCII
+    // too, so that the header can hold it: a space, a line break or a letter beyond ASCII comes percent-encoded.
+    if (/^\/(?![/\\])[\x21-\x7e]*$/.test(to)) {
       response.writeHead(302, { location: to, 'cache-control': 'no-store' }).end();
     } else {
       send(
