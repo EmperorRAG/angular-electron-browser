@@ -1,0 +1,207 @@
+import { LiveAnnouncer } from '@angular/cdk/a11y';
+import { TestBed } from '@angular/core/testing';
+import { mockBridge } from '../../../../testing/mock';
+import {
+  action,
+  callsTo,
+  NO_ANIMATIONS,
+  overlay,
+  pressEscape,
+  renderActions,
+  settle,
+  showWebPage,
+} from '../spec-helpers';
+
+/** The menu's items, in order. */
+const items = (): HTMLElement[] => [
+  ...document.querySelectorAll<HTMLElement>('.cdk-overlay-container [role="menuitem"]'),
+];
+
+/** An item's name: its label, or the words it shows (the shortcut beside them is hidden from it). */
+const nameOf = (item: HTMLElement): string | undefined =>
+  item.getAttribute('aria-label') ??
+  item.querySelector('.mat-mdc-menu-item-text > span')?.textContent?.trim();
+
+function item(name: string): HTMLElement {
+  const found = items().find((each) => nameOf(each) === name);
+  if (!found) {
+    throw new Error(`The menu has no item "${name}". It has: ${items().map(nameOf).join(', ')}`);
+  }
+  return found;
+}
+
+/** The text of the elements an `aria-labelledby` names, as a screen reader joins them. */
+function labelOf(element: Element | null): string {
+  return (element?.getAttribute('aria-labelledby') ?? '')
+    .split(' ')
+    .map((id) => document.getElementById(id)?.textContent?.trim())
+    .join(' ');
+}
+
+describe('OrielMenu', () => {
+  let said: string[];
+
+  beforeEach(() => {
+    said = [];
+    TestBed.configureTestingModule({
+      providers: [
+        NO_ANIMATIONS,
+        {
+          provide: LiveAnnouncer,
+          useValue: {
+            announce: (message: string) => {
+              said.push(message);
+              return Promise.resolve();
+            },
+          },
+        },
+      ],
+    });
+  });
+
+  async function openMenu() {
+    const fixture = await renderActions();
+    await showWebPage(fixture);
+    const trigger = action(fixture, 'Oriel menu');
+    trigger.focus();
+    trigger.click();
+    await settle(fixture);
+    return { fixture, trigger };
+  }
+
+  it('is a menu button, last in the toolbar, that announces its shortcut', async () => {
+    const fixture = await renderActions();
+    const trigger = action(fixture, 'Oriel menu');
+
+    expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('aria-keyshortcuts')).toBe('Alt+F');
+    expect(trigger.querySelector('mat-icon')?.getAttribute('data-mat-icon-name')).toBe('more_vert');
+  });
+
+  it('lists every command in groups, each item showing its shortcut and announcing it', async () => {
+    const { trigger } = await openMenu();
+
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(overlay('[role="menu"]')?.getAttribute('aria-label')).toBe('Oriel menu');
+    expect(items().map(nameOf)).toEqual([
+      'New tab',
+      'New window',
+      'New private window',
+      'Reopen closed tab',
+      'History',
+      'Downloads',
+      'Bookmarks',
+      'Zoom out',
+      'Zoom in',
+      'Full screen',
+      'Print',
+      'Find in page',
+      'Clear browsing data',
+      'Settings',
+    ]);
+    expect(document.querySelectorAll('.cdk-overlay-container mat-divider')).toHaveLength(4);
+
+    const newTab = item('New tab');
+    expect(newTab.getAttribute('aria-keyshortcuts')).toBe('Control+T');
+    const hint = newTab.querySelector('kbd.ori-menu-shortcut');
+    expect(hint?.textContent?.trim()).toBe('Ctrl+T');
+    expect(hint?.getAttribute('aria-hidden')).toBe('true');
+    expect(item('Settings').querySelector('kbd')?.textContent?.trim()).toBe('Ctrl+,');
+    for (const each of items()) {
+      expect(each.getAttribute('aria-keyshortcuts'), nameOf(each)).toBeTruthy();
+    }
+  });
+
+  it('runs the chosen command, closes and gives focus back to its button', async () => {
+    const { fixture, trigger } = await openMenu();
+
+    item('New window').click();
+    await settle(fixture);
+
+    expect(callsTo('command:run')).toEqual([{ id: 'window.new' }]);
+    expect(overlay('[role="menu"]')).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('keeps what cannot be done here in the menu, disabled, and does nothing when it is chosen', async () => {
+    const fixture = await renderActions();
+    action(fixture, 'Oriel menu').click();
+    await settle(fixture);
+
+    // The new tab page: nothing to print or search, and no tab was closed yet.
+    for (const name of ['Reopen closed tab', 'Print', 'Find in page']) {
+      expect(item(name).getAttribute('aria-disabled'), name).toBe('true');
+    }
+    expect(item('New tab').getAttribute('aria-disabled')).not.toBe('true');
+    item('Print').click();
+    await settle(fixture);
+    expect(callsTo('command:run')).toEqual([]);
+    pressEscape();
+    await settle(fixture);
+
+    await showWebPage(fixture);
+    const bridge = mockBridge();
+    bridge.set('tabs', { ...bridge.slice('tabs'), canReopenClosed: true });
+    await settle(fixture);
+    action(fixture, 'Oriel menu').click();
+    await settle(fixture);
+    for (const name of ['Reopen closed tab', 'Print', 'Find in page']) {
+      expect(item(name).getAttribute('aria-disabled'), name).not.toBe('true');
+    }
+    item('Find in page').click();
+    await settle(fixture);
+    expect(callsTo('command:run')).toEqual([{ id: 'find.open' }]);
+  });
+
+  it('steps the zoom without closing, and says the new percentage', async () => {
+    const { fixture } = await openMenu();
+    const row = overlay('[role="group"]');
+    expect(labelOf(row)).toBe('Zoom 100%');
+    expect(item('Zoom out').getAttribute('aria-keyshortcuts')).toBe('Control+-');
+    expect(item('Zoom in').getAttribute('aria-keyshortcuts')).toBe('Control+=');
+    expect(item('Full screen').getAttribute('aria-keyshortcuts')).toBe('F11');
+
+    item('Zoom in').click();
+    await settle(fixture);
+    item('Zoom in').click();
+    await settle(fixture);
+    item('Zoom out').click();
+    await settle(fixture);
+
+    expect(callsTo('command:run')).toEqual([
+      { id: 'zoom.in' },
+      { id: 'zoom.in' },
+      { id: 'zoom.out' },
+    ]);
+    expect(overlay('[role="menu"]')).not.toBeNull();
+    expect(labelOf(overlay('[role="group"]'))).toBe('Zoom 110%');
+    expect(said).toEqual(['Zoom 110%', 'Zoom 120%', 'Zoom 110%']);
+  });
+
+  it('goes full screen and closes', async () => {
+    const { fixture } = await openMenu();
+
+    item('Full screen').click();
+    await settle(fixture);
+
+    expect(callsTo('command:run')).toEqual([{ id: 'view.fullscreen' }]);
+    expect(overlay('[role="menu"]')).toBeNull();
+  });
+
+  it('opens with focus on its first item for the menu.open command, and closes back onto its button', async () => {
+    const fixture = await renderActions();
+
+    mockBridge().emit('command', { id: 'menu.open', from: 'page' });
+    await settle(fixture);
+
+    expect(overlay('[role="menu"]')).not.toBeNull();
+    expect(document.activeElement).toBe(item('New tab'));
+
+    pressEscape();
+    await settle(fixture);
+    expect(overlay('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(action(fixture, 'Oriel menu'));
+  });
+});
