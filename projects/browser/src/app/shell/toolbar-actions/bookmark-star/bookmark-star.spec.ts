@@ -260,10 +260,9 @@ describe('BookmarkStar', () => {
     const invoke = vi.spyOn(mockBridge(), 'invoke').mockResolvedValueOnce(false);
     removed?.action?.run();
     await settle(fixture);
-    notifier.dismiss();
 
     expect(invoke).toHaveBeenCalledWith('bookmarks:undo-remove', { id: 'b1' });
-    // Nothing else came back in its place, and the person is told what to do.
+    // Nothing else came back in its place, and the person is told what to do: in place of the notice acted on.
     expect(mockBridge().slice('bookmarks').items).toEqual([]);
     expect(notifier.current()?.message).toBe(
       'The bookmark was not put back. Bookmark the page again.',
@@ -287,11 +286,11 @@ describe('BookmarkStar', () => {
     const announce = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
     removed?.action?.run();
     await settle(fixture);
-    notifier.dismiss();
 
     expect(star.getAttribute('aria-label')).toBe('Edit bookmark');
     expect(announce).toHaveBeenCalledWith('Bookmark put back');
-    expect(notifier.current()).toBeNull();
+    // No complaint took the notice's place.
+    expect(notifier.current()).toBe(removed);
   });
 
   it('bookmarks a page whose title is longer than a name may be, under a name cut to fit', async () => {

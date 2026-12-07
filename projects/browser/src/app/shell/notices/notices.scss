@@ -10,8 +10,6 @@ ori-notices {
   // The snack bar's shadow stops at the band's edge. Over a web page the native view would cut it there anyway;
   // this makes it the same over Oriel's own pages.
   overflow: clip;
-  // Only the snack bar itself answers the pointer, so resting it on the empty part of the band holds nothing.
-  pointer-events: none;
 }
 
 // Part of the chrome while a snack bar is in it, the last one's fade-out included. The window behind is
@@ -47,14 +45,8 @@ ori-notices .mat-mdc-snack-bar-label {
   overflow-wrap: anywhere;
 }
 
-// A notice with nothing to press takes focus itself (see notices.ts). The ring goes round the snack bar, where
-// the eye is: round the band, three of its sides would be the window's edge. It is the ring of every other
-// control (ori.focus-indicators): 3px of primary.
-ori-notices:focus-visible {
-  outline: none;
-
-  .mat-mdc-snackbar-surface {
-    outline: 3px solid var(--mat-sys-primary);
-    outline-offset: 2px;
-  }
+// The snack bar's content (notice-bar.ts): the words, then what there is to press, in one row.
+ori-notices .notice-bar {
+  display: flex;
+  align-items: center;
 }

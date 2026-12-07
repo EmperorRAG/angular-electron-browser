@@ -32,7 +32,7 @@ import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
 import { PageHeading } from '../../shared/page-heading';
 import { BrowserState } from '../../state/browser-state';
-import { type Notice, Notifier } from '../../state/notifier';
+import { Notifier } from '../../state/notifier';
 import {
   BookmarkEditor,
   type BookmarkEditorData,
@@ -150,9 +150,6 @@ export class BookmarksPage {
   });
 
   private readonly wish = signal<FocusWish | null>(null);
-  /** The notice of this page's last removal: the next removal takes its place. */
-  private readonly lastRemoval = signal<Notice | null>(null);
-
   /** Carries out the wish once the tree shows the change and the page has been drawn from it. */
   private readonly focusKeeper = afterRenderEffect(() => {
     const wish = this.wish();
@@ -324,22 +321,16 @@ export class BookmarksPage {
   }
 
   private sayRemoved(node: OriBookmark, around: readonly string[]): void {
-    // One removal notice at a time: the newest takes the place of the one on show, so that several removals in
-    // a row do not leave a row of notices to sit through. Each "Undo" asks for its own bookmark by id.
-    const previous = this.lastRemoval();
-    if (previous && this.notifier.current() === previous) {
-      this.notifier.dismiss();
-    }
+    // The newest notice takes the place of the one on show, so several removals in a row leave one notice,
+    // for the last of them. Each "Undo" asks for its own bookmark by id.
     const title = `“${shortTitle(node.title)}”`;
     const inside = countInside(node);
-    const notice: Notice = {
+    this.notifier.show({
       message: inside
         ? `${title} and the ${counted(inside, 'item')} in it removed`
         : `${title} removed`,
       action: { label: 'Undo', run: () => void this.undoRemoval(node, around) },
-    };
-    this.lastRemoval.set(notice);
-    this.notifier.show(notice);
+    });
   }
 
   private async undoRemoval(node: OriBookmark, around: readonly string[]): Promise<void> {

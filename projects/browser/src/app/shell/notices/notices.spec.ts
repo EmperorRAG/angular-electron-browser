@@ -2,6 +2,7 @@ import type { Provider } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MATERIAL_ANIMATIONS } from '@angular/material/core';
 import { mockBridge } from '../../../testing/mock';
+import { PageLanding } from '../../focus/page-landing';
 import { OverlayWatch, provideOverlayWatch } from '../../overlay/overlay-watch';
 import { Raise } from '../../overlay/raise';
 import { BrowserState } from '../../state/browser-state';
@@ -35,7 +36,10 @@ async function render(providers: Provider[] = []) {
     bridge: mockBridge(),
     /** The snack bar's text, or null while there is none in the band. */
     shown: () => band.querySelector('[matSnackBarLabel]')?.textContent?.trim() ?? null,
-    action: () => band.querySelector('button') as HTMLButtonElement,
+    /** The notice's one action in words. */
+    action: () => band.querySelector('button.notice-bar__action') as HTMLButtonElement,
+    /** The button that sends the notice off. */
+    dismiss: () => band.querySelector('button.notice-bar__dismiss') as HTMLButtonElement,
     async show(notice: Notice) {
       notifier.show(notice);
       await pass();
@@ -107,40 +111,199 @@ describe('Notices', () => {
     expect(band.getAttribute('data-ori-pane')).toBe('notices');
     expect(band.getAttribute('role')).toBe('region');
     expect(band.getAttribute('aria-label')).toBe('Closed “Tide times, Hout Bay”');
-    // The action is the stop for the keyboard, so the band is not one too.
+    // Its buttons are the stops for the keyboard, so the band is not one too.
     expect(action().textContent?.trim()).toBe('Undo');
     expect(band.hasAttribute('tabindex')).toBe(false);
   });
 
-  it('takes focus itself when the notice has nothing to press, and stands still meanwhile', async () => {
-    const { band, shown, show } = await render();
-    const focus = elsewhere();
+  it('gives every notice the button that sends it off, and an action only where there is one', async () => {
+    const { band, action, dismiss, show, undo } = await render();
+    const names = () =>
+      [...band.querySelectorAll('button')].map((each) => each.textContent?.trim());
+
     await show(PLAIN);
-    expect(band.getAttribute('data-ori-pane')).toBe('notices');
-    expect(band.getAttribute('tabindex')).toBe('0');
+    expect(action()).toBeNull();
+    // In words, as the action is: there is no tooltip to read it from.
+    expect(names()).toEqual(['Dismiss']);
+    expect(dismiss().hasAttribute('aria-label')).toBe(false);
 
-    band.focus();
-    await pass(60_000);
-    expect(shown()).toBe('Downloaded harbour-map.png');
-
-    focus.focus();
-    await pass(6_100);
-    expect(shown()).toBeNull();
-    expect(band.hasAttribute('tabindex')).toBe(false);
+    await show(undo());
+    // The action comes first: it is what F6 lands on.
+    expect(names()).toEqual(['Undo', 'Dismiss']);
   });
 
-  it('leaves on Escape while focus is on the band itself, and gives focus back', async () => {
+  describe('no notice leaves because time has passed', () => {
+    it('stays, with nothing to press', async () => {
+      const { notifier, shown, show } = await render();
+      await show(PLAIN);
+
+      await pass(3_600_000);
+
+      expect(shown()).toBe('Downloaded harbour-map.png');
+      expect(notifier.current()).toBe(PLAIN);
+    });
+
+    it('stays, with an action', async () => {
+      const run = vi.fn();
+      const { shown, show, undo } = await render();
+      await show(undo(run));
+
+      await pass(3_600_000);
+
+      expect(shown()).toBe('Closed “Tide times, Hout Bay”');
+      expect(run).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a notice leaves', () => {
+    it('when its action is taken', async () => {
+      const run = vi.fn();
+      const { band, notifier, shown, action, show, undo } = await render();
+      await show(undo(run));
+
+      action().click();
+      await pass();
+
+      expect(run).toHaveBeenCalledOnce();
+      expect(shown()).toBeNull();
+      expect(notifier.current()).toBeNull();
+      // Gone without a trace: the band takes no room again.
+      await pass(500);
+      expect(band.childNodes).toHaveLength(0);
+      expect(band.hasAttribute('data-ori-pane')).toBe(false);
+    });
+
+    it('when the person sends it off, and its action is not taken', async () => {
+      const run = vi.fn();
+      const { notifier, shown, dismiss, show, undo } = await render();
+      await show(undo(run));
+
+      dismiss().click();
+      await pass();
+
+      expect(shown()).toBeNull();
+      expect(notifier.current()).toBeNull();
+      expect(run).not.toHaveBeenCalled();
+    });
+
+    it('on Escape while focus is in it, and gives focus back', async () => {
+      const { bridge, notifier, shown, action, show, undo } = await render();
+      const run = vi.fn();
+      const focus = elsewhere();
+      await show(undo(run));
+      action().focus();
+
+      action().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      await pass();
+
+      expect(shown()).toBeNull();
+      expect(notifier.current()).toBeNull();
+      expect(run).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(focus);
+      expect(bridge.calls.some((call) => call.channel === 'focus:page')).toBe(false);
+    });
+
+    it('when a newer notice takes its place', async () => {
+      const run = vi.fn();
+      const { band, shown, action, show, undo } = await render();
+      await show(undo(run));
+
+      await show(PLAIN);
+      await pass(500);
+
+      expect(shown()).toBe('Downloaded harbour-map.png');
+      expect(band.querySelectorAll('mat-snack-bar-container')).toHaveLength(1);
+      // The action of the notice that left went with it.
+      expect(action()).toBeNull();
+      expect(run).not.toHaveBeenCalled();
+    });
+
+    it('when the person goes on to another tab', async () => {
+      const { bridge, notifier, shown, show } = await render();
+      await show(PLAIN);
+
+      await bridge.invoke('tab:new', { url: 'https://tides.example/za/hout-bay' });
+      await pass();
+
+      expect(shown()).toBeNull();
+      expect(notifier.current()).toBeNull();
+    });
+
+    it('when the tab goes on to another page', async () => {
+      const { bridge, shown, show } = await render();
+      await show(PLAIN);
+
+      await bridge.invoke('nav:go', { id: 'mock-1', url: 'https://tides.example/za/hout-bay' });
+      await pass();
+
+      expect(shown()).toBeNull();
+    });
+  });
+
+  describe('a notice stays', () => {
+    it('for news of the tab that is not another page: a title, a load, a jump within the page', async () => {
+      const { bridge, shown, show } = await render();
+      await bridge.invoke('nav:go', { id: 'mock-1', url: 'https://tides.example/za/hout-bay' });
+      await pass();
+      await show(PLAIN);
+
+      bridge.patchTab('mock-1', { title: 'Tide times, Hout Bay', loading: true });
+      await pass();
+      bridge.patchTab('mock-1', { url: 'https://tides.example/za/hout-bay#thursday' });
+      await pass();
+
+      expect(shown()).toBe('Downloaded harbour-map.png');
+    });
+
+    it('when another tab opens behind the one on show', async () => {
+      const { bridge, shown, show } = await render();
+      await show(PLAIN);
+
+      await bridge.invoke('tab:new', { url: 'https://radio.example/live', background: true });
+      await pass();
+
+      expect(shown()).toBe('Downloaded harbour-map.png');
+    });
+
+    it('when it is shown after the person has gone on: each notice is news of where they are then', async () => {
+      const { bridge, shown, show } = await render();
+      await show(PLAIN);
+      await bridge.invoke('nav:go', { id: 'mock-1', url: 'https://tides.example/za/hout-bay' });
+      await pass();
+      expect(shown()).toBeNull();
+
+      await show(PLAIN);
+      await pass(500);
+
+      expect(shown()).toBe('Downloaded harbour-map.png');
+    });
+
+    it('when it appears as the person arrives somewhere: it is news of where they are now', async () => {
+      const { bridge, notifier, shown } = await render();
+
+      // Both in one turn: the tab went on, and the notice came with it.
+      bridge.patchTab('mock-1', { url: 'https://tides.example/za/hout-bay' });
+      notifier.show(PLAIN);
+      await pass();
+
+      expect(shown()).toBe('Downloaded harbour-map.png');
+    });
+  });
+
+  it('says the same notice again when it is shown again', async () => {
     const { band, notifier, shown, show } = await render();
-    const focus = elsewhere();
     await show(PLAIN);
-    band.focus();
+    await pass(500);
+    const first = band.querySelector('mat-snack-bar-container');
 
-    band.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await pass();
+    await show(PLAIN);
+    await pass(500);
 
-    expect(shown()).toBeNull();
-    expect(notifier.current()).toBeNull();
-    expect(document.activeElement).toBe(focus);
+    // A snack bar of its own, which Material announces as it does the first.
+    expect(band.querySelector('mat-snack-bar-container')).not.toBe(first);
+    expect(band.querySelectorAll('mat-snack-bar-container')).toHaveLength(1);
+    expect(shown()).toBe('Downloaded harbour-map.png');
+    expect(notifier.current()).toBe(PLAIN);
   });
 
   it('leaves news to the list that tells it too, while that list is on show', async () => {
@@ -194,137 +357,109 @@ describe('Notices', () => {
     expect(shown()).toBeNull();
   });
 
-  it('stays six seconds, and ten with an action', async () => {
-    const { band, notifier, shown, show, undo } = await render();
+  describe('focus that is in a notice when it leaves', () => {
+    it('goes back before the action runs, so what the action focuses keeps it', async () => {
+      const { shown, action, show, undo } = await render();
+      const focus = elsewhere();
+      const run = vi.fn(() => expect(document.activeElement).toBe(focus));
+      await show(undo(run));
+      action().focus();
 
-    await show(PLAIN);
-    await pass(5_900);
-    expect(shown()).toBe('Downloaded harbour-map.png');
-    await pass(200);
-    expect(shown()).toBeNull();
-    expect(notifier.current()).toBeNull();
-    // Gone without a trace: the band takes no room again.
-    expect(band.childNodes).toHaveLength(0);
-    expect(band.hasAttribute('data-ori-pane')).toBe(false);
+      action().click();
+      await pass();
 
-    await show(undo());
-    await pass(9_900);
-    expect(shown()).toBe('Closed “Tide times, Hout Bay”');
-    await pass(200);
-    expect(shown()).toBeNull();
-  });
+      expect(run).toHaveBeenCalledOnce();
+      expect(shown()).toBeNull();
+    });
 
-  it('stands still while the pointer is over it, then goes on where it was', async () => {
-    const { band, shown, show } = await render();
-    await show(PLAIN);
-    await pass(5_000);
+    it('goes back when the person sends the notice off', async () => {
+      const { shown, dismiss, show } = await render();
+      const focus = elsewhere();
+      await show(PLAIN);
+      dismiss().focus();
 
-    band.dispatchEvent(new Event('pointerenter'));
-    await pass(60_000);
-    expect(shown()).toBe('Downloaded harbour-map.png');
+      dismiss().click();
+      await pass();
 
-    band.dispatchEvent(new Event('pointerleave'));
-    await pass(800);
-    expect(shown()).toBe('Downloaded harbour-map.png');
-    await pass(300);
-    expect(shown()).toBeNull();
-  });
+      expect(shown()).toBeNull();
+      expect(document.activeElement).toBe(focus);
+    });
 
-  it('stands still while focus is in it', async () => {
-    const { shown, action, show, undo } = await render();
-    const focus = elsewhere();
-    await show(undo());
+    it('goes back when the notice is taken away from elsewhere', async () => {
+      const { notifier, shown, action, show, undo } = await render();
+      const focus = elsewhere();
+      await show(undo());
+      action().focus();
 
-    action().focus();
-    await pass(60_000);
-    expect(shown()).toBe('Closed “Tide times, Hout Bay”');
+      notifier.dismiss();
+      await pass();
 
-    focus.focus();
-    await pass(10_100);
-    expect(shown()).toBeNull();
-  });
+      expect(shown()).toBeNull();
+      expect(document.activeElement).toBe(focus);
+    });
 
-  it('leaves on Escape while focus is in it, and gives focus back', async () => {
-    const { bridge, notifier, shown, action, show, undo } = await render();
-    const run = vi.fn();
-    const focus = elsewhere();
-    await show(undo(run));
-    action().focus();
+    it('goes back when a newer notice takes its place', async () => {
+      const { shown, action, show, undo } = await render();
+      const focus = elsewhere();
+      await show(undo());
+      action().focus();
 
-    action().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    await pass();
+      await show(PLAIN);
 
-    expect(shown()).toBeNull();
-    expect(notifier.current()).toBeNull();
-    expect(run).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(focus);
-    expect(bridge.calls.some((call) => call.channel === 'focus:page')).toBe(false);
-  });
+      expect(shown()).toBe('Downloaded harbour-map.png');
+      expect(document.activeElement).toBe(focus);
+    });
 
-  it('gives focus back before it runs the action, so what the action focuses keeps it', async () => {
-    const { shown, action, show, undo } = await render();
-    const focus = elsewhere();
-    const run = vi.fn(() => expect(document.activeElement).toBe(focus));
-    await show(undo(run));
-    action().focus();
+    it('goes into the page when the keyboard came from the page', async () => {
+      const { bridge, band, shown, dismiss, show } = await render();
+      await bridge.invoke('nav:go', { id: 'mock-1', url: 'https://tides.example/za/hout-bay' });
+      await pass();
+      // The address bar had focus when the page was asked for, and the page then took the keyboard.
+      const addressBar = elsewhere();
+      bridge.emit('page', { kind: 'entered', tabId: 'mock-1' });
+      await show(PLAIN);
+      // F6 in the page, or a click on the button.
+      dismiss().focus();
 
-    action().click();
-    await pass();
+      dismiss().click();
+      await pass();
 
-    expect(run).toHaveBeenCalledOnce();
-    expect(shown()).toBeNull();
-  });
+      expect(shown()).toBeNull();
+      expect(bridge.calls.at(-1)?.channel).toBe('focus:page');
+      // Not to the address bar: it is only where this document had left its focus.
+      expect(document.activeElement).not.toBe(addressBar);
+      expect(band.contains(document.activeElement)).toBe(false);
+    });
 
-  it('gives focus back when the notice is taken away from elsewhere while focus is in it', async () => {
-    const { notifier, shown, action, show, undo } = await render();
-    const focus = elsewhere();
-    await show(undo());
-    action().focus();
+    it('goes into the page when there is nowhere else to give it back to', async () => {
+      const { bridge, band, action, show, undo } = await render();
+      await bridge.invoke('nav:go', { id: 'mock-1', url: 'https://tides.example/za/hout-bay' });
+      await pass();
+      const focus = elsewhere();
+      await show(undo());
+      action().focus();
+      focus.remove();
 
-    notifier.dismiss();
-    await pass();
+      action().click();
+      await pass();
 
-    expect(shown()).toBeNull();
-    expect(document.activeElement).toBe(focus);
-  });
+      expect(bridge.calls.at(-1)?.channel).toBe('focus:page');
+      expect(band.contains(document.activeElement)).toBe(false);
+    });
 
-  it('sends focus to the page when there is nowhere else to give it back to', async () => {
-    const { bridge, band, action, show, undo } = await render();
-    const focus = elsewhere();
-    await show(undo());
-    action().focus();
-    focus.remove();
+    it('goes to the heading of what the window UI draws in the page area', async () => {
+      const { band, dismiss, show } = await render();
+      const focus = elsewhere();
+      await show(PLAIN);
+      dismiss().focus();
+      focus.remove();
 
-    action().click();
-    await pass();
+      dismiss().click();
+      await pass();
 
-    expect(bridge.calls.at(-1)?.channel).toBe('focus:page');
-    expect(band.contains(document.activeElement)).toBe(false);
-  });
-
-  it('shows the next notice when the one on show is done', async () => {
-    const { shown, action, show, undo } = await render();
-    await show(undo());
-    await show(PLAIN);
-    expect(shown()).toBe('Closed “Tide times, Hout Bay”');
-
-    action().click();
-    await pass();
-
-    expect(shown()).toBe('Downloaded harbour-map.png');
-  });
-
-  it('gives the same notice two turns when it is shown twice in a row', async () => {
-    const { notifier, shown, show } = await render();
-    await show(PLAIN);
-    await show(PLAIN);
-
-    await pass(6_100);
-    expect(shown()).toBe('Downloaded harbour-map.png');
-    expect(notifier.current()).toBe(PLAIN);
-
-    await pass(6_100);
-    expect(shown()).toBeNull();
-    expect(notifier.current()).toBeNull();
+      // The tab shows the new tab page: the keyboard is owed to it, and the address bar takes it there.
+      expect(TestBed.inject(PageLanding).owed()).toBe('mock-1');
+      expect(band.contains(document.activeElement)).toBe(false);
+    });
   });
 });

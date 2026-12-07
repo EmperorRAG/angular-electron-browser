@@ -22,13 +22,10 @@ async function openFind(page, mock) {
   await page.waitForSelector('ori-find-bar input:focus');
 }
 
-/**
- * Shows a notice and rests the pointer on it. A notice leaves by itself after six seconds, and its time stands
- * still under the pointer: the state lasts for as long as axe needs.
- */
+/** Shows a notice. No notice leaves by itself, so the state lasts for as long as axe needs. */
 async function showNotice(page, mock, notice) {
   await mock.emit('notice', notice);
-  await page.hover('ori-notices mat-snack-bar-container');
+  await page.waitForSelector('ori-notices mat-snack-bar-container');
 }
 
 export const STATES = [
@@ -104,27 +101,27 @@ export const STATES = [
     proof: NOTICE_SAID,
   },
   {
-    // F6 from the page: a notice with nothing to press takes focus itself, and stays while it has it.
-    name: 'notice with nothing to press, focus on it',
+    // F6 from the page: a notice with no action has "Dismiss" to land on.
+    name: 'notice with only Dismiss, focus on it',
     skip: WEB_PAGE,
     steps: async (page, mock) => {
       await mock.invoke('tab:activate', { id: 'mock-2' });
-      await mock.emit('notice', { message: 'Pop-up blocked' });
-      await page.waitForSelector('ori-notices[tabindex="0"] mat-snack-bar-container');
+      await showNotice(page, mock, { message: 'Pop-up blocked' });
       await mock.emit('command', { id: 'pane.next', from: 'page' });
     },
-    proof: 'ori-notices[role=region][data-ori-pane="notices"]:focus-visible',
+    proof:
+      'ori-notices[role=region][data-ori-pane="notices"] button.notice-bar__dismiss:focus-visible',
   },
   {
-    // Focus is on the action, as after F6: the notice stays for as long as focus is in it.
+    // F6 from the page lands on the action, which comes before "Dismiss".
     name: 'notice with an action, focus on it',
     skip: WEB_PAGE,
     steps: async (page, mock) => {
       await mock.invoke('tab:activate', { id: 'mock-2' });
-      await mock.emit('notice', UNDO);
-      await page.focus('ori-notices button');
+      await showNotice(page, mock, UNDO);
+      await mock.emit('command', { id: 'pane.next', from: 'page' });
     },
-    proof: 'ori-notices[data-ori-pane="notices"] button:focus',
+    proof: 'ori-notices[data-ori-pane="notices"] button.notice-bar__action:focus-visible',
   },
   {
     // Both bands at once in the smallest window, with a notice long enough to wrap.
@@ -134,13 +131,13 @@ export const STATES = [
     steps: async (page, mock) => {
       await openFind(page, mock);
       await page.keyboard.type('tide');
-      await mock.emit('notice', {
+      await showNotice(page, mock, {
         message:
           'Downloaded harbour-map-of-hout-bay-and-the-sentinel-2026.png to your Downloads folder',
         action: { label: 'Show in folder', command: 'open.downloads' },
       });
-      await page.focus('ori-notices button');
+      await page.focus('ori-notices button.notice-bar__dismiss');
     },
-    proof: 'ori-notices[data-ori-pane="notices"] button:focus',
+    proof: 'ori-notices[data-ori-pane="notices"] button.notice-bar__dismiss:focus',
   },
 ];

@@ -20,12 +20,11 @@ import {
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
+import { PageLanding } from '../../focus/page-landing';
+import { BrowserState } from '../../state/browser-state';
 import { DownloadsOnShow } from '../../state/downloads-on-show';
 import { type Notice, Notifier } from '../../state/notifier';
-
-/** How long a notice stays in view: time to read it, and longer when there is something to press. */
-const READING_MS = 6_000;
-const ACTING_MS = 10_000;
+import { NoticeBar, type NoticeBarData } from './notice-bar';
 
 /** Has the snack bar's overlay live in the band itself, not in the layer the CDK keeps on top of the window. */
 @Service({ autoProvided: false })
@@ -37,6 +36,12 @@ class BandOverlayContainer extends OverlayContainer {
   }
 }
 
+/** An address without what follows `#`: a jump to another part of the same page is not another page. */
+function withoutFragment(url: string): string {
+  const at = url.indexOf('#');
+  return at < 0 ? url : url.slice(0, at);
+}
+
 /**
  * The window's snack bar, docked in a band under the page. The band takes room in the layout while a notice
  * shows, so the page's native view shrinks and the snack bar is never behind it; with nothing to say it takes
@@ -46,9 +51,13 @@ class BandOverlayContainer extends OverlayContainer {
  * `MatSnackBar` of its own here whose overlay is a box in the band: not a popover and not in the layer over
  * the window, where the page would cover it.
  *
- * A notice leaves when its time is up (WCAG 2.2.1: the time stands still while the pointer is over it or
- * focus is in it), when its action is taken, or on Escape while focus is in it. Focus gets there with F6 or
- * Tab: on the action, or on the band itself when the notice has nothing to press.
+ * No notice leaves because time has passed (WCAG 2.2.1 and 2.2.3; the design system's rule for snack bars):
+ * however long the person takes to find it, read it and reach its action, it is still there. It leaves when
+ * - its action is taken;
+ * - the person sends it off, with its "Dismiss" button or with Escape while focus is in it;
+ * - a newer notice takes its place;
+ * - the moment has passed: the person has gone on to another tab, or the tab to another page.
+ * Focus gets into it with F6 or Tab.
  */
 @Component({
   selector: 'ori-notices',
@@ -70,47 +79,34 @@ class BandOverlayContainer extends OverlayContainer {
     // named by what it says: going into the band with the keyboard says the notice again.
     '[attr.role]': 'notifier.current() ? "region" : null',
     '[attr.aria-label]': 'notifier.current()?.message',
-    '[attr.tabindex]': 'takesFocus() ? 0 : null',
-    '(pointerenter)': 'hovered.set(true)',
-    '(pointerleave)': 'hovered.set(false)',
     '(focusin)': 'focusCameIn($event)',
-    '(focusout)': 'focusWentOut($event)',
     '(keydown.escape)': 'dismissFromKeyboard()',
   },
 })
 export class Notices {
   protected readonly notifier = inject(Notifier);
   private readonly bridge = inject(ORIEL_BRIDGE);
+  private readonly state = inject(BrowserState);
   private readonly commands = inject(UiCommands);
   private readonly downloads = inject(DownloadsOnShow);
+  private readonly landing = inject(PageLanding);
   private readonly snackBar = inject(MatSnackBar);
   private readonly document = inject(DOCUMENT);
   private readonly band = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
 
-  /**
-   * A notice with nothing to press takes focus itself. That is the keyboard's way to hold it, as the pointer
-   * holds it by resting on it.
-   */
-  protected readonly takesFocus = computed(() => {
-    const notice = this.notifier.current();
-    return notice !== null && !notice.action;
-  });
-
-  /** The pointer is over the notice. */
-  protected readonly hovered = signal(false);
-  /** Keyboard focus is in the notice. */
-  private readonly focused = signal(false);
   /** Where focus was before it came into the notice: where it goes back to. */
   private readonly cameFrom = signal<HTMLElement | null>(null);
-  /** The person is with the notice, so its time stands still. */
-  private readonly held = computed(() => this.hovered() || this.focused());
 
-  /** How many notices have had their turn. The same notice shown twice in a row still gets two turns. */
-  private readonly turn = signal(0);
-  /** The notice on show, once its snack bar has come into view: its time counts from then. */
-  private readonly inView = signal<Notice | null>(null);
-  /** How much of its time the notice in view has had, pauses left out. */
-  private readonly spent = linkedSignal({ source: this.inView, computation: () => 0 });
+  /** Where the person is: which tab, and which page in it. */
+  private readonly place = computed(() => {
+    const tab = this.state.activeTab();
+    return tab ? `${tab.id} ${withoutFragment(tab.url)}` : '';
+  });
+  /** Where the person was when the notice on show appeared. */
+  private readonly shownAt = linkedSignal({
+    source: () => ({ notice: this.notifier.current(), turn: this.notifier.turn() }),
+    computation: () => untracked(this.place),
+  });
 
   /**
    * What the main process has to say goes the same way as what the UI says. One thing is left out: news that a
@@ -130,81 +126,66 @@ export class Notices {
   );
 
   private readonly showing = effect((onCleanup) => {
-    this.turn();
+    this.notifier.turn();
     const notice = this.notifier.current();
     if (!notice) {
       return;
     }
-    // This band keeps the time, so that it can stand still: Material's own timer cannot pause.
+    const data: NoticeBarData = { notice, dismiss: () => this.leave(notice) };
+    // The design system's default says the same: no time is set, so the snack bar stays.
     const snackBar = untracked(() =>
-      this.snackBar.open(notice.message, notice.action?.label, { duration: 0 }),
+      this.snackBar.openFromComponent(NoticeBar, { data, duration: 0 }),
     );
-    const opened = snackBar.afterOpened().subscribe(() => this.inView.set(notice));
     const acted = snackBar.onAction().subscribe(() => this.act(notice));
     onCleanup(() => {
-      opened.unsubscribe();
       acted.unsubscribe();
-      this.inView.set(null);
-      // The notice may be taken away from elsewhere (`Notifier.dismiss`) while focus is in it: focus must not
-      // fall to the document with the snack bar.
+      // The notice may be taken away from elsewhere (a newer one, `Notifier.dismiss`) while focus is in it:
+      // focus must not fall to the document with the snack bar.
       this.releaseFocus();
       snackBar.dismiss();
     });
   });
 
-  private readonly timing = effect((onCleanup) => {
-    const notice = this.inView();
-    if (!notice || this.held()) {
-      return;
+  /**
+   * The moment has passed: what the notice was about is behind the person once they have gone on to another
+   * tab or another page. This is the design system's way for a snack bar to leave without a clock.
+   */
+  private readonly passing = effect(() => {
+    const notice = this.notifier.current();
+    if (notice && this.place() !== this.shownAt()) {
+      untracked(() => this.notifier.dismiss(notice));
     }
-    const since = performance.now();
-    const left = (notice.action ? ACTING_MS : READING_MS) - untracked(this.spent);
-    const timer = setTimeout(() => this.finish(), left);
-    onCleanup(() => {
-      clearTimeout(timer);
-      this.spent.update((spent) => spent + performance.now() - since);
-    });
   });
 
   protected focusCameIn(event: FocusEvent): void {
-    if (event.target === this.band && !this.band.matches(':focus-visible')) {
-      // A click on the notice's text. The band takes focus for the keyboard only: focus that a click left
-      // behind would hold the notice long after the pointer has gone.
-      this.band.blur();
-      return;
-    }
-    if (!this.focused()) {
-      const from = event.relatedTarget;
+    const from = event.relatedTarget;
+    if (!(from instanceof Node && this.band.contains(from))) {
       this.cameFrom.set(from instanceof HTMLElement ? from : null);
     }
-    this.focused.set(true);
-  }
-
-  protected focusWentOut(event: FocusEvent): void {
-    const to = event.relatedTarget;
-    this.focused.set(to instanceof Node && this.band.contains(to));
   }
 
   /** Escape reaches the band only while focus is in the notice. */
   protected dismissFromKeyboard(): void {
-    this.releaseFocus();
-    this.finish();
+    const notice = this.notifier.current();
+    if (notice) {
+      this.leave(notice);
+    }
   }
 
   private act(notice: Notice): void {
     // Focus goes back first, so that whatever the action itself focuses keeps it.
     this.releaseFocus();
     notice.action?.run();
-    this.finish();
+    this.notifier.dismiss(notice);
   }
 
-  /** Ends the turn of the notice on show; the next one waiting then shows. */
-  private finish(): void {
-    this.turn.update((turn) => turn + 1);
-    this.notifier.dismiss();
+  /** The person has sent the notice off. */
+  private leave(notice: Notice): void {
+    this.releaseFocus();
+    this.notifier.dismiss(notice);
   }
 
-  /** Takes focus out of a notice that is about to leave: back to where it came from, or else to the page. */
+  /** Takes focus out of a notice that is about to leave: back to where it came from, or else into the page. */
   private releaseFocus(): void {
     const active = this.document.activeElement;
     if (!(active instanceof HTMLElement) || !this.band.contains(active)) {
@@ -215,7 +196,7 @@ export class Notices {
       opener.focus();
     } else {
       active.blur();
-      void this.bridge.invoke('focus:page');
+      this.landing.enter();
     }
   }
 }
