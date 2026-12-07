@@ -37,6 +37,7 @@ jobs:
       - run: npm run build
       - run: npm run typecheck
       - run: npm test
+      - run: npm run check:a11y:browser
 
   e2e:
     name: End to end (${{ matrix.os }})
