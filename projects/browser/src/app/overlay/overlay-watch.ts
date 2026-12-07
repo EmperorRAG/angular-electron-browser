@@ -49,7 +49,7 @@ export class OverlayWatch extends OverlayKeyboardDispatcher {
     // Marked before the raise is asked for, so neither is seen until the UI is above the page.
     overlayRef.hostElement.classList.add(RAISES_CLASS);
     overlayRef.backdropElement?.classList.add(RAISES_CLASS);
-    this.releases.set(overlayRef, this.raise.hold());
+    this.releases.set(overlayRef, this.raise.hold({ modal: true }));
     this.count();
   }
 

@@ -30,6 +30,16 @@ export interface NewTabRequest {
   readonly afterId?: string;
 }
 
+export interface OverlayRequest {
+  /** Something of the window UI must show over the page area. */
+  readonly open: boolean;
+  /**
+   * What is open has the keyboard, as a menu or a dialog does: shortcuts wait until it closes. Without it they go
+   * on working, as they do while the address bar shows its suggestions.
+   */
+  readonly modal?: boolean;
+}
+
 export interface OverlayAnswer {
   /**
    * With the `snapshot` backdrop (see `WindowState.backdrop`): the address of a still of the page for the UI to
@@ -106,7 +116,7 @@ export interface Invokes {
 
   'layout:insets': [PageInsets, void];
   /** Raise the UI above the page, or lower it again. Resolves once main has re-stacked the views. */
-  'layout:overlay': [{ readonly open: boolean }, OverlayAnswer];
+  'layout:overlay': [OverlayRequest, OverlayAnswer];
   /** Move keyboard focus into the page. */
   'focus:page': [undefined, void];
 

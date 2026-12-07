@@ -22,6 +22,14 @@ export const RAISES_CLASS = 'ori-raises';
 /** What is waiting shows anyway after this long: a slow main process must not leave a menu invisible. */
 const REVEAL_ANYWAY_MS = 150;
 
+export interface HoldOptions {
+  /**
+   * What is held open has the keyboard, as a menu or a dialog does: the main process leaves shortcuts alone
+   * until it closes. Leave it out for what shows while the person goes on working (suggestions, a prompt).
+   */
+  readonly modal?: boolean;
+}
+
 /**
  * Decides whether the window UI is drawn above the page or below it.
  *
@@ -38,24 +46,31 @@ export class Raise {
   readonly held = computed(() => this.holders() > 0);
   /** The main process has put the UI above the page: what was waiting may now show. */
   readonly raised = signal(false);
+  /** How many of the holders have the keyboard. */
+  private modals = 0;
   /** What the main process was last asked for. */
   private wanted = false;
+  private wantedModal = false;
   private asks = 0;
   private lowering: ReturnType<typeof setTimeout> | null = null;
 
   /** Keeps the UI above the page until the returned function is called. */
-  hold(): () => void {
+  hold(options: HoldOptions = {}): () => void {
+    const modal = options.modal === true;
     let held = true;
-    this.count(1);
+    this.count(1, modal);
     return () => {
       if (held) {
         held = false;
-        this.count(-1);
+        this.count(-1, modal);
       }
     };
   }
 
-  private count(by: 1 | -1): void {
+  private count(by: 1 | -1, modal: boolean): void {
+    if (modal) {
+      this.modals += by;
+    }
     // Untracked: overlays are attached from templates and effects too, where a signal may not be written.
     const holders = untracked(() => {
       this.holders.update((count) => count + by);
@@ -70,7 +85,7 @@ export class Raise {
         clearTimeout(this.lowering);
         this.lowering = null;
       }
-      if (!this.wanted) {
+      if (!this.wanted || this.wantedModal !== this.modals > 0) {
         this.ask(true);
       }
     } else if (this.wanted && this.lowering === null) {
@@ -83,7 +98,16 @@ export class Raise {
   }
 
   private ask(open: boolean): void {
+    const modal = open && this.modals > 0;
+    const moved = open !== this.wanted;
     this.wanted = open;
+    this.wantedModal = modal;
+    const request = modal ? { open, modal } : { open };
+    if (!moved) {
+      // Only who has the keyboard changed. The UI stays where it is, so nothing waits for the answer.
+      this.bridge.invoke('layout:overlay', request).catch(() => undefined);
+      return;
+    }
     const ask = ++this.asks;
     const settle = (): void => {
       if (ask === this.asks) {
@@ -99,7 +123,7 @@ export class Raise {
       this.root.classList.remove(RAISING_CLASS);
       this.raised.set(false);
     }
-    this.bridge.invoke('layout:overlay', { open }).then(settle, settle);
+    this.bridge.invoke('layout:overlay', request).then(settle, settle);
   }
 }
 

@@ -146,6 +146,62 @@ export function hasFocus(app: ElectronApplication, url: string): Promise<boolean
   );
 }
 
+/**
+ * Gives one of the app's pages keyboard focus, as a click in it does. A click sent by Playwright reaches the
+ * page's document but leaves the focus between the window's views where it was.
+ */
+export function giveFocus(app: ElectronApplication, url: RegExp | string): Promise<void> {
+  return app.evaluate(
+    ({ webContents }, [address, pattern]) => {
+      webContents
+        .getAllWebContents()
+        .find((each) =>
+          pattern === null ? each.getURL() === address : new RegExp(pattern).test(each.getURL()),
+        )
+        ?.focus();
+    },
+    [typeof url === 'string' ? url : '', typeof url === 'string' ? null : url.source] as const,
+  );
+}
+
+export type KeyModifier = 'shift' | 'control' | 'alt' | 'meta';
+
+/** What the shortcut grammar calls `Mod`: Command on macOS, Control elsewhere. */
+export const MOD: KeyModifier = process.platform === 'darwin' ? 'meta' : 'control';
+
+/**
+ * Presses a key in one of the app's pages as a keyboard does: the main process sees the key before the page.
+ * A key press from Playwright's own keyboard starts inside the page and skips that first look, so it cannot test
+ * a browser shortcut. `key` is one of Electron's key codes: `T`, `F6`, `Tab`, `1`.
+ */
+export function pressKey(
+  app: ElectronApplication,
+  url: RegExp | string,
+  key: string,
+  ...modifiers: readonly KeyModifier[]
+): Promise<void> {
+  return app.evaluate(
+    ({ webContents }, [address, pattern, keyCode, held]) => {
+      const contents = webContents
+        .getAllWebContents()
+        .find((each) =>
+          pattern === null ? each.getURL() === address : new RegExp(pattern).test(each.getURL()),
+        );
+      if (!contents) {
+        throw new Error(`No page at ${pattern ?? address} to press a key in.`);
+      }
+      contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers: [...held] });
+      contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers: [...held] });
+    },
+    [
+      typeof url === 'string' ? url : '',
+      typeof url === 'string' ? null : url.source,
+      key,
+      modifiers,
+    ] as const,
+  );
+}
+
 export const test = base.extend<OrielFixtures>({
   profile: async ({}, use) => {
     const folder = await mkdtemp(path.join(os.tmpdir(), 'oriel-e2e-'));

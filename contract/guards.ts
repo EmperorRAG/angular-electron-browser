@@ -93,7 +93,7 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
   'app:info': nothing,
 
   'layout:insets': shape({ top: distance, right: distance, bottom: distance, left: distance }),
-  'layout:overlay': shape({ open: flag }),
+  'layout:overlay': shape({ open: flag, modal: optional(flag) }),
   'focus:page': nothing,
 
   'tab:new': optional(

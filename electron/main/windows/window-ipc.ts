@@ -13,6 +13,8 @@ export interface WindowHandlerDeps {
   readonly area: PageArea;
   readonly snapshot: () => Snapshot;
   readonly runCommand: (id: CommandId) => void;
+  /** The window UI draws over the page area, or has stopped. `modal`: what it shows has the keyboard. */
+  readonly onOverlay: (open: boolean, modal: boolean) => void;
   readonly onUiReady: () => void;
 }
 
@@ -37,8 +39,8 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
 
     'layout:insets': (insets) =>
       area.setInsets(scaleInsets(insets, window.ui.webContents.getZoomFactor())),
-    'layout:overlay': ({ open }) => {
-      area.setRaised(open);
+    'layout:overlay': ({ open, modal }) => {
+      deps.onOverlay(open, open && modal === true);
       return { backdrop: null };
     },
     'focus:page': () => {

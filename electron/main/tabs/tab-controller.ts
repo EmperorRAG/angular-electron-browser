@@ -1,5 +1,6 @@
 import {
   type ContextMenuParams,
+  type Input,
   type NavigationEntry,
   type Session,
   type WebContents,
@@ -47,6 +48,11 @@ export interface TabControllerDeps {
     /** Where the page's top left corner is in the window: `params.x` and `params.y` count from there. */
     origin: { readonly x: number; readonly y: number },
   ) => void;
+  /**
+   * A key went down or up in a page, and the page has not seen it yet. `true`: the browser has used the key
+   * (a reserved shortcut) and the page must not get it.
+   */
+  readonly onKey: (input: Input) => boolean;
   /** The last tab was closed. */
   readonly onEmpty: () => void;
   readonly now?: () => number;
@@ -436,6 +442,13 @@ export function createTabController(deps: TabControllerDeps): TabController {
     });
     // Ctrl or Command with the wheel. Electron reports the wish; changing the zoom is ours to do.
     contents.on('zoom-changed', (_event, direction) => setZoom(tab, direction));
+    // Reserved shortcuts are the browser's before they are the page's: no page can keep someone from opening a
+    // tab, closing one, or leaving the page with F6.
+    contents.on('before-input-event', (event, input) => {
+      if (deps.onKey(input)) {
+        event.preventDefault();
+      }
+    });
     contents.on('input-event', (_event, input) => {
       if (input.type === 'mouseDown' || input.type === 'keyDown' || input.type === 'touchEnd') {
         tab.lastInputAt = now();

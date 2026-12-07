@@ -1,4 +1,4 @@
-import { BaseWindow, nativeTheme, WebContentsView } from 'electron';
+import { BaseWindow, type Input, nativeTheme, WebContentsView } from 'electron';
 import {
   type CommandId,
   type EventChannel,
@@ -13,6 +13,7 @@ import {
   type TabsState,
   type WindowState,
 } from '@oriel/contract';
+import { createReservedMatcher } from '../commands/shortcuts';
 import { showPageMenu } from '../context-menu/page-menu';
 import { createPublisher } from '../ipc/publisher';
 import { registerInvokeHandlers } from '../ipc/register';
@@ -34,6 +35,11 @@ export interface OrielWindow {
   notify(notice: NoticeEvent): void;
   /** Shows one of Oriel's own pages: in the tab that has it, in place of a new tab page, or in a new tab. */
   openInternal(page: InternalPage): void;
+  /**
+   * A menu or a dialog of the window UI is open and has the keyboard. Until it closes, a shortcut does nothing:
+   * the tab it would close or leave is out of reach behind what is open.
+   */
+  isModal(): boolean;
 }
 
 export interface WindowDeps {
@@ -117,6 +123,11 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   });
   ui.setBackgroundColor('#00000000');
   base.contentView.addChildView(ui);
+  if (!mac) {
+    // The application menu is there for its shortcuts. Windows and Linux would draw it as a bar in the window;
+    // Oriel's own menu, at the end of the toolbar, takes its place.
+    base.setMenuBarVisibility(false);
+  }
 
   const area = createPageArea(base.contentView, ui);
   area.layout();
@@ -164,6 +175,21 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   );
   const publishWindow = (): void => publisher.set('window', windowState());
 
+  let modal = false;
+  const reserved = createReservedMatcher(deps.platform);
+  /**
+   * Carries out a reserved shortcut before the page, or the window UI, sees the key. `true`: the key is used up.
+   * Not while a menu or a dialog of the UI has the keyboard, and not while a text is being composed.
+   */
+  const takeKey = (input: Input, from: 'page' | 'ui'): boolean => {
+    const id = modal || input.isComposing ? undefined : reserved(input);
+    if (id === undefined) {
+      return false;
+    }
+    deps.runCommand(id, window, from);
+    return true;
+  };
+
   const tabs = createTabController({
     session: profile.session,
     area,
@@ -173,6 +199,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     onPageLeft: (tabId) => services.prompts.cancelForTab(tabId),
     onPopupBlocked: () => window.notify({ message: 'Pop-up blocked' }),
     onExternal: (request) => services.openExternal(request),
+    onKey: (input) => takeKey(input, 'page'),
     onContextMenu: (tabId, contents, params, origin) =>
       showPageMenu(contents, params, {
         base,
@@ -238,6 +265,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
         tabs.open(internalUrl(page), { afterId: active?.id });
       }
     },
+    isModal: () => modal,
   };
 
   registerInvokeHandlers(
@@ -248,6 +276,10 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       area,
       snapshot: () => publisher.snapshot(),
       runCommand: (id) => deps.runCommand(id, window, 'ui'),
+      onOverlay(open, hasKeyboard) {
+        area.setRaised(open);
+        modal = hasKeyboard;
+      },
       onUiReady() {
         show();
         deps.onUiReady?.();
@@ -265,7 +297,15 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
 
   // The UI is one document for the life of the window: it never navigates, and a reload starts it lowered.
   ui.webContents.on('will-navigate', (event) => event.preventDefault());
-  ui.webContents.on('did-start-loading', () => area.setRaised(false));
+  ui.webContents.on('did-start-loading', () => {
+    area.setRaised(false);
+    modal = false;
+  });
+  ui.webContents.on('before-input-event', (event, input) => {
+    if (takeKey(input, 'ui')) {
+      event.preventDefault();
+    }
+  });
   ui.webContents.loadURL(SHELL_URL).catch((error: unknown) => {
     console.error('Oriel: the window UI did not load.', error);
     show();

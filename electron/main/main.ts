@@ -3,11 +3,12 @@
  * intents back. Start-up order matters and is fixed here: scheme privileges, sandbox and paths before the app
  * is ready; services, guards and the first window after.
  */
-import { app, Menu, protocol } from 'electron';
+import { app, protocol } from 'electron';
 import { mkdirSync, watch } from 'node:fs';
 import path from 'node:path';
 import { ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
 import { createServices } from './app/services';
+import { installAppMenu } from './commands/app-menu';
 import { createCommandRunner } from './commands/run-command';
 import { UI_ROOT } from './paths';
 import { openStorage } from './persistence/storage';
@@ -105,12 +106,13 @@ async function start(): Promise<void> {
   const runCommand = createCommandRunner({ services, windows });
   watchSignIn({ prompts: services.prompts, ownerOf: (contents) => windows.ownerOf(contents) });
 
-  // macOS needs the Edit menu for copy and paste to work at all. The full menu comes from the command table.
-  Menu.setApplicationMenu(
-    platform === 'mac'
-      ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
-      : null,
-  );
+  installAppMenu({
+    platform,
+    appName: app.getName(),
+    windows,
+    settings: services.settings,
+    runCommand,
+  });
 
   windows.open();
   app.on('activate', () => {

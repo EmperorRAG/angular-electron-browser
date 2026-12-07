@@ -1,5 +1,5 @@
 import type { ElectronApplication, Page } from '@playwright/test';
-import { expect, hasFocus, pageByUrl, SITE, stackTop, test, UI } from '../support/app';
+import { expect, giveFocus, hasFocus, pageByUrl, SITE, stackTop, test, UI } from '../support/app';
 
 const HELLO = `${SITE}/hello`;
 
@@ -76,6 +76,8 @@ test.describe('drawing over the page', () => {
   }) => {
     void focus;
     await showPage(app, ui);
+    // The person clicks in the address bar: the window UI has the keyboard, in a field that keeps it.
+    await giveFocus(app, UI);
     await ui.getByRole('combobox', { name: 'Address and search bar' }).click();
     await expect.poll(() => hasFocus(app, HELLO)).toBe(false);
 

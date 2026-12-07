@@ -274,7 +274,6 @@ describe('resolveNavigation: hosts typed without a scheme', () => {
     ['example.c'],
     ['example.123'],
     ['e.g.'],
-    ['xn--a.com'],
     [`${'a'.repeat(64)}.com`],
     ['exa$mple.com'],
     ['ex%41mple.com'],

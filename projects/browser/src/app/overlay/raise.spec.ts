@@ -70,6 +70,40 @@ describe('Raise', () => {
     dialog();
   });
 
+  it('says when what is open has the keyboard, and when it no longer has', async () => {
+    const raise = TestBed.inject(Raise);
+    const suggestions = raise.hold();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(overlayCalls()).toEqual([{ open: true }]);
+
+    const menu = raise.hold({ modal: true });
+    const submenu = raise.hold({ modal: true });
+    expect(overlayCalls()).toEqual([{ open: true }, { open: true, modal: true }]);
+    // Telling who has the keyboard hides nothing: the UI is raised already.
+    expect(root().classList.contains(RAISING_CLASS)).toBe(false);
+    expect(raise.raised()).toBe(true);
+
+    submenu();
+    expect(overlayCalls()).toHaveLength(2);
+    menu();
+    expect(overlayCalls()).toEqual([{ open: true }, { open: true, modal: true }, { open: true }]);
+
+    suggestions();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(overlayCalls().at(-1)).toEqual({ open: false });
+  });
+
+  it('opens with the keyboard when the first thing to open is a menu', async () => {
+    const raise = TestBed.inject(Raise);
+
+    const menu = raise.hold({ modal: true });
+    expect(overlayCalls()).toEqual([{ open: true, modal: true }]);
+
+    menu();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(overlayCalls()).toEqual([{ open: true, modal: true }, { open: false }]);
+  });
+
   it('shows what waits anyway when the main process does not answer', async () => {
     const silent: OrielBridge = {
       invoke: () => new Promise(() => undefined),

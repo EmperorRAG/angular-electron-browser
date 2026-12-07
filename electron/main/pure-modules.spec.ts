@@ -45,6 +45,8 @@ describe('module boundaries', () => {
       'electron/main/persistence/memory-storage.ts',
       'electron/main/commands/accelerator.ts',
       'electron/main/commands/key-match.ts',
+      'electron/main/commands/menu-template.ts',
+      'electron/main/commands/shortcuts.ts',
       'electron/main/downloads/file-name.ts',
       'electron/main/history/frecency.ts',
       'electron/main/ipc/throttle.ts',
