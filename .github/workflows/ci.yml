@@ -1,8 +1,8 @@
 name: CI
 
+# CI is the gate on what is merged into main, and nothing else: it runs for pull requests that target main.
+# A push to a branch starts no run. To test a branch, run the gates in the repository itself (`npm run check`).
 on:
-  push:
-    branches: [main, 'feat/**']
   pull_request:
     branches: [main]
 
