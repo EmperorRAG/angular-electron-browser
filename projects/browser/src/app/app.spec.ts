@@ -50,6 +50,23 @@ describe('App', () => {
     expect(go?.arg).toEqual({ id: 'mock-1', url: 'https://example.com/page', typed: true });
   });
 
+  it('opens the site information from the address bar, and closes it from there again', async () => {
+    const fixture = await render();
+    await mockBridge().invoke('tab:new', { url: 'https://example.com/' });
+    await fixture.whenStable();
+    const button = fixture.nativeElement.querySelector('ori-omnibox button') as HTMLButtonElement;
+    const panel = (): Element | null => document.querySelector('ori-site-info-panel');
+
+    button.click();
+    await fixture.whenStable();
+    expect(panel()).not.toBeNull();
+
+    // The same button again: a click on what a popup hangs from is not a click outside it.
+    button.click();
+    await fixture.whenStable();
+    expect(panel()).toBeNull();
+  });
+
   describe('when the keyboard is sent into the page area', () => {
     const address = (fixture: Awaited<ReturnType<typeof render>>) =>
       fixture.nativeElement.querySelector('input[role="combobox"]') as HTMLInputElement;

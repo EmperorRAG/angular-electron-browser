@@ -66,6 +66,10 @@ export class App {
   private readonly omnibox = viewChild.required(OriOmnibox);
   protected readonly omniboxElement = viewChild(OriOmnibox, { read: ElementRef<HTMLElement> });
   protected readonly siteInfoOpen = signal(false);
+  /** The address bar's site-information button opens the popup, and closes it when it is open. */
+  protected toggleSiteInfo(): void {
+    this.siteInfoOpen.update((open) => !open);
+  }
 
   protected readonly titleBar = computed(() => this.state.window().titleBar);
   protected readonly pageFullscreen = computed(() => this.state.window().pageFullscreen);
