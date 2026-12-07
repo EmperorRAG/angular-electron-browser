@@ -1,0 +1,98 @@
+<header class="page-header">
+  <h1 class="page-title">Downloads</h1>
+  <form class="downloads__search" role="search" [formRoot]="searchForm">
+    <mat-form-field class="downloads__search-field">
+      <mat-label>Search downloads</mat-label>
+      <mat-icon matPrefix svgIcon="ori:search" aria-hidden="true" />
+      <input
+        #searchField
+        matInput
+        type="search"
+        autocomplete="off"
+        spellcheck="false"
+        [formField]="searchForm.text"
+      />
+      @if (query()) {
+        <button
+          matSuffix
+          matIconButton
+          type="button"
+          aria-label="Clear search"
+          matTooltip="Clear search"
+          (click)="clearSearch()"
+        >
+          <mat-icon svgIcon="ori:close" aria-hidden="true" />
+        </button>
+      }
+    </mat-form-field>
+  </form>
+  <div class="page-actions">
+    <!-- With nothing to clear it stays focusable, and says why it does nothing. -->
+    <button
+      matButton="outlined"
+      type="button"
+      [disabled]="!finished()"
+      [matTooltip]="finished() ? 'The files stay on your computer' : 'No downloads have finished'"
+      (click)="clearFinished()"
+    >
+      Clear finished
+    </button>
+  </div>
+</header>
+
+<!-- Always here, so that a change of its words is announced. -->
+<p class="visually-hidden" role="status">{{ announcement() }}</p>
+
+@if (!downloads().length) {
+  <p class="page-empty">Files you download appear here</p>
+} @else if (!days().length) {
+  <p class="page-empty">{{ summary() }}</p>
+} @else {
+  @if (searching()) {
+    <p class="page-lead">{{ summary() }}</p>
+  }
+  @for (day of days(); track day.start) {
+    @let headingId = uid + '-' + day.start;
+    <section class="page-section">
+      <h2 class="page-section__title" [id]="headingId">{{ day.label }}</h2>
+      <ul class="page-list" [attr.aria-labelledby]="headingId">
+        @for (download of day.downloads; track download.id) {
+          <li class="downloads__entry" [attr.data-download]="download.id">
+            <!-- The entry is the list item: the library's item would be a second one inside it. -->
+            <ori-download-item
+              role="none"
+              [download]="download"
+              (pause)="change('pause', download)"
+              (resume)="change('resume', download)"
+              (cancel)="change('cancel', download)"
+              (retry)="change('retry', download)"
+              (openFile)="open(download)"
+              (showInFolder)="showInFolder(download)"
+            />
+            <div class="downloads__more">
+              @if (fromWeb(download)) {
+                <span class="downloads__from">
+                  From
+                  <a class="downloads__source" [oriPageLink]="download.url" [tabId]="tab().id">{{
+                    download.url | oriDisplayUrl
+                  }}</a>
+                </span>
+              }
+              <button
+                matButton
+                type="button"
+                class="downloads__remove"
+                data-remove
+                [attr.aria-label]="'Remove from list: ' + download.fileName"
+                [matTooltip]="removalNote(download)"
+                (click)="remove(download)"
+              >
+                Remove from list
+              </button>
+            </div>
+          </li>
+        }
+      </ul>
+    </section>
+  }
+}

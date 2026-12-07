@@ -1,0 +1,76 @@
+// The search field sits between the title and the page's action, and takes a line of its own when the window
+// is too narrow for all three.
+.downloads__search {
+  flex: 1 1 240px;
+  // The field may get narrower than what it holds: without this, the button for clearing it, which comes with
+  // the first letter typed, would push the field onto a line of its own in a narrow window.
+  min-width: 0;
+  max-width: 320px;
+  margin: 0;
+}
+
+.downloads__search-field {
+  width: 100%;
+}
+
+// The field has its own button for clearing; Chromium's would be a second one that nothing names.
+input[type='search']::-webkit-search-cancel-button {
+  appearance: none;
+}
+
+.downloads__entry + .downloads__entry {
+  border-top: 1px solid var(--mat-sys-outline-variant);
+}
+
+// The page's own line under the item. It starts where the item's text does (the item's padding, its icon and
+// its gap) and ends where the item's buttons do. It sits as close under the item's text as it can without the
+// targets meeting: the item's buttons are centred in it, so their 48px targets end 20px above its bottom edge,
+// and this line's button target reaches 2px above the line. That leaves 12 to 16px between the item's last line
+// and "From", about what the item keeps between its own lines.
+.downloads__more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0 16px;
+  margin-block-start: -18px;
+  padding: 0 8px 4px 56px;
+}
+
+.downloads__from {
+  display: flex;
+  flex: 1 1 160px;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-body-medium);
+}
+
+// 44px tall with its 20px line, and room at each end for the focus ring, without moving the text.
+.downloads__source {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  margin-inline: -4px;
+  padding: 12px 4px;
+  border-radius: var(--mat-sys-corner-extra-small, 4px);
+  color: var(--mat-sys-primary);
+  text-decoration: underline;
+  text-overflow: ellipsis;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+
+  &:hover {
+    text-decoration-thickness: 2px;
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--mat-sys-primary);
+    outline-offset: -3px;
+  }
+}
+
+.downloads__remove {
+  flex: none;
+}
