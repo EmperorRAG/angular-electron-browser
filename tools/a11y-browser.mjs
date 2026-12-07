@@ -14,6 +14,9 @@
 // A state is one entry in a table: see "How to add a state" in tools/README.md. Rules are skipped per state,
 // never for the whole gate. The browser, axe, the page listeners, the open-state runner and the keyboard
 // contracts come from tools/a11y-kit.mjs.
+//
+// Every page opens at the moment the mock's sample data is dated from, in UTC: what the gate renders does not
+// depend on the day it runs or on where (see `seedMoment` and `openApp`).
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -74,6 +77,7 @@ const server = await serve(APP, 0, {
 });
 const base = `http://127.0.0.1:${server.address().port}`;
 const browser = await launchChromium();
+const seedNow = await seedMoment();
 const counts = { states: 0, themes: 0, keyboard: 0 };
 
 /** The state tables: every .mjs file in tools/a11y-states, or only the ones named on the command line. */
@@ -147,11 +151,43 @@ function mediaOf(theme) {
   };
 }
 
-/** Opens the app in a theme and waits until the window UI has drawn its tabs. */
+/**
+ * The moment the mock's sample data is dated from, in milliseconds since the epoch. The mock build names it
+ * (`__orielSeed.now` in projects/browser/src/main.mock.ts), so the gate keeps no copy that could fall behind.
+ */
+async function seedMoment() {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${base}/`);
+    const now = await page.evaluate(() => globalThis.__orielSeed?.now);
+    if (!Number.isSafeInteger(now)) {
+      console.error(
+        `The mock build in ${APP} does not say when its sample data is dated from. ` +
+          'Build it again: `npx ng build browser --configuration production,mock`.',
+      );
+      await browser.close();
+      server.close();
+      process.exit(1);
+    }
+    return now;
+  } finally {
+    await page.close();
+  }
+}
+
+/**
+ * Opens the app in a theme and waits until the window UI has drawn its tabs.
+ *
+ * The page's clock says the moment the sample data is dated from, and its time zone is UTC. The History and
+ * Downloads pages head their lists "Today" and "Yesterday" from the clock and the local day: with the real
+ * clock, the visits the mock calls today's were yesterday's from the first midnight on, and a state that waits
+ * for "Today" was never reached. Only the date stands still. Timers run as ever.
+ */
 async function openApp(theme, label, viewport = VIEWPORT) {
-  const page = await browser.newPage({ viewport, ...mediaOf(theme) });
+  const page = await browser.newPage({ viewport, timezoneId: 'UTC', ...mediaOf(theme) });
   try {
     watchPage(page, label);
+    await page.clock.setFixedTime(seedNow);
     await page.goto(`${base}/`);
     await page.waitForSelector('ori-root [role=tab]', { timeout: 15_000 });
     await settle(page);

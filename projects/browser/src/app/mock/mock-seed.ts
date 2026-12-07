@@ -11,7 +11,12 @@ import type {
 } from '@oriel/contract';
 import type { MockOptions } from './mock-bridge';
 
-/** A fixed moment, so that what the gate renders does not change from run to run: 7 December 2026, 09:00 UTC. */
+/**
+ * A fixed moment, 7 December 2026 at 09:00 UTC, which everything below is dated from. The accessibility gate
+ * opens the app at this moment (it reads it from `__orielSeed.now`, see `main.mock.ts`), so that what it
+ * renders does not change from run to run. In `npm run start:ui` the clock is the real one, and the sample data
+ * grows older by the day.
+ */
 export const SEED_NOW = Date.UTC(2026, 11, 7, 9, 0, 0);
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;

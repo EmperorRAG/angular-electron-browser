@@ -16,8 +16,6 @@ const DOWNLOADS = 'main:not([hidden]) ori-downloads-page';
 const MENU_SKIP = ['region'];
 /** The window's smallest size. */
 const NARROW = { width: 480, height: 360 };
-/** The instant the mock's downloads are dated from (SEED_NOW in the mock's seed). */
-const SEED_NOW = Date.UTC(2026, 11, 7, 9, 0, 0);
 
 async function openBookmarks(page, mock) {
   await mock.invoke('command:run', { id: 'open.bookmarks' });
@@ -25,11 +23,10 @@ async function openBookmarks(page, mock) {
 }
 
 /**
- * Opens the Downloads page on the day the mock's downloads are dated from, so that its headings are "Today",
- * "Yesterday" and one date whenever the gate runs. Only the date stands still: timers run as ever.
+ * Opens the Downloads page. The gate opens every page on the day the mock's downloads are dated from, so its
+ * headings are "Today", "Yesterday" and one date whenever the gate runs.
  */
 async function openDownloads(page, mock) {
-  await page.clock.setFixedTime(SEED_NOW);
   await mock.invoke('command:run', { id: 'open.downloads' });
   await page.locator(`${DOWNLOADS} h1`).waitFor();
 }

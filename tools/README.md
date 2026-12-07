@@ -94,6 +94,8 @@ export const STATES = [
 - `skip` — optional: axe rule ids to skip in this state only. The gate accepts `landmark-one-main` and `page-has-heading-one` (while a web page shows, the page is a native view outside this document) and `region` (an overlay sits outside every landmark). Oriel's own pages and the error, certificate and crashed states skip nothing.
 - `viewport` — optional. The default is 1280 × 800.
 
+Every page opens at the moment the mock's sample data is dated from (`SEED_NOW` in the seed, which the mock build shows as `globalThis.__orielSeed.now`) and in UTC. So a list that is headed by day shows the same "Today" and "Yesterday" whenever and wherever the gate runs, and a proof may name them. Only the date stands still: timers run as ever.
+
 Run one table with `node tools/a11y-browser.mjs tab-menu`, or with `npm run check:a11y:browser -- tab-menu` to build the mock first. `npm run format:check` covers the tables, so format a new one: `npx prettier --write tools/a11y-states/tab-menu.mjs`.
 
 ## Rules gate

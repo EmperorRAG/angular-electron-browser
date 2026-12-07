@@ -8,11 +8,15 @@ import { App } from './app/app';
 import { appConfig } from './app/app.config';
 import { ORIEL_BRIDGE } from './app/bridge/bridge';
 import { createMockBridge } from './app/mock/mock-bridge';
-import { SEED, seedPrompts } from './app/mock/mock-seed';
+import { SEED, SEED_NOW, seedPrompts } from './app/mock/mock-seed';
 
 const bridge = createMockBridge(SEED);
-// Tools drive the mock from outside (tools/a11y-browser.mjs). The marker also keeps this build out of a package.
-Object.assign(globalThis, { __orielMock: bridge, __orielSeed: { prompts: seedPrompts } });
+// Tools drive the mock from outside (tools/a11y-browser.mjs), and open it at the moment its sample data is dated
+// from. The marker also keeps this build out of a package.
+Object.assign(globalThis, {
+  __orielMock: bridge,
+  __orielSeed: { now: SEED_NOW, prompts: seedPrompts },
+});
 
 bootstrapApplication(
   App,
