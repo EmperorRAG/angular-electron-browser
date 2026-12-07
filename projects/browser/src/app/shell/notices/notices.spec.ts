@@ -5,6 +5,7 @@ import { mockBridge } from '../../../testing/mock';
 import { OverlayWatch, provideOverlayWatch } from '../../overlay/overlay-watch';
 import { Raise } from '../../overlay/raise';
 import { BrowserState } from '../../state/browser-state';
+import { DownloadsOnShow } from '../../state/downloads-on-show';
 import { type Notice, Notifier } from '../../state/notifier';
 import { Notices } from './notices';
 
@@ -140,6 +141,40 @@ describe('Notices', () => {
     expect(shown()).toBeNull();
     expect(notifier.current()).toBeNull();
     expect(document.activeElement).toBe(focus);
+  });
+
+  it('leaves news to the list that tells it too, while that list is on show', async () => {
+    const { bridge, shown } = await render();
+    const finished = {
+      message: 'Downloaded “harbour-map.png”',
+      action: { label: 'Show downloads', command: 'open.downloads' },
+      alsoIn: 'downloads',
+    } as const;
+    const onShow = TestBed.inject(DownloadsOnShow);
+
+    // The popup lists the downloads: the row says it, in sight and to a screen reader.
+    onShow.popup.set(true);
+    bridge.emit('notice', finished);
+    await pass();
+    expect(shown()).toBeNull();
+
+    // News that no row tells is shown all the same.
+    bridge.emit('notice', { message: 'Could not open “harbour-map.png”' });
+    await pass();
+    expect(shown()).toBe('Could not open “harbour-map.png”');
+  });
+
+  it('shows a download’s news when its list is not on show', async () => {
+    const { bridge, shown } = await render();
+
+    bridge.emit('notice', {
+      message: 'Downloaded “harbour-map.png”',
+      action: { label: 'Show downloads', command: 'open.downloads' },
+      alsoIn: 'downloads',
+    });
+    await pass();
+
+    expect(shown()).toBe('Downloaded “harbour-map.png”');
   });
 
   it('shows what the main process says, and its action runs the command', async () => {

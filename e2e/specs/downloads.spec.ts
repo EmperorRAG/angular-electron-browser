@@ -13,6 +13,8 @@ const SLOW = `${SITE}/download/slow.bin`;
 const NO_LENGTH = `${SITE}/download/no-length.bin`;
 const KIB = 1024;
 const SHOW_DOWNLOADS = { label: 'Show downloads', command: 'open.downloads' };
+/** News of a download that its row in the list tells too. */
+const told = (message: string) => ({ message, action: SHOW_DOWNLOADS, alsoIn: 'downloads' });
 
 /** Where the app saves downloads in a test: `launchApp` points it there. */
 const folderOf = (profile: string): string => path.join(profile, 'downloads');
@@ -315,10 +317,9 @@ test.describe('downloads', () => {
       'report.txt',
     ]);
 
-    await expect.poll(notices).toEqual([
-      { message: 'report.txt downloaded', action: SHOW_DOWNLOADS },
-      { message: 'report (1).txt downloaded', action: SHOW_DOWNLOADS },
-    ]);
+    await expect
+      .poll(notices)
+      .toEqual([told('Downloaded “report.txt”'), told('Downloaded “report (1).txt”')]);
     // Where a file is on disk stays in the main process.
     expect(JSON.stringify(await slice(ui, 'downloads'))).not.toContain(profile);
     expect(uiErrors).toEqual([]);
@@ -422,9 +423,7 @@ test.describe('downloads', () => {
         error: 'The connection was lost.',
         bytesPerSecond: 0,
       });
-      await expect
-        .poll(notices)
-        .toEqual([{ message: 'tides.bin could not be downloaded', action: SHOW_DOWNLOADS }]);
+      await expect.poll(notices).toEqual([told('Could not download “tides.bin”')]);
       // What had arrived is given up: a cut-off file would pass for the whole one.
       await expect.poll(() => saved(profile)).toEqual([]);
 
@@ -442,7 +441,7 @@ test.describe('downloads', () => {
       expect((await stat(path.join(folderOf(profile), 'tides.bin'))).size).toBe(64 * KIB);
       await expect
         .poll(async () => (await notices()).at(-1))
-        .toEqual({ message: 'tides.bin downloaded', action: SHOW_DOWNLOADS });
+        .toEqual(told('Downloaded “tides.bin”'));
     } finally {
       await site.close();
     }

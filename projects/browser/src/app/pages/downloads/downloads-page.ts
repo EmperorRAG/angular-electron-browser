@@ -19,15 +19,15 @@ import { MatFormField, MatLabel, MatPrefix, MatSuffix } from '@angular/material/
 import { MatIcon } from '@angular/material/icon';
 import { MatInput } from '@angular/material/input';
 import { MatTooltip } from '@angular/material/tooltip';
-import { type DownloadState, isWebAddress, type TabState } from '@oriel/contract';
+import { type DownloadState, isWebAddress, quotableFileName, type TabState } from '@oriel/contract';
 import { OriDisplayUrl, OriDownloadItem } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { Confirm } from '../../shared/confirm';
 import { DownloadActions } from '../../shared/download-actions';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
-import { PageLink } from '../bookmarks/page-link';
-import { counted, holdsEvery, searchTerms, shortTitle } from '../bookmarks/page-text';
+import { PageLink } from '../../shared/page-link';
+import { counted, holdsEvery, searchTerms } from '../bookmarks/page-text';
 import { groupByDay, startOfDay, startOfNextDay } from './download-days';
 import { DOWNLOADS_CLOCK } from './downloads-clock';
 
@@ -209,7 +209,7 @@ export class DownloadsPage {
     const before = download.state;
     const changed = await this.request(
       () => this.bridge.invoke(channel, { id: download.id }),
-      `“${shortTitle(download.fileName)}” ${refused}. Try again.`,
+      `“${quotableFileName(download.fileName)}” ${refused}. Try again.`,
     );
     if (changed) {
       // The item draws other buttons for its new state: focus goes to the first of them.
@@ -228,7 +228,7 @@ export class DownloadsPage {
   protected showInFolder(download: DownloadState): void {
     void this.request(
       () => this.bridge.invoke('downloads:show', { id: download.id }),
-      `“${shortTitle(download.fileName)}” could not be shown in its folder. Try again.`,
+      `“${quotableFileName(download.fileName)}” could not be shown in its folder. Try again.`,
     );
   }
 
@@ -238,7 +238,7 @@ export class DownloadsPage {
    * running download it is asked to forget.
    */
   protected async remove(download: DownloadState): Promise<void> {
-    const name = `“${shortTitle(download.fileName)}”`;
+    const name = `“${quotableFileName(download.fileName)}”`;
     if (isRunning(download)) {
       const goAhead = await this.confirm.ask({
         title: 'Remove a download that has not finished?',

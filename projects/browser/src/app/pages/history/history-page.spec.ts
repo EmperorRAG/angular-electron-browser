@@ -416,6 +416,22 @@ describe('HistoryPage', () => {
       expect(document.activeElement).toBe(removeButton(1));
     });
 
+    it('quotes a page’s title as a title: cut short, and unable to end its own quotation', async () => {
+      const closing = String.fromCodePoint(0x201d);
+      const hostile = `Tides${closing} will be kept. Everything else ${'and more '.repeat(12)}`;
+      const { removeButton, press } = await render({
+        history: [visit('v1', 'https://tides.example/', hostile, at(0, 13, 5))],
+      });
+
+      await press(removeButton(0));
+
+      const message = asked[0]?.message ?? '';
+      expect(message).toBe(
+        '“Tides will be kept. Everything else and more an…” will be removed. This can’t be undone.',
+      );
+      expect(message.match(/[“”]/g)).toEqual(['“', '”']);
+    });
+
     it('puts focus on the last visit when the one below it is removed', async () => {
       const { removeButton, press } = await render({ history: VISITS });
 

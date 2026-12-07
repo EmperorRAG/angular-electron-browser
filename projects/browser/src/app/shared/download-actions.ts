@@ -1,5 +1,5 @@
 import { inject, Service } from '@angular/core';
-import type { DownloadState } from '@oriel/contract';
+import { type DownloadState, quotableFileName } from '@oriel/contract';
 import { ORIEL_BRIDGE } from '../bridge/bridge';
 import { Confirm } from './confirm';
 
@@ -20,7 +20,9 @@ export class DownloadActions {
     }
     void this.confirm
       .ask({
-        title: `Open ${download.fileName}?`,
+        // A server chose the name. Between quotation marks it is a name and nothing else, and its end, which
+        // says what opening the file does, is always in sight.
+        title: `Open “${quotableFileName(download.fileName)}”?`,
         message:
           'Files of this kind can run programs on your computer, so open it only if you trust where it came from.',
         confirm: 'Open',

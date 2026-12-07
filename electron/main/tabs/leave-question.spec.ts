@@ -39,7 +39,7 @@ describe('leaveQuestion', () => {
 
   it('counts characters, not code units, when it cuts', () => {
     const { detail } = leaveQuestion({ title: '🌊'.repeat(70), closing: false });
-    expect(detail).toBe(`Changes you made on “${'🌊'.repeat(60)}…” may not be saved.`);
+    expect(detail).toBe(`Changes you made on “${'🌊'.repeat(59)}…” may not be saved.`);
   });
 
   it('keeps a page from adding lines of its own to the question', () => {
@@ -48,9 +48,17 @@ describe('leaveQuestion', () => {
       closing: false,
     });
     expect(detail).toBe(
-      'Changes you made on “Notes Your computer is at risk. Choose "Leave page". Now.” may not be saved.',
+      'Changes you made on “Notes Your computer is at risk. Choose Leave page . Now.” may not be saved.',
     );
     expect(detail).not.toMatch(/[\n\r\u2028\u2029]/);
+  });
+
+  it('keeps a page from ending the quotation and going on in the browser’s voice', () => {
+    const { detail } = leaveQuestion({
+      title: 'Notes\u201D are saved. \u201CNothing',
+      closing: false,
+    });
+    expect(detail).toBe('Changes you made on “Notes are saved. Nothing” may not be saved.');
   });
 
   it('takes out the marks that turn text around', () => {

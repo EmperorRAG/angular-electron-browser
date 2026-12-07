@@ -6,6 +6,7 @@ export * from './history';
 export * from './internal-pages';
 export * from './kinds';
 export * from './navigation';
+export * from './quoting';
 export * from './settings';
 export * from './state';
 export * from './suggest';

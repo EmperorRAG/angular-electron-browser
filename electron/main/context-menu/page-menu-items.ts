@@ -7,6 +7,7 @@
  * cleaned before a label shows it. Pure: no Electron, so every kind of click is tested with plain facts.
  */
 import {
+  quotable,
   type Settings,
   schemeOf,
   searchEngineName,
@@ -89,7 +90,7 @@ export type PageMenuItem =
     }
   | { readonly kind: 'separator' };
 
-/** The search label shows this many characters of the selection at most. */
+/** The search label shows this many characters of the selection at most, the ellipsis among them. */
 const MAX_SHOWN_SELECTION = 30;
 /** A search needs no more of the selection than this. A page can select megabytes. */
 const MAX_SEARCH_TEXT = 1000;
@@ -100,7 +101,6 @@ const SAVABLE_SCHEMES: ReadonlySet<string> = new Set(['http', 'https', 'data', '
 const BIDI_CONTROLS = /\p{Bidi_Control}/gu;
 // Control characters, line breaks and every kind of space: a label is one line.
 const BLANKS = /[\p{Cc}\p{Z}\s]+/gu;
-const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 const SEPARATOR: PageMenuItem = { kind: 'separator' };
 
@@ -118,12 +118,6 @@ function item(
 /** Text a page gave, fit for a label: on one line, without marks that reorder it, and without spaces at the ends. */
 function cleaned(text: string): string {
   return text.replace(BIDI_CONTROLS, '').replace(BLANKS, ' ').trim();
-}
-
-/** The start of `text`, cut between characters as a reader sees them, with an ellipsis when something was cut. */
-function shortened(text: string, max: number): string {
-  const parts = Array.from(graphemes.segment(text), (each) => each.segment);
-  return parts.length <= max ? text : `${parts.slice(0, max).join('').trimEnd()}…`;
 }
 
 /** The browser opens an address from the menu only where a page itself could go. */
@@ -184,7 +178,9 @@ function selectionGroup(facts: PageMenuFacts): PageMenuItem[] {
   const { settings } = facts;
   const search = item(
     'selection.search',
-    `Search ${searchEngineName(settings)} for “${shortened(text, MAX_SHOWN_SELECTION)}”`,
+    // The label quotes the selection, so it shows none of the selection's own quotation marks. The search
+    // is for the text as it was selected.
+    `Search ${searchEngineName(settings)} for “${quotable(text, MAX_SHOWN_SELECTION)}”`,
     true,
     searchUrl(text, searchTemplateOf(settings)),
   );

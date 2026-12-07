@@ -14,7 +14,7 @@ import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
 import { BrowserState } from '../../state/browser-state';
 import { historyVersion } from '../history/history-changes';
-import { PageLink } from '../history/page-link';
+import { PageLink } from '../../shared/page-link';
 import { firstBookmarks, type Tile, topSites } from './tiles';
 
 interface Section {

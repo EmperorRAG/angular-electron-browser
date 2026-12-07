@@ -5,7 +5,7 @@ import { type MatMenu, MatMenuTrigger } from '@angular/material/menu';
 import { MatTooltip } from '@angular/material/tooltip';
 import type { OriBookmark } from '@oriel/contract';
 import { OriDisplayUrl, OriFavicon } from 'oriel-ui';
-import { PageLink } from './page-link';
+import { PageLink } from '../../shared/page-link';
 import { counted } from './page-text';
 
 let lists = 0;

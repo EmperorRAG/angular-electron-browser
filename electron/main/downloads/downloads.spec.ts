@@ -8,6 +8,8 @@ import { createDownloads, type DownloadItemLike, type DownloadSessionLike } from
 const FOLDER = path.resolve('/home/ada/Downloads');
 const inFolder = (name: string): string => path.join(FOLDER, name);
 const SHOW = { label: 'Show downloads', command: 'open.downloads' };
+/** News of a download that its row in the list tells too: a window with the list on show leaves it to the row. */
+const told = (message: string) => ({ message, action: SHOW, alsoIn: 'downloads' });
 const START = 1_700_000_000_000;
 
 type ItemEvent = 'updated' | 'done';
@@ -330,7 +332,7 @@ describe('where a download is saved', () => {
     expect(item.savePath).toBe('');
     expect(list()).toEqual([]);
     expect(saves).toEqual([]);
-    expect(notices).toEqual([{ message: 'report.txt could not be saved in the downloads folder' }]);
+    expect(notices).toEqual([{ message: 'Could not save “report.txt” in the downloads folder' }]);
     // It gave up: it did not go on asking for ever.
     expect(asked).toBeLessThan(20_000);
   });
@@ -341,7 +343,7 @@ describe('where a download is saved', () => {
     expect(session.start(item)).toBe(true);
     expect(item.savePath).toBe('');
     expect(list()).toEqual([]);
-    expect(notices).toEqual([{ message: 'evil.sh could not be saved in the downloads folder' }]);
+    expect(notices).toEqual([{ message: 'Could not save “evil.sh” in the downloads folder' }]);
   });
 
   it('refuses a download rather than leave it to a save dialog when something breaks', () => {
@@ -460,7 +462,7 @@ describe('the list of downloads', () => {
       bytesPerSecond: 0,
     });
     expect(only()).not.toHaveProperty('error');
-    expect(notices).toEqual([{ message: 'report.txt downloaded', action: SHOW }]);
+    expect(notices).toEqual([told('Downloaded “report.txt”')]);
     expect(saves.at(-1)).toMatchObject([{ state: 'complete', path: inFolder('report.txt') }]);
   });
 
@@ -475,10 +477,19 @@ describe('the list of downloads', () => {
     expect(only()).toMatchObject({ state: 'complete', receivedBytes: 65_536, totalBytes: 0 });
   });
 
-  it('shortens a long name in what it tells the person', () => {
+  it('shortens a long name in what it tells the person, and keeps its end', () => {
     const { begin, complete, notices } = setup();
     complete(begin({ name: `${'tide-tables-'.repeat(8)}2027.pdf` }));
-    expect(notices[0]?.message).toBe('tide-tables-tide-tables-tide-tables…les-2027.pdf downloaded');
+    expect(notices[0]?.message).toBe(
+      'Downloaded “tide-tables-tide-tables-tid…tide-tables-2027.pdf”',
+    );
+  });
+
+  it('gives a name a server chose as a name, never as words of its own', () => {
+    const { begin, complete, notices } = setup();
+    // The name tries to end its quotation and go on in Oriel's voice.
+    complete(begin({ name: 'a” is unsafe. Call 0800 555 0100 “now.exe' }));
+    expect(notices[0]?.message).toBe('Downloaded “a is unsafe. Call 0800 555 0100 now.exe”');
   });
 
   it('says why a download stopped, as far as it can tell', () => {
@@ -488,7 +499,7 @@ describe('the list of downloads', () => {
     item.receive(1024);
     item.emit('updated', 'interrupted');
     expect(lost.only()).toMatchObject({ state: 'failed', error: 'The connection was lost.' });
-    expect(lost.notices).toEqual([{ message: 'report.txt could not be downloaded', action: SHOW }]);
+    expect(lost.notices).toEqual([told('Could not download “report.txt”')]);
 
     // Nothing ever arrived.
     const never = setup();
@@ -508,9 +519,7 @@ describe('the list of downloads', () => {
       error: 'The download could not be finished.',
       bytesPerSecond: 0,
     });
-    expect(ended.notices).toEqual([
-      { message: 'report.txt could not be downloaded', action: SHOW },
-    ]);
+    expect(ended.notices).toEqual([told('Could not download “report.txt”')]);
   });
 
   it('puts a stopped download down to the disk when the disk is full', () => {
@@ -675,7 +684,7 @@ describe('opening and showing a file', () => {
     state.openProblem = 'No application knows how to open this file.';
     downloads.open(only().id);
     await Promise.resolve();
-    expect(notices.at(-1)).toEqual({ message: 'report.txt could not be opened' });
+    expect(notices.at(-1)).toEqual({ message: 'Could not open “report.txt”' });
 
     state.openRejects = true;
     downloads.open(only().id);
@@ -808,8 +817,8 @@ describe('starting a download again', () => {
     complete(second, 8192);
     expect(only()).toMatchObject({ id: 'd1', state: 'complete', receivedBytes: 8192 });
     expect(notices.map((each) => each.message)).toEqual([
-      'report.txt could not be downloaded',
-      'report.txt downloaded',
+      'Could not download “report.txt”',
+      'Downloaded “report.txt”',
     ]);
     // Nothing is left to time out.
     advance(10 * 60_000);
@@ -872,7 +881,7 @@ describe('starting a download again', () => {
     expect(session.asked).toEqual([]);
     expect(only().state).toBe('failed');
     expect(notices.at(-1)).toEqual({
-      message: 'export.csv can only be downloaded again from its page',
+      message: 'Download “export.csv” again from its page',
     });
   });
 
@@ -968,7 +977,7 @@ describe('starting a download again', () => {
     expect(session.start(fakeItem())).toBe(true);
     expect(only()).toMatchObject({ state: 'failed', error: 'The download could not start.' });
     expect(notices.at(-1)).toEqual({
-      message: 'report.txt could not be saved in the downloads folder',
+      message: 'Could not save “report.txt” in the downloads folder',
     });
     expect(logged).not.toHaveBeenCalled();
   });

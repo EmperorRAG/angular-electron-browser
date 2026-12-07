@@ -20,6 +20,7 @@ import {
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
+import { DownloadsOnShow } from '../../state/downloads-on-show';
 import { type Notice, Notifier } from '../../state/notifier';
 
 /** How long a notice stays in view: time to read it, and longer when there is something to press. */
@@ -81,6 +82,7 @@ export class Notices {
   protected readonly notifier = inject(Notifier);
   private readonly bridge = inject(ORIEL_BRIDGE);
   private readonly commands = inject(UiCommands);
+  private readonly downloads = inject(DownloadsOnShow);
   private readonly snackBar = inject(MatSnackBar);
   private readonly document = inject(DOCUMENT);
   private readonly band = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
@@ -110,14 +112,21 @@ export class Notices {
   /** How much of its time the notice in view has had, pauses left out. */
   private readonly spent = linkedSignal({ source: this.inView, computation: () => 0 });
 
-  /** What the main process has to say goes the same way as what the UI says. */
+  /**
+   * What the main process has to say goes the same way as what the UI says. One thing is left out: news that a
+   * list on show tells in its own rows. A download that finishes while its list is in sight is seen there and
+   * read there, and a notice as well would say it a second time.
+   */
   private readonly listening = inject(DestroyRef).onDestroy(
-    this.bridge.on('notice', ({ message, action }) =>
+    this.bridge.on('notice', ({ message, action, alsoIn }) => {
+      if (alsoIn === 'downloads' && this.downloads.listed()) {
+        return;
+      }
       this.notifier.show({
         message,
         action: action && { label: action.label, run: () => this.commands.run(action.command) },
-      }),
-    ),
+      });
+    }),
   );
 
   private readonly showing = effect((onCleanup) => {

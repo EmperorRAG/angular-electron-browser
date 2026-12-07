@@ -1,6 +1,7 @@
+import { quotable } from '@oriel/contract';
+
 /**
- * Words that the Bookmarks page and the Downloads page both need: what a search is made of, counts, and names
- * short enough for a sentence.
+ * Words that the Oriel pages need: what a search is made of, counts, and titles short enough for a sentence.
  */
 
 /** The words of a search, in lower case. Something matches when it holds every one of them. */
@@ -19,13 +20,11 @@ export function counted(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
-/** A title or a file name cut down to fit inside a sentence: a notice, a dialog's heading. */
+/**
+ * A title fit to stand between quotation marks in a sentence: a notice, a dialog's heading. A page chose it, so
+ * it is put on one line, cut to `max` characters, and keeps no quotation mark of its own. A file's name goes
+ * through `quotableFileName` instead, which keeps its end.
+ */
 export function shortTitle(title: string, max = 48): string {
-  // By character, not by code unit: a character that takes two is never cut in half.
-  const letters = [...title];
-  if (letters.length <= max) {
-    return title;
-  }
-  const kept = letters.slice(0, max - 1).join('');
-  return `${kept.trimEnd()}…`;
+  return quotable(title, max);
 }

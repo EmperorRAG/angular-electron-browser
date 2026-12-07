@@ -27,4 +27,9 @@ describe('page text', () => {
     // A character that takes two code units is never cut in half.
     expect(shortTitle('🌊🌊🌊🌊🌊🌊', 4)).toBe('🌊🌊🌊…');
   });
+
+  it('gives a title fit to be quoted: one line, and no quotation mark of its own', () => {
+    expect(shortTitle('Tide\ntimes \u201Cfor today\u201D')).toBe('Tide times for today');
+    expect(shortTitle('safe\u202Eexe.txt')).toBe('safe exe.txt');
+  });
 });

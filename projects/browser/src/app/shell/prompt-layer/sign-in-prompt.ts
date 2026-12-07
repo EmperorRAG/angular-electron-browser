@@ -12,8 +12,8 @@ import { MatButton } from '@angular/material/button';
 import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
 import { MatIcon } from '@angular/material/icon';
 import { MatInput } from '@angular/material/input';
-import { MAX_CREDENTIAL_LENGTH } from '@oriel/contract';
-import { quotable, serverName } from './prompt-text';
+import { MAX_CREDENTIAL_LENGTH, quotable } from '@oriel/contract';
+import { serverName } from './prompt-text';
 
 /** What the person typed, for as long as it takes to hand it on. */
 export interface SignInDetails {

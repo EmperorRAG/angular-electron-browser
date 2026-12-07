@@ -1,44 +1,6 @@
 import { toDisplayUrl } from 'oriel-ui';
 
 /**
- * Characters that do not print, and the ones that turn the direction of text. A page chooses the words it is
- * quoted with, and must not be able to use these to make a question read as something else.
- */
-const UNPRINTABLE = /[\p{Cc}\p{Bidi_Control}]+/gu;
-
-/**
- * Text that a page or a server chose, made fit to read in a sentence: on one line, without control characters,
- * and cut to `max` characters with an ellipsis.
- */
-export function readable(text: string, max: number): string {
-  const plain = text.replace(UNPRINTABLE, ' ').replace(/\s+/g, ' ').trim();
-  // By character, not by code unit: a cut must not land inside a surrogate pair.
-  const characters = [...plain];
-  return characters.length > max
-    ? `${characters
-        .slice(0, max - 1)
-        .join('')
-        .trimEnd()}…`
-    : plain;
-}
-
-/**
- * Double quotation marks, in every form Unicode has. Words that are shown between such marks must not bring
- * their own: one in the middle would end the quotation early, and the rest would read as Oriel's words. An
- * apostrophe closes nothing and stays.
- */
-const DOUBLE_QUOTATION_MARKS =
-  /["\u00AB\u00BB\u201C-\u201F\u2033\u2036\u275D\u275E\u2E42\u301D-\u301F\uFF02]+/g;
-
-/**
- * Text that a page or a server chose, made fit to stand between quotation marks: `readable`, and without a
- * double quotation mark of its own.
- */
-export function quotable(text: string, max: number): string {
-  return readable(text.replace(DOUBLE_QUOTATION_MARKS, ' '), max);
-}
-
-/**
  * A server as people read it, from the contract's `host:port`: `staff.example:443` is `staff.example`, and a
  * port that says something stays (`localhost:8080`).
  *

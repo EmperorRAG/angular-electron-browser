@@ -29,18 +29,19 @@ import {
   MAX_HISTORY_PAGE,
   MAX_HISTORY_QUERY_LENGTH,
   MAX_IDS,
+  quotable,
   type TabState,
 } from '@oriel/contract';
 import { OriDisplayUrl, OriFavicon } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
 import { Confirm } from '../../shared/confirm';
+import { PageLink } from '../../shared/page-link';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
 import { CLOCK } from './clock';
 import { historyVersion } from './history-changes';
 import { groupByDay, type VisitRow } from './history-days';
-import { PageLink } from './page-link';
 
 /** How long typing rests before the search runs, in milliseconds. A token, so that a spec need not wait. */
 export const SEARCH_DELAY = new InjectionToken<number>('SEARCH_DELAY', { factory: () => 300 });
@@ -49,6 +50,8 @@ export const SEARCH_DELAY = new InjectionToken<number>('SEARCH_DELAY', { factory
 const PAGE_SIZE = 100;
 /** Space kept between what has focus and the selection bar, in CSS pixels. */
 const CLEARANCE = 8;
+/** How much of a page's title a question quotes. */
+const QUOTED_TITLE_LENGTH = 48;
 const NO_ENTRIES: readonly HistoryEntry[] = [];
 const NOTHING_SELECTED: ReadonlySet<string> = new Set<string>();
 const COUNT = new Intl.NumberFormat();
@@ -348,7 +351,8 @@ export class HistoryPage {
     void this.remove(
       [visit.id],
       'Remove this visit from history?',
-      `“${visit.title}” will be removed. This can’t be undone.`,
+      // The page chose its title: quoted, it is cut short and cannot end the quotation itself.
+      `“${quotable(visit.title, QUOTED_TITLE_LENGTH)}” will be removed. This can’t be undone.`,
       { index: visit.index, control: 'remove' },
     );
   }

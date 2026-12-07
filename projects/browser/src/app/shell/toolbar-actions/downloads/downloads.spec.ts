@@ -2,6 +2,7 @@ import { LiveAnnouncer } from '@angular/cdk/a11y';
 import { TestBed } from '@angular/core/testing';
 import type { DownloadState } from '@oriel/contract';
 import { mockBridge } from '../../../../testing/mock';
+import { DownloadsOnShow } from '../../../state/downloads-on-show';
 import {
   action,
   actionNames,
@@ -212,67 +213,28 @@ describe('Download news', () => {
     });
   });
 
-  async function finish(fixture: Parameters<typeof settle>[0], items: readonly DownloadState[]) {
-    mockBridge().set('downloads', { items });
-    await settle(fixture);
-  }
-
-  it('says once when a download finishes or fails, and nothing about what had finished before', async () => {
-    const fixture = await renderWith([running('a', 10), running('b', 10), download('old')]);
-    expect(said).toEqual([]);
-
-    await finish(fixture, [download('a'), running('b', 20), download('old')]);
-    expect(said).toEqual(['Download complete: a.zip.']);
-
-    await finish(fixture, [
-      download('a'),
-      download('b', { state: 'failed', error: 'The connection was lost.' }),
-      download('old'),
-    ]);
-    await finish(fixture, [
-      download('a'),
-      download('b', { state: 'failed', error: 'The connection was lost.' }),
-      download('old'),
-    ]);
-    expect(said).toEqual([
-      'Download complete: a.zip.',
-      'Download failed: b.zip. The connection was lost.',
-    ]);
-  });
-
-  it('says two downloads that finish together in one message', async () => {
+  it('is not told by the toolbar: the notice tells it, or the rows of a list on show', async () => {
     const fixture = await renderWith([running('a', 10), running('b', 10)]);
 
-    await finish(fixture, [download('a'), download('b')]);
-
-    expect(said).toEqual(['Download complete: a.zip. Download complete: b.zip.']);
-  });
-
-  it('leaves it to the list while the popup is open', async () => {
-    const fixture = await renderWith([running('a', 10)]);
-    action(fixture, 'Downloads, 1 in progress').click();
+    mockBridge().set('downloads', {
+      items: [download('a'), download('b', { state: 'failed', error: 'The connection was lost.' })],
+    });
     await settle(fixture);
 
-    await finish(fixture, [download('a')]);
-
     expect(said).toEqual([]);
   });
 
-  it('leaves it to the Downloads page while that page shows', async () => {
+  it('tells the window while the popup lists the downloads, and when it no longer does', async () => {
     const fixture = await renderWith([running('a', 10)]);
-    await showWebPage(fixture, 'oriel://downloads/');
-    expect(
-      mockBridge()
-        .slice('tabs')
-        .tabs.find((tab) => tab.id === TAB)?.content,
-    ).toEqual({
-      kind: 'internal',
-      page: 'downloads',
-      path: '/',
-    });
+    const onShow = TestBed.inject(DownloadsOnShow);
+    expect(onShow.listed()).toBe(false);
 
-    await finish(fixture, [download('a')]);
+    action(fixture, 'Downloads, 1 in progress').click();
+    await settle(fixture);
+    expect(onShow.listed()).toBe(true);
 
-    expect(said).toEqual([]);
+    pressEscape();
+    await settle(fixture);
+    expect(onShow.listed()).toBe(false);
   });
 });

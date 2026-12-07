@@ -1,6 +1,7 @@
 import { Component, computed, input, output } from '@angular/core';
 import { MatButton } from '@angular/material/button';
-import { readable, siteName } from './prompt-text';
+import { readable } from '@oriel/contract';
+import { siteName } from './prompt-text';
 
 /** How much of the address is shown: enough to see where it leads, not so much that the question is lost. */
 const ADDRESS_LENGTH = 80;

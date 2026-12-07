@@ -12,10 +12,10 @@ import {
   untracked,
 } from '@angular/core';
 import { BrowserState } from '../../state/browser-state';
+import { DownloadsOnShow } from '../../state/downloads-on-show';
 import { PromptView } from '../../state/prompt-view';
 import { BlockedPopups } from './blocked-popups/blocked-popups';
 import { BookmarkStar } from './bookmark-star/bookmark-star';
-import { announceDownloads } from './downloads/download-news';
 import { DownloadsAction } from './downloads/downloads';
 import { type ActionsWanted, fitActions } from './fit';
 import { OrielMenu } from './oriel-menu/oriel-menu';
@@ -86,9 +86,8 @@ export class ToolbarActions {
   protected readonly tab = this.state.activeTab;
   /** The popup of the zoom or of the downloads is open: its button stays for as long. */
   protected readonly zoomShowing = signal(false);
-  protected readonly downloadsShowing = signal(false);
-  /** Here, and not in the Downloads button: that button makes room in a narrow window, and the news must not. */
-  private readonly downloadNews = announceDownloads(this.downloadsShowing);
+  /** Kept where the notices can see it: while the popup lists the downloads, its rows tell their own news. */
+  protected readonly downloadsShowing = inject(DownloadsOnShow).popup;
 
   /** The width the address bar and the actions share, or `null` while it is not known. */
   private readonly room = signal<number | null>(null);

@@ -1,3 +1,5 @@
+import { quotable } from '@oriel/contract';
+
 /**
  * The words of the one question the browser asks in a native dialog: a page holds work that is not saved
  * (`beforeunload`) and is about to be left or closed. Pure: the window turns this into a message box.
@@ -14,15 +16,16 @@ export const LEAVE_BUTTON = 0;
 /** The button that keeps the page: the default, so that a key pressed in haste loses nothing. */
 export const STAY_BUTTON = 1;
 
+/** A page chooses its title, and the question quotes it: this much of it, as `quotable` gives it. */
 const NAME_LENGTH = 60;
-// Line breaks and other control characters, and the marks that turn the direction of text around.
-const UNSAFE = /[\p{Cc}\p{Zl}\p{Zp}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gu;
 
 export function leaveQuestion(page: {
   readonly title: string;
   readonly closing: boolean;
 }): LeaveQuestion {
-  const name = pageName(page.title);
+  // On one line, without the marks that turn text around or end a quotation: the page must not get to rewrite
+  // the question with its title.
+  const name = quotable(page.title, NAME_LENGTH);
   return {
     message: page.closing ? 'Close this tab?' : 'Leave this page?',
     detail: name
@@ -30,13 +33,4 @@ export function leaveQuestion(page: {
       : 'Changes you made on this page may not be saved.',
     buttons: page.closing ? ['Close tab', 'Keep tab open'] : ['Leave page', 'Stay on page'],
   };
-}
-
-/** A page's title as one short line. A page chooses its title; it must not get to rewrite the question with it. */
-function pageName(title: string): string {
-  const line = title.replace(UNSAFE, ' ').replace(/\s+/gu, ' ').trim();
-  const characters = [...line];
-  return characters.length > NAME_LENGTH
-    ? `${characters.slice(0, NAME_LENGTH).join('').trimEnd()}…`
-    : line;
 }

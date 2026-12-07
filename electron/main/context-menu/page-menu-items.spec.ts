@@ -247,24 +247,33 @@ describe('a click on selected text', () => {
     );
   });
 
-  it('shows thirty characters of a long selection, and searches for all of it', () => {
+  it('shows thirty characters of a long selection, the ellipsis among them, and searches for all of it', () => {
     const selectionText =
       'Harbour Radio reads the tide tables at six each morning, before the ferries leave.';
     const items = pageMenuItems(facts({ selectionText }));
     const search = items[1];
     expect(search).toMatchObject({
-      label: 'Search DuckDuckGo for “Harbour Radio reads the tide t…”',
+      label: 'Search DuckDuckGo for “Harbour Radio reads the tide…”',
       value: searchUrl(selectionText, 'https://duckduckgo.com/?q=%s'),
     });
   });
 
   it('cuts between characters as they are read, not inside one', () => {
-    // Thirty flags, each two code points: cutting by code unit would leave half a flag.
+    // Each flag is two code points: cutting by code unit, or by code point, would leave half a flag.
     const flags = '🇳🇴'.repeat(31);
     const search = pageMenuItems(facts({ selectionText: flags }))[1];
     expect(search?.kind === 'item' && search.label).toBe(
-      `Search DuckDuckGo for “${'🇳🇴'.repeat(30)}…”`,
+      `Search DuckDuckGo for “${'🇳🇴'.repeat(29)}…”`,
     );
+  });
+
+  it('quotes the selection without its own quotation marks, and searches for it with them', () => {
+    const selectionText = 'the \u201Clow tide\u201D at "six"';
+    const search = pageMenuItems(facts({ selectionText }))[1];
+    expect(search).toMatchObject({
+      label: 'Search DuckDuckGo for “the low tide at six”',
+      value: searchUrl(selectionText, 'https://duckduckgo.com/?q=%s'),
+    });
   });
 
   it('shows the selection on one line, without marks that turn the text around', () => {

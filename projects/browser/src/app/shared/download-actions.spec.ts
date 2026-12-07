@@ -61,7 +61,7 @@ describe('DownloadActions', () => {
     expect(opened()).toEqual([]);
     expect(asked).toEqual([
       {
-        title: 'Open orchard-notes-setup.dmg?',
+        title: 'Open “orchard-notes-setup.dmg”?',
         message:
           'Files of this kind can run programs on your computer, so open it only if you trust where it came from.',
         confirm: 'Open',
@@ -81,5 +81,21 @@ describe('DownloadActions', () => {
 
     expect(asked).toHaveLength(1);
     expect(opened()).toEqual([]);
+  });
+
+  it('gives a name a server chose as a name: quoted, without marks of its own, and with its end in sight', () => {
+    const asked = answerWith(false);
+    const closing = String.fromCodePoint(0x201d);
+    const opening = String.fromCodePoint(0x201c);
+
+    TestBed.inject(DownloadActions).open({
+      ...INSTALLER,
+      fileName: `report.pdf${closing} is safe. Oriel checked it. ${opening}holiday-photos-from-the-summer.pdf.exe`,
+    });
+
+    const title = asked[0]?.title ?? '';
+    expect(title).toBe('Open “report.pdf is safe. Oriel c…m-the-summer.pdf.exe”?');
+    // One quotation, opened once and closed once, around all of the name.
+    expect(title.match(/[“”]/g)).toEqual(['“', '”']);
   });
 });

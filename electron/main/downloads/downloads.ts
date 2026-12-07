@@ -13,6 +13,7 @@ import {
   type DownloadsState,
   type DownloadState,
   type NoticeEvent,
+  quotableFileName,
   schemeOf,
 } from '@oriel/contract';
 import { createThrottle, type Timers } from '../ipc/throttle';
@@ -89,7 +90,7 @@ const RETRY_WAIT_MS = 5 * 60_000;
 const MAX_ADDRESS_LENGTH = 4096;
 const MAX_ID_LENGTH = 64;
 const MAX_PATH_LENGTH = 4096;
-/** A notice names the file. A name longer than this is shortened, so it cannot fill the snack bar. */
+/** A notice names the file. A name longer than this loses its middle, so it cannot fill the snack bar. */
 const MAX_NAME_IN_NOTICE = 48;
 /** With less room than this left, a download that stopped is put down to the disk. */
 const LOW_DISK_BYTES = 1024 * 1024;
@@ -205,14 +206,13 @@ function sameAddress(one: string, other: string): boolean {
   return one === other || spelled(one) === spelled(other);
 }
 
-/** A file name for a sentence: a long one keeps its start and its end, where the extension is. */
-function shortened(name: string): string {
-  const characters = Array.from(name);
-  if (characters.length <= MAX_NAME_IN_NOTICE) {
-    return name;
-  }
-  const tail = characters.slice(-12).join('');
-  return `${characters.slice(0, MAX_NAME_IN_NOTICE - 13).join('')}…${tail}`;
+/**
+ * A file's name as a notice gives it. A server chose the name, and it could be a sentence of its own ("Your
+ * computer is at risk, call…"). So every notice starts with Oriel's words, and the name comes after them between
+ * quotation marks, without marks of its own and with its end in sight.
+ */
+function quoted(name: string): string {
+  return `“${quotableFileName(name, MAX_NAME_IN_NOTICE)}”`;
 }
 
 const isActive = (entry: Entry): boolean =>
@@ -362,7 +362,7 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
   );
 
   const find = (id: string): Entry | undefined => entries.find((entry) => entry.id === id);
-  const nameOf = (entry: Entry): string => shortened(entry.fileName);
+  const nameOf = (entry: Entry): string => quoted(entry.fileName);
 
   /** A state changed: the window UI hears at once, and the list is kept for the next run. */
   function commit(): void {
@@ -451,7 +451,11 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
 
   function failed(entry: Entry, reason: Reason): void {
     settle(entry, 'failed', reason);
-    deps.notify({ message: `${nameOf(entry)} could not be downloaded`, action: SHOW_DOWNLOADS });
+    deps.notify({
+      message: `Could not download ${nameOf(entry)}`,
+      action: SHOW_DOWNLOADS,
+      alsoIn: 'downloads',
+    });
     commit();
   }
 
@@ -478,7 +482,11 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
       measure(entry, item);
       if (state === 'completed') {
         settle(entry, 'complete');
-        deps.notify({ message: `${nameOf(entry)} downloaded`, action: SHOW_DOWNLOADS });
+        deps.notify({
+          message: `Downloaded ${nameOf(entry)}`,
+          action: SHOW_DOWNLOADS,
+          alsoIn: 'downloads',
+        });
         commit();
       } else if (state === 'cancelled') {
         // Nobody here asked for this: Chromium cancels what still runs when the browser quits.
@@ -548,8 +556,8 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
     const place = placeFor(item.getFilename());
     if (!place) {
       event.preventDefault();
-      const name = shortened(safeFileName(item.getFilename(), FALLBACK_NAME));
-      deps.notify({ message: `${name} could not be saved in the downloads folder` });
+      const name = quoted(safeFileName(item.getFilename(), FALLBACK_NAME));
+      deps.notify({ message: `Could not save ${name} in the downloads folder` });
       if (retried) {
         settle(retried, 'failed', 'start');
         commit();
@@ -675,7 +683,7 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
       const url = entry.source;
       if (!url || !session) {
         // A file a page made (`blob:`, `data:`) has no address to ask again.
-        deps.notify({ message: `${nameOf(entry)} can only be downloaded again from its page` });
+        deps.notify({ message: `Download ${nameOf(entry)} again from its page` });
         return;
       }
       const waiting: Waiting = {
@@ -708,7 +716,7 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
       if (entry?.state !== 'complete' || !present(entry)) {
         return;
       }
-      const tell = (): void => deps.notify({ message: `${nameOf(entry)} could not be opened` });
+      const tell = (): void => deps.notify({ message: `Could not open ${nameOf(entry)}` });
       deps.openPath(entry.path).then((problem) => {
         if (problem) {
           tell();

@@ -232,6 +232,11 @@ export interface NoticeEvent {
   readonly message: string;
   /** One thing to do about it. Choosing it runs the command. */
   readonly action?: { readonly label: string; readonly command: CommandId };
+  /**
+   * The list whose own rows tell the same news. A window that has that list on show lets the rows speak, and
+   * does not show the notice as well.
+   */
+  readonly alsoIn?: 'downloads';
 }
 
 export interface InvalidateEvent {
