@@ -29,9 +29,9 @@ export function buildSite() {
   return cards;
 }
 
-/** Serves a folder on 127.0.0.1. Port 0 picks a free port. */
-export function serve(root = SITE, port = 0) {
-  const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.woff2': 'font/woff2' };
+/** Serves a folder on 127.0.0.1. Port 0 picks a free port. `types` adds content types by extension: { '.svg': 'image/svg+xml' }. */
+export function serve(root = SITE, port = 0, { types = {} } = {}) {
+  const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.woff2': 'font/woff2', ...types };
   const base = path.resolve(root);
   const server = http.createServer((req, res) => {
     let file = path.join(base, decodeURIComponent(new URL(req.url ?? '/', 'http://localhost').pathname));

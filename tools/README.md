@@ -10,6 +10,7 @@ Every script runs from the workspace root through `npm run`. All of them are pla
 | `npm run bundle` | `bundle.mjs` | Builds the previews app and turns it into `dist/design-system/components/bundle.js` and `bundle.css`, the files the design-system artifact loads. Fails if zone.js is in the bundle. |
 | `npm run gallery` | `bundle.mjs`, `site.mjs` | Serves every preview on one page with a theme switch, at http://127.0.0.1:4300. |
 | `npm run check:a11y` | `bundle.mjs`, `a11y.mjs` | The accessibility gate (below). Exits 1 on any problem. |
+| `npm run check:a11y:browser` | `a11y-browser.mjs`, `a11y-states/*.mjs` | The accessibility gate of the browser's window UI (below). Exits 1 on any problem. |
 
 ## Theme pipeline
 
@@ -36,6 +37,60 @@ With unchanged seeds, every generated file comes out byte for byte the same. Aft
 A preview is a fragment of a page, so the page-level rules `page-has-heading-one`, `region` and `landmark-one-main` are skipped. Automated checks find only part of what matters. They don't replace testing with VoiceOver and NVDA.
 
 Install Playwright's Chromium once with `npx playwright install chromium`, or point the gate at an installed browser with `CHROME_PATH=/path/to/chrome npm run check:a11y`.
+
+`a11y-kit.mjs` holds what this gate shares with the browser gate: the Chromium launch, the axe run (the rules to skip are an argument), the page listeners, the open-state runner, the two keyboard contracts and the summary. Two things in it keep open states reliable on a headless Linux runner:
+
+- It parks the pointer outside the page. Headless Chromium on Linux starts every page with the pointer at 0,0, and a tooltip that opens under the pointer closes itself again.
+- A state that is not reached is tried once more on a freshly opened page before it is reported as `state not reached`, and the state must still show after axe has run. It is one run however many tries it took.
+
+## Browser accessibility gate
+
+`a11y-browser.mjs` tests the window UI itself: the mock build of `projects/browser`, served as a plain page and driven through the mock bridge (`globalThis.__orielMock`).
+
+```sh
+npx ng build browser --configuration production,mock   # the build the gate tests
+node tools/a11y-browser.mjs                             # every table
+node tools/a11y-browser.mjs shell find-band             # only a11y-states/shell.mjs and find-band.mjs
+```
+
+It runs, in Chromium:
+
+- A theme check for each of light, dark, light-hc and dark-hc. The app follows the system, so the gate opens each theme with Playwright's media emulation (`prefers-color-scheme`, `prefers-contrast`). The page must see that media, its text and four colour tokens must compute to that theme's values in `design-system/tokens.json`, and no two themes may compute the same colours: 4 checks.
+- axe-core, with the tags above, in every state of every table in `a11y-states/`, in all four themes.
+- The keyboard contracts of the tab strip and of the toolbar, in the light theme: the same 11 checks as the previews gate. A check the shell cannot pass yet goes in the `PENDING` table in `a11y-browser.mjs` with the reason. It still runs, the gate lists it, and once it passes it must leave the table.
+- Any page error, console error or failed request.
+
+It prints `Accessibility (browser): N state runs, M theme checks, K keyboard checks.`, then the problems or `No problems found.`
+
+### How to add a state
+
+A table is a file in `tools/a11y-states/` that exports `STATES`. The gate loads every `.mjs` file in that folder: `shell.mjs`, then `pages.mjs`, then the others by name. So each area has its own file and there is no shared list to edit. One entry is one state. The gate opens the app afresh for every state and theme, runs the entry's steps, waits for its proof and runs axe.
+
+```js
+// tools/a11y-states/tab-menu.mjs
+export const STATES = [
+  {
+    name: 'tab menu open over a web page',
+    // A web page shows, so this document has no <main> and no <h1>, and the menu is an overlay outside every landmark.
+    skip: ['landmark-one-main', 'page-has-heading-one', 'region'],
+    viewport: { width: 1024, height: 640 },
+    steps: async (page, mock) => {
+      await mock.set('settings', { ...(await mock.slice('settings')), showBookmarksBar: true });
+      await mock.invoke('tab:activate', { id: 'mock-2' });
+      await page.getByRole('tab', { name: 'radio.example' }).click({ button: 'right' });
+    },
+    proof: '[role=menu]',
+  },
+];
+```
+
+- `name` — shows in every problem's label, after the file name: `tab-menu.mjs · tab menu open over a web page · dark-hc`.
+- `steps(page, mock)` — optional. `page` is the Playwright page. `mock` drives the mock main process, and each method returns a promise: `mock.slice(name)` reads a slice, `mock.set(name, value)` replaces one, `mock.patchTab(id, patch)` changes a tab, `mock.emit(channel, payload)` sends the UI an event, `mock.invoke(channel, arg)` makes a request as the UI does, `mock.calls()` lists the requests made so far and `mock.prompts(tabId)` returns ready-made prompts (`permission`, `signIn`, `external`). The mock starts with three tabs: `mock-1` is the New tab page and is active, `mock-2` shows `https://tides.example/za/hout-bay` and `mock-3` shows `http://radio.example/live`. The rest of the seed is in `projects/browser/src/app/mock/mock-seed.ts`.
+- `proof` — a selector (CSS, or Playwright's `role=…`) for something that is visible only in this state. It must show within 3 seconds and still show after axe has run.
+- `skip` — optional: axe rule ids to skip in this state only. The gate accepts `landmark-one-main` and `page-has-heading-one` (while a web page shows, the page is a native view outside this document) and `region` (an overlay sits outside every landmark). Oriel's own pages and the error, certificate and crashed states skip nothing.
+- `viewport` — optional. The default is 1280 × 800.
+
+Run one table with `node tools/a11y-browser.mjs tab-menu`.
 
 ## Data files
 
