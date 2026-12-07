@@ -1,0 +1,102 @@
+@for (node of nodes(); track node.id) {
+  @if (node.children; as children) {
+    @let expanded = open().has(node.id);
+    @let listId = uid + '-' + $index;
+    <li>
+      <div class="page-row bookmark-list__row">
+        <button
+          type="button"
+          class="bookmark-list__main bookmark-list__toggle"
+          [attr.aria-expanded]="expanded"
+          [attr.aria-controls]="expanded ? listId : null"
+          [attr.data-primary]="node.id"
+          (click)="toggled.emit(node.id)"
+        >
+          <mat-icon
+            class="bookmark-list__twist"
+            [class.bookmark-list__twist--open]="expanded"
+            svgIcon="ori:keyboard_arrow_down"
+            aria-hidden="true"
+          />
+          <mat-icon
+            class="bookmark-list__icon"
+            [svgIcon]="expanded ? 'ori:folder_open' : 'ori:folder'"
+            aria-hidden="true"
+          />
+          <span class="page-row__text">
+            <span class="page-row__title">{{ node.title }}</span>
+            <span class="page-row__detail">{{ holds(children.length) }}</span>
+          </span>
+        </button>
+        <span class="page-row__actions">
+          <button
+            matIconButton
+            type="button"
+            [attr.aria-label]="'More actions for ' + node.title"
+            [matTooltip]="'More actions for ' + node.title"
+            [matMenuTriggerFor]="menu()"
+            [matMenuTriggerData]="{ node: node }"
+            [attr.data-more]="node.id"
+          >
+            <mat-icon svgIcon="ori:more_vert" aria-hidden="true" />
+          </button>
+        </span>
+      </div>
+      @if (expanded) {
+        <ul
+          class="bookmark-list--nested"
+          [id]="listId"
+          [attr.aria-label]="node.title"
+          [oriBookmarkList]="children"
+          [tabId]="tabId()"
+          [open]="open()"
+          [menu]="menu()"
+          (toggled)="toggled.emit($event)"
+        ></ul>
+      }
+    </li>
+  } @else {
+    <li class="page-row bookmark-list__row">
+      @let folder = where()?.get(node.id);
+      <span class="bookmark-list__main">
+        @if (!where()) {
+          <span class="bookmark-list__twist" aria-hidden="true"></span>
+        }
+        <img class="bookmark-list__icon" [oriFavicon]="node.favicon" />
+        <span class="page-row__text">
+          <a
+            class="page-row__title bookmark-list__link"
+            [oriPageLink]="node.url ?? ''"
+            [tabId]="tabId()"
+            [attr.data-primary]="node.id"
+            >{{ node.title }}</a
+          >
+          <span class="page-row__detail">{{ node.url | oriDisplayUrl }}</span>
+          @if (folder) {
+            <span class="page-row__detail bookmark-list__where">
+              <mat-icon svgIcon="ori:folder" aria-hidden="true" />
+              <span class="bookmark-list__where-name"
+                ><span class="visually-hidden">In </span>{{ folder }}</span
+              >
+            </span>
+          }
+        </span>
+      </span>
+      <span class="page-row__actions">
+        <button
+          matIconButton
+          type="button"
+          [attr.aria-label]="'More actions for ' + node.title"
+          [matTooltip]="'More actions for ' + node.title"
+          [matMenuTriggerFor]="menu()"
+          [matMenuTriggerData]="{ node: node }"
+          [attr.data-more]="node.id"
+        >
+          <mat-icon svgIcon="ori:more_vert" aria-hidden="true" />
+        </button>
+      </span>
+    </li>
+  }
+} @empty {
+  <li class="page-row bookmark-list__nothing">This folder is empty</li>
+}

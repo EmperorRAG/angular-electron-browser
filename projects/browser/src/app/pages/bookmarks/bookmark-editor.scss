@@ -1,0 +1,30 @@
+:host {
+  display: block;
+}
+
+.bookmark-editor__fields {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  // Wide enough to read an address in; never wider than a narrow window lets the dialog be.
+  width: 440px;
+  max-width: 100%;
+  box-sizing: border-box;
+
+  > mat-form-field:first-child {
+    margin-block-start: 8px; // keeps the floating label inside the scrolling area
+  }
+}
+
+.bookmark-editor__refused {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--mat-sys-error);
+  font: var(--mat-sys-body-medium);
+
+  mat-icon {
+    flex: none;
+  }
+}
