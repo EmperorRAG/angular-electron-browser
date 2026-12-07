@@ -1,0 +1,13 @@
+@use '../state';
+
+.load-error__address {
+  @include state.code;
+  margin: 0 0 8px;
+  font-size: var(--mat-sys-body-large-size);
+  line-height: var(--mat-sys-body-large-line-height);
+  color: var(--mat-sys-on-surface);
+}
+
+.load-error__technical {
+  @include state.technical;
+}

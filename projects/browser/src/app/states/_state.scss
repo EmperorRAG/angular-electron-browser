@@ -1,0 +1,16 @@
+// Text the three page states have in common.
+
+/// An address, a host or an error code: set in the code font, and broken anywhere so a long one stays on the page.
+@mixin code {
+  font-family: var(--ori-font-mono);
+  overflow-wrap: anywhere;
+}
+
+/// The technical line under the advice: small, for whoever is asked "what does it say?".
+@mixin technical {
+  @include code;
+  margin: 0 0 24px;
+  font-size: var(--mat-sys-body-small-size);
+  line-height: var(--mat-sys-body-small-line-height);
+  color: var(--mat-sys-on-surface-variant);
+}

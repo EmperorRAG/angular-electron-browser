@@ -1,0 +1,29 @@
+@use '../state';
+
+.certificate-error__host {
+  @include state.code;
+  color: var(--mat-sys-on-surface);
+}
+
+// Empty and inert until "Advanced" opens it, so it adds no space of its own.
+.certificate-error__details:not([inert]) {
+  margin-block-start: 24px;
+  padding-block-start: 24px;
+  border-top: 1px solid var(--mat-sys-outline-variant);
+}
+
+.certificate-error__text {
+  margin: 0 0 16px;
+  font: var(--mat-sys-body-medium);
+  color: var(--mat-sys-on-surface-variant);
+}
+
+.certificate-error__technical {
+  @include state.technical;
+  margin-block-end: 16px;
+}
+
+// A text button's label starts inside its padding; pulled back, it lines up with the text above it.
+.certificate-error__proceed {
+  margin-inline-start: -12px;
+}
