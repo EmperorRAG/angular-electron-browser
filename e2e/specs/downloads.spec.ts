@@ -1,0 +1,623 @@
+import type { ElectronApplication, Page } from '@playwright/test';
+import type { DownloadState, NoticeEvent, OrielBridge } from '@oriel/contract';
+import { readdir, readFile, rm, stat } from 'node:fs/promises';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import path from 'node:path';
+import { expect, invoke, launchApp, pageByUrl, SITE, slice, test, uiOf } from '../support/app';
+
+const HELLO = `${SITE}/hello`;
+const CONTEXT = `${SITE}/context`;
+const REPORT = `${SITE}/download/report.txt`;
+const SLOW = `${SITE}/download/slow.bin`;
+const NO_LENGTH = `${SITE}/download/no-length.bin`;
+const KIB = 1024;
+const SHOW_DOWNLOADS = { label: 'Show downloads', command: 'open.downloads' };
+
+/** Where the app saves downloads in a test: `launchApp` points it there. */
+const folderOf = (profile: string): string => path.join(profile, 'downloads');
+const saved = async (profile: string): Promise<string[]> =>
+  (await readdir(folderOf(profile))).sort();
+
+/** Sends the tab on show to an address through the bridge, as the address bar does. */
+async function go(ui: Page, url: string): Promise<void> {
+  const { activeId } = await slice(ui, 'tabs');
+  await invoke(ui, 'nav:go', { id: activeId ?? '', url });
+}
+
+const listed = async (ui: Page): Promise<readonly DownloadState[]> =>
+  (await slice(ui, 'downloads')).items;
+
+/** Waits until the list holds `count` downloads, and returns the newest. */
+async function newest(ui: Page, count: number): Promise<DownloadState> {
+  await expect.poll(async () => (await listed(ui)).length).toBe(count);
+  const [first] = await listed(ui);
+  if (!first) {
+    throw new Error('The list of downloads is empty.');
+  }
+  return first;
+}
+
+/** Waits until the download `id` is in `state`, and returns it. */
+async function inState(
+  ui: Page,
+  id: string,
+  state: DownloadState['state'],
+): Promise<DownloadState> {
+  const find = async (): Promise<DownloadState | undefined> =>
+    (await listed(ui)).find((each) => each.id === id);
+  await expect.poll(async () => (await find())?.state).toBe(state);
+  const found = await find();
+  if (!found) {
+    throw new Error(`No download ${id}.`);
+  }
+  return found;
+}
+
+const received = async (ui: Page, id: string): Promise<number> =>
+  (await listed(ui)).find((each) => each.id === id)?.receivedBytes ?? 0;
+
+/** Collects what the main process tells the person from now on. Returns a function that reads it. */
+async function watchNotices(ui: Page): Promise<() => Promise<NoticeEvent[]>> {
+  await ui.evaluate(() => {
+    const scope = globalThis as unknown as { oriel: OrielBridge; notices: NoticeEvent[] };
+    scope.notices = [];
+    scope.oriel.on('notice', (notice) => scope.notices.push(notice));
+  });
+  return () => ui.evaluate(() => (globalThis as unknown as { notices: NoticeEvent[] }).notices);
+}
+
+/**
+ * A site whose download breaks: `/tides.bin` sends 8 KiB of 64 and then resets the connection, until `mend` is
+ * called. From then on it sends the whole file. The fixture site has no such route, and needs none: only this
+ * spec breaks a download.
+ */
+async function brokenSite(): Promise<{
+  readonly url: string;
+  /** The `Range` header of each request so far, or `''` for a request without one. */
+  readonly requests: () => readonly string[];
+  mend(): void;
+  close(): Promise<void>;
+}> {
+  let mended = false;
+  const requests: string[] = [];
+  const server = http.createServer((request, response) => {
+    requests.push(request.headers.range ?? '');
+    // With these headers Chromium could carry a broken transfer on from where it stopped.
+    response.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'content-disposition': 'attachment; filename="tides.bin"',
+      'content-length': 64 * KIB,
+      'accept-ranges': 'bytes',
+      etag: '"tides-1"',
+      'last-modified': 'Mon, 01 Jan 2024 00:00:00 GMT',
+    });
+    if (mended) {
+      response.end(Buffer.alloc(64 * KIB, '~'));
+    } else {
+      response.write(Buffer.alloc(8 * KIB, '~'));
+      setTimeout(() => request.socket.resetAndDestroy(), 300);
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}/tides.bin`,
+    requests: () => requests,
+    mend() {
+      mended = true;
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
+
+/** Has the main process record what it would open or show, instead of starting other apps on this machine. */
+async function recordShell(app: ElectronApplication): Promise<() => Promise<string[]>> {
+  await app.evaluate(({ shell }) => {
+    const scope = globalThis as unknown as { shellCalls: string[] };
+    scope.shellCalls = [];
+    shell.openPath = (file) => {
+      scope.shellCalls.push(`open ${file}`);
+      return Promise.resolve('');
+    };
+    shell.showItemInFolder = (file) => {
+      scope.shellCalls.push(`show ${file}`);
+    };
+  });
+  return () => app.evaluate(() => (globalThis as unknown as { shellCalls: string[] }).shellCalls);
+}
+
+/** One page menu as the main process built it: its items (`-` for a separator) and where it was to open. */
+interface CaughtMenu {
+  readonly labels: readonly string[];
+  /** The labels of the items that are greyed out. */
+  readonly disabled: readonly string[];
+  /** Each item's accelerator, `null` or `''` where it has none. */
+  readonly accelerators: readonly (string | null)[];
+  readonly x: number | undefined;
+  readonly y: number | undefined;
+  readonly sourceType: string | undefined;
+  readonly overWindow: boolean;
+}
+
+/** What the main process keeps of the menus it was to show. */
+interface MenuScope {
+  /** Electron's menus themselves, to choose from. */
+  menus: unknown[];
+  caught: CaughtMenu[];
+  mainErrors: string[];
+}
+
+interface ChoosableMenu {
+  readonly items: readonly { readonly label: string; click(): void }[];
+}
+
+/**
+ * A native menu cannot be driven from a test, and on a locked screen it would never close. So the main process
+ * keeps each page menu it builds instead of showing it: what it holds and where it would open can be read, and
+ * an item can be chosen. Errors the main process does not catch are collected from now on.
+ */
+async function catchMenus(app: ElectronApplication): Promise<{
+  /** Waits for the next menu. */
+  next(): Promise<CaughtMenu>;
+  /** Chooses an item of the menu caught last. */
+  choose(label: string): Promise<void>;
+  errors(): Promise<string[]>;
+}> {
+  await app.evaluate(({ Menu }) => {
+    const scope = globalThis as unknown as MenuScope;
+    scope.menus = [];
+    scope.caught = [];
+    scope.mainErrors = [];
+    process.on('uncaughtException', (error) => scope.mainErrors.push(String(error)));
+    process.on('unhandledRejection', (error) => scope.mainErrors.push(String(error)));
+    Menu.prototype.popup = function (this: typeof Menu.prototype, options) {
+      scope.menus.push(this);
+      scope.caught.push({
+        labels: this.items.map((item) => (item.type === 'separator' ? '-' : item.label)),
+        disabled: this.items.filter((item) => !item.enabled).map((item) => item.label),
+        accelerators: this.items.map((item) => item.accelerator ?? null),
+        x: options?.x,
+        y: options?.y,
+        sourceType: options?.sourceType,
+        overWindow: options?.window !== undefined,
+      });
+    };
+  });
+  let seen = 0;
+  const caught = (): Promise<CaughtMenu[]> =>
+    app.evaluate(() => (globalThis as unknown as MenuScope).caught);
+  return {
+    async next() {
+      await expect.poll(async () => (await caught()).length).toBe(seen + 1);
+      const menu = (await caught())[seen];
+      seen += 1;
+      if (!menu) {
+        throw new Error('No page menu was built.');
+      }
+      return menu;
+    },
+    choose: (label) =>
+      app.evaluate((_electron, wanted) => {
+        const menu = (globalThis as unknown as MenuScope).menus.at(-1) as ChoosableMenu | undefined;
+        const item = menu?.items.find((each) => each.label === wanted);
+        if (!item) {
+          throw new Error(`The page menu has no item "${wanted}".`);
+        }
+        item.click();
+      }, label),
+    errors: () => app.evaluate(() => (globalThis as unknown as MenuScope).mainErrors),
+  };
+}
+
+/** Where a page's top left corner is in its window. */
+function viewOrigin(app: ElectronApplication, url: string): Promise<{ x: number; y: number }> {
+  return app.evaluate(({ BaseWindow }, address) => {
+    for (const view of BaseWindow.getAllWindows()[0]?.contentView.children ?? []) {
+      const contents = (view as unknown as { webContents?: { getURL(): string } }).webContents;
+      if (contents?.getURL() === address) {
+        const { x, y } = view.getBounds();
+        return { x, y };
+      }
+    }
+    throw new Error(`No view shows ${address}.`);
+  }, url);
+}
+
+/** The run of `group` in `labels`, wherever it starts. */
+function hasRun(labels: readonly string[], group: readonly string[]): boolean {
+  const start = labels.indexOf(group[0] ?? '');
+  return start !== -1 && group.every((label, index) => labels[start + index] === label);
+}
+
+const LINK_ITEMS = [
+  'Open link in new tab',
+  'Open link in new window',
+  'Open link in private window',
+  'Copy link address',
+];
+const IMAGE_ITEMS = ['Open image in new tab', 'Save image', 'Copy image', 'Copy image address'];
+const FIELD_ITEMS = [
+  'Undo',
+  'Redo',
+  '-',
+  'Cut',
+  'Copy',
+  'Paste',
+  'Paste as plain text',
+  'Select all',
+];
+
+/** Opens `/context` in the tab on show, after `/hello`, so that the page has somewhere to go back to. */
+async function openContextPage(app: ElectronApplication, ui: Page): Promise<Page> {
+  await go(ui, HELLO);
+  await pageByUrl(app, HELLO);
+  await go(ui, CONTEXT);
+  const page = await pageByUrl(app, CONTEXT);
+  await page.waitForSelector('#image');
+  await page.waitForFunction(() =>
+    Boolean((document.getElementById('image') as HTMLImageElement | null)?.complete),
+  );
+  return page;
+}
+
+/** Right-clicks a part of the page where nothing is: below everything it holds. */
+async function rightClickNothing(page: Page): Promise<void> {
+  const height = await page.evaluate(() => innerHeight);
+  await page.mouse.click(4, height - 4, { button: 'right' });
+}
+
+test.describe('downloads', () => {
+  test('a download is saved in the downloads folder under its own name, and the page stays', async ({
+    app,
+    ui,
+    profile,
+    uiErrors,
+  }) => {
+    await go(ui, HELLO);
+    await pageByUrl(app, HELLO);
+    const notices = await watchNotices(ui);
+    const text = await (await fetch(REPORT)).text();
+    const size = Buffer.byteLength(text);
+
+    await go(ui, REPORT);
+    const first = await newest(ui, 1);
+    expect(await inState(ui, first.id, 'complete')).toMatchObject({
+      fileName: 'report.txt',
+      url: REPORT,
+      receivedBytes: size,
+      totalBytes: size,
+      bytesPerSecond: 0,
+      risky: false,
+    });
+    expect(await readFile(path.join(folderOf(profile), 'report.txt'), 'utf8')).toBe(text);
+
+    // The tab went nowhere: the address became a download, not a page.
+    await expect.poll(async () => (await slice(ui, 'tabs')).tabs[0]?.pendingUrl).toBeNull();
+    const { tabs } = await slice(ui, 'tabs');
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0]).toMatchObject({ url: HELLO, content: { kind: 'web' } });
+
+    // The same file again takes the next free name. Nothing is overwritten.
+    await go(ui, REPORT);
+    const second = await newest(ui, 2);
+    expect(second.id).not.toBe(first.id);
+    expect((await inState(ui, second.id, 'complete')).fileName).toBe('report (1).txt');
+    expect(await saved(profile)).toEqual(['report (1).txt', 'report.txt']);
+    expect(await readFile(path.join(folderOf(profile), 'report (1).txt'), 'utf8')).toBe(text);
+    expect(await readFile(path.join(folderOf(profile), 'report.txt'), 'utf8')).toBe(text);
+    expect((await listed(ui)).map((each) => each.fileName)).toEqual([
+      'report (1).txt',
+      'report.txt',
+    ]);
+
+    await expect.poll(notices).toEqual([
+      { message: 'report.txt downloaded', action: SHOW_DOWNLOADS },
+      { message: 'report (1).txt downloaded', action: SHOW_DOWNLOADS },
+    ]);
+    // Where a file is on disk stays in the main process.
+    expect(JSON.stringify(await slice(ui, 'downloads'))).not.toContain(profile);
+    expect(uiErrors).toEqual([]);
+  });
+
+  test('a download can be paused, resumed, cancelled and started again', async ({
+    ui,
+    profile,
+  }) => {
+    const notices = await watchNotices(ui);
+    await go(ui, SLOW);
+    const { id } = await newest(ui, 1);
+    expect(await inState(ui, id, 'in-progress')).toMatchObject({
+      fileName: 'slow.bin',
+      totalBytes: 256 * KIB,
+    });
+    await expect.poll(() => received(ui, id)).toBeGreaterThan(0);
+
+    await invoke(ui, 'downloads:pause', { id });
+    expect((await inState(ui, id, 'paused')).bytesPerSecond).toBe(0);
+    // Nothing more arrives while it is paused.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const whilePaused = await received(ui, id);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(await received(ui, id)).toBe(whilePaused);
+
+    await invoke(ui, 'downloads:resume', { id });
+    await inState(ui, id, 'in-progress');
+    await expect.poll(() => received(ui, id)).toBeGreaterThan(whilePaused);
+    // The file is written under its own name while the download runs.
+    expect(await saved(profile)).toEqual(['slow.bin']);
+
+    await invoke(ui, 'downloads:cancel', { id });
+    await inState(ui, id, 'cancelled');
+    // A cancelled download leaves no part of the file behind.
+    await expect.poll(() => saved(profile)).toEqual([]);
+
+    // Started again, it is the same entry, from the beginning.
+    await invoke(ui, 'downloads:retry', { id });
+    await inState(ui, id, 'in-progress');
+    await expect.poll(() => received(ui, id)).toBeGreaterThan(0);
+    expect(await listed(ui)).toHaveLength(1);
+    expect(await saved(profile)).toEqual(['slow.bin']);
+    await invoke(ui, 'downloads:cancel', { id });
+    await inState(ui, id, 'cancelled');
+    await expect.poll(() => saved(profile)).toEqual([]);
+
+    // A cancel the person asked for is not news.
+    expect(await notices()).toEqual([]);
+  });
+
+  test('a download without a length completes with a total of 0', async ({ ui, profile }) => {
+    await go(ui, NO_LENGTH);
+    const { id } = await newest(ui, 1);
+    await expect.poll(() => received(ui, id)).toBeGreaterThan(0);
+    expect((await listed(ui))[0]?.totalBytes).toBe(0);
+    expect(await inState(ui, id, 'complete')).toMatchObject({
+      fileName: 'no-length.bin',
+      receivedBytes: 64 * KIB,
+      totalBytes: 0,
+    });
+    expect((await stat(path.join(folderOf(profile), 'no-length.bin'))).size).toBe(64 * KIB);
+  });
+
+  test('removing and clearing change the list and leave the files', async ({ ui, profile }) => {
+    await go(ui, REPORT);
+    const first = await newest(ui, 1);
+    await inState(ui, first.id, 'complete');
+    await go(ui, REPORT);
+    const second = await newest(ui, 2);
+    await inState(ui, second.id, 'complete');
+    await go(ui, SLOW);
+    const running = await newest(ui, 3);
+    await expect.poll(() => received(ui, running.id)).toBeGreaterThan(0);
+
+    await invoke(ui, 'downloads:remove', { id: first.id });
+    expect((await listed(ui)).map((each) => each.fileName)).toEqual(['slow.bin', 'report (1).txt']);
+
+    // Clearing takes the finished ones off. The one that runs stays.
+    await invoke(ui, 'downloads:clear');
+    expect((await listed(ui)).map((each) => each.fileName)).toEqual(['slow.bin']);
+    expect(await saved(profile)).toEqual(['report (1).txt', 'report.txt', 'slow.bin']);
+
+    // Removing a running download cancels it first: its part goes, the finished files stay.
+    await invoke(ui, 'downloads:remove', { id: running.id });
+    expect(await listed(ui)).toEqual([]);
+    await expect.poll(() => saved(profile)).toEqual(['report (1).txt', 'report.txt']);
+  });
+
+  test('a download that breaks fails, leaves nothing behind and can be started again', async ({
+    ui,
+    profile,
+  }) => {
+    const site = await brokenSite();
+    try {
+      const notices = await watchNotices(ui);
+      await go(ui, site.url);
+      const { id } = await newest(ui, 1);
+      expect(await inState(ui, id, 'failed')).toMatchObject({
+        fileName: 'tides.bin',
+        error: 'The connection was lost.',
+        bytesPerSecond: 0,
+      });
+      await expect
+        .poll(notices)
+        .toEqual([{ message: 'tides.bin could not be downloaded', action: SHOW_DOWNLOADS }]);
+      // What had arrived is given up: a cut-off file would pass for the whole one.
+      await expect.poll(() => saved(profile)).toEqual([]);
+
+      site.mend();
+      expect(site.requests()).toEqual(['']);
+      await invoke(ui, 'downloads:retry', { id });
+      expect(await inState(ui, id, 'complete')).toMatchObject({
+        fileName: 'tides.bin',
+        receivedBytes: 64 * KIB,
+        totalBytes: 64 * KIB,
+      });
+      expect(await listed(ui)).toHaveLength(1);
+      // It was asked for again from the start, not carried on from the part.
+      expect(site.requests()).toEqual(['', '']);
+      expect((await stat(path.join(folderOf(profile), 'tides.bin'))).size).toBe(64 * KIB);
+      await expect
+        .poll(async () => (await notices()).at(-1))
+        .toEqual({ message: 'tides.bin downloaded', action: SHOW_DOWNLOADS });
+    } finally {
+      await site.close();
+    }
+  });
+
+  test('a finished download is opened and shown by its own path, and says when its file is gone', async ({
+    app,
+    ui,
+    profile,
+  }) => {
+    const calls = await recordShell(app);
+    await go(ui, REPORT);
+    const { id } = await newest(ui, 1);
+    await inState(ui, id, 'complete');
+    const file = path.join(folderOf(profile), 'report.txt');
+
+    await invoke(ui, 'downloads:open', { id });
+    await invoke(ui, 'downloads:show', { id });
+    // The folder may be reached through a link (/var is /private/var on macOS): compare the files themselves.
+    const [opened, shown] = await calls();
+    expect(opened?.startsWith('open ')).toBe(true);
+    expect(shown?.startsWith('show ')).toBe(true);
+    expect(path.basename(opened ?? '')).toBe('report.txt');
+    expect(path.dirname((opened ?? '').slice(5))).toBe(path.dirname(file));
+    expect((shown ?? '').slice(5)).toBe((opened ?? '').slice(5));
+
+    await rm(file);
+    await invoke(ui, 'downloads:open', { id });
+    expect(await inState(ui, id, 'failed')).toMatchObject({
+      error: 'The file was moved or deleted.',
+    });
+    expect(await calls()).toHaveLength(2);
+  });
+
+  // Waits for storage on disk: `persistence/storage.ts` keeps everything in memory until the storage work is merged.
+  test.fixme('the list is still there after the browser has been closed and opened again', async ({
+    profile,
+  }) => {
+    const first = await launchApp(profile);
+    const before = await uiOf(first);
+    await go(before, REPORT);
+    const { id } = await newest(before, 1);
+    await inState(before, id, 'complete');
+    await go(before, SLOW);
+    const running = await newest(before, 2);
+    await expect.poll(() => received(before, running.id)).toBeGreaterThan(0);
+    const kept = await listed(before);
+    await first.close();
+
+    const second = await launchApp(profile);
+    try {
+      const after = await uiOf(second);
+      const items = await listed(after);
+      expect(items.map((each) => each.id)).toEqual(kept.map((each) => each.id));
+      expect(items[1]).toMatchObject({ id, fileName: 'report.txt', state: 'complete' });
+      // The one that ran when the browser closed did not finish, and its part is gone.
+      expect(items[0]).toMatchObject({
+        id: running.id,
+        fileName: 'slow.bin',
+        state: 'failed',
+        error: 'The browser closed before it finished.',
+      });
+      expect(await saved(profile)).toEqual(['report.txt']);
+    } finally {
+      await second.close();
+    }
+  });
+});
+
+test.describe('the page menu', () => {
+  test('a right-click builds the menu of what was clicked, where it was clicked, with no error', async ({
+    app,
+    ui,
+  }) => {
+    const menus = await catchMenus(app);
+    const page = await openContextPage(app, ui);
+
+    // macOS selects the text of a link or a word under the pointer, so a selection group may come along too.
+    await page.click('#link', { button: 'right' });
+    const onLink = await menus.next();
+    expect(onLink.labels.slice(0, 4)).toEqual(LINK_ITEMS);
+    expect(onLink.labels.at(-1)).toBe('Inspect');
+    // It opens over the window, at the place of the click in the window, which is the page's place plus the
+    // place in the page.
+    const origin = await viewOrigin(app, CONTEXT);
+    const link = await page.locator('#link').boundingBox();
+    expect(onLink).toMatchObject({ overWindow: true, sourceType: 'mouse' });
+    expect(
+      Math.abs((onLink.x ?? 0) - (origin.x + (link?.x ?? 0) + (link?.width ?? 0) / 2)),
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs((onLink.y ?? 0) - (origin.y + (link?.y ?? 0) + (link?.height ?? 0) / 2)),
+    ).toBeLessThanOrEqual(1);
+    expect(origin.y).toBeGreaterThan(0);
+
+    await page.click('#image', { button: 'right' });
+    const onImage = await menus.next();
+    expect(hasRun(onImage.labels, IMAGE_ITEMS)).toBe(true);
+    expect(onImage.disabled).toEqual([]);
+    expect(onImage.labels.some((label) => label.startsWith('Open link'))).toBe(false);
+
+    await page.evaluate(() => {
+      const text = document.getElementById('text');
+      const selection = getSelection();
+      if (text && selection) {
+        selection.selectAllChildren(text);
+      }
+    });
+    await page.click('#text', { button: 'right' });
+    const onText = await menus.next();
+    expect(onText.labels[0]).toBe('Copy');
+    expect(onText.labels[1]).toMatch(/^Search DuckDuckGo for “.+”$/);
+
+    await page.click('#field', { button: 'right' });
+    const onField = await menus.next();
+    expect(hasRun(onField.labels, FIELD_ITEMS)).toBe(true);
+    // The field holds text and nothing was done in it yet.
+    expect(onField.disabled).toEqual(expect.arrayContaining(['Undo', 'Redo']));
+
+    await page.evaluate(() => getSelection()?.removeAllRanges());
+    await rightClickNothing(page);
+    const onPage = await menus.next();
+    expect(onPage.labels).toEqual(['Back', 'Forward', 'Reload', '-', 'Print', '-', 'Inspect']);
+    expect(onPage.disabled).toEqual(['Forward']);
+
+    // No menu shows a shortcut: the application menu does that.
+    for (const menu of [onLink, onImage, onText, onField, onPage]) {
+      expect(menu.accelerators.filter(Boolean)).toEqual([]);
+    }
+    expect(await menus.errors()).toEqual([]);
+  });
+
+  test('the menu’s items open a tab, copy an address, save an image and go back', async ({
+    app,
+    ui,
+    profile,
+  }) => {
+    const menus = await catchMenus(app);
+    const page = await openContextPage(app, ui);
+    const { activeId } = await slice(ui, 'tabs');
+
+    await page.click('#link', { button: 'right' });
+    await menus.next();
+    await menus.choose('Open link in new tab');
+    // A new tab next to the page, in the background: the page stays in front.
+    await expect.poll(async () => (await slice(ui, 'tabs')).tabs[1]?.url).toBe(`${SITE}/second`);
+    const tabs = await slice(ui, 'tabs');
+    expect(tabs.tabs).toHaveLength(2);
+    expect(tabs.activeId).toBe(activeId);
+
+    await page.click('#link', { button: 'right' });
+    await menus.next();
+    await menus.choose('Copy link address');
+    expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe(`${SITE}/second`);
+
+    // Saving goes through the downloads: a safe name in the downloads folder, and an entry in the list.
+    await page.click('#image', { button: 'right' });
+    await menus.next();
+    await menus.choose('Save image');
+    const image = await newest(ui, 1);
+    expect(await inState(ui, image.id, 'complete')).toMatchObject({
+      fileName: 'image.svg',
+      url: `${SITE}/image.svg`,
+    });
+    expect(await readFile(path.join(folderOf(profile), 'image.svg'), 'utf8')).toContain('<svg');
+
+    await rightClickNothing(page);
+    await menus.next();
+    await menus.choose('Back');
+    await expect
+      .poll(async () => {
+        const now = await slice(ui, 'tabs');
+        return now.tabs.find((each) => each.id === activeId)?.url;
+      })
+      .toBe(HELLO);
+    expect(await menus.errors()).toEqual([]);
+  });
+});
