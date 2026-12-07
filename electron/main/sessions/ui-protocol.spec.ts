@@ -76,6 +76,10 @@ describe('createUiProtocolHandler', () => {
     expect(policy).toContain("default-src 'none'");
     expect(policy).toContain("script-src 'self'");
     expect(policy).not.toContain('unsafe');
+    // Text becomes markup only through Angular's sanitizer or its components' icon registry.
+    const directives = policy.split('; ');
+    expect(directives).toContain("require-trusted-types-for 'script'");
+    expect(directives).toContain('trusted-types angular angular#components');
   });
 
   it('uses a new nonce for every response', async () => {

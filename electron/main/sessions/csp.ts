@@ -2,13 +2,24 @@
 export const NONCE_PLACEHOLDER = '__ORIEL_NONCE__';
 
 /**
+ * The names under which the window UI may turn text into markup or script: Angular's own sanitizer, and the
+ * icon registry of Angular's components, which Oriel's icons go through. Not `angular#unsafe-bypass`: nothing
+ * in the UI binds markup that skipped the sanitizer.
+ */
+const TRUSTED_TYPES = ['angular', 'angular#components'];
+
+/**
  * The window UI's policy. Scripts and styles come from the app's own origin only; the one exception is the
- * `<style>` elements Angular creates for component styles, which carry the nonce. No network at all.
+ * `<style>` elements Angular creates for component styles, which carry the nonce. No network at all. And no
+ * text becomes markup or script on its way into the page (`innerHTML` and the like) unless it went through one
+ * of the named policies: a title or an address from a page stays text, whatever a mistake in the UI does.
  */
 export function uiContentSecurityPolicy(nonce: string): string {
   return [
     "default-src 'none'",
     "script-src 'self'",
+    "require-trusted-types-for 'script'",
+    `trusted-types ${TRUSTED_TYPES.join(' ')}`,
     `style-src 'self' 'nonce-${nonce}'`,
     "img-src 'self' data:",
     "font-src 'self'",

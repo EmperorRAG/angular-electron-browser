@@ -266,8 +266,16 @@ export const test = base.extend<OrielFixtures>({
     await use(errors);
   },
 
-  ui: async ({ app, uiErrors: _uiErrors }, use) => {
+  ui: async ({ app, uiErrors }, use) => {
     await use(await uiOf(app));
+    // Whatever a test did with the window UI, none of it wrote text into the page as markup or script, and
+    // nothing asked for a way to that the policy does not name.
+    expect(
+      uiErrors.filter((error) =>
+        /Trusted(HTML|Script|ScriptURL|TypePolicy)|trusted-types/.test(error),
+      ),
+      'the window UI kept to its Trusted Types policy',
+    ).toEqual([]);
   },
 
   focus: async ({ app, ui: _ui }, use, testInfo) => {

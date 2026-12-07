@@ -1,4 +1,4 @@
-import { expect, pageByUrl, SITE, test } from '../support/app';
+import { expect, invoke, pageByUrl, SITE, slice, test } from '../support/app';
 
 test.describe('start-up', () => {
   test('the window UI starts under its content security policy, with no errors', async ({
@@ -40,7 +40,51 @@ test.describe('start-up', () => {
     expect(styles.count).toBeGreaterThan(0);
     expect(styles.withNonce).toBe(styles.count);
 
-    expect(uiErrors.filter((error) => !error.includes('Content Security Policy'))).toEqual([]);
+    // Text does not become markup: a string written into the page is refused, and so is a new way round that.
+    const refused = await ui.evaluate(() => {
+      const scope = globalThis as unknown as {
+        trustedTypes: { createPolicy(name: string, rules: object): unknown };
+      };
+      const tried: string[] = [];
+      try {
+        document.createElement('div').innerHTML = '<img src="x" onerror="alert(1)">';
+        tried.push('markup was written');
+      } catch (error) {
+        tried.push(error instanceof TypeError ? 'refused' : String(error));
+      }
+      try {
+        scope.trustedTypes.createPolicy('mallory', { createHTML: (text: string) => text });
+        tried.push('a policy was made');
+      } catch (error) {
+        tried.push(error instanceof TypeError ? 'refused' : String(error));
+      }
+      return tried;
+    });
+    expect(refused).toEqual(['refused', 'refused']);
+    // The UI itself needed neither: its icons are on the page, drawn through the policy the components name.
+    await expect(ui.locator('mat-icon svg').first()).toBeAttached();
+
+    // What this test set off on purpose is no finding, here or when the window is checked at the end.
+    const own = /Content Security Policy|TrustedHTML|TrustedTypePolicy/;
+    uiErrors.splice(0, uiErrors.length, ...uiErrors.filter((error) => !own.test(error)));
+    expect(uiErrors).toEqual([]);
+  });
+
+  test('each of Oriel’s own pages draws under that policy, and so does a menu', async ({
+    ui,
+    uiErrors,
+  }) => {
+    const { activeId } = await slice(ui, 'tabs');
+    for (const page of ['History', 'Bookmarks', 'Downloads', 'Settings']) {
+      await invoke(ui, 'nav:go', { id: activeId ?? '', url: `oriel://${page.toLowerCase()}/` });
+      await expect(ui.getByRole('heading', { level: 1, name: page })).toBeVisible();
+    }
+    await ui.getByRole('tab', { name: 'Settings' }).click({ button: 'right' });
+    await expect(ui.getByRole('menu')).toBeVisible();
+    await ui.keyboard.press('Escape');
+    await expect(ui.getByRole('menu')).toBeHidden();
+    // Each page is a part of the UI that loads when it is first shown: none of them tripped over the policy.
+    expect(uiErrors).toEqual([]);
   });
 
   test('the window UI gets the bridge and nothing else from Node', async ({ ui }) => {
