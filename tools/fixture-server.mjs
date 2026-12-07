@@ -1,14 +1,177 @@
-// The website the end-to-end tests browse: a few small pages on http://127.0.0.1:4310, so no test touches the
-// network. `playwright.config.ts` starts it; ORIEL_FIXTURE_PORT moves it when several runs share a machine.
+// The website the end-to-end tests browse: small pages on http://127.0.0.1:4310, so no test touches the
+// network. The same site answers at http://localhost:4310, which is a different site to a browser (its own
+// cookies and permissions, and a third party in a frame). `playwright.config.ts` starts it;
+// ORIEL_FIXTURE_PORT moves it when several runs share a machine.
 //
 //   node tools/fixture-server.mjs
+//
+// Routes:
+//   /__ready                  "ready" as plain text, for Playwright's check that the server is up
+//   /hello, /second           two plain pages that link to each other
+//   /bridge                   shows `typeof window.oriel`: a web page must not get the bridge
+//   /long                     more than three screens of text, with the word "lighthouse" in it exactly 5 times
+//   /form                     a labelled text field, a labelled text area and a submit button that goes to /hello
+//   /links                    a link to /second, a target="_blank" link to /hello and a button that calls
+//                             window.open('/second'); with ?auto=1 the page also calls window.open('/hello')
+//                             500 ms after it has loaded, without a user gesture
+//   /opener                   "has opener" or "no opener" in the h1 and the title
+//   /download/report.txt      an attachment of about 2 KiB
+//   /download/slow.bin        an attachment of 256 KiB that takes about 5 s, with a content-length
+//   /download/no-length.bin   an attachment of 64 KiB in chunks over about 1 s, without a content-length
+//   /redirect?to=<path>       302 to a path on this server; anything else is a 400
+//   /slow?ms=<n>              a page that arrives after n ms (1000 if not given, 10 000 at most)
+//   /status/404, /status/500  small pages with that status
+//   /auth                     401 with `WWW-Authenticate: Basic realm="Fixture"`, unless the request carries the
+//                             Basic credentials oriel / lighthouse: then a page that says "Signed in"
+//   /permission               the buttons "Ask for location", "Ask for notifications" and "Ask for camera"; each
+//                             writes granted, denied or the error's name into <output id="result">
+//   /beforeunload             asks before it is left, once the user has typed in its field
+//   /fullscreen               a button that calls document.documentElement.requestFullscreen()
+//   /keys                     prevents the default of every keydown and puts the key in the title: key:Meta+t
+//   /drag                     the whole body is `app-region: drag`; its button changes the title when clicked
+//   /icon, /favicon.svg       a page with <link rel="icon" href="/favicon.svg">, and that icon
+//   /audio                    a button that plays a 3-second tone with Web Audio
+//   /cookies/set              sets the cookie `fixture=1; Path=/; SameSite=None; Secure`
+//   /cookies/show             prints the request's Cookie header
+//   /third-party              frames /cookies/show from the other loopback name (127.0.0.1 and localhost)
+//   /echo/headers             the request's headers as JSON
+//   /context, /image.svg      a link, an image, a paragraph of text and an editable field, for context menus
+//   anything else             404, "Not found"
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 
 export const FIXTURE_PORT = Number(process.env.ORIEL_FIXTURE_PORT ?? 4310);
 
-const page = (title, body = '') =>
-  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title></head><body><h1>${title}</h1>${body}</body></html>`;
+const KIB = 1024;
+const SLOWEST = 10_000;
+const SIGNED_IN = `Basic ${Buffer.from('oriel:lighthouse').toString('base64')}`;
+
+const page = (title, body = '', head = '') =>
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>${head}</head><body><h1>${title}</h1>${body}</body></html>`;
+
+const escapeHtml = (text) =>
+  text.replace(
+    /[&<>"]/g,
+    (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[character],
+  );
+
+/** Sentences about a harbour that does not exist, for the long page. None has the word that TOWER adds. */
+const HARBOUR = [
+  'The ferry to Skerry Point leaves the east quay at seven, and the harbour office posts the tide table beside the ticket window.',
+  'Nets dry along the sea wall through the afternoon while the gulls argue over what the morning boats left behind.',
+  'The radio room keeps a paper log of every call, written in pencil so that a wet page can still be read.',
+  'At low water the old slipway shows its ribs, and children count the iron rings that once held the pilot cutters.',
+  'A harbour bell marks the half hour, though the clock above the chandlery has run four minutes slow for years.',
+  'The bakery on Tar Lane opens before the fleet returns, and its windows fog with steam from the first trays.',
+  'Charts in the reading room are filed by depth rather than by name, a habit nobody now remembers the reason for.',
+  'When the wind backs to the north the boats double their lines, and the cafe moves its chairs indoors.',
+  'The tide gauge is read at noon by whoever is nearest, and the figure is chalked on the board by the stairs.',
+  'Rope is sold by the arm here, measured against a brass rule set into the counter.',
+  'On market days the quay fills with crates of kelp, salted cod and jars of yellow sea buckthorn jam.',
+  'The pilot cottage still has its signal mast, and flags are run up it on the first morning of each season.',
+];
+/** Paragraph number → the one sentence in it with the word that find-in-page tests look for. Five in all. */
+const TOWER = {
+  3: 'From the quay the lighthouse on Gannet Rock shows as a white stroke against the cliff.',
+  11: 'A keeper once rowed supplies out to the lighthouse every Friday, whatever the swell.',
+  19: 'A new lamp was fitted to the lighthouse in spring, and the beam now reaches the outer buoys.',
+  27: 'Fog hides the lighthouse on most autumn mornings, and the horn takes over its work.',
+  38: 'Visitors may climb the lighthouse on Sundays, ninety-one steps to the gallery.',
+};
+const PARTS = [
+  'The east quay',
+  'The sea wall',
+  'The radio room',
+  'The slipway',
+  'Tar Lane',
+  'The reading room',
+  'The market',
+  'The pilot cottage',
+];
+
+function longPage() {
+  const paragraph = (number) => {
+    const sentences = [0, 1, 2, 3].map((step) => HARBOUR[(number * 3 + step) % HARBOUR.length]);
+    return `<p id="p-${number}">${[...sentences, TOWER[number] ?? ''].join(' ').trim()}</p>`;
+  };
+  const parts = PARTS.map((title, part) => {
+    const numbers = [1, 2, 3, 4, 5].map((step) => part * 5 + step);
+    return `<h2>${title}</h2>${numbers.map(paragraph).join('')}`;
+  });
+  return page('Long page', parts.join(''), '<style>body { max-width: 40rem; }</style>');
+}
+
+function reportText() {
+  const lines = ['Marrow Bay harbour office: weekly report', ''];
+  for (let day = 1; lines.join('\n').length < 2 * KIB; day++) {
+    lines.push(
+      `Day ${day}: ${HARBOUR[day % HARBOUR.length]} High water at ${6 + (day % 5)}:${10 + day}.`,
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+const PERMISSION_SCRIPT = `
+  const result = document.getElementById('result');
+  const show = (outcome) => { result.textContent = outcome; };
+  const asks = {
+    location: () =>
+      new Promise((resolve) => {
+        navigator.geolocation.getCurrentPosition(
+          () => resolve('granted'),
+          async (error) => {
+            if (error.code === error.PERMISSION_DENIED) return resolve('denied');
+            // No position could be found. Say so only if the permission itself was not given.
+            const status = await navigator.permissions.query({ name: 'geolocation' }).catch(() => null);
+            const name = error.code === error.TIMEOUT ? 'TIMEOUT' : 'POSITION_UNAVAILABLE';
+            resolve(status && status.state === 'granted' ? 'granted' : name);
+          },
+          { timeout: 3000 },
+        );
+      }),
+    notifications: () => Notification.requestPermission(),
+    camera: async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      stream.getTracks().forEach((track) => track.stop());
+      return 'granted';
+    },
+  };
+  for (const button of document.querySelectorAll('button[data-ask]')) {
+    button.addEventListener('click', async () => {
+      show('asking');
+      try {
+        show(await asks[button.dataset.ask]());
+      } catch (error) {
+        show(error.name === 'NotAllowedError' ? 'denied' : error.name);
+      }
+    });
+  }
+`;
+
+const KEYS_SCRIPT = `
+  addEventListener('keydown', (event) => {
+    event.preventDefault();
+    const held = [['Control', event.ctrlKey], ['Alt', event.altKey], ['Shift', event.shiftKey], ['Meta', event.metaKey]]
+      .filter(([name, down]) => down && name !== event.key)
+      .map(([name]) => name);
+    document.title = 'key:' + [...held, event.key].join('+');
+    document.getElementById('key').textContent = document.title;
+  });
+`;
+
+const AUDIO_SCRIPT = `
+  document.getElementById('play').addEventListener('click', () => {
+    const audio = new AudioContext();
+    const tone = audio.createOscillator();
+    const volume = audio.createGain();
+    volume.gain.value = 0.1;
+    tone.frequency.value = 440;
+    tone.connect(volume).connect(audio.destination);
+    tone.start();
+    tone.stop(audio.currentTime + 3);
+    tone.addEventListener('ended', () => audio.close());
+  });
+`;
 
 /** Path → HTML. Add a page here when a scenario needs one. */
 const PAGES = {
@@ -18,21 +181,240 @@ const PAGES = {
     'Bridge check',
     '<p id="bridge"></p><script>document.getElementById("bridge").textContent = typeof window.oriel;</script>',
   ),
+  '/long': longPage(),
+  '/form': page(
+    'Form',
+    '<form action="/hello"><p><label for="station">Station name</label> <input id="station" name="station" type="text"></p>' +
+      '<p><label for="message">Message</label> <textarea id="message" name="message" rows="4" cols="40"></textarea></p>' +
+      '<p><button type="submit">Send the message</button></p></form>',
+  ),
+  '/opener': page(
+    'Opener check',
+    '<p>The heading and the title say whether the page that opened this one can still reach it.</p>' +
+      '<script>const state = window.opener ? "has opener" : "no opener"; document.title = state; document.querySelector("h1").textContent = state;</script>',
+  ),
+  '/permission': page(
+    'Permission check',
+    '<p><button type="button" data-ask="location">Ask for location</button> ' +
+      '<button type="button" data-ask="notifications">Ask for notifications</button> ' +
+      '<button type="button" data-ask="camera">Ask for camera</button></p>' +
+      `<p>Result: <output id="result">nothing asked yet</output></p><script>${PERMISSION_SCRIPT}</script>`,
+  ),
+  '/beforeunload': page(
+    'Leave check',
+    '<p><label for="note">Note</label> <input id="note" type="text"></p>' +
+      '<p>Type in the field. From then on the page asks before it is left.</p>' +
+      '<script>document.getElementById("note").addEventListener("input", () => addEventListener("beforeunload", (event) => { event.preventDefault(); event.returnValue = ""; }), { once: true });</script>',
+  ),
+  '/fullscreen': page(
+    'Full screen check',
+    '<p><button type="button" id="enter">Enter full screen</button></p><p>State: <output id="state">windowed</output></p>' +
+      '<script>const state = document.getElementById("state");' +
+      'document.getElementById("enter").addEventListener("click", () => document.documentElement.requestFullscreen().catch((error) => { state.textContent = error.name; }));' +
+      'document.addEventListener("fullscreenchange", () => { state.textContent = document.fullscreenElement ? "full screen" : "windowed"; });</script>',
+  ),
+  '/keys': page(
+    'Key check',
+    '<p>Press any key. The page keeps every key for itself and puts it in its title.</p>' +
+      `<p>Last key: <output id="key">none yet</output></p><script>${KEYS_SCRIPT}</script>`,
+  ),
+  '/drag': page(
+    'Drag check',
+    '<p>The whole page asks to be a drag region. A browser does not let a page do that, so the button still works.</p>' +
+      '<p><button type="button" id="change">Change the title</button></p>' +
+      '<script>document.getElementById("change").addEventListener("click", () => { document.title = "Drag check: clicked"; });</script>',
+    '<style>html, body { min-height: 100vh; margin: 0; } body { -webkit-app-region: drag; app-region: drag; }</style>',
+  ),
+  '/icon': page(
+    'Icon check',
+    '<p>This page has its own icon: a green square.</p>',
+    '<link rel="icon" href="/favicon.svg">',
+  ),
+  '/audio': page(
+    'Audio check',
+    `<p><button type="button" id="play">Play a tone</button></p><p>The tone lasts three seconds.</p><script>${AUDIO_SCRIPT}</script>`,
+  ),
+  '/context': page(
+    'Context check',
+    '<p><a id="link" href="/second">Go to the second page</a></p>' +
+      '<p><img id="image" src="/image.svg" alt="A green square with a pale circle in it" width="160" height="120"></p>' +
+      '<p id="text">Harbour Radio reads the tide tables at six each morning, before the ferries leave.</p>' +
+      '<p><label for="field">Editable field</label> <input id="field" type="text" value="Edit this text"></p>',
+  ),
+};
+
+const FAVICON =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="2" fill="#005142"/></svg>';
+const IMAGE =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 120"><rect width="160" height="120" fill="#005142"/><circle cx="80" cy="60" r="36" fill="#b3ffe9"/></svg>';
+
+function send(response, status, html, headers = {}) {
+  response.writeHead(status, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    ...headers,
+  });
+  response.end(html);
+}
+
+function sendFile(response, type, body, headers = {}) {
+  response.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', ...headers });
+  response.end(body);
+}
+
+/** Sends `count` pieces of `size` bytes, one every `gap` ms, and stops when the client goes away. */
+function trickle(response, size, count, gap) {
+  const piece = Buffer.alloc(size, '.');
+  let sent = 0;
+  const timer = setInterval(() => {
+    response.write(piece);
+    if (++sent === count) {
+      clearInterval(timer);
+      response.end();
+    }
+  }, gap);
+  response.on('close', () => clearInterval(timer));
+}
+
+/** Path → what answers it, for everything that is more than a fixed page. */
+const ROUTES = {
+  '/links': ({ response, url }) =>
+    send(
+      response,
+      200,
+      page(
+        'Links',
+        '<p><a href="/second">Go to the second page</a></p>' +
+          '<p><a href="/hello" target="_blank">Open the hello page in a new tab</a></p>' +
+          '<p><button type="button" id="open">Open the second page in a new window</button></p>' +
+          '<script>document.getElementById("open").addEventListener("click", () => window.open("/second"));</script>' +
+          (url.searchParams.get('auto') === '1'
+            ? '<script>addEventListener("load", () => setTimeout(() => window.open("/hello"), 500));</script>'
+            : ''),
+      ),
+    ),
+  '/download/report.txt': ({ response }) => {
+    const text = reportText();
+    sendFile(response, 'text/plain; charset=utf-8', text, {
+      'content-disposition': 'attachment; filename="report.txt"',
+      'content-length': Buffer.byteLength(text),
+    });
+  },
+  '/download/slow.bin': ({ response }) => {
+    response.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'content-disposition': 'attachment; filename="slow.bin"',
+      'content-length': 256 * KIB,
+      'cache-control': 'no-store',
+    });
+    trickle(response, 8 * KIB, 32, 156);
+  },
+  '/download/no-length.bin': ({ response }) => {
+    response.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'content-disposition': 'attachment; filename="no-length.bin"',
+      'cache-control': 'no-store',
+    });
+    trickle(response, 8 * KIB, 8, 150);
+  },
+  '/redirect': ({ response, url }) => {
+    const to = url.searchParams.get('to') ?? '';
+    // A path on this server and nothing else: not //other.example, not /\other.example.
+    if (/^\/(?![/\\])/.test(to)) {
+      response.writeHead(302, { location: to, 'cache-control': 'no-store' }).end();
+    } else {
+      send(
+        response,
+        400,
+        page('Bad redirect', '<p>The address after to= must be a path on this site.</p>'),
+      );
+    }
+  },
+  '/slow': ({ response, url }) => {
+    const asked = Number(url.searchParams.get('ms') ?? 1000);
+    const wait = Math.min(Math.max(Number.isFinite(asked) ? asked : 0, 0), SLOWEST);
+    const timer = setTimeout(
+      () => send(response, 200, page('Slow page', `<p>This page took ${wait} ms to arrive.</p>`)),
+      wait,
+    );
+    response.on('close', () => clearTimeout(timer));
+  },
+  '/status/404': ({ response }) =>
+    send(
+      response,
+      404,
+      page('Status 404', '<p>The site answers this address with status 404.</p>'),
+    ),
+  '/status/500': ({ response }) =>
+    send(
+      response,
+      500,
+      page('Status 500', '<p>The site answers this address with status 500.</p>'),
+    ),
+  '/auth': ({ request, response }) => {
+    if (request.headers.authorization === SIGNED_IN) {
+      send(response, 200, page('Signed in', '<p>The staff area is open.</p>'));
+    } else {
+      send(
+        response,
+        401,
+        page('Sign in needed', '<p>The staff area needs a name and a password.</p>'),
+        {
+          'www-authenticate': 'Basic realm="Fixture"',
+        },
+      );
+    }
+  },
+  '/favicon.svg': ({ response }) => sendFile(response, 'image/svg+xml', FAVICON),
+  '/image.svg': ({ response }) => sendFile(response, 'image/svg+xml', IMAGE),
+  '/cookies/set': ({ response }) =>
+    send(response, 200, page('Cookie set', '<p><a href="/cookies/show">Show the cookies</a></p>'), {
+      'set-cookie': 'fixture=1; Path=/; SameSite=None; Secure',
+    }),
+  '/cookies/show': ({ request, response }) =>
+    send(
+      response,
+      200,
+      page(
+        'Cookies',
+        `<p>Cookie header: <output id="cookie">${escapeHtml(request.headers.cookie ?? 'none')}</output></p>`,
+      ),
+    ),
+  '/third-party': ({ request, response }) => {
+    const other = (request.headers.host ?? '').startsWith('localhost') ? '127.0.0.1' : 'localhost';
+    const source = `http://${other}:${request.socket.localPort}/cookies/show`;
+    send(
+      response,
+      200,
+      page(
+        'Third-party check',
+        `<p>The frame shows this site under its other name, ${other}: a third party to this page.</p>` +
+          `<iframe title="Cookies the other site receives" src="${source}" width="480" height="160"></iframe>`,
+      ),
+    );
+  },
+  '/echo/headers': ({ request, response }) =>
+    sendFile(response, 'application/json; charset=utf-8', JSON.stringify(request.headers, null, 2)),
 };
 
 export function createFixtureServer() {
   return http.createServer((request, response) => {
-    const { pathname } = new URL(request.url ?? '/', `http://127.0.0.1:${FIXTURE_PORT}`);
-    if (pathname === '/__ready') {
+    const url = URL.parse(request.url ?? '/', `http://127.0.0.1:${FIXTURE_PORT}`);
+    if (!url) {
+      send(response, 400, page('Bad request'));
+      return;
+    }
+    if (url.pathname === '/__ready') {
       response.writeHead(200, { 'content-type': 'text/plain' }).end('ready');
       return;
     }
-    const html = PAGES[pathname];
-    response.writeHead(html ? 200 : 404, {
-      'content-type': 'text/html; charset=utf-8',
-      'cache-control': 'no-store',
-    });
-    response.end(html ?? page('Not found'));
+    const route = ROUTES[url.pathname];
+    if (route) {
+      route({ request, response, url });
+      return;
+    }
+    const html = PAGES[url.pathname];
+    send(response, html ? 200 : 404, html ?? page('Not found'));
   });
 }
 
@@ -40,4 +422,13 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   createFixtureServer().listen(FIXTURE_PORT, '127.0.0.1', () => {
     console.log(`Fixture site: http://127.0.0.1:${FIXTURE_PORT}`);
   });
+  // The same site for http://localhost. A machine without IPv6 does without this listener: a browser then
+  // reaches localhost on 127.0.0.1.
+  createFixtureServer()
+    .on('error', (error) => {
+      if (error.code === 'EADDRINUSE') {
+        throw error;
+      }
+    })
+    .listen(FIXTURE_PORT, '::1');
 }

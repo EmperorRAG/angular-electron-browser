@@ -113,6 +113,23 @@ Run one table with `node tools/a11y-browser.mjs tab-menu`.
 
 Ambient declarations (`declare class …`, `.d.ts` files) describe code that lives elsewhere, so `no-class` and `no-constructor` leave them alone. To check other folders, name them: `node tools/check-rules.mjs projects/oriel-ui/src`.
 
+## Fixture site
+
+`fixture-server.mjs` is the website the end-to-end tests browse, so that no test touches the network. `playwright.config.ts` starts it at http://127.0.0.1:4310, and `ORIEL_FIXTURE_PORT` moves it. The same site answers at http://localhost:4310, which is a different site to a browser: use the two names for cookies, permissions and third-party frames. To browse it by hand, run `node tools/fixture-server.mjs`.
+
+Every page is a complete document with one `h1`, fictional content and no outside resources. The route table at the top of the file says exactly what each route does.
+
+| Routes | For |
+| --- | --- |
+| `/hello`, `/second`, `/long`, `/form`, `/links`, `/opener`, `/context` | Navigation, find in page (`/long` has the word `lighthouse` exactly 5 times), forms, new tabs and popups (`/links?auto=1` opens one without a user gesture) and context menus. |
+| `/download/report.txt`, `/download/slow.bin`, `/download/no-length.bin` | Downloads: about 2 KiB at once, 256 KiB over about 5 s with a length, and 64 KiB in chunks without one. |
+| `/redirect?to=<path>`, `/slow?ms=<n>`, `/status/404`, `/status/500`, `/auth` | Redirects, slow loads, error statuses and HTTP sign-in (`oriel` / `lighthouse`). |
+| `/permission`, `/beforeunload`, `/fullscreen`, `/keys`, `/drag`, `/audio`, `/icon` | What a page may ask of a browser: permissions, a question before it is left, full screen, every key, a drag region, sound and an icon. |
+| `/cookies/set`, `/cookies/show`, `/third-party`, `/echo/headers` | Cookies as the first party and as a third party, and the request's headers as JSON. |
+| `/bridge`, `/__ready` | The bridge check (a web page must not get `window.oriel`) and Playwright's check that the server is up. |
+
+`/permission` writes `granted`, `denied` or the error's name. Its camera button needs a camera: start the app with `--use-fake-device-for-media-stream`, or it writes an error's name such as `NotFoundError`.
+
 ## Data files
 
 - `cards.json` — the previews, in gallery order.
