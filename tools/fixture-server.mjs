@@ -36,6 +36,9 @@
 //   /cookies/show             prints the request's Cookie header
 //   /third-party              frames /cookies/show from the other loopback name (127.0.0.1 and localhost)
 //   /echo/headers             the request's headers as JSON
+//   /external                 a link "Write to the crew" to mailto:crew@radio.example, and a button that sets
+//                             location.href to the same address 3 seconds after it is clicked; <output id="state">
+//                             says "waiting", then "counting down", then "sent"
 //   /context, /image.svg      a link, an image, a paragraph of text and an editable field, for context menus
 //   anything else             404, "Not found"
 import http from 'node:http';
@@ -174,6 +177,17 @@ const AUDIO_SCRIPT = `
   });
 `;
 
+const EXTERNAL_SCRIPT = `
+  const state = document.getElementById('state');
+  document.getElementById('later').addEventListener('click', () => {
+    state.textContent = 'counting down';
+    setTimeout(() => {
+      state.textContent = 'sent';
+      location.href = 'mailto:crew@radio.example';
+    }, 3000);
+  });
+`;
+
 /** Path → HTML. Add a page here when a scenario needs one. */
 const PAGES = {
   '/hello': page('Hello fixture', '<p>A plain page.</p><p><a href="/second">Second page</a></p>'),
@@ -241,6 +255,12 @@ const PAGES = {
       '<p><img id="image" src="/image.svg" alt="A green square with a pale circle in it" width="160" height="120"></p>' +
       '<p id="text">Harbour Radio reads the tide tables at six each morning, before the ferries leave.</p>' +
       '<p><label for="field">Editable field</label> <input id="field" type="text" value="Edit this text"></p>',
+  ),
+  '/external': page(
+    'External link check',
+    '<p><a href="mailto:crew@radio.example">Write to the crew</a></p>' +
+      '<p><button type="button" id="later">Write to the crew in 3 seconds</button></p>' +
+      `<p>State: <output id="state">waiting</output></p><script>${EXTERNAL_SCRIPT}</script>`,
   ),
 };
 
