@@ -224,6 +224,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
         emit('page', { kind: 'left', tabId });
       }
     },
+    onKeyboardEntered: (tabId) => emit('page', { kind: 'entered', tabId }),
     onPopupBlocked: () => window.notify({ message: 'Pop-up blocked' }),
     onExternal: (request) => services.openExternal(request),
     onKey: (input) => {

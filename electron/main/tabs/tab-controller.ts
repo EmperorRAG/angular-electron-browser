@@ -87,6 +87,8 @@ export interface TabControllerDeps {
    * keyboard is the window UI's to take, and to put in what it draws for this tab.
    */
   readonly onKeyboardLeft: (tabId: string) => void;
+  /** A tab's page has taken the keyboard: the window UI is told, and lets go of the focus it had. */
+  readonly onKeyboardEntered: (tabId: string) => void;
   readonly now?: () => number;
 }
 
@@ -505,7 +507,10 @@ export function createTabController(deps: TabControllerDeps): TabController {
   function watch(tab: Tab): void {
     const contents = tab.view.webContents;
 
-    contents.on('focus', () => keyboard.pageFocused(tab));
+    contents.on('focus', () => {
+      keyboard.pageFocused(tab);
+      deps.onKeyboardEntered(tab.id);
+    });
     contents.on('did-start-loading', () => {
       tab.loading = true;
       changed();

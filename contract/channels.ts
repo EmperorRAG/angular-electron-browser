@@ -264,8 +264,12 @@ export interface PageEvent {
    * `left`: the page that had the keyboard was put away, and the window UI draws what the tab shows in its
    * place (the load failed, the page crashed, the tab went to one of Oriel's own pages, or such a tab became
    * the active one). The window UI has been given the keyboard, and puts it in what it draws there.
+   *
+   * `entered`: the page's view has taken the keyboard: the person clicked in the page, or the browser put the
+   * keyboard there. The window UI lets go of the focus it had. Its document would go on naming the control
+   * that had focus last, and when the keyboard came back that control would pass for where the person had been.
    */
-  readonly kind: 'tabbed' | 'left';
+  readonly kind: 'tabbed' | 'left' | 'entered';
   readonly tabId: string;
 }
 

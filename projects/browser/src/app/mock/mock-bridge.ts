@@ -354,7 +354,14 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
 
     'layout:insets': () => undefined,
     'layout:overlay': () => ({ backdrop: null }),
-    'focus:page': () => undefined,
+    'focus:page': () => {
+      // As the main process does: the keyboard moves only when the active tab shows a web page, and the page
+      // then says that it has it. There is no page view here, so this document keeps the browser's own focus.
+      const tab = slices.tabs.tabs.find((each) => each.id === slices.tabs.activeId);
+      if (tab?.content.kind === 'web') {
+        emit('page', { kind: 'entered', tabId: tab.id });
+      }
+    },
 
     'tab:new': (request) =>
       openTab(request?.url ?? NEW_TAB_URL, request?.background, request?.afterId),

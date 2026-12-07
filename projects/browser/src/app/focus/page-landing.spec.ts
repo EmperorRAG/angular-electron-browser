@@ -97,6 +97,62 @@ describe('PageLanding', () => {
     });
   });
 
+  describe('when a page takes the keyboard', () => {
+    /** A control of the window UI with focus: the address bar after a page was asked for, say. */
+    function control(): HTMLButtonElement {
+      const button = document.body.appendChild(document.createElement('button'));
+      button.focus();
+      return button;
+    }
+
+    afterEach(() => {
+      document.body.querySelectorAll(':scope > button').forEach((button) => button.remove());
+    });
+
+    it('lets go of the focus the window UI had: the person is in the page now', async () => {
+      const { bridge, web } = await setUp();
+      const id = await web();
+      const button = control();
+      expect(document.activeElement).toBe(button);
+
+      bridge.emit('page', { kind: 'entered', tabId: id });
+
+      // Nothing here passes for where the person is, or for where focus came from when it comes back.
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it('hears it from the main process when it sends the keyboard into a web page itself', async () => {
+      const { landing, web } = await setUp();
+      await web();
+      const button = control();
+
+      landing.enter();
+
+      // The answer comes as the main process's does: a moment later.
+      await vi.waitFor(() => expect(document.activeElement).toBe(document.body));
+      expect(button.isConnected).toBe(true);
+    });
+
+    it('keeps its focus for other news of a page', async () => {
+      const { bridge, web } = await setUp();
+      const id = await web();
+      const button = control();
+
+      bridge.emit('page', { kind: 'tabbed', tabId: id });
+
+      expect(document.activeElement).toBe(button);
+    });
+
+    it('keeps its focus while the window UI draws what the tab shows: no page takes the keyboard then', async () => {
+      const { landing } = await setUp();
+      const button = control();
+
+      landing.enter();
+
+      expect(document.activeElement).toBe(button);
+    });
+  });
+
   it('forgets what it owed a tab that went on to something else', async () => {
     const { bridge, landing, web, settle } = await setUp();
     const id = await web();

@@ -1,4 +1,13 @@
-import { computed, DestroyRef, effect, inject, Service, signal, untracked } from '@angular/core';
+import {
+  computed,
+  DestroyRef,
+  DOCUMENT,
+  effect,
+  inject,
+  Service,
+  signal,
+  untracked,
+} from '@angular/core';
 import type { TabState } from '@oriel/contract';
 import { toDisplayUrl } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../bridge/bridge';
@@ -38,6 +47,7 @@ export function focusIsFree(document: Document, tab: TabState): boolean {
 export class PageLanding {
   private readonly bridge = inject(ORIEL_BRIDGE);
   private readonly state = inject(BrowserState);
+  private readonly document = inject(DOCUMENT);
 
   /** The tab whose page area was sent the keyboard and has not taken it yet. */
   private readonly sentTo = signal<string | null>(null);
@@ -60,13 +70,25 @@ export class PageLanding {
   });
 
   /**
-   * The page that had the keyboard was put away, and the window UI has been given the keyboard. The main
-   * process says so after the state that shows what took the page's place.
+   * What the main process says of the keyboard and a page.
+   *
+   * `left`: the page that had the keyboard was put away, and the window UI has been given the keyboard. This
+   * comes after the state that shows what took the page's place.
+   *
+   * `entered`: a page has taken the keyboard, so the person is in the page now. This document would go on
+   * naming the control that had focus last as the one that has it, and when focus came back (a click on a
+   * button here, F6 pressed in the page) that control would be reported as where focus came from, and be
+   * given it back. It lets go, so that focus is on nothing here while the keyboard is in the page.
    */
   private readonly handed = inject(DestroyRef).onDestroy(
     this.bridge.on('page', ({ kind, tabId }) => {
       if (kind === 'left') {
         this.sentTo.set(tabId);
+      } else if (kind === 'entered') {
+        const focused = this.document.activeElement;
+        if (focused instanceof HTMLElement && focused !== this.document.body) {
+          focused.blur();
+        }
       }
     }),
   );
