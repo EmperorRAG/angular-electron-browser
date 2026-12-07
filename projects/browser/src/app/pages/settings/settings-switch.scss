@@ -1,0 +1,30 @@
+@use './settings';
+
+:host {
+  @include settings.row;
+}
+
+.switch__text {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.switch__label {
+  @include settings.label;
+  cursor: pointer;
+}
+
+.switch__hint {
+  @include settings.hint;
+}
+
+.switch__problem {
+  @include settings.hint;
+  color: var(--mat-sys-error);
+}
+
+.switch__control {
+  flex: none;
+}
