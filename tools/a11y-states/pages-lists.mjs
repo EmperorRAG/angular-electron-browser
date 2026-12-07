@@ -34,10 +34,20 @@ async function openDownloads(page, mock) {
   await page.locator(`${DOWNLOADS} h1`).waitFor();
 }
 
+/**
+ * The Bookmarks page on show. The bookmarks bar above it lists the same folders and bookmarks under the same
+ * names, so whatever a state looks for by name it looks for in here.
+ */
+const bookmarksPage = (page) => page.locator(BOOKMARKS);
+
 /** Opens the folder Reading and the folder Later inside it. */
 async function openFolders(page) {
-  await page.getByRole('button', { name: /^Reading/ }).click();
-  await page.getByRole('button', { name: /^Later/ }).click();
+  await bookmarksPage(page)
+    .getByRole('button', { name: /^Reading/ })
+    .click();
+  await bookmarksPage(page)
+    .getByRole('button', { name: /^Later/ })
+    .click();
 }
 
 /** Opens the menu of a bookmark or a folder. */
@@ -109,7 +119,9 @@ export const STATES = [
     steps: async (page, mock) => {
       await mock.set('bookmarks', { items: [{ id: 'empty-1', title: 'Recipes', children: [] }] });
       await openBookmarks(page, mock);
-      await page.getByRole('button', { name: /^Recipes/ }).click();
+      await bookmarksPage(page)
+        .getByRole('button', { name: /^Recipes/ })
+        .click();
     },
     proof: `${BOOKMARKS} ul[aria-label="Recipes"] li`,
   },
@@ -120,9 +132,11 @@ export const STATES = [
       await mock.set('bookmarks', { items: deepFolders() });
       await openBookmarks(page, mock);
       for (let level = 1; level <= 7; level++) {
-        await page.getByRole('button', { name: new RegExp(`^Level ${level}\\b`) }).click();
+        await bookmarksPage(page)
+          .getByRole('button', { name: new RegExp(`^Level ${level}\\b`) })
+          .click();
       }
-      await page.getByRole('link', { name: LONG_TITLE }).scrollIntoViewIfNeeded();
+      await bookmarksPage(page).getByRole('link', { name: LONG_TITLE }).scrollIntoViewIfNeeded();
     },
     proof: `${BOOKMARKS} ul[aria-label="Level 7"] a`,
   },

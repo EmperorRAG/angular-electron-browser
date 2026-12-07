@@ -17,12 +17,15 @@ export const CLEAR_DATA_RANGES = [
   'all',
 ] as const satisfies readonly OriClearDataRange[];
 
-/** How far back each range of "Clear browsing data" reaches, in milliseconds. `all` has no limit. */
+/**
+ * How far back each range of "Clear browsing data" reaches, in milliseconds. `all` has no limit. Each is what
+ * the dialog calls it: `month` is its "Last 4 weeks".
+ */
 export const CLEAR_DATA_RANGE_MS: Readonly<Record<OriClearDataRange, number>> = {
   hour: 60 * 60 * 1000,
   day: 24 * 60 * 60 * 1000,
   week: 7 * 24 * 60 * 60 * 1000,
-  month: 31 * 24 * 60 * 60 * 1000,
+  month: 4 * 7 * 24 * 60 * 60 * 1000,
   all: Number.POSITIVE_INFINITY,
 };
 
