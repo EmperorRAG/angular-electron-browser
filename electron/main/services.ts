@@ -21,6 +21,7 @@ import type {
   Settings,
   SitePermissionsState,
 } from '@oriel/contract';
+import type { Favicons } from './favicons/favicons';
 import type { Store } from './store';
 
 /** One JSON document kept in the profile folder. */
@@ -157,6 +158,8 @@ export interface Profile {
   readonly history: HistoryStore;
   readonly downloads: Downloads;
   readonly permissions: Permissions;
+  /** The icons of the sites this profile has shown. A private profile keeps them in memory. */
+  readonly favicons: Favicons;
   /** Hosts whose certificate problem the person chose to pass. Forgotten when the browser quits. */
   readonly certificateExceptions: Set<string>;
 }
@@ -166,6 +169,8 @@ export interface Services {
   readonly settings: SettingsStore;
   readonly bookmarks: BookmarksStore;
   readonly prompts: PromptQueue;
+  /** The normal profile's site icons. Bookmarks show them in every window, a private one too. */
+  readonly favicons: Favicons;
   readonly storage: Storage;
   /** The window UI's own session. */
   readonly uiSession: Session;

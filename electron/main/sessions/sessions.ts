@@ -1,5 +1,6 @@
 import { type Session, session } from 'electron';
 import { ORIEL_SCHEME } from '@oriel/contract';
+import type { FaviconImage } from '../favicons/favicons';
 import { UI_ROOT } from '../paths';
 import { placeholderResponse } from './placeholder-protocol';
 import { createUiProtocolHandler } from './ui-protocol';
@@ -8,10 +9,13 @@ const UI_PARTITION = 'oriel-ui'; // in memory: the UI stores nothing
 const BROWSING_PARTITION = 'persist:oriel-browsing';
 let privateSessions = 0;
 
-/** The window UI's own session. It serves `oriel://chrome/` and nothing reaches the network from it. */
-export function createUiSession(): Session {
+/**
+ * The window UI's own session. It serves `oriel://chrome/`, site icons included (`favicon` looks one up by its
+ * key), and nothing reaches the network from it.
+ */
+export function createUiSession(favicon: (key: string) => Promise<FaviconImage | null>): Session {
   const ui = session.fromPartition(UI_PARTITION);
-  ui.protocol.handle(ORIEL_SCHEME, createUiProtocolHandler(UI_ROOT));
+  ui.protocol.handle(ORIEL_SCHEME, createUiProtocolHandler(UI_ROOT, favicon));
   ui.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   ui.setPermissionCheckHandler(() => false);
   ui.setDevicePermissionHandler(() => false);

@@ -107,6 +107,44 @@ describe('createUiProtocolHandler', () => {
     }
   });
 
+  it('serves a site icon by its key, as an image that can run nothing', async () => {
+    const key = 'a'.repeat(32);
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47]);
+    const asked: string[] = [];
+    const withIcons = createUiProtocolHandler(path.join(root, 'ui'), (wanted) => {
+      asked.push(wanted);
+      return Promise.resolve(wanted === key ? { bytes: png, type: 'image/png' } : null);
+    });
+
+    const response = await withIcons(new Request(`oriel://chrome/_favicon/${key}`));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/png');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(response.headers.get('content-security-policy')).toContain('sandbox');
+    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([...png]);
+
+    expect((await withIcons(new Request(`oriel://chrome/_favicon/${'b'.repeat(32)}`))).status).toBe(
+      404,
+    );
+    // Nothing but a key is ever looked up.
+    expect((await withIcons(new Request('oriel://chrome/_favicon/../secret.txt'))).status).toBe(
+      404,
+    );
+    expect((await withIcons(new Request('oriel://chrome/_favicon/main.js'))).status).toBe(404);
+    expect(asked).toEqual([key, 'b'.repeat(32)]);
+  });
+
+  it('answers 404 for an icon when the lookup fails or there are no icons', async () => {
+    const failing = createUiProtocolHandler(path.join(root, 'ui'), () =>
+      Promise.reject(new Error('disk')),
+    );
+    const address = `oriel://chrome/_favicon/${'a'.repeat(32)}`;
+    expect((await failing(new Request(address))).status).toBe(404);
+    expect((await handle(new Request(address))).status).toBe(404);
+  });
+
   it('answers 405 for anything but GET and HEAD', async () => {
     expect(
       (await handle(new Request('oriel://chrome/', { method: 'POST', body: 'x' }))).status,

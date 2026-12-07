@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ORIEL_SCHEME, UI_HOST } from '@oriel/contract';
+import { faviconKeyOf } from '../favicons/favicon-rules';
+import type { FaviconImage } from '../favicons/favicons';
 import { NONCE_PLACEHOLDER, uiContentSecurityPolicy } from './csp';
 
 const TYPES: Readonly<Record<string, string>> = {
@@ -45,12 +47,38 @@ function refused(status: number): Response {
   return new Response(null, { status, headers: { 'x-content-type-options': 'nosniff' } });
 }
 
-/** Serves the built window UI. Every HTML response gets a fresh nonce in its policy and in its markup. */
-export function createUiProtocolHandler(uiRoot: string): (request: Request) => Promise<Response> {
+/**
+ * A site icon, for an `<img>` of the window UI. The bytes came from the web, so the answer says what they are,
+ * forbids guessing otherwise, and could run nothing even if it were ever opened as a document.
+ */
+function iconResponse(image: FaviconImage): Response {
+  return new Response(Buffer.from(image.bytes), {
+    headers: {
+      'content-type': image.type,
+      'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      'cache-control': 'max-age=3600',
+    },
+  });
+}
+
+/**
+ * Serves the built window UI, and the site icons the main process has fetched (`/_favicon/<key>`). Every HTML
+ * response gets a fresh nonce in its policy and in its markup.
+ */
+export function createUiProtocolHandler(
+  uiRoot: string,
+  favicon: (key: string) => Promise<FaviconImage | null> = () => Promise.resolve(null),
+): (request: Request) => Promise<Response> {
   const root = path.resolve(uiRoot);
   return async (request) => {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return refused(405);
+    }
+    const iconKey = faviconKeyOf(request.url);
+    if (iconKey !== null) {
+      const image = await favicon(iconKey).catch(() => null);
+      return image ? iconResponse(image) : refused(404);
     }
     const file = resolveUiFile(root, request.url);
     const type = file ? TYPES[path.extname(file).toLowerCase()] : undefined;

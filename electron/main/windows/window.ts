@@ -1,5 +1,6 @@
 import { BaseWindow, type Input, nativeTheme, WebContentsView } from 'electron';
 import {
+  type BookmarksState,
   type CommandId,
   type EventChannel,
   type Events,
@@ -15,6 +16,7 @@ import {
 } from '@oriel/contract';
 import { createReservedMatcher } from '../commands/shortcuts';
 import { showPageMenu } from '../context-menu/page-menu';
+import { withBookmarkIcons } from '../favicons/bookmark-icons';
 import { createPublisher } from '../ipc/publisher';
 import { registerInvokeHandlers } from '../ipc/register';
 import { PRELOAD_PATH } from '../paths';
@@ -161,11 +163,15 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     prompts: all.prompts.filter((prompt) => tabs.has(prompt.tabId)),
   });
 
+  // Bookmarks carry the icon of their site as the normal profile last saw it, in a private window too.
+  const bookmarksShown = (): BookmarksState =>
+    withBookmarkIcons(services.bookmarks.get(), (url) => services.favicons.ofPage(url));
+
   const publisher = createPublisher(
     {
       window: windowState(),
       tabs: NO_TABS,
-      bookmarks: services.bookmarks.get(),
+      bookmarks: bookmarksShown(),
       downloads: profile.downloads.get(),
       prompts: { prompts: [] },
       settings: services.settings.get(),
@@ -194,6 +200,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     session: profile.session,
     area,
     history: profile.history,
+    favicons: profile.favicons,
     certificateExceptions: profile.certificateExceptions,
     publish: (state) => publisher.set('tabs', state),
     onPageLeft: (tabId) => services.prompts.cancelForTab(tabId),
@@ -214,7 +221,8 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
 
   let promptIds = '';
   const stopListening = [
-    services.bookmarks.subscribe((value) => publisher.set('bookmarks', value)),
+    services.bookmarks.subscribe(() => publisher.set('bookmarks', bookmarksShown())),
+    services.favicons.subscribe(() => publisher.set('bookmarks', bookmarksShown())),
     services.settings.subscribe((value) => publisher.set('settings', value)),
     profile.downloads.subscribe((value) => publisher.set('downloads', value)),
     profile.permissions.subscribe((value) => publisher.set('sitePermissions', value)),

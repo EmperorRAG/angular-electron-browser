@@ -1,5 +1,5 @@
 import type { ElectronApplication, Page } from '@playwright/test';
-import { expect, pageByUrl, SITE, slice, stackTop, test, UI } from '../support/app';
+import { expect, invoke, pageByUrl, SITE, slice, stackTop, test, UI } from '../support/app';
 
 const HELLO = `${SITE}/hello`;
 const SECOND = `${SITE}/second`;
@@ -18,6 +18,41 @@ const activeUrl = async (ui: Page): Promise<string | undefined> => {
   const { tabs, activeId } = await slice(ui, 'tabs');
   return tabs.find((tab) => tab.id === activeId)?.url;
 };
+
+test.describe('site icons', () => {
+  const ICON_PAGE = `${SITE}/icon`;
+  const SERVED = /^oriel:\/\/chrome\/_favicon\/[0-9a-f]{32}$/;
+
+  test('a tab shows its page’s icon, fetched and served by the browser itself', async ({
+    app,
+    ui,
+    uiErrors,
+  }) => {
+    await visit(app, ui, ICON_PAGE);
+
+    await expect.poll(async () => (await slice(ui, 'tabs')).tabs[0]?.favicon ?? '').toMatch(SERVED);
+    // The window UI loads the icon from its own origin, and it is an image.
+    const icon = ui.getByRole('tab', { name: 'Icon check' }).locator('img');
+    await expect(icon).toHaveAttribute('src', SERVED);
+    await expect
+      .poll(() => icon.evaluate((image: HTMLImageElement) => image.naturalWidth > 0))
+      .toBe(true);
+
+    // The visit carries the icon in the history too.
+    const { entries } = await invoke(ui, 'history:query', { text: '', limit: 10 });
+    expect(entries.find((entry) => entry.url === ICON_PAGE)?.favicon).toMatch(SERVED);
+    expect(uiErrors).toEqual([]);
+  });
+
+  test('a page without an icon shows none, and nothing breaks', async ({ app, ui, uiErrors }) => {
+    await visit(app, ui, HELLO);
+    await pageByUrl(app, HELLO);
+    // The browser looked for /favicon.ico and found a page that says "not found".
+    await expect.poll(async () => (await slice(ui, 'tabs')).tabs[0]?.loading).toBe(false);
+    expect((await slice(ui, 'tabs')).tabs[0]?.favicon).toBeNull();
+    expect(uiErrors).toEqual([]);
+  });
+});
 
 test.describe('the address bar', () => {
   test('offers a page visited before, above the page on show, and goes there', async ({

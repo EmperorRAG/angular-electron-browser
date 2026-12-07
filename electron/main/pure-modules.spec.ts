@@ -52,6 +52,9 @@ describe('module boundaries', () => {
       'electron/main/ipc/throttle.ts',
       'electron/main/permissions/origin.ts',
       'electron/main/tabs/tab-order.ts',
+      'electron/main/favicons/favicon-rules.ts',
+      'electron/main/favicons/favicons.ts',
+      'electron/main/favicons/bookmark-icons.ts',
     ];
     for (const file of pure) {
       expect(importsElectron(path.join(ROOT, file)), file).toBe(false);

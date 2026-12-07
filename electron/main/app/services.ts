@@ -1,7 +1,9 @@
 import type { WebContents } from 'electron';
+import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
 import { createBookmarksStore } from '../bookmarks/bookmarks-store';
 import { createDownloads } from '../downloads/downloads';
+import { createFavicons, type Favicons } from '../favicons/favicons';
 import { createNoHistory } from '../history/history-store';
 import { openHistory } from '../history/open-history';
 import { createPermissions } from '../permissions/permissions';
@@ -34,9 +36,18 @@ export function createServices(deps: ServicesDeps): Services {
     save: (items) => bookmarksFile.write(items),
   });
   const prompts = createPromptQueue();
-  const uiSession = createUiSession();
   let normal: Profile | undefined;
   let privateProfile: Profile | undefined;
+  // An icon's key says nothing of the profile it was fetched in: look where it can be.
+  const uiSession = createUiSession(
+    async (key) => (await favicons.read(key)) ?? (await privateProfile?.favicons.read(key)) ?? null,
+  );
+  // The normal profile's icons exist before the profile does: the bookmarks of any window show them.
+  const favicons: Favicons = createFavicons({
+    request: (url, signal) => services.profile(false).session.fetch(url, { signal }),
+    folder: storage.folder === null ? null : path.join(storage.folder, 'favicons'),
+    sites: storage.file('favicon-sites'),
+  });
 
   // A private profile is given no storage: what it learns is gone with its last window.
   function createProfile(isPrivate: boolean): Profile {
@@ -52,14 +63,18 @@ export function createServices(deps: ServicesDeps): Services {
       history: isPrivate ? createNoHistory() : openHistory(storage),
       downloads,
       permissions,
+      favicons: isPrivate
+        ? createFavicons({ request: (url, signal) => session.fetch(url, { signal }), folder: null })
+        : favicons,
       certificateExceptions: new Set(),
     };
   }
 
-  return {
+  const services: Services = {
     settings,
     bookmarks,
     prompts,
+    favicons,
     storage,
     uiSession,
     notify: deps.notify,
@@ -82,4 +97,5 @@ export function createServices(deps: ServicesDeps): Services {
       }
     },
   };
+  return services;
 }

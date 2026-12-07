@@ -112,7 +112,17 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     'settings:set': (patch) => settings.set(patch),
     'settings:reset': () => settings.reset(),
 
-    'history:query': (query) => profile.history.query(query),
+    'history:query': async (query) => {
+      const page = await profile.history.query(query);
+      // A visit shows the icon of its site as it is now; the history keeps none of its own.
+      return {
+        ...page,
+        entries: page.entries.map((entry) => ({
+          ...entry,
+          favicon: entry.favicon ?? profile.favicons.ofPage(entry.url),
+        })),
+      };
+    },
     'history:remove': ({ ids }) => profile.history.remove(ids),
     'history:index': () => profile.history.index(),
 

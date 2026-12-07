@@ -22,6 +22,8 @@ import {
   type TabState,
   type TabsState,
 } from '@oriel/contract';
+import { isFaviconSource } from '../favicons/favicon-rules';
+import type { Favicons } from '../favicons/favicons';
 import type { ExternalRequest, HistoryStore, TabOwner } from '../services';
 import { type NavigationVerdict, navigationVerdict } from '../sessions/url-policy';
 import type { PageArea } from '../windows/page-area';
@@ -48,6 +50,8 @@ export interface TabControllerDeps {
     /** Where the page's top left corner is in the window: `params.x` and `params.y` count from there. */
     origin: { readonly x: number; readonly y: number },
   ) => void;
+  /** Fetches the icons pages name as theirs, and knows the one last seen on a site. */
+  readonly favicons: Pick<Favicons, 'fetch' | 'ofPage'>;
   /**
    * A key went down or up in a page, and the page has not seen it yet. `true`: the browser has used the key
    * (a reserved shortcut) and the page must not get it.
@@ -128,6 +132,8 @@ interface Tab {
   readonly view: WebContentsView;
   title: string;
   url: string;
+  /** Where the window UI shows the page's icon from, once the main process has fetched it. */
+  favicon: string | null;
   loading: boolean;
   audible: boolean;
   pinned: boolean;
@@ -232,7 +238,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       id: tab.id,
       title: tab.title,
       url: tab.url,
-      favicon: null,
+      favicon: tab.content.kind === 'web' ? tab.favicon : null,
       loading: tab.loading,
       audible: tab.audible,
       muted: contents.isAudioMuted(),
@@ -371,6 +377,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       tab.pendingUrl = null;
       tab.content = contentFor(url);
       tab.title = titleFor(tab.content, contents, url);
+      tab.favicon = deps.favicons.ofPage(url);
       tab.blockedPopups = [];
       if (tab.find) {
         tab.find = { ...tab.find, activeMatch: 0, totalMatches: 0 };
@@ -425,6 +432,20 @@ export function createTabController(deps: TabControllerDeps): TabController {
         deps.history.retitle(tab.url, title);
         changed();
       }
+    });
+    contents.on('page-favicon-updated', (_event, icons) => {
+      const page = tab.url;
+      const icon = icons.find(isFaviconSource);
+      if (!icon || tab.content.kind !== 'web') {
+        return;
+      }
+      void deps.favicons.fetch(page, icon).then((address) => {
+        // The tab may have gone elsewhere, or have been closed, while the icon was on its way.
+        if (address && find(tab.id) === tab && tab.url === page && tab.favicon !== address) {
+          tab.favicon = address;
+          changed();
+        }
+      });
     });
     contents.on('audio-state-changed', (event) => {
       tab.audible = event.audible;
@@ -532,6 +553,8 @@ export function createTabController(deps: TabControllerDeps): TabController {
       view,
       title: titleFor(content, view.webContents, url),
       url,
+      // A site seen before has its icon at once, before the page has loaded or said which icon is its own.
+      favicon: deps.favicons.ofPage(url),
       loading: false,
       audible: false,
       pinned,
