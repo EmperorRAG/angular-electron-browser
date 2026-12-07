@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { OriBookmark, OriSuggestion } from '../projects/oriel-ui/src/lib/models';
 import { MAX_URL_LENGTH } from './guards';
 import { resolveNavigation, searchUrl } from './navigation';
-import { MAX_SUGGESTIONS, suggest, type HistoryIndexEntry, type SuggestSources } from './suggest';
+import type { HistoryIndexEntry } from './history';
+import { MAX_SUGGESTIONS, suggest, type SuggestSources } from './suggest';
 
 const TEMPLATE = 'https://search.example/?q=%s';
 const DOCS = 'https://docs.example/guide/signals';

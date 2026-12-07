@@ -43,6 +43,13 @@ describe('module boundaries', () => {
       'electron/main/history/history-store.ts',
       'electron/main/prompts/prompt-queue.ts',
       'electron/main/persistence/memory-storage.ts',
+      'electron/main/commands/accelerator.ts',
+      'electron/main/commands/key-match.ts',
+      'electron/main/downloads/file-name.ts',
+      'electron/main/history/frecency.ts',
+      'electron/main/ipc/throttle.ts',
+      'electron/main/permissions/origin.ts',
+      'electron/main/tabs/tab-order.ts',
     ];
     for (const file of pure) {
       expect(importsElectron(path.join(ROOT, file)), file).toBe(false);

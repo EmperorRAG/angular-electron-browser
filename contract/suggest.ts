@@ -3,14 +3,8 @@
  * match. Pure, and quick enough to run on every keystroke.
  */
 import type { OriBookmark, OriSuggestion } from '../projects/oriel-ui/src/lib/models';
+import type { HistoryIndexEntry } from './history';
 import { resolveNavigation, searchText, searchUrl } from './navigation';
-
-/** One address the history index knows. `score` is its frecency: higher means more likely wanted. */
-export interface HistoryIndexEntry {
-  readonly url: string;
-  readonly title: string;
-  readonly score: number;
-}
 
 export interface SuggestSources {
   readonly history: readonly HistoryIndexEntry[];
