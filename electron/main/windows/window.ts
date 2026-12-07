@@ -25,6 +25,8 @@ export interface WindowDeps {
   readonly sessions: Sessions;
   readonly platform: OrielPlatform;
   readonly onClosed: (window: OrielWindow) => void;
+  /** The window UI has rendered for the first time. */
+  readonly onUiReady?: () => void;
 }
 
 /** Height of the tab strip, which is the window's title bar (`--ori-strip-height`). */
@@ -143,7 +145,10 @@ export function createOrielWindow(
 
   registerInvokeHandlers(ui.webContents, {
     'state:get': () => publisher.snapshot(),
-    'ui:ready': show,
+    'ui:ready': () => {
+      show();
+      deps.onUiReady?.();
+    },
     'layout:insets': (insets) =>
       area.setInsets(scaleInsets(insets, ui.webContents.getZoomFactor())),
     'layout:overlay': ({ open }) => area.setRaised(open),

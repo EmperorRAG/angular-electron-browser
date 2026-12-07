@@ -15,6 +15,12 @@ import { createOrielWindow, type OrielWindow } from './windows/window';
 const platform: OrielPlatform =
   process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux';
 const windows = new Set<OrielWindow>();
+/**
+ * `ORIEL_SMOKE=1` is the packaging check: start, wait for the window UI's first render, say so and quit.
+ * It proves that the packaged files, the `oriel:` protocol, the preload and the bridge all work together.
+ */
+const smoke = process.env['ORIEL_SMOKE'] === '1';
+const SMOKE_TIMEOUT_MS = 20_000;
 
 // `oriel:` behaves like https: real origins, relative addresses, a secure context. It gets no way round the
 // content security policy, no service workers and no cross-origin access.
@@ -43,6 +49,12 @@ function openWindow(sessions: Sessions): OrielWindow {
     sessions,
     platform,
     onClosed: (closed) => windows.delete(closed),
+    onUiReady: () => {
+      if (smoke) {
+        console.log('oriel:smoke:ok');
+        app.quit();
+      }
+    },
   });
   windows.add(window);
   return window;
@@ -63,6 +75,12 @@ function reloadUiWhenRebuilt(): void {
 
 async function start(): Promise<void> {
   await app.whenReady();
+  if (smoke) {
+    setTimeout(() => {
+      console.error('oriel:smoke:timeout');
+      app.exit(1);
+    }, SMOKE_TIMEOUT_MS);
+  }
   const sessions = createSessions();
 
   // macOS needs the Edit menu for copy and paste to work at all. The full menu comes from the command table.
