@@ -10,7 +10,7 @@
     "start": "node tools/dev.mjs",
     "start:ui": "ng serve browser",
     "start:preview": "ng serve oriel",
-    "build": "npm run build:browser && npm run build:electron",
+    "build": "npm run build:browser && npm run build:electron && node tools/licences.mjs",
     "build:browser": "ng build browser && node tools/check-chunks.mjs",
     "build:electron": "node tools/electron-build.mjs",
     "build:lib": "ng build oriel-ui",
