@@ -1,6 +1,6 @@
 # Tools
 
-Every script runs from the workspace root through `npm run`. All of them are plain Node ES modules.
+Every script runs from the workspace root, most of them through `npm run`. All of them are plain Node ES modules.
 
 | Command | Script | What it does |
 | --- | --- | --- |
@@ -10,6 +10,13 @@ Every script runs from the workspace root through `npm run`. All of them are pla
 | `npm run bundle` | `bundle.mjs` | Builds the previews app and turns it into `dist/design-system/components/bundle.js` and `bundle.css`, the files the design-system artifact loads. Fails if zone.js is in the bundle. |
 | `npm run gallery` | `bundle.mjs`, `site.mjs` | Serves every preview on one page with a theme switch, at http://127.0.0.1:4300. |
 | `npm run check:a11y` | `bundle.mjs`, `a11y.mjs` | The accessibility gate (below). Exits 1 on any problem. |
+| `npm run check:a11y:browser` | `a11y-browser.mjs`, `a11y-states/*.mjs` | The accessibility gate of the browser's window UI (below). Exits 1 on any problem. |
+| `npm run check:rules` | `check-rules.mjs` | The static rules gate (below). Exits 1 on any violation. |
+| `npm start` | `dev.mjs` | The browser in development: watch builds of the window UI (`ng build --watch`), and of the main process, the preload and the AI host (`electron-build.mjs --dev`). The app loads the UI from `oriel://chrome/` as a packaged app does, reloads it when it is rebuilt, and restarts when the main process, the preload or the AI host changes. |
+| `npm run build:browser` | `check-chunks.mjs` | The window UI's production build into `dist/browser` (`ng build browser`), then the chunk gate (below): the build fails when one of Oriel's own pages is in the code the app starts with. |
+| `npm run build:electron` | `electron-build.mjs` | Bundles the main process into `dist/electron/main.js` (Node 24), the preload into `dist/electron/preload.js` and the AI host into `dist/electron/ai-host.js` (Node 24), each one CommonJS file with `electron` left out. The preload is built for the browser platform, so an import from Node fails the build: a sandboxed preload may require only `electron`. The AI host's bundle also leaves out `node-llama-cpp`: that library is an ES module with native files beside it, and the host loads it from `node_modules` when it runs. |
+| `npm run package` | `package.mjs` | Packages the production build as a desktop app in `release/`, hardens its Electron fuses, checks the result and starts it once (below). Run `npm run build` first. Exits 1 on any failure. |
+| `npm run check:package` | `package.mjs` | The same with `--models e2e/fixtures/models`: the package carries the tests' small language model, and its start must say that the model was found and checked (below). CI runs this one. |
 
 ## Theme pipeline
 
@@ -30,12 +37,177 @@ With unchanged seeds, every generated file comes out byte for byte the same. Aft
 
 - axe-core 4.14 (tags `wcag2a`, `wcag2aa`, `wcag2aaa`, `wcag21a`, `wcag21aa`, `wcag22aa`, `best-practice`) on all 20 previews in light, dark, light-hc and dark-hc: 80 runs.
 - axe again with states open: omnibox suggestions, app menu, tab context menu, dialog, snack bar, focused tooltip and form errors, in all four themes: 28 runs.
-- The keyboard contracts of the tab strip (one tab stop, arrow keys, Enter, Ctrl+Shift+PageDown, Delete, and ARIA 1.2's rule that a tab list holds only tabs) and of the toolbar.
+- The keyboard contracts of the tab strip (one tab stop, arrow keys, Enter, Ctrl+Shift+PageDown and Ctrl+Shift+PageUp with the focus staying on the tab that moved, Delete, and ARIA 1.2's rule that a tab list holds only tabs) and of the toolbar: 12 checks.
 - Any page error, console error or failed request.
 
 A preview is a fragment of a page, so the page-level rules `page-has-heading-one`, `region` and `landmark-one-main` are skipped. Automated checks find only part of what matters. They don't replace testing with VoiceOver and NVDA.
 
 Install Playwright's Chromium once with `npx playwright install chromium`, or point the gate at an installed browser with `CHROME_PATH=/path/to/chrome npm run check:a11y`.
+
+`a11y-kit.mjs` holds what this gate shares with the browser gate: the Chromium launch, the axe run (the rules to skip are an argument), the page listeners, the open-state runner, the two keyboard contracts and the summary. Two things in it keep open states reliable on a headless Linux runner:
+
+- It parks the pointer outside the page. Headless Chromium on Linux starts every page with the pointer at 0,0, and a tooltip that opens under the pointer closes itself again.
+- A state that is not reached is tried once more on a freshly opened page before it is reported as `state not reached`, and the state must still show after axe has run. It is one run however many tries it took. A state that needed the second try is not a problem, but the gate names it on stderr (`1 state(s) needed a second try:`), so that a state which keeps needing one gets looked at.
+
+## Browser accessibility gate
+
+`a11y-browser.mjs` tests the window UI itself: the mock build of `projects/browser`, served as a plain page and driven through the mock bridge (`globalThis.__orielMock`). `npm run check:a11y:browser` builds the mock and runs every table. By hand:
+
+```sh
+npx ng build browser --configuration production,mock   # the build the gate tests
+node tools/a11y-browser.mjs                             # every table
+node tools/a11y-browser.mjs shell find-band             # only a11y-states/shell.mjs and find-band.mjs
+```
+
+It runs, in Chromium:
+
+- A theme check for each of light, dark, light-hc and dark-hc. The app follows the system, so the gate opens each theme with Playwright's media emulation (`prefers-color-scheme`, `prefers-contrast`). The page must see that media, its text and four colour tokens must compute to that theme's values in `design-system/tokens.json`, and no two themes may compute the same colours: 4 checks.
+- axe-core, with the tags above, in every state of every table in `a11y-states/`, in all four themes.
+- The keyboard contracts of the tab strip and of the toolbar, in the light theme: the same 12 checks as the previews gate. A check the shell cannot pass yet goes in the `PENDING` table in `a11y-browser.mjs` with the reason. It still runs, the gate lists it, and once it passes it must leave the table.
+- Any page error, console error or failed request.
+
+It prints `Accessibility (browser): N state runs, M theme checks, K keyboard checks.`, then the problems or `No problems found.`
+
+### How to add a state
+
+A table is a file in `tools/a11y-states/` that exports `STATES`. The gate loads every `.mjs` file in that folder: `shell.mjs`, then `pages.mjs`, then the others by name. So each area has its own file and there is no shared list to edit. One entry is one state. The gate opens the app afresh for every state and theme, runs the entry's steps, waits for its proof and runs axe.
+
+```js
+// tools/a11y-states/tab-menu.mjs
+/** A web page shows, so this document has no <main> and no <h1>, and the menu is an overlay outside every landmark. */
+const OVER_WEB_PAGE = ['landmark-one-main', 'page-has-heading-one', 'region'];
+
+export const STATES = [
+  {
+    name: 'tab menu open over a web page',
+    skip: OVER_WEB_PAGE,
+    viewport: { width: 1024, height: 640 },
+    steps: async (page, mock) => {
+      await mock.invoke('tab:activate', { id: 'mock-2' });
+      await page.getByRole('tab', { name: 'radio.example', exact: true }).click({ button: 'right' });
+    },
+    // The tab's own menu, for the last tab: it cannot move right.
+    proof: '.ori-tab-menu[role=menu] >> role=menuitem[name="Move tab right"][disabled]',
+  },
+];
+```
+
+- `name` — shows in every problem's label, after the file name: `tab-menu.mjs · tab menu open over a web page · dark-hc`.
+- `steps(page, mock)` — optional. `page` is the Playwright page. `mock` drives the mock main process, and each method returns a promise: `mock.slice(name)` reads a slice, `mock.set(name, value)` replaces one, `mock.patchTab(id, patch)` changes a tab, `mock.emit(channel, payload)` sends the UI an event, `mock.invoke(channel, arg)` makes a request as the UI does, `mock.calls()` lists the requests made so far and `mock.prompts(tabId)` returns ready-made prompts (`permission`, `signIn`, `external`). The mock starts with three tabs: `mock-1` is the New tab page and is active, `mock-2` shows `https://tides.example/za/hout-bay` and `mock-3` shows `http://radio.example/live`. The rest of the seed is in `projects/browser/src/app/mock/mock-seed.ts`.
+- `proof` — a selector (CSS, or Playwright's `role=…`) for something that is visible only in this state. It must show within 3 seconds and still show after axe has run.
+- `skip` — optional: axe rule ids to skip in this state only. The gate accepts `landmark-one-main` and `page-has-heading-one` (while a web page shows, the page is a native view outside this document) and `region` (an overlay sits outside every landmark). Oriel's own pages and the error, certificate and crashed states skip nothing.
+- `viewport` — optional. The default is 1280 × 800.
+
+Every page opens at the moment the mock's sample data is dated from (`SEED_NOW` in the seed, which the mock build shows as `globalThis.__orielSeed.now`) and in UTC. So a list that is headed by day shows the same "Today" and "Yesterday" whenever and wherever the gate runs, and a proof may name them. Only the date stands still: timers run as ever.
+
+Run one table with `node tools/a11y-browser.mjs tab-menu`, or with `npm run check:a11y:browser -- tab-menu` to build the mock first. `npm run format:check` covers the tables, so format a new one: `npx prettier --write tools/a11y-states/tab-menu.mjs`.
+
+## Rules gate
+
+`check-rules.mjs` reads the code without running it and reports what the project's requirements rule out. It prints `path:line  rule-id  message` for each violation, then `Rules: N files checked.` It covers `projects/browser/src`, `contract`, `electron`, `e2e` and `projects/oriel-ui/src`. TypeScript is parsed with the TypeScript compiler API. Templates (`.html` files and inline `template:` strings) are scanned as text, comments left out.
+
+| Rule | What it reports |
+| --- | --- |
+| `no-constructor` | A class with a constructor. Field initialisers and `inject()` do that work. |
+| `no-class` | A class under `electron/` or `contract/`. They hold functions and plain data. One file is let off, `electron/ai-host/page-model.ts`: Electron's hook for a language model is a class to extend. `no-constructor` holds there as everywhere. |
+| `no-legacy-decorator` | `@Input`, `@Output`, `@ViewChild`, `@ViewChildren`, `@ContentChild`, `@ContentChildren`, `@HostBinding`, `@HostListener`. |
+| `no-standalone`, `no-change-detection` | `standalone:` or `changeDetection:` in `@Component`, `@Directive` or `@Pipe` metadata. Both are the defaults. |
+| `no-provided-in-root` | In `projects/browser`: `@Injectable({ providedIn: 'root' })`, where `@Service()` belongs. |
+| `no-legacy-import` | In `projects/browser`: an import of `CommonModule`, `NgClass`, `NgStyle`, `NgIf`, `NgFor`, `NgForOf`, `NgSwitch`, `FormsModule` or `ReactiveFormsModule`. |
+| `no-legacy-template` | `*ngIf`, `*ngFor`, `*ngSwitch`, `ngClass`, `ngStyle` or `ngModel` in a template. |
+| `no-any` | The `any` type. |
+| `no-zone` | zone.js: an import of it, `provideZoneChangeDetection`, `NgZone`, a mention in `package.json` or `angular.json`, or an installed `node_modules/zone.js`. |
+| `contract-imports` | An import from Electron, Angular or Node under `contract/`. |
+| `no-zone-in-build`, `no-mock-in-build` | A file in `dist/browser/` that holds zone.js or the mock bridge (`__orielMock`). Checked when the folder exists, so run the gate after `npm run build`. |
+
+Ambient declarations (`declare class …`, `.d.ts` files) describe code that lives elsewhere, so `no-class` and `no-constructor` leave them alone. To check other folders, name them: `node tools/check-rules.mjs projects/oriel-ui/src`.
+
+## Chunk gate
+
+Oriel's own pages (new tab, history, bookmarks, downloads and settings) are drawn inside `@defer`, so the build gives each a file of its own, which is fetched when a tab first shows that page. Angular does not say when that stops being so: take a `@defer` away, or use a page's component in code that is loaded at the start, and the page is part of the first load again, without a warning. `check-chunks.mjs` runs after `ng build browser` in `npm run build:browser`, and fails the build for it.
+
+- **What the app starts with** is every script file that `dist/browser/index.html` loads or preloads, and every file those import or re-export from, however far that goes. `import()` is not followed: it is how a deferred page is fetched. The files are parsed with the TypeScript compiler API, so text that only looks like an import counts for nothing.
+- **A page** is where its component is defined (`selectors:[["ori-settings-page"]]` in the built code). The five selectors are in `PAGES` at the top of the script, and a sixth page goes into that list: the script's test (`check-chunks.spec.mjs`, part of `npm run test:node`) fails until the list names exactly what the page host's template defers.
+- **It fails when it cannot be sure**: no `index.html`, no script in it or a script written into it, a file that is missing or cannot be parsed, an import that leaves the build, or a page that is defined in no file at all.
+
+It prints `check-chunks: ori-history-page is in main-….js, which the app starts with (index.html → main-….js)` for each problem and exits 1, or `Chunks: 5 pages, none in the 1 file the app starts with.` To check another build, name its folder: `node tools/check-chunks.mjs dist/browser-mock`.
+
+## Fixture site
+
+`fixture-server.mjs` is the website the end-to-end tests browse, so that no test touches the network. `playwright.config.ts` starts it at http://127.0.0.1:4310, and `ORIEL_FIXTURE_PORT` moves it. The same site answers at http://localhost:4310, which is a different site to a browser: use the two names for cookies, permissions and third-party frames. To browse it by hand, run `node tools/fixture-server.mjs`.
+
+Every page is a complete document with one `h1`, fictional content and no outside resources. The route table at the top of the file says exactly what each route does.
+
+| Routes | For |
+| --- | --- |
+| `/hello`, `/second`, `/long`, `/form`, `/links`, `/opener`, `/context` | Navigation, find in page (`/long` has the word `lighthouse` exactly 5 times), forms, new tabs and popups (`/links?auto=1` opens one without a user gesture) and context menus. |
+| `/download/report.txt`, `/download/slow.bin`, `/download/no-length.bin` | Downloads: about 2 KiB at once, 256 KiB over about 5 s with a length, and 64 KiB in chunks without one. |
+| `/redirect?to=<path>`, `/hop?to=<path>`, `/slow?ms=<n>`, `/status/404`, `/status/500`, `/auth` | Redirects, a page that moves on by itself once it has loaded (a step back passes over it), slow loads, error statuses and HTTP sign-in (`oriel` / `lighthouse`). |
+| `/auth-embed`, `/auth-embed?from=own` | A page with a frame behind HTTP sign-in: on the site's other name (another server, which may not ask the person), or on the page's own. The page writes `answered` once the frame has its answer, whichever it is. |
+| `/unsteady?id=<id>`, `/unsteady/mend?id=<id>` | A page that fails to load (the connection is cut) until it has been mended for that id, and loads from then on. |
+| `/permission`, `/beforeunload`, `/fullscreen`, `/keys`, `/drag`, `/audio`, `/tone`, `/icon` | What a page may ask of a browser: permissions, a question before it is left, full screen, every key, a drag region, sound (three seconds of it, or a quiet tone until it is stopped) and an icon. |
+| `/cookies/set`, `/cookies/show`, `/third-party`, `/echo/headers` | Cookies as the first party and as a third party, and the request's headers as JSON. |
+| `/tracked-icon?id=<id>`, `/tracked-icon/cookie?id=<id>` | A page whose icon comes from the site's other name and sets a cookie, and the `Cookie` header the request for that icon carried: the browser fetches icons itself, and must send none. |
+| `/ai`, `/ai-embed` | The language model through the Prompt API (`LanguageModel`), by buttons: check the model, start a conversation, ask (the answer arrives in chunks, which the page counts), stop, and end the conversation. A field takes a JSON Schema for the answer, and another a number of chunks after which the page stops the answer itself. `/ai-embed` frames `/ai` from the site's other name with `allow="language-model"`: another site inside the page. |
+| `/models/info`, `/models/<run>/pinned/<name>`, `/models/<run>/signed/<name>`, `/models/<run>/requests` | A model's download, as Hugging Face serves one: the pinned address answers 302 to a signed address that takes `Range` and expires. The names decide what comes: `model.gguf` (3 MiB of made bytes, which `/models/info` gives the size and hash of), `drop.gguf` (the connection is cut a third of the way through, once), `slow.gguf` (640 KiB a second), `other.gguf` (other bytes: only the hash tells), `tiny.gguf` (the real model of `e2e/fixtures/models/`) and `missing.gguf` (404). `<run>` is an id a test picks, and `/requests` lists that run's requests. |
+| `/bridge`, `/__ready` | The bridge check (a web page must not get `window.oriel`) and Playwright's check that the server is up. |
+
+`/permission` writes `granted`, `denied` or the error's name. Its camera button needs a camera: start the app with `--use-fake-device-for-media-stream`, or it writes an error's name such as `NotFoundError`.
+
+The end-to-end tests start the app with `--disable-audio-output` (`launchApp` in `e2e/support/app.ts`): Chromium then plays into a stream of its own making and still says which tab is audible. A run is silent, and the test of a tab's sound needs no sound device.
+
+### The language model in the tests
+
+No test fetches a model from anywhere but the fixture site, and none waits minutes for one. Three environment variables, which only an unpackaged Oriel reads, set that up (`e2e/support/model.ts`, `e2e/support/ai.ts`):
+
+- `ORIEL_AI_CATALOGUE` names a file with the catalogue of models to offer, in place of the pinned Gemma 4 files: one model, at a `/models/` address of the fixture site.
+- `ORIEL_AI_ENGINE=scripted` starts the AI host with an engine that answers by rule (`electron/ai-host/engine-scripted.ts`), so that the tests of who may use the model, and of what a page is told, need no model at all. A host that runs from a package ignores it.
+- `ORIEL_AI_PING_MS` is the time between two of the main process's questions to a host at work, whether it is there: a whole number of milliseconds from 50 to the usual 10,000. The main process ends a host after half a minute of silence, and one whose engine gets no further for ten minutes. The tests of that ask for 200 ms, so that they take seconds, and tell the scripted engine to `/hang` or to `/stall`. The variable can only make the watch quicker.
+
+Oriel takes itself for packaged when Electron says so, and also when it runs from an archive (`isPackaged` in `electron/main/paths.ts`): Electron goes by the program's file name alone, and a copy of the app can be given another.
+
+`e2e/specs/ai.spec.ts` uses the scripted engine, `ai-download.spec.ts` the made bytes, and `ai-engine.spec.ts` the real engine with the model of 1.2 MB in `e2e/fixtures/models/` (`NOTICE.txt` there says where it comes from): it is fetched, checked, loaded and asked, and what it writes reaches the page.
+
+## Packaging
+
+`npm run build && npm run package` writes `release/Oriel-<platform>-<arch>/` for the platform and architecture it runs on: `Oriel.app` on macOS, `Oriel.exe` on Windows, `Oriel` on Linux. The app is not signed with an identity and not notarised: it is for testing, not for release. On macOS it carries an ad hoc signature.
+
+1. It stages `dist/app/`: `dist/electron/main.js`, `preload.js` and `ai-host.js`, `dist/browser/` and a generated `package.json`. The AI host loads one library, `node-llama-cpp`, so the packages that library needs to run are staged under `node_modules`, as `package-lock.json` names them, with the native build for this system only: Metal on Apple silicon, the processor everywhere else. Each must be a folder of its own in `node_modules` that the lock file says came from the npm registry under a SHA-512: a link, in the lock file or on the disk, or a package from anywhere else stops the packaging. Left out of them: source maps, type declarations, lock files, compiled objects, llama.cpp's sources and the builds for other systems and graphics cards. `tools/notices/llama.cpp.txt` goes in as `licences/llama.cpp.txt`. A file that Finder or Explorer drops into the folder while it is filled (`.DS_Store`, `Thumbs.db`) is not a staged file: it is not listed, and the packager leaves it out.
+2. The run stops if a staged file contains zone.js or the mock bridge (`__orielMock`), is a source map, or is native code that is not the engine's, and if one of Oriel's own files links a source map.
+3. `@electron/packager` packs `dist/app/` into `app.asar` with the Electron zip that `npx install-electron` cached. Nothing native can be loaded from inside an archive, so the engine's native files (`node_modules/@node-llama-cpp/*/bins/**`) are kept beside it, in `app.asar.unpacked`, and a list of them with their SHA-256s is written into the archive (`electron/ai-native.json`). The script checks that the archive holds the staged files, byte for byte, and nothing else; that exactly the listed files lie outside it; and that nothing native lies inside it.
+4. `@electron/fuses` flips the fuses. Off: `RunAsNode`, `NODE_OPTIONS`, Node's `--inspect` arguments and the extra privileges of `file:`. On: loading the app only from `app.asar`, and validation of the archive's integrity (macOS and Windows; Electron has none on Linux). Cookie encryption stays off until there is a signing identity. The script reads the fuses back, on macOS runs `codesign --verify --deep --strict`, and hashes the native files once more: signing must not have changed them.
+5. It starts the packaged app with `ORIEL_SMOKE=1` on a throwaway profile and waits for three lines: `oriel:smoke:ok` once the window UI has rendered, `oriel:smoke:ai-ok <device>` once the AI host has loaded the engine's native files (`metal` or `cpu`; `oriel:smoke:ai-failed` otherwise), and `oriel:smoke:models <count>` for the models that came with the package. `npm run package -- --no-smoke` skips the start. On Linux the start needs a display: `xvfb-run -a npm run package`.
+
+Electron's check of the archive does not reach what lies beside it. So a packaged AI host hashes every native file against the list inside the archive before it loads one, and refuses to start the engine when a file is changed, missing, added or a link (`electron/ai-host/native-check.ts`). On Linux, where Electron checks no archive, that list is only as good as the archive itself.
+
+**One line of `node-llama-cpp` is patched while staging, on Linux.** Before the library loads its native file there, it tries the file out in a child process, and a child process cannot start once the `RunAsNode` fuse is off: a packaged Oriel would find no engine. The patch skips that trial inside a utility process. `ENGINE_PATCH` at the top of the script pins the file's SHA-256 before and after; the hash before is checked on every system, so an upgrade of the library stops the packaging until someone has looked at the patch again.
+
+### Models that come with the package
+
+`npm run package -- --models <folder>` makes a package whose language model is ready without a download. The folder holds the `.gguf` files and a `models.json` that lists them:
+
+```json
+[
+  {
+    "id": "stories-260k",
+    "name": "Stories 260K",
+    "publisher": "Andrej Karpathy",
+    "licence": "MIT License",
+    "file": "stories260K.gguf",
+    "minMemoryBytes": 1,
+    "format": "plain",
+    "contextTokens": 2048
+  }
+]
+```
+
+- Every field is needed and no other is taken. `format` says how the model's conversations are written out: `gemma4` for a Gemma 4 model, `plain` for a model that was taught no turns of its own. `minMemoryBytes` is the memory a computer must report to be offered the model.
+- The script measures each file's size and SHA-256 and writes the list into the archive (`electron/ai-models.json`). The files go beside the archive, in `<resources>/models/`, with any `LICENSE`, `NOTICE` or `COPYING` file of the folder.
+- Only a packaged Oriel reads that list. It offers a computer the first listed model it has the memory for, before any model it would have to fetch, and hashes the file before the engine may read it. A file that is missing or not the listed one is never loaded: Settings says the model stopped working, and nothing is fetched in its place.
+- With models, the start in step 5 must also say that the app took every listed model and, where the computer has the memory for one, that its file was found and is the listed one: `oriel:smoke:models 1 stories-260k ready`. That proves the file's way into the app, not that the engine can run the model: `e2e/specs/ai-engine.spec.ts` runs one.
+- Shipping a model is distributing it. Its licence says what has to go with it.
+
+The bundle id (`dev.oriel.browser`) and the Windows company name are placeholders at the top of the script.
 
 ## Data files
 

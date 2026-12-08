@@ -1,0 +1,8 @@
+/* For editors only: no build, test or gate reads this file. */
+/* A language server (Angular's, TypeScript's) works from the nearest tsconfig.json. Without this one that is the */
+/* root config, which lists no files, and the build configs it points to list only their entry file. A file that */
+/* is only imported, or a template, then has no project when it is opened first, and gets no language features. */
+{
+  "extends": "./tsconfig.spec.json",
+  "include": ["src/**/*.ts"]
+}

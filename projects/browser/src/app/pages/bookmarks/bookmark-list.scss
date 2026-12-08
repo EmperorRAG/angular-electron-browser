@@ -1,0 +1,153 @@
+// One level of the bookmark tree. The top level is a `.page-list`; a folder's level sits under the folder's row,
+// set in so its rows start under the folder's icon.
+:host {
+  display: block;
+}
+
+:host(.bookmark-list--nested) {
+  margin: 0;
+  padding: 0 0 0 32px;
+  list-style: none;
+  border-top: 1px solid var(--mat-sys-outline-variant);
+
+  // A narrow window has no room to set eight levels in by as much.
+  @media (max-width: 599px) {
+    padding-inline-start: 16px;
+  }
+}
+
+// A line between rows, whether a row is a bookmark or a folder with its own list under it.
+:host > li + li {
+  border-top: 1px solid var(--mat-sys-outline-variant);
+}
+
+.bookmark-list__row {
+  gap: 4px;
+  padding: 4px 8px 4px 4px;
+}
+
+// What a row is for: a folder's disclosure button, or a bookmark's icon and link. It fills the row up to the
+// menu button, so the whole of it is the target (at least 48px tall), and it is what shows hover and focus.
+.bookmark-list__main {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  align-self: stretch;
+  gap: 12px;
+  min-width: 0;
+  min-height: 48px;
+  box-sizing: border-box;
+  padding: 0 8px 0 12px;
+  border-radius: var(--mat-sys-corner-medium, 12px);
+
+  &:hover {
+    background: color-mix(
+      in srgb,
+      var(--mat-sys-on-surface) calc(var(--mat-sys-hover-state-layer-opacity) * 100%),
+      transparent
+    );
+  }
+
+  // A search result has a third line, which would otherwise sit against the row's edges.
+  &:has(.bookmark-list__where) {
+    padding-block: 6px;
+  }
+}
+
+.bookmark-list__toggle {
+  margin: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+
+  // Drawn inside the row: the list clips what reaches past its rounded corners.
+  &:focus-visible {
+    outline: 3px solid var(--mat-sys-primary);
+    outline-offset: -3px;
+  }
+}
+
+// The arrow of a folder, and the same width left empty before a bookmark so titles line up.
+.bookmark-list__twist {
+  flex: none;
+  width: 24px;
+  color: var(--mat-sys-on-surface-variant);
+  // Points along the line while the folder is shut, and down at its contents once it is open.
+  rotate: -90deg;
+  transition: rotate 150ms ease;
+
+  &.bookmark-list__twist--open {
+    rotate: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
+}
+
+.bookmark-list__icon {
+  flex: none;
+  color: var(--mat-sys-on-surface-variant);
+}
+
+// A favicon is 16px: centred in the 24px a folder's icon takes.
+img.bookmark-list__icon {
+  margin: 0 4px;
+}
+
+.bookmark-list__link {
+  color: inherit;
+  text-decoration: none;
+
+  // The link's target is the whole of the row's main part, not only the words of the title.
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+
+  &:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  &:focus-visible {
+    outline: none;
+
+    &::after {
+      outline: 3px solid var(--mat-sys-primary);
+      outline-offset: -3px;
+      border-radius: var(--mat-sys-corner-medium, 12px);
+    }
+  }
+}
+
+// In search results: the folder a bookmark is in.
+.bookmark-list__where {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+
+  mat-icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+  }
+}
+
+.bookmark-list__where-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bookmark-list__nothing {
+  // Lines up with the titles of the rows around it.
+  padding-inline-start: 88px;
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-body-medium);
+}

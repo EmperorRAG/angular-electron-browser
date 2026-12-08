@@ -1,0 +1,124 @@
+// A floating panel, as the design system draws them: the prompts' ground, corners and shadow.
+//
+// One grid runs down the panel: icons start 16px in, and text starts 56px in, which is where Material puts the
+// text of the list items at the foot of the panel.
+:host {
+  display: block;
+  box-sizing: border-box;
+  width: 400px;
+  max-width: 100%;
+  // The overlay gives the panel the room there is under the address bar; in a short window it scrolls.
+  max-height: 100%;
+  overflow-y: auto;
+  // The popup hangs from the site-information button, which ends 2px above the address bar's lower edge: this
+  // leaves 4px between the bar and the panel.
+  margin-block-start: 6px;
+  padding-block-start: 12px;
+  border-radius: var(--mat-sys-corner-large);
+  background: var(--mat-sys-surface-container-high);
+  color: var(--mat-sys-on-surface);
+  box-shadow: var(--mat-sys-level3);
+  font: var(--mat-sys-body-medium);
+  // Forced colours drop the shadow and the background; the outline then draws the panel's edge.
+  outline: 1px solid transparent;
+
+  &:focus-visible {
+    outline: 3px solid var(--mat-sys-primary);
+    outline-offset: 2px;
+  }
+}
+
+.site-info-panel__connection,
+.site-info-panel__permission-name {
+  mat-icon {
+    flex: none;
+    color: var(--mat-sys-on-surface-variant);
+  }
+}
+
+.site-info-panel__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline: 16px 8px;
+}
+
+.site-info-panel__name {
+  margin: 0;
+  font: var(--mat-sys-title-medium);
+  overflow-wrap: anywhere;
+}
+
+// The icon stands beside the words; the sentence that explains them starts under the words.
+.site-info-panel__connection {
+  display: grid;
+  grid-template-columns: 24px 1fr;
+  align-items: center;
+  gap: 2px 16px;
+  padding: 4px 16px 16px;
+
+  .site-info-panel__detail {
+    grid-column: 2;
+  }
+}
+
+.site-info-panel__connection-label {
+  margin: 0;
+  font: var(--mat-sys-body-large);
+}
+
+// Said in words and with the warning sign; the colour is one more sign of it.
+.site-info-panel__connection.site-info-panel__connection--warning {
+  mat-icon,
+  .site-info-panel__connection-label {
+    color: var(--mat-sys-error);
+  }
+}
+
+.site-info-panel__detail {
+  margin: 0;
+  color: var(--mat-sys-on-surface-variant);
+  text-wrap: pretty; // no word left alone on the last line of a sentence
+}
+
+.site-info-panel__section {
+  padding: 16px;
+  border-block-start: 1px solid var(--mat-sys-outline-variant); // decorative divider
+}
+
+.site-info-panel__title {
+  margin: 0 0 8px;
+  font: var(--mat-sys-title-small);
+}
+
+.site-info-panel__permissions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+
+  + .site-info-panel__detail {
+    margin-block-start: 8px;
+  }
+}
+
+// The name and its choice share a line while there is room, and take a line each when there is not.
+.site-info-panel__permission {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+  padding-block: 4px;
+}
+
+.site-info-panel__permission-name {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font: var(--mat-sys-body-large);
+}
+
+.site-info-panel__actions {
+  border-block-start: 1px solid var(--mat-sys-outline-variant); // decorative divider
+}

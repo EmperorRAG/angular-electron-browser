@@ -1,0 +1,32 @@
+.sign-in__form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  // The first field's label sits on its top edge; this keeps it clear of the words above.
+  margin-block-start: 4px;
+}
+
+.sign-in__field {
+  width: 100%;
+}
+
+// A line that warns: the last answer was refused, or the connection is not secure. The icon says so beside the
+// words, never instead of them.
+.sign-in__note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.sign-in__note-icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  // Level with the first line of the words beside it.
+  margin-block-start: 1px;
+  color: var(--mat-sys-error);
+}
+
+.sign-in__note--refused {
+  color: var(--mat-sys-error);
+}

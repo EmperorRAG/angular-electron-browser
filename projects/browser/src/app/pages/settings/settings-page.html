@@ -1,0 +1,210 @@
+<h1 class="page-title" [oriPageHeading]="tab()">Settings</h1>
+
+<form [formRoot]="settingsForm">
+  <section class="page-section">
+    <h2 #heading class="page-section__title" tabindex="-1" [id]="uid + '-start-up'">On start-up</h2>
+    <div class="page-list" role="group" [attr.aria-labelledby]="uid + '-start-up'">
+      <ori-settings-switch
+        label="Continue where you left off"
+        [hint]="text.restoreTabs"
+        [field]="settingsForm.restoreTabs"
+        (changed)="commit('restoreTabs')"
+      />
+    </div>
+  </section>
+
+  <section class="page-section">
+    <h2 #heading class="page-section__title" tabindex="-1" [id]="uid + '-home'">Home</h2>
+    <div class="page-list" role="group" [attr.aria-labelledby]="uid + '-home'">
+      <div class="page-row settings__fields">
+        <mat-form-field class="settings__field">
+          <mat-label>Home page</mat-label>
+          <input
+            matInput
+            type="url"
+            autocomplete="off"
+            spellcheck="false"
+            [formField]="settingsForm.homepage"
+            (input)="own('homepage')"
+            (blur)="commit('homepage')"
+            (keydown.enter)="commitOnEnter($event, 'homepage')"
+          />
+          <mat-hint class="settings__wrap">{{ text.homepage }}</mat-hint>
+          <mat-error>{{ settingsForm.homepage().errors()[0]?.message }}</mat-error>
+        </mat-form-field>
+      </div>
+      <ori-settings-switch
+        label="Show the home button"
+        [field]="settingsForm.showHomeButton"
+        (changed)="commit('showHomeButton')"
+      />
+    </div>
+  </section>
+
+  <section class="page-section">
+    <h2 #heading class="page-section__title" tabindex="-1" [id]="uid + '-search'">Search</h2>
+    <div class="page-list" role="group" [attr.aria-labelledby]="uid + '-search'">
+      <div class="page-row settings__fields">
+        <mat-form-field class="settings__field">
+          <mat-label>Search engine</mat-label>
+          <mat-select
+            oriOpensToChoose
+            [formField]="settingsForm.searchEngine"
+            (selectionChange)="commit('searchEngine')"
+          >
+            @for (engine of engines; track engine.id) {
+              <mat-option [value]="engine.id">{{ engine.name }}</mat-option>
+            }
+          </mat-select>
+          <mat-hint class="settings__wrap">{{ engineHint() }}</mat-hint>
+          <mat-error>{{ settingsForm.searchEngine().errors()[0]?.message }}</mat-error>
+        </mat-form-field>
+        @if (!settingsForm.customSearchUrl().hidden()) {
+          <mat-form-field class="settings__field">
+            <mat-label>Search address</mat-label>
+            <input
+              matInput
+              type="url"
+              autocomplete="off"
+              spellcheck="false"
+              [formField]="settingsForm.customSearchUrl"
+              (input)="own('customSearchUrl')"
+              (blur)="commit('customSearchUrl')"
+              (keydown.enter)="commitOnEnter($event, 'customSearchUrl')"
+            />
+            <mat-hint class="settings__wrap">{{ text.customSearchUrl }}</mat-hint>
+            <mat-error>{{ settingsForm.customSearchUrl().errors()[0]?.message }}</mat-error>
+          </mat-form-field>
+        }
+      </div>
+    </div>
+  </section>
+
+  <section class="page-section">
+    <h2 #heading class="page-section__title" tabindex="-1" [id]="uid + '-appearance'">
+      Appearance
+    </h2>
+    <div class="page-list" role="group" [attr.aria-labelledby]="uid + '-appearance'">
+      <div class="page-row settings__choice">
+        <span class="settings__text">
+          <span class="settings__label">Theme</span>
+          <!-- Always in the page, so that a screen reader hears a problem the moment it appears. -->
+          <span class="settings__problem" aria-live="polite">{{
+            settingsForm.appearance().errors()[0]?.message
+          }}</span>
+        </span>
+        <span class="settings__picker">
+          <ori-theme-picker
+            label="Theme"
+            [formField]="settingsForm.appearance"
+            (valueChange)="commit('appearance')"
+          />
+        </span>
+      </div>
+      <ori-settings-switch
+        label="Show the bookmarks bar"
+        [field]="settingsForm.showBookmarksBar"
+        (changed)="commit('showBookmarksBar')"
+      />
+    </div>
+  </section>
+
+  <section class="page-section">
+    <h2 #heading class="page-section__title" tabindex="-1" [id]="uid + '-privacy'">Privacy</h2>
+    <div class="page-list" role="group" [attr.aria-labelledby]="uid + '-privacy'">
+      <ori-settings-switch
+        label="Block third-party cookies"
+        [hint]="text.cookies"
+        [field]="settingsForm.blockThirdPartyCookies"
+        (changed)="commit('blockThirdPartyCookies')"
+      />
+      <div class="page-row settings__action">
+        <span class="settings__buttons">
+          <button
+            matButton="outlined"
+            type="button"
+            oriShortcutScope="none"
+            [oriShortcut]="clearDataKeys()"
+            [attr.aria-describedby]="uid + '-clear-hint'"
+            (click)="clearBrowsingData()"
+          >
+            Clear browsing data
+          </button>
+          @if (clearDataKeys()) {
+            <!-- The button announces its shortcut itself (aria-keyshortcuts). -->
+            <kbd class="settings__keys" aria-hidden="true">{{ clearDataKeys() | oriKeys }}</kbd>
+          }
+        </span>
+        <p class="settings__hint" [id]="uid + '-clear-hint'">{{ text.clearData }}</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="page-section">
+    <!-- Focus waits on the heading when the model leaves the section with it: the switch is off, the file gone. -->
+    <h2 #heading #aiHeading class="page-section__title" tabindex="-1" [id]="uid + '-ai'">
+      On-device AI
+    </h2>
+    <div class="page-list" role="group" [attr.aria-labelledby]="uid + '-ai'">
+      <ori-settings-switch
+        label="Let sites use an AI model on this computer"
+        [hint]="text.onDeviceAi"
+        [field]="settingsForm.onDeviceAi"
+        (changed)="commit('onDeviceAi')"
+      />
+      <ori-on-device-ai [switchedOn]="settingsForm.onDeviceAi().value()" [otherwise]="aiHeading" />
+    </div>
+  </section>
+</form>
+
+<section class="page-section">
+  <h2 #heading class="page-section__title" tabindex="-1" [id]="uid + '-permissions'">
+    Site permissions
+  </h2>
+  <ori-site-permissions />
+</section>
+
+<section class="page-section">
+  <h2 #heading class="page-section__title" tabindex="-1" [id]="uid + '-about'">About Oriel</h2>
+  @if (about.hasValue()) {
+    @let info = about.value();
+    <dl class="page-list settings__about">
+      <div class="page-row settings__version">
+        <dt>{{ info.name }}</dt>
+        <dd>{{ info.version }}</dd>
+      </div>
+      <div class="page-row settings__version">
+        <dt>Chromium</dt>
+        <dd>{{ info.chromium }}</dd>
+      </div>
+      <div class="page-row settings__version">
+        <dt>Electron</dt>
+        <dd>{{ info.electron }}</dd>
+      </div>
+    </dl>
+  } @else if (about.error()) {
+    <div class="page-list">
+      <div class="page-row settings__action">
+        <p class="settings__hint">The versions could not be read</p>
+        <button matButton="outlined" type="button" (click)="readVersionsAgain()">Try again</button>
+      </div>
+    </div>
+  }
+</section>
+
+<section class="page-section">
+  <h2 class="page-section__title" [id]="uid + '-reset'">Reset</h2>
+  <div class="page-list" role="group" [attr.aria-labelledby]="uid + '-reset'">
+    <div class="page-row settings__action">
+      <button
+        matButton="outlined"
+        type="button"
+        [attr.aria-describedby]="uid + '-reset-hint'"
+        (click)="reset()"
+      >
+        Reset settings
+      </button>
+      <p class="settings__hint" [id]="uid + '-reset-hint'">{{ text.reset }}</p>
+    </div>
+  </div>
+</section>

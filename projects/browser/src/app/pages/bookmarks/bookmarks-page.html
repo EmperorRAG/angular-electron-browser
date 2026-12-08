@@ -1,0 +1,149 @@
+<header class="page-header">
+  <h1 class="page-title" [oriPageHeading]="tab()">Bookmarks</h1>
+  <form class="bookmarks__search" role="search" [formRoot]="searchForm">
+    <mat-form-field class="bookmarks__search-field">
+      <mat-label>Search bookmarks</mat-label>
+      <mat-icon matPrefix svgIcon="ori:search" aria-hidden="true" />
+      <input
+        #searchField
+        matInput
+        type="search"
+        autocomplete="off"
+        spellcheck="false"
+        [formField]="searchForm.text"
+      />
+      @if (query()) {
+        <button
+          matSuffix
+          matIconButton
+          type="button"
+          aria-label="Clear search"
+          matTooltip="Clear search"
+          (click)="clearSearch()"
+        >
+          <mat-icon svgIcon="ori:close" aria-hidden="true" />
+        </button>
+      }
+    </mat-form-field>
+  </form>
+  <div class="page-actions">
+    <button #addButton matButton="tonal" type="button" (click)="addBookmark(null)">
+      Add bookmark
+    </button>
+    <button matButton="outlined" type="button" (click)="addFolder()">Add folder</button>
+  </div>
+</header>
+
+<!-- Always here, so that a change of its words is announced. -->
+<p class="visually-hidden" role="status">{{ announcement() }}</p>
+
+<!--
+  A bookmark that is removed or moved in another window, or from the bookmarks bar, leaves this list: focus
+  goes to the row next to it (`ListFocus`). The element outlives the lists, so that it is there when the last
+  row goes.
+-->
+<div [oriListFocus]="neighbours()" [listOtherwise]="otherwise()">
+  @if (searching()) {
+    @if (found().length) {
+      <p class="page-lead">{{ summary() }}</p>
+      <ul
+        class="page-list"
+        aria-label="Search results"
+        [oriBookmarkList]="found()"
+        [where]="foundIn()"
+        [tabId]="tab().id"
+        [open]="open()"
+        [menu]="rowMenu"
+      ></ul>
+    } @else {
+      <p class="page-empty">{{ summary() }}</p>
+    }
+  } @else if (tree().length) {
+    <ul
+      class="page-list"
+      aria-label="Bookmarks bar"
+      [oriBookmarkList]="tree()"
+      [tabId]="tab().id"
+      [open]="open()"
+      [menu]="rowMenu"
+      (toggled)="toggle($event)"
+    ></ul>
+  } @else {
+    <div class="page-empty">
+      <p class="bookmarks__empty">Bookmarks you add appear here</p>
+      @if (addKeys(); as keys) {
+        <p class="bookmarks__empty bookmarks__empty--hint">
+          Press <kbd class="bookmarks__keys">{{ keys | oriKeys }}</kbd> to bookmark the page you are
+          on
+        </p>
+      }
+    </div>
+  }
+</div>
+
+<mat-menu #rowMenu="matMenu">
+  <ng-template matMenuContent let-node="node">
+    @if (node.children) {
+      <button mat-menu-item type="button" (click)="edit(node)">Rename</button>
+      <button mat-menu-item type="button" (click)="addBookmark(node.id)">Add bookmark here</button>
+    } @else {
+      <button mat-menu-item type="button" (click)="openInNewTab(node)">Open in new tab</button>
+      <button mat-menu-item type="button" (click)="edit(node)">Edit</button>
+    }
+    @if (searching()) {
+      <!-- Results are in no order of their own: there is no up or down to move one. -->
+      <button
+        mat-menu-item
+        type="button"
+        disabledInteractive
+        [disabled]="!hasOtherPlace(node)"
+        (click)="moveTo(node)"
+      >
+        Move to…
+      </button>
+    } @else {
+      <button
+        mat-menu-item
+        type="button"
+        [matMenuTriggerFor]="moveMenu"
+        [matMenuTriggerData]="{ node: node }"
+      >
+        Move
+      </button>
+    }
+    <button mat-menu-item type="button" (click)="remove(node)">Remove</button>
+  </ng-template>
+</mat-menu>
+
+<mat-menu #moveMenu="matMenu">
+  <ng-template matMenuContent let-node="node">
+    <!-- What cannot be done stays focusable, so a screen reader finds it and says that it is unavailable. -->
+    <button
+      mat-menu-item
+      type="button"
+      disabledInteractive
+      [disabled]="!canMove(node, -1)"
+      (click)="moveBy(node, -1)"
+    >
+      Move up
+    </button>
+    <button
+      mat-menu-item
+      type="button"
+      disabledInteractive
+      [disabled]="!canMove(node, 1)"
+      (click)="moveBy(node, 1)"
+    >
+      Move down
+    </button>
+    <button
+      mat-menu-item
+      type="button"
+      disabledInteractive
+      [disabled]="!hasOtherPlace(node)"
+      (click)="moveTo(node)"
+    >
+      Move to…
+    </button>
+  </ng-template>
+</mat-menu>

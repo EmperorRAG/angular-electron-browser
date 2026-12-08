@@ -1,0 +1,44 @@
+:host {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.shell__chrome {
+  flex: none;
+  // The chrome paints its own background: the window behind it is the page area's, which is transparent.
+  background: var(--mat-sys-surface);
+}
+
+.shell__strip {
+  background: var(--mat-sys-surface-container);
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+// Transparent: the tab's native view sits exactly here. Oriel's own pages paint over it.
+.shell__page {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+// Reached by screen readers through the page region; a sighted keyboard user moves to the page with F6.
+.shell__to-page {
+  position: absolute;
+  inset: 8px auto auto 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--mat-sys-corner-full, 9999px);
+  background: var(--mat-sys-primary);
+  color: var(--mat-sys-on-primary);
+  font: var(--mat-sys-label-large);
+  opacity: 0;
+  pointer-events: none;
+
+  &:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}

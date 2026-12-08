@@ -1,0 +1,52 @@
+// Every rule starts at the band's own element: the component has no view encapsulation (see notices.ts).
+
+// One cell, exactly as wide as the band. While a notice gives way to the next, both snack bars are in the band
+// for an instant, and they share the cell instead of stacking. Empty, the band has no box at all: the page
+// area gets the room.
+ori-notices {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: none;
+  // The snack bar's shadow stops at the band's edge. Over a web page the native view would cut it there anyway;
+  // this makes it the same over Oriel's own pages.
+  overflow: clip;
+}
+
+// Part of the chrome while a snack bar is in it, the last one's fade-out included. The window behind is
+// transparent, so the band paints itself.
+ori-notices:not(:empty) {
+  border-block-start: 1px solid var(--mat-sys-outline-variant);
+  background: var(--mat-sys-surface);
+}
+
+// The CDK stretches a global overlay over the whole window. Here it is a box in the band, as tall as the
+// snack bar, so the band is exactly the room the notice needs.
+ori-notices > .cdk-global-overlay-wrapper {
+  position: static;
+  grid-area: 1 / 1;
+  height: auto;
+}
+
+// In a narrow, tall window Material makes the snack bar as wide as the viewport, and its margins then stick
+// out of the window. Here it fills the band, margins included.
+ori-notices .mat-mdc-snack-bar-handset .mat-mdc-snack-bar-container {
+  width: auto;
+}
+
+// The snack bar is drawn in the inverse colours, where the focus ring of every other control (primary) all but
+// disappears: 1.1 to 1.4 to 1 against it. Its action's ring is the inverse primary, at least 7 to 1 on the snack
+// bar in all four themes.
+ori-notices .mat-mdc-snack-bar-container {
+  --mat-focus-indicator-border-color: var(--mat-sys-inverse-primary);
+}
+
+// A word longer than the line breaks: a file name or a web address must not push the action out of the window.
+ori-notices .mat-mdc-snack-bar-label {
+  overflow-wrap: anywhere;
+}
+
+// The snack bar's content (notice-bar.ts): the words, then what there is to press, in one row.
+ori-notices .notice-bar {
+  display: flex;
+  align-items: center;
+}

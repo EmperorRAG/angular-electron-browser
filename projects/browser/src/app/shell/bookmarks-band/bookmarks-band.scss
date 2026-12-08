@@ -1,0 +1,32 @@
+:host {
+  position: relative;
+  display: block;
+}
+
+// The ruler takes no room and shows nothing: it lies under the bar, cut off at the band's edges, and each of
+// its items keeps the width it would have with all the room in the world.
+.bookmarks-band__ruler {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  visibility: hidden;
+  pointer-events: none;
+
+  > ori-bookmark-bar {
+    width: max-content;
+  }
+}
+
+// As tall as the bar, with the bar's ground and rule, so the band does not jump when the first bookmark comes.
+.bookmarks-band__empty {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 45px;
+  margin: 0;
+  padding: 2px 20px;
+  border-block-end: 1px solid var(--mat-sys-outline-variant); // decorative divider, as under the bar
+  background: var(--mat-sys-surface);
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-body-medium);
+}

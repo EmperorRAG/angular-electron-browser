@@ -1,0 +1,51 @@
+@for (tab of drawn(); track tab.id) {
+  <!-- One <main> per tab; only the active tab's is exposed, so a screen reader finds exactly one. -->
+  <main
+    class="page-host__page"
+    [class.page-host__page--state]="tab.content.kind !== 'internal'"
+    [hidden]="tab.id !== activeId()"
+    [inert]="tab.id !== activeId()"
+    [style.zoom]="tab.zoomPercent / 100"
+  >
+    @switch (tab.content.kind) {
+      @case ('internal') {
+        @switch (tab.content.page) {
+          @case ('newtab') {
+            @defer {
+              <ori-new-tab-page [tab]="tab" [path]="tab.content.path" />
+            }
+          }
+          @case ('history') {
+            @defer {
+              <ori-history-page [tab]="tab" [path]="tab.content.path" />
+            }
+          }
+          @case ('bookmarks') {
+            @defer {
+              <ori-bookmarks-page [tab]="tab" [path]="tab.content.path" />
+            }
+          }
+          @case ('downloads') {
+            @defer {
+              <ori-downloads-page [tab]="tab" [path]="tab.content.path" />
+            }
+          }
+          @case ('settings') {
+            @defer {
+              <ori-settings-page [tab]="tab" [path]="tab.content.path" />
+            }
+          }
+        }
+      }
+      @case ('error') {
+        <ori-load-error [tab]="tab" [error]="tab.content" />
+      }
+      @case ('certificate') {
+        <ori-certificate-error [tab]="tab" [error]="tab.content" />
+      }
+      @case ('crashed') {
+        <ori-crashed [tab]="tab" />
+      }
+    }
+  </main>
+}

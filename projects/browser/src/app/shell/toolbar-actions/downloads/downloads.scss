@@ -1,0 +1,65 @@
+:host {
+  display: contents;
+}
+
+// Holds the button and the ring drawn around it.
+.downloads {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.downloads__ring {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  // The track the progress runs along, as wide as the ring's stroke.
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 3px var(--mat-sys-secondary-container);
+}
+
+.downloads__ring--still {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .downloads__ring--turning {
+    display: none;
+  }
+
+  .downloads__ring--still {
+    display: block;
+  }
+}
+
+.downloads__title {
+  flex: none;
+  margin: 0;
+  padding: 16px 16px 8px;
+  font: var(--mat-sys-title-medium);
+}
+
+// The list is what scrolls when the window is short: the heading and the last action stay in view.
+.downloads__list {
+  flex: 1 1 auto;
+  width: 360px;
+  max-width: 100%;
+  min-height: 72px;
+  overflow: auto;
+}
+
+.downloads__empty {
+  width: 360px;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px 16px;
+  color: var(--mat-sys-on-surface-variant);
+}
+
+.downloads__footer {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  padding: 8px;
+}

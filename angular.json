@@ -125,7 +125,108 @@
         "test": {
           "builder": "@angular/build:unit-test",
           "options": {
-            "tsConfig": "projects/oriel-ui/tsconfig.spec.json"
+            "tsConfig": "projects/oriel-ui/tsconfig.spec.json",
+            "polyfills": []
+          }
+        }
+      }
+    },
+    "browser": {
+      "projectType": "application",
+      "schematics": {
+        "@schematics/angular:component": {
+          "style": "scss"
+        }
+      },
+      "root": "projects/browser",
+      "sourceRoot": "projects/browser/src",
+      "prefix": "ori",
+      "architect": {
+        "build": {
+          "builder": "@angular/build:application",
+          "options": {
+            "browser": "projects/browser/src/main.ts",
+            "tsConfig": "projects/browser/tsconfig.app.json",
+            "outputPath": {
+              "base": "dist/browser",
+              "browser": ""
+            },
+            "inlineStyleLanguage": "scss",
+            "assets": [
+              {
+                "glob": "*.{woff2,txt}",
+                "input": "design-system/fonts",
+                "output": "fonts"
+              }
+            ],
+            "styles": [
+              "projects/browser/src/styles.scss"
+            ],
+            "stylePreprocessorOptions": {
+              "includePaths": [
+                "projects"
+              ]
+            }
+          },
+          "configurations": {
+            "production": {
+              "budgets": [
+                {
+                  "type": "initial",
+                  "maximumWarning": "3MB",
+                  "maximumError": "5MB"
+                },
+                {
+                  "type": "anyComponentStyle",
+                  "maximumWarning": "8kB",
+                  "maximumError": "16kB"
+                }
+              ],
+              "outputHashing": "all",
+              "optimization": {
+                "scripts": true,
+                "styles": {
+                  "minify": true,
+                  "inlineCritical": false
+                },
+                "fonts": false
+              }
+            },
+            "development": {
+              "optimization": false,
+              "extractLicenses": false,
+              "sourceMap": true
+            },
+            "mock": {
+              "browser": "projects/browser/src/main.mock.ts",
+              "tsConfig": "projects/browser/tsconfig.mock.json",
+              "outputPath": {
+                "base": "dist/browser-mock",
+                "browser": ""
+              }
+            }
+          },
+          "defaultConfiguration": "production"
+        },
+        "serve": {
+          "builder": "@angular/build:dev-server",
+          "configurations": {
+            "mock": {
+              "buildTarget": "browser:build:development,mock"
+            }
+          },
+          "defaultConfiguration": "mock"
+        },
+        "test": {
+          "builder": "@angular/build:unit-test",
+          "options": {
+            "buildTarget": "browser:build:development",
+            "tsConfig": "projects/browser/tsconfig.spec.json",
+            "polyfills": [],
+            "providersFile": "projects/browser/src/testing/test-providers.ts",
+            "setupFiles": [
+              "projects/browser/src/testing/test-setup.ts"
+            ]
           }
         }
       }

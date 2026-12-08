@@ -1,0 +1,74 @@
+<header class="shell__chrome">
+  <!-- The strip is the window's title bar: its padding leaves room for the window buttons. -->
+  <div
+    class="shell__strip"
+    data-ori-pane="strip"
+    [style.padding-inline-start.px]="titleBar().start"
+    [style.padding-inline-end.px]="titleBar().end"
+  >
+    <ori-tab-strip
+      dragRegion
+      [shortcuts]="false"
+      [tabs]="stripTabs()"
+      [selected]="selectedId()"
+      (selectedChange)="activate($event)"
+      (closeTab)="closeTab($event)"
+      (newTab)="newTab()"
+      (moveTab)="moveTab($event)"
+      (togglePinned)="togglePinned($event)"
+      (toggleMuted)="toggleMuted($event)"
+      (duplicateTab)="duplicateTab($event)"
+    />
+  </div>
+  <ori-nav-toolbar
+    data-ori-pane="toolbar"
+    [canGoBack]="active()?.canGoBack ?? false"
+    [canGoForward]="active()?.canGoForward ?? false"
+    [loading]="active()?.loading ?? false"
+    [showHome]="settings().showHomeButton"
+    (back)="back()"
+    (forward)="forward()"
+    (reload)="reload()"
+    (stop)="stop()"
+    (home)="home()"
+  >
+    <ori-omnibox
+      [url]="address()"
+      [security]="active()?.security ?? 'internal'"
+      [(query)]="query"
+      [suggestions]="suggestions()"
+      (focusin)="refreshSuggestions()"
+      (input)="refreshSuggestions()"
+      (navigate)="go($event)"
+      (siteInfo)="toggleSiteInfo()"
+    />
+    <ori-toolbar-actions oriToolbarEnd />
+  </ori-nav-toolbar>
+  @if (settings().showBookmarksBar) {
+    <ori-bookmarks-band />
+  }
+  <ori-site-info [(open)]="siteInfoOpen" [anchor]="omniboxElement()?.nativeElement ?? null" />
+</header>
+
+<ori-find-band />
+
+<!--
+  The page area. For a web page it is a named region holding one way in for screen-reader users; the page itself
+  is the tab's native view, laid exactly over this element. For anything else the page host draws a <main> here.
+-->
+<div
+  class="shell__page"
+  data-ori-pane="page"
+  oriPageSlot
+  [attr.role]="showsWebPage() ? 'region' : null"
+  [attr.aria-label]="showsWebPage() ? 'Page content' : null"
+>
+  @if (showsWebPage()) {
+    <button class="shell__to-page" type="button" (click)="focusPage()">Go to page content</button>
+  }
+  <ori-page-host />
+  <ori-prompt-layer />
+</div>
+
+<ori-notices />
+<ori-dialogs />

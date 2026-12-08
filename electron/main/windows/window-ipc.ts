@@ -1,0 +1,158 @@
+import { app } from 'electron';
+import type { CommandId, Snapshot } from '@oriel/contract';
+import { clearBrowsingData } from '../browsing-data/clear-data';
+import type { InvokeHandlers } from '../ipc/register';
+import type { Services } from '../services';
+import { scaleInsets } from './layout';
+import type { PageArea } from './page-area';
+import type { OrielWindow } from './window';
+
+export interface WindowHandlerDeps {
+  readonly window: OrielWindow;
+  readonly services: Services;
+  readonly area: PageArea;
+  readonly snapshot: () => Snapshot;
+  readonly runCommand: (id: CommandId) => void;
+  /** The window UI draws over the page area, or has stopped. `modal`: what it shows has the keyboard. */
+  readonly onOverlay: (open: boolean, modal: boolean) => void;
+  readonly onUiReady: () => void;
+}
+
+/**
+ * What each request of the window UI does. Every argument has already passed its guard (`contract/guards.ts`),
+ * so a handler only has to decide what the request means in this window.
+ */
+export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
+  const { window, services, area } = deps;
+  const { tabs, profile } = window;
+  const { bookmarks, settings } = services;
+  // Every window's questions share one queue. A window answers the ones of its own tabs and no others.
+  const prompts = services.prompts.within((tabId) => tabs.has(tabId));
+
+  return {
+    'state:get': deps.snapshot,
+    'ui:ready': deps.onUiReady,
+    'app:info': () => ({
+      name: app.getName(),
+      version: app.getVersion(),
+      chromium: process.versions.chrome,
+      electron: process.versions.electron,
+    }),
+
+    'layout:insets': (insets) =>
+      area.setInsets(scaleInsets(insets, window.ui.webContents.getZoomFactor())),
+    'layout:overlay': ({ open, modal }) => {
+      deps.onOverlay(open, open && modal === true);
+      return { backdrop: null };
+    },
+    'focus:page': () => {
+      tabs.focusPage();
+    },
+
+    'tab:new': (request) =>
+      tabs.open(request?.url, { background: request?.background, afterId: request?.afterId }),
+    'tab:close': ({ id }) => tabs.close(id),
+    'tab:activate': ({ id }) => tabs.activate(id),
+    'tab:move': (move) => tabs.move(move),
+    'tab:pin': ({ id, pinned }) => tabs.pin(id, pinned),
+    'tab:mute': ({ id, muted }) => tabs.mute(id, muted),
+    'tab:duplicate': ({ id }) => tabs.duplicate(id),
+    'tab:reopen': () => tabs.reopen(),
+
+    // Typed only when the address bar says so: a link on one of Oriel's pages, a bookmark and a tile ask
+    // for an address the same way, and the history must not count them as typed.
+    'nav:go': ({ id, url, typed }) => tabs.navigate(id, url, { typed: typed === true }),
+    'nav:back': ({ id }) => tabs.back(id),
+    'nav:forward': ({ id }) => tabs.forward(id),
+    'nav:reload': ({ id }) => tabs.reload(id),
+    'nav:stop': ({ id }) => tabs.stop(id),
+    'nav:proceed': ({ id, failedUrl }) => tabs.proceed(id, failedUrl),
+
+    'find:open': ({ id }) => tabs.openFind(id),
+    'find:query': ({ id, query }) => tabs.queryFind(id, query),
+    'find:step': ({ id, forward }) => tabs.stepFind(id, forward),
+    'find:close': ({ id }) => tabs.closeFind(id),
+
+    'popup:open': ({ id }) => tabs.openBlockedPopup(id),
+
+    'bookmarks:add': (bookmark) => required(bookmarks.add(bookmark), 'bookmarks:add'),
+    'bookmarks:add-folder': (folder) =>
+      required(bookmarks.addFolder(folder), 'bookmarks:add-folder'),
+    // The store answers `false` for a change it could not make. The UI must hear that: it would otherwise
+    // tell the person that a bookmark removed in another window had been saved, moved or removed just now.
+    'bookmarks:update': (change) => made(bookmarks.update(change), 'bookmarks:update'),
+    'bookmarks:move': (move) => made(bookmarks.move(move), 'bookmarks:move'),
+    'bookmarks:remove': ({ id }) => made(bookmarks.remove(id), 'bookmarks:remove'),
+    'bookmarks:undo-remove': ({ id }) => bookmarks.undoRemove(id),
+
+    'downloads:pause': ({ id }) => profile.downloads.pause(id),
+    'downloads:resume': ({ id }) => profile.downloads.resume(id),
+    'downloads:cancel': ({ id }) => profile.downloads.cancel(id),
+    'downloads:retry': ({ id }) => profile.downloads.retry(id),
+    'downloads:open': ({ id }) => profile.downloads.open(id),
+    'downloads:show': ({ id }) => profile.downloads.show(id),
+    'downloads:remove': ({ id }) => profile.downloads.remove(id),
+    'downloads:clear': () => profile.downloads.clear(),
+
+    'prompt:permission': ({ id, allow, remember }) => {
+      prompts.answer(id, 'permission', { allow, remember });
+    },
+    'prompt:sign-in': ({ id, username, password }) => {
+      prompts.answer(id, 'signIn', { username, password });
+    },
+    'prompt:external': ({ id, allow }) => {
+      prompts.answer(id, 'external', { allow });
+    },
+    'prompt:cancel': ({ id }) => prompts.cancel(id),
+
+    'permissions:set': (change) => profile.permissions.set(change),
+    'permissions:clear': (request) => profile.permissions.clear(request?.origin),
+    'site:clear-data': ({ origin }) => profile.session.clearStorageData({ origin }),
+
+    'settings:set': (patch) => settings.set(patch),
+    'settings:reset': () => settings.reset(),
+
+    'history:query': async (query) => {
+      const page = await profile.history.query(query);
+      // A visit shows the icon of its site as it is now; the history keeps none of its own.
+      return {
+        ...page,
+        entries: page.entries.map((entry) => ({
+          ...entry,
+          favicon: entry.favicon ?? profile.favicons.ofPage(entry.url),
+        })),
+      };
+    },
+    'history:remove': ({ ids }) => profile.history.remove(ids),
+    'history:index': async () =>
+      // As for a visit: the icon of the site as it is now.
+      (await profile.history.index()).map((entry) => ({
+        ...entry,
+        favicon: profile.favicons.ofPage(entry.url),
+      })),
+
+    'data:clear': (request) => clearBrowsingData(request, profile),
+
+    'ai:download': () => services.ai.download(),
+    'ai:cancel': () => services.ai.cancel(),
+    'ai:remove': () => services.ai.remove(),
+    'ai:restart': () => services.ai.restart(),
+
+    'command:run': ({ id }) => deps.runCommand(id),
+  };
+}
+
+/** A request that names something missing is answered with an error the UI can show. */
+function required<T>(value: T | null, channel: string): T {
+  if (value === null) {
+    throw new Error(`${channel}: there is no such folder`);
+  }
+  return value;
+}
+
+/** A change that could not be made is answered with an error, never with silence. */
+function made(change: boolean, channel: string): void {
+  if (!change) {
+    throw new Error(`${channel}: there is no such bookmark or folder`);
+  }
+}

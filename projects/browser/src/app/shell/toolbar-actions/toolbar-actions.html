@@ -1,0 +1,21 @@
+@if (prompts.waiting(); as question) {
+  <ori-waiting-question [question]="question" />
+}
+@if (tab(); as tab) {
+  @if (tab.blockedPopups > 0) {
+    <ori-blocked-popups [tabId]="tab.id" [count]="tab.blockedPopups" />
+  }
+  @if (fit().zoom) {
+    <ori-zoom-action [percent]="tab.zoomPercent" [(showing)]="zoomShowing" />
+  }
+  @if (tab.content.kind === 'web') {
+    <ori-bookmark-star [tab]="tab" />
+  }
+}
+@if (fit().downloads) {
+  <ori-downloads-action [(showing)]="downloadsShowing" />
+}
+@if (state.window().private) {
+  <ori-private-label [compact]="!fit().privateWord" />
+}
+<ori-oriel-menu />

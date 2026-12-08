@@ -1,0 +1,245 @@
+import type { Page } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import path from 'node:path';
+import { expect, invoke, SITE, slice, test } from '../support/app';
+import {
+  catalogueFor,
+  DOWNLOAD,
+  MODEL_FILE as FILE,
+  MODEL_ID,
+  modelInfo,
+  modelStatus as status,
+  newRun,
+  runApp as run,
+} from '../support/model';
+
+/**
+ * The model's file, fetched by the main process when the person asks (`ai:download`), from the fixture site's
+ * `/models/` routes: a catalogue of one small model is written for each test (`support/model.ts`). No test
+ * fetches a real model.
+ */
+
+const PART = `${FILE}.part`;
+
+/** A request the fixture site's model routes got: the path after the run, and its `Range`. */
+interface Seen {
+  readonly path: string;
+  readonly range: string | null;
+}
+
+/** What the site's model routes were asked in run `run`, oldest first. */
+async function requestsOf(run: string): Promise<Seen[]> {
+  return (await (await fetch(`${SITE}/models/${run}/requests`)).json()) as Seen[];
+}
+
+/** Where the browser keeps models in a test's profile (`ORIEL_USER_DATA_DIR` is `<profile>/data`). */
+const modelsOf = (profile: string): string => path.join(profile, 'data', 'oriel', 'models');
+const filesIn = (folder: string): string[] =>
+  existsSync(folder) ? readdirSync(folder).sort() : [];
+const sha256Of = (file: string): string =>
+  createHash('sha256').update(readFileSync(file)).digest('hex');
+
+/** What the document `ai` records of the model, or `null`. */
+function recorded(profile: string): unknown {
+  const file = path.join(profile, 'data', 'oriel', 'ai.json');
+  if (!existsSync(file)) {
+    return null;
+  }
+  const saved = JSON.parse(readFileSync(file, 'utf8')) as {
+    readonly checked?: Readonly<Record<string, unknown>>;
+  };
+  return saved.checked?.[MODEL_ID] ?? null;
+}
+
+/** Waits until some of the file has arrived and more is on its way. */
+async function underWay(ui: Page): Promise<void> {
+  await expect
+    .poll(async () => {
+      const now = await status(ui);
+      return now.kind === 'downloading' && now.receivedBytes > 0;
+    }, DOWNLOAD)
+    .toBe(true);
+}
+
+test.describe("the model's file", () => {
+  test('a download through the redirect ends ready, with the file checked and kept', async ({
+    profile,
+  }) => {
+    const info = await modelInfo();
+    const id = newRun();
+    const env = await catalogueFor(profile, id, 'model.gguf');
+    await run(profile, env, async (_app, ui) => {
+      expect(await slice(ui, 'ai')).toEqual({
+        model: {
+          id: MODEL_ID,
+          name: 'Fixture Small',
+          publisher: 'Fieldwork',
+          licence: 'Apache License 2.0',
+          sizeBytes: info.sizeBytes,
+          source: new URL(SITE).host,
+        },
+        status: { kind: 'absent' },
+      });
+      // Nothing is fetched until the person asks.
+      expect(await requestsOf(id)).toEqual([]);
+
+      await invoke(ui, 'ai:download');
+      await expect.poll(() => status(ui), DOWNLOAD).toEqual({ kind: 'ready' });
+      const file = path.join(modelsOf(profile), FILE);
+      expect(filesIn(modelsOf(profile))).toEqual([FILE]);
+      expect(sha256Of(file)).toBe(info.sha256);
+      expect(await requestsOf(id)).toEqual([
+        { path: 'pinned/model.gguf', range: null },
+        { path: 'signed/model.gguf', range: null },
+      ]);
+      // What is kept of the check is the hash, and how the file stood in its place when it was hashed.
+      const placed = statSync(file);
+      await expect
+        .poll(() => recorded(profile))
+        .toEqual({
+          size: info.sizeBytes,
+          mtimeMs: placed.mtimeMs,
+          ctimeMs: placed.ctimeMs,
+          ino: placed.ino,
+          sha256: info.sha256,
+        });
+    });
+  });
+
+  test('cancel keeps what arrived, and going on asks for the rest', async ({ profile }) => {
+    const info = await modelInfo();
+    const id = newRun();
+    const env = await catalogueFor(profile, id, 'slow.gguf');
+    const part = path.join(modelsOf(profile), PART);
+    await run(profile, env, async (_app, ui) => {
+      await invoke(ui, 'ai:download');
+      await underWay(ui);
+      await invoke(ui, 'ai:cancel');
+      // What the slice says was kept is what is on the disk.
+      await expect
+        .poll(async () => {
+          const now = await status(ui);
+          return now.kind === 'partial' && now.receivedBytes === statSync(part).size;
+        })
+        .toBe(true);
+      const kept = statSync(part).size;
+      expect(kept).toBeGreaterThan(0);
+      expect(kept).toBeLessThan(info.sizeBytes);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(statSync(part).size).toBe(kept);
+      expect(await status(ui)).toEqual({ kind: 'partial', receivedBytes: kept });
+
+      await invoke(ui, 'ai:download');
+      await expect.poll(() => status(ui), DOWNLOAD).toEqual({ kind: 'ready' });
+      expect((await requestsOf(id)).slice(-2)).toEqual([
+        { path: 'pinned/slow.gguf', range: `bytes=${kept}-` },
+        { path: 'signed/slow.gguf', range: `bytes=${kept}-` },
+      ]);
+      expect(filesIn(modelsOf(profile))).toEqual([FILE]);
+      expect(sha256Of(path.join(modelsOf(profile), FILE))).toBe(info.sha256);
+    });
+  });
+
+  test('a dropped connection is resumed without anybody asking', async ({ profile }) => {
+    const info = await modelInfo();
+    const id = newRun();
+    const env = await catalogueFor(profile, id, 'drop.gguf');
+    await run(profile, env, async (_app, ui) => {
+      await invoke(ui, 'ai:download');
+      await expect.poll(() => status(ui), DOWNLOAD).toEqual({ kind: 'ready' });
+      const seen = await requestsOf(id);
+      expect(seen.map((each) => each.path)).toEqual([
+        'pinned/drop.gguf',
+        'signed/drop.gguf',
+        'pinned/drop.gguf',
+        'signed/drop.gguf',
+      ]);
+      expect(seen[1]?.range).toBeNull();
+      // The second try goes on from the bytes the first one brought.
+      expect(seen[3]?.range).toMatch(/^bytes=[1-9]\d*-$/);
+      expect(sha256Of(path.join(modelsOf(profile), FILE))).toBe(info.sha256);
+    });
+  });
+
+  test('the wrong bytes end failed with mismatch and leave nothing on the disk', async ({
+    profile,
+  }) => {
+    const env = await catalogueFor(profile, newRun(), 'other.gguf');
+    await run(profile, env, async (_app, ui) => {
+      await invoke(ui, 'ai:download');
+      await expect
+        .poll(() => status(ui), DOWNLOAD)
+        .toEqual({ kind: 'failed', reason: 'mismatch', receivedBytes: 0 });
+      expect(filesIn(modelsOf(profile))).toEqual([]);
+    });
+    expect(recorded(profile)).toBeNull();
+  });
+
+  test('a missing file ends failed with gone', async ({ profile }) => {
+    const id = newRun();
+    const env = await catalogueFor(profile, id, 'missing.gguf');
+    await run(profile, env, async (_app, ui) => {
+      await invoke(ui, 'ai:download');
+      await expect
+        .poll(() => status(ui), DOWNLOAD)
+        .toEqual({ kind: 'failed', reason: 'gone', receivedBytes: 0 });
+      expect(await requestsOf(id)).toEqual([{ path: 'pinned/missing.gguf', range: null }]);
+      expect(filesIn(modelsOf(profile))).toEqual([]);
+    });
+  });
+
+  test('quitting in mid-download keeps what arrived, and the next start goes on from it', async ({
+    profile,
+  }) => {
+    const info = await modelInfo();
+    const id = newRun();
+    const env = await catalogueFor(profile, id, 'slow.gguf');
+    const part = path.join(modelsOf(profile), PART);
+    await run(profile, env, async (_app, ui) => {
+      await invoke(ui, 'ai:download');
+      await underWay(ui);
+    });
+    const kept = statSync(part).size;
+    expect(kept).toBeGreaterThan(0);
+    expect(kept).toBeLessThan(info.sizeBytes);
+
+    await run(profile, env, async (_app, ui) => {
+      expect(await status(ui)).toEqual({ kind: 'partial', receivedBytes: kept });
+      await invoke(ui, 'ai:download');
+      await expect.poll(() => status(ui), DOWNLOAD).toEqual({ kind: 'ready' });
+    });
+    expect((await requestsOf(id)).slice(-2)).toEqual([
+      { path: 'pinned/slow.gguf', range: `bytes=${kept}-` },
+      { path: 'signed/slow.gguf', range: `bytes=${kept}-` },
+    ]);
+    expect(filesIn(modelsOf(profile))).toEqual([FILE]);
+    expect(sha256Of(path.join(modelsOf(profile), FILE))).toBe(info.sha256);
+  });
+
+  test('a second start finds the checked file ready, and remove deletes it', async ({
+    profile,
+  }) => {
+    const id = newRun();
+    const env = await catalogueFor(profile, id, 'model.gguf');
+    await run(profile, env, async (_app, ui) => {
+      await invoke(ui, 'ai:download');
+      await expect.poll(() => status(ui), DOWNLOAD).toEqual({ kind: 'ready' });
+    });
+    const asked = (await requestsOf(id)).length;
+    const file = path.join(modelsOf(profile), FILE);
+    expect(recorded(profile)).not.toBeNull();
+
+    await run(profile, env, async (_app, ui) => {
+      expect(await status(ui)).toEqual({ kind: 'ready' });
+      // Found as it was checked: nothing fetched, nothing hashed.
+      expect(await requestsOf(id)).toHaveLength(asked);
+
+      await invoke(ui, 'ai:remove');
+      expect(await status(ui)).toEqual({ kind: 'absent' });
+      await expect.poll(() => existsSync(file)).toBe(false);
+      expect(filesIn(modelsOf(profile))).toEqual([]);
+      await expect.poll(() => recorded(profile)).toBeNull();
+    });
+  });
+});

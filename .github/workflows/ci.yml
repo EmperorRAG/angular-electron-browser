@@ -1,0 +1,114 @@
+name: CI
+
+# CI is the gate on what is merged into main, and nothing else: it runs for pull requests that target main.
+# A push to a branch starts no run. To test a branch, run the gates in the repository itself (`npm run check`).
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: 'true'
+
+jobs:
+  verify:
+    name: Build, checks and unit tests
+    runs-on: ubuntu-24.04
+    # The run takes about 19 minutes on a hosted runner, 15 of them in the window UI's accessibility gate.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Chromium for the accessibility gate.
+      - run: npx playwright install --with-deps chromium
+      - run: npm run format:check
+      - run: npm run build:lib
+      - run: npm run check:contrast
+      - run: npm run check:a11y
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm run check:rules
+      - run: npm test
+      - run: npm run check:a11y:browser
+
+  e2e:
+    name: End to end (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Electron's binary is not downloaded by `npm ci`.
+      - run: npx install-electron
+      - name: Linux libraries and sandbox
+        if: runner.os == 'Linux'
+        run: |
+          npx playwright install-deps chromium
+          # Ubuntu 24.04 blocks the unprivileged user namespaces Chromium's sandbox needs. The app runs sandboxed
+          # in tests exactly as it ships, so allow them instead of passing --no-sandbox.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: npm run build
+      - name: End-to-end tests (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24" npm run e2e
+      - name: End-to-end tests
+        if: runner.os != 'Linux'
+        run: npm run e2e
+      # Packages the build with the tests' small model in it, hardens its fuses and starts the packaged app
+      # once: the engine must load, and the model that came with the package must be found and checked.
+      - name: Package and smoke start (Linux)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1440x900x24" npm run check:package
+      - name: Package and smoke start
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        run: npm run check:package
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-${{ matrix.os }}
+          path: test-results/
+          retention-days: 7
+
+  e2e-windows:
+    name: End to end (windows, may fail)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    # Nobody has run Oriel on Windows yet: this job reports, it does not gate.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx install-electron
+      - run: npm run build
+      - run: npm run e2e
+      - name: Package and smoke start
+        if: ${{ !cancelled() }}
+        run: npm run check:package
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-windows
+          path: test-results/
+          retention-days: 7

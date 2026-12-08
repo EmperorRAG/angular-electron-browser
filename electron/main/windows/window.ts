@@ -1,0 +1,543 @@
+import { BaseWindow, dialog, type Input, nativeTheme, WebContentsView } from 'electron';
+import {
+  type BookmarksState,
+  type CommandId,
+  type EventChannel,
+  type Events,
+  type InternalPage,
+  internalUrl,
+  NEW_TAB_URL,
+  type NoticeEvent,
+  type OrielPlatform,
+  type PromptsState,
+  SHELL_URL,
+  type TabsState,
+  type WindowState,
+} from '@oriel/contract';
+import { movesFocus } from '../commands/key-match';
+import { createReservedMatcher } from '../commands/shortcuts';
+import { showPageMenu } from '../context-menu/page-menu';
+import { withBookmarkIcons } from '../favicons/bookmark-icons';
+import { createPublisher } from '../ipc/publisher';
+import { registerInvokeHandlers } from '../ipc/register';
+import { PRELOAD_PATH } from '../paths';
+import type { Profile, Services } from '../services';
+import {
+  keptMaximized,
+  type SavedBounds,
+  type SavedWindow,
+} from '../session-restore/saved-session';
+import { LEAVE_BUTTON, leaveQuestion, STAY_BUTTON } from '../tabs/leave-question';
+import { keptOfTabs } from '../session-restore/kept-tabs';
+import { createTabController, type TabController, type TabRecord } from '../tabs/tab-controller';
+import { createPageArea } from './page-area';
+import { createWindowHandlers } from './window-ipc';
+
+export interface OrielWindow {
+  readonly base: BaseWindow;
+  /** The window UI: the Angular shell at `oriel://chrome/`. */
+  readonly ui: WebContentsView;
+  readonly tabs: TabController;
+  readonly profile: Profile;
+  /** Has the window UI carry out a command. The UI takes keyboard focus first: these commands all need it. */
+  sendCommand(id: CommandId, from: 'page' | 'ui'): void;
+  /** Says something in the window's snack bar. */
+  notify(notice: NoticeEvent): void;
+  /** Shows one of Oriel's own pages: in the tab that has it, in place of a new tab page, or in a new tab. */
+  openInternal(page: InternalPage): void;
+  /**
+   * A menu or a dialog of the window UI is open and has the keyboard. Until it closes, a shortcut does nothing:
+   * the tab it would close or leave is out of reach behind what is open.
+   */
+  isModal(): boolean;
+  /** Puts the window in full screen, or takes it out. */
+  toggleFullscreen(): void;
+  /** The window as a saved session keeps it: where it is, and each tab with its history. */
+  snapshot(): SavedWindow;
+}
+
+export interface WindowDeps {
+  readonly services: Services;
+  readonly profile: Profile;
+  readonly platform: OrielPlatform;
+  readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
+  /** Opens another window, for an address a page's menu sends there. */
+  readonly openWindow: (options: WindowOptions & { readonly private: boolean }) => void;
+  readonly onFocused: (window: OrielWindow) => void;
+  /** Something a saved session keeps of the window has changed: its tabs, a page it shows, where it is. */
+  readonly onChanged: (window: OrielWindow) => void;
+  /** The window is about to close, with its tabs still in it. */
+  readonly onClosing: (window: OrielWindow) => void;
+  readonly onClosed: (window: OrielWindow) => void;
+  /** The window is on the screen for the first time. */
+  readonly onShown?: (window: OrielWindow) => void;
+  /** The window UI has rendered for the first time. */
+  readonly onUiReady?: () => void;
+}
+
+/** Where a window opens, and how: as one was left. */
+export interface WindowPlace {
+  /** `null`: the default place and size. */
+  readonly bounds: SavedBounds | null;
+  readonly maximized: boolean;
+  readonly fullscreen?: boolean;
+}
+
+export interface WindowOptions {
+  /** What the first tab shows. Without it: the homepage, or the new tab page. */
+  readonly url?: string;
+  /** Without it: the default place and size. */
+  readonly place?: WindowPlace | null;
+  /** The tabs to open in place of the first tab: a session that comes back. */
+  readonly tabs?: readonly TabRecord[];
+  /**
+   * The window opens without taking the keyboard: one of several that come back, and not the one used last.
+   */
+  readonly behind?: boolean;
+}
+
+/** Height of the tab strip, which is the window's title bar (`--ori-strip-height`). */
+const STRIP_HEIGHT = 52;
+/** Centres the macOS window buttons in the strip. */
+const TRAFFIC_LIGHTS = { x: 16, y: 19 };
+/** Room the window buttons take in the strip: at the start on macOS, at the end on Windows and Linux. */
+const MAC_BUTTONS_WIDTH = 84;
+const CAPTION_BUTTONS_WIDTH = 138;
+/** A UI that never reports ready must not leave an invisible app behind. */
+const SHOW_ANYWAY_AFTER_MS = 5000;
+
+// `surface-container` and `on-surface-variant` of the light and dark themes (design-system/tokens.json):
+// what shows in the title bar before the UI has painted.
+const CHROME = {
+  light: { color: '#ebefec', symbol: '#3f4945' },
+  dark: { color: '#1c201f', symbol: '#dae5e0' },
+} as const;
+
+const NO_TABS: TabsState = { tabs: [], activeId: null, canReopenClosed: false };
+
+/**
+ * One browser window: a `BaseWindow` holding the UI view (full window, transparent where the page shows) and one
+ * native view per tab. A `BrowserWindow` would not do: its own page always paints beneath its child views, so it
+ * could never draw a menu over a page.
+ */
+export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {}): OrielWindow {
+  const { services, profile } = deps;
+  const mac = deps.platform === 'mac';
+  const chromeNow = (): (typeof CHROME)['light' | 'dark'] =>
+    nativeTheme.shouldUseDarkColors ? CHROME.dark : CHROME.light;
+  const chrome = chromeNow();
+
+  const place = options.place ?? null;
+  const base = new BaseWindow({
+    width: 1280,
+    height: 840,
+    ...place?.bounds,
+    minWidth: 480,
+    minHeight: 360,
+    show: false,
+    title: 'Oriel',
+    backgroundColor: chrome.color,
+    titleBarStyle: 'hidden',
+    ...(mac
+      ? { trafficLightPosition: TRAFFIC_LIGHTS }
+      : {
+          titleBarOverlay: {
+            color: chrome.color,
+            symbolColor: chrome.symbol,
+            height: STRIP_HEIGHT,
+          },
+        }),
+  });
+
+  const ui = new WebContentsView({
+    webPreferences: {
+      session: services.uiSession,
+      preload: PRELOAD_PATH,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+      // The chrome keeps its size; zoom belongs to pages.
+      zoomMode: 'disabled',
+    },
+  });
+  ui.setBackgroundColor('#00000000');
+  base.contentView.addChildView(ui);
+  if (!mac) {
+    // The application menu is there for its shortcuts. Windows and Linux would draw it as a bar in the window;
+    // Oriel's own menu, at the end of the toolbar, takes its place.
+    base.setMenuBarVisibility(false);
+  }
+
+  const area = createPageArea(base.contentView, ui);
+  area.layout();
+  base.contentView.on('bounds-changed', () => area.layout());
+
+  function emit<K extends EventChannel>(channel: K, payload: Events[K]): void {
+    if (!ui.webContents.isDestroyed()) {
+      ui.webContents.send(`event:${channel}`, payload);
+    }
+  }
+
+  // Full screen has two owners. The person can put the window there (the command; on macOS also the green
+  // button). A page can take the whole screen for itself, and Electron then puts the window in full screen for
+  // it. Only the first kind stays when a page gives the screen back.
+  let pageFullscreen = false;
+  let ownFullscreen = false;
+  /**
+   * The window was maximized when it last said so itself. Minimized or in full screen it says that it is not,
+   * whatever it goes back to (`keptMaximized`).
+   */
+  let maximized = false;
+
+  const windowState = (): WindowState => {
+    const fullscreen = base.isFullScreen();
+    return {
+      platform: deps.platform,
+      private: profile.private,
+      focused: base.isFocused(),
+      fullscreen,
+      pageFullscreen,
+      titleBar: fullscreen
+        ? { start: 0, end: 0 }
+        : mac
+          ? { start: MAC_BUTTONS_WIDTH, end: 0 }
+          : { start: 0, end: CAPTION_BUTTONS_WIDTH },
+      backdrop: 'transparent',
+    };
+  };
+
+  // Prompts of every window share one queue; a window's UI hears only about its own tabs'.
+  const ownPrompts = (all: PromptsState): PromptsState => ({
+    prompts: all.prompts.filter((prompt) => tabs.has(prompt.tabId)),
+  });
+
+  // Bookmarks carry the icon of their site as the normal profile last saw it, in a private window too.
+  const bookmarksShown = (): BookmarksState =>
+    withBookmarkIcons(services.bookmarks.get(), (url) => services.favicons.ofPage(url));
+
+  const publisher = createPublisher(
+    {
+      window: windowState(),
+      tabs: NO_TABS,
+      bookmarks: bookmarksShown(),
+      downloads: profile.downloads.get(),
+      prompts: { prompts: [] },
+      settings: services.settings.get(),
+      sitePermissions: profile.permissions.get(),
+      ai: services.ai.get(),
+    },
+    (event) => emit('state', event),
+  );
+  const publishWindow = (): void => publisher.set('window', windowState());
+
+  let modal = false;
+  const reserved = createReservedMatcher(deps.platform);
+  /**
+   * Carries out a reserved shortcut before the page, or the window UI, sees the key. `true`: the key is used up.
+   * Not while a menu or a dialog of the UI has the keyboard, and not while a text is being composed.
+   */
+  const takeKey = (input: Input, from: 'page' | 'ui'): boolean => {
+    const id = modal || input.isComposing ? undefined : reserved(input);
+    if (id === undefined) {
+      return false;
+    }
+    deps.runCommand(id, window, from);
+    return true;
+  };
+
+  /** What a saved session keeps of the tabs as they were last published (`keptOfTabs`). */
+  let keptTabs = '';
+  const tabs = createTabController({
+    session: profile.session,
+    area,
+    history: profile.history,
+    favicons: profile.favicons,
+    certificateExceptions: profile.certificateExceptions,
+    publish: (state) => {
+      publisher.set('tabs', state);
+      // Most of what is published is nothing a session keeps: a title, a sound, a search of the page.
+      const kept = keptOfTabs(state);
+      if (kept !== keptTabs) {
+        keptTabs = kept;
+        deps.onChanged(window);
+      }
+    },
+    onPageLeft: (tabId) => services.prompts.cancelForTab(tabId),
+    windowFocused: () => !base.isDestroyed() && base.isFocused(),
+    onKeyboardLeft: (tabId) => {
+      // The view that had the keyboard is hidden: without this, every key would go to a page nobody sees.
+      if (!ui.webContents.isDestroyed()) {
+        ui.webContents.focus();
+        emit('page', { kind: 'left', tabId });
+      }
+    },
+    onKeyboardEntered: (tabId) => emit('page', { kind: 'entered', tabId }),
+    onPopupBlocked: () => window.notify({ message: 'Pop-up blocked' }),
+    onExternal: (request) => services.openExternal(request),
+    onKey: (input) => {
+      // The person tabs on in the page while one of its questions lies over it: the UI is told, and puts the
+      // question aside so that nothing they tab to is hidden under it.
+      const tabId = tabs.activeId();
+      if (tabId && asking.has(tabId) && movesFocus(input)) {
+        emit('page', { kind: 'tabbed', tabId });
+      }
+      return takeKey(input, 'page');
+    },
+    animatesFullscreen: mac,
+    confirmLeave: (page) => {
+      const { message, detail, buttons } = leaveQuestion(page);
+      // The page waits for the answer, so the question cannot be one of the window UI's dialogs.
+      const choice = dialog.showMessageBoxSync(base, {
+        type: 'question',
+        message,
+        detail,
+        buttons: [...buttons],
+        defaultId: STAY_BUTTON,
+        cancelId: STAY_BUTTON,
+        noLink: true,
+      });
+      return choice === LEAVE_BUTTON;
+    },
+    onPageFullscreen: (full) => {
+      pageFullscreen = full;
+      area.setFullPage(full);
+      // Electron takes the window out of full screen when a page gives the screen back by itself. A page that
+      // was closed while it had the screen leaves the window there: bring it back, unless the person had put
+      // the window in full screen themselves.
+      if (!full && !ownFullscreen && base.isFullScreen()) {
+        base.setFullScreen(false);
+      }
+      publishWindow();
+    },
+    onContextMenu: (tabId, contents, params, origin) =>
+      showPageMenu(contents, params, {
+        base,
+        origin,
+        settings: services.settings,
+        private: profile.private,
+        openTab: (url, { background }) => tabs.open(url, { background, afterId: tabId }),
+        openWindow: (url, options) => deps.openWindow({ url, private: options.private }),
+        back: () => tabs.back(tabId),
+        forward: () => tabs.forward(tabId),
+        reload: () => tabs.reload(tabId),
+      }),
+    onEmpty: () => base.close(),
+  });
+
+  let promptIds = '';
+  /** The tabs of this window with a question open. */
+  let asking: ReadonlySet<string> = new Set();
+  const stopListening = [
+    services.bookmarks.subscribe(() => publisher.set('bookmarks', bookmarksShown())),
+    services.favicons.subscribe(() => publisher.set('bookmarks', bookmarksShown())),
+    services.settings.subscribe((value) => publisher.set('settings', value)),
+    profile.downloads.subscribe((value) => publisher.set('downloads', value)),
+    profile.permissions.subscribe((value) => publisher.set('sitePermissions', value)),
+    services.ai.subscribe((value) => publisher.set('ai', value)),
+    profile.history.subscribe(() => emit('invalidate', { topic: 'history' })),
+    services.prompts.subscribe((value) => {
+      const own = ownPrompts(value);
+      const ids = own.prompts.map((prompt) => prompt.id).join(' ');
+      if (ids !== promptIds) {
+        promptIds = ids;
+        asking = new Set(own.prompts.map((prompt) => prompt.tabId));
+        publisher.set('prompts', own);
+      }
+    }),
+  ];
+
+  let shown = false;
+  const show = (): void => {
+    if (!shown && !base.isDestroyed()) {
+      shown = true;
+      if (place?.maximized) {
+        base.maximize();
+      }
+      if (options.behind) {
+        base.showInactive();
+      } else {
+        base.show();
+      }
+      if (place?.fullscreen) {
+        ownFullscreen = true;
+        base.setFullScreen(true);
+      }
+      if (!options.behind) {
+        ui.webContents.focus();
+      }
+      deps.onShown?.(window);
+    }
+  };
+  const showAnyway = setTimeout(show, SHOW_ANYWAY_AFTER_MS);
+
+  const window: OrielWindow = {
+    base,
+    ui,
+    tabs,
+    profile,
+    sendCommand(id, from) {
+      if (!ui.webContents.isDestroyed()) {
+        ui.webContents.focus();
+        emit('command', { id, from });
+      }
+    },
+    notify: (notice) => emit('notice', notice),
+    openInternal(page) {
+      const state = tabs.state();
+      const holder = state.tabs.find(
+        (tab) => tab.content.kind === 'internal' && tab.content.page === page,
+      );
+      const active = state.tabs.find((tab) => tab.id === state.activeId);
+      if (holder) {
+        tabs.activate(holder.id);
+      } else if (active?.content.kind === 'internal' && active.content.page === 'newtab') {
+        tabs.navigate(active.id, internalUrl(page));
+      } else {
+        tabs.open(internalUrl(page), { afterId: active?.id });
+      }
+    },
+    isModal: () => modal,
+    toggleFullscreen() {
+      ownFullscreen = !base.isFullScreen();
+      base.setFullScreen(ownFullscreen);
+    },
+    snapshot: () => ({
+      // Where the window is when it is neither maximized nor in full screen: where it goes back to from there.
+      bounds: base.getNormalBounds(),
+      maximized: keptMaximized(
+        {
+          maximized: base.isMaximized(),
+          minimized: base.isMinimized(),
+          fullscreen: base.isFullScreen(),
+        },
+        maximized,
+      ),
+      // A page that has the whole screen is no reason to open the window that way the next time.
+      fullscreen: ownFullscreen && base.isFullScreen(),
+      tabs: tabs.records(),
+    }),
+  };
+
+  registerInvokeHandlers(
+    ui.webContents,
+    createWindowHandlers({
+      window,
+      services,
+      area,
+      snapshot: () => publisher.snapshot(),
+      runCommand: (id) => deps.runCommand(id, window, 'ui'),
+      onOverlay(open, hasKeyboard) {
+        if (open) {
+          // The window UI has something to show (a menu, a question from the page): a page that has the whole
+          // screen gives it back, so that what is asked is seen, and seen to come from the browser.
+          tabs.leaveFullscreen();
+        }
+        area.setRaised(open);
+        modal = hasKeyboard;
+      },
+      onUiReady() {
+        show();
+        deps.onUiReady?.();
+      },
+    }),
+  );
+
+  base.on('focus', () => {
+    publishWindow();
+    deps.onFocused(window);
+    // A page that had the keyboard may have been put away while the person was in another window.
+    tabs.settleKeyboard();
+  });
+  base.on('blur', publishWindow);
+  base.on('maximize', () => {
+    maximized = true;
+  });
+  base.on('unmaximize', () => {
+    maximized = false;
+  });
+  for (const moved of ['resize', 'move', 'maximize', 'unmaximize'] as const) {
+    // `on` is one signature per event name, and these four take the same listener.
+    (base.on as (event: typeof moved, listener: () => void) => void)(moved, () =>
+      deps.onChanged(window),
+    );
+  }
+  base.on('close', () => deps.onClosing(window));
+  base.on('enter-full-screen', () => {
+    // macOS can send a window to full screen from outside the browser (the green button, the Window menu).
+    // When a page is the reason, the page has said so before the window gets there. A page that has given the
+    // screen back since is no reason either, but then the window is on its way out again, and this is put right
+    // when it gets there.
+    if (mac && !pageFullscreen) {
+      ownFullscreen = true;
+    }
+    tabs.settleFullscreen(false);
+    publishWindow();
+    deps.onChanged(window);
+  });
+  base.on('leave-full-screen', () => {
+    ownFullscreen = false;
+    tabs.settleFullscreen(true);
+    publishWindow();
+    deps.onChanged(window);
+    // However the window left full screen, a page that had the whole screen has it no longer. Not from within
+    // this event: where the window leaves at once (Windows), the page that is the reason is still in the middle
+    // of giving the screen back, and would be sent a key it has no use for.
+    setImmediate(() => {
+      if (!base.isDestroyed()) {
+        tabs.leaveFullscreen();
+      }
+    });
+  });
+
+  // The UI is one document for the life of the window: it never navigates, and a reload starts it lowered.
+  ui.webContents.on('will-navigate', (event) => event.preventDefault());
+  ui.webContents.on('focus', () => tabs.keyboardInUi());
+  ui.webContents.on('did-start-loading', () => {
+    area.setRaised(false);
+    modal = false;
+  });
+  ui.webContents.on('before-input-event', (event, input) => {
+    if (takeKey(input, 'ui')) {
+      event.preventDefault();
+    }
+  });
+  ui.webContents.loadURL(SHELL_URL).catch((error: unknown) => {
+    console.error('Oriel: the window UI did not load.', error);
+    show();
+  });
+
+  // The system, or the appearance setting, went from light to dark or back: what shows around and before the
+  // UI's own paint follows.
+  const followTheme = (): void => {
+    const { color, symbol: symbolColor } = chromeNow();
+    base.setBackgroundColor(color);
+    if (!mac) {
+      base.setTitleBarOverlay({ color, symbolColor, height: STRIP_HEIGHT });
+    }
+  };
+  nativeTheme.on('updated', followTheme);
+
+  base.on('closed', () => {
+    nativeTheme.off('updated', followTheme);
+    clearTimeout(showAnyway);
+    for (const stop of stopListening) {
+      stop();
+    }
+    for (const tab of tabs.state().tabs) {
+      services.prompts.cancelForTab(tab.id);
+    }
+    tabs.dispose();
+    if (!ui.webContents.isDestroyed()) {
+      ui.webContents.close();
+    }
+    deps.onClosed(window);
+  });
+
+  if (options.tabs?.length) {
+    tabs.openRecords(options.tabs);
+  } else {
+    tabs.open(options.url ?? (services.settings.get().homepage || NEW_TAB_URL));
+  }
+  return window;
+}

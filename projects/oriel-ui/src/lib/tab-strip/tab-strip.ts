@@ -114,6 +114,28 @@ export class OriTabStrip {
     this.refocus.set(null);
   });
 
+  /** The tab a move was asked for and the place it had then, until the shell has moved it. */
+  private readonly moved = signal<{ id: string; index: number } | null>(null);
+
+  // WCAG 2.4.3 for a move as well. When the shell puts a tab somewhere else, the tab's element may be taken out
+  // and put back in, and focus drops to <body> with it: the next key press would go nowhere. Once the strip
+  // shows the tab at its new place, focus goes to it.
+  private readonly keepFocusOnMovedTab = afterRenderEffect(() => {
+    const pending = this.moved();
+    const index = this.tabs().findIndex((tab) => tab.id === pending?.id);
+    if (!pending || index === pending.index) {
+      return; // nothing moved yet — wait for the shell
+    }
+    const tab = this.tabRefs().find((ref) => ref.value() === pending.id)?.element;
+    const bar = untracked(this.bar).nativeElement;
+    const active = bar.ownerDocument.activeElement;
+    // Not when the person has gone elsewhere meanwhile. The tab's own menu, still closing, is not elsewhere.
+    if (active === bar.ownerDocument.body || bar.contains(active) || active?.closest('.ori-tab-menu')) {
+      tab?.focus();
+    }
+    this.moved.set(null);
+  });
+
   protected readonly view = computed(() => {
     const tabs = this.tabs();
     return tabs.map((tab, index) => ({
@@ -147,7 +169,19 @@ export class OriTabStrip {
 
   protected move(id: string, toIndex: number): void {
     if (toIndex >= 0 && toIndex < this.tabs().length) {
+      this.moved.set({ id, index: this.tabs().findIndex((tab) => tab.id === id) });
       this.moveTab.emit({ id, toIndex });
+    }
+  }
+
+  /**
+   * Focus that lands elsewhere in the strip is where the person is now. A move that was asked for and never
+   * made (the shell may refuse one) must not bring focus back to its tab later.
+   */
+  protected forgetMove(event: FocusEvent): void {
+    const pending = this.moved();
+    if (pending && this.tabRefs().find((ref) => ref.value() === pending.id)?.element !== event.target) {
+      this.moved.set(null);
     }
   }
 

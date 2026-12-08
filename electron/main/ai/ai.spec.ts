@@ -1,0 +1,827 @@
+import { describe, expect, it } from 'vitest';
+import type { PermissionSetting, SitePermissionsState } from '@oriel/contract';
+import type { Caller, FromMain } from '../../ai-host/protocol';
+import { createStore } from '../store';
+import { type AiService, createAi } from './ai';
+import type { CallingPage, GatePermissions } from './ai-gate';
+import { RESTART_DELAYS_MS } from './ai-policy';
+import type { FileState } from './ai-state';
+import type { CatalogueModel, OfferedModel, ShippedModel } from './catalogue';
+import type { HostProcess } from './host-supervisor';
+import type { ModelStore } from './model-store';
+
+const MODEL: CatalogueModel = {
+  id: 'fieldwork-small',
+  name: 'Fieldwork Small',
+  publisher: 'Fieldwork',
+  licence: 'Apache License 2.0',
+  file: 'fieldwork-small.gguf',
+  sizeBytes: 1000,
+  sha256: 'a'.repeat(64),
+  url: 'https://models.example/fieldwork-small.gguf',
+  minMemoryBytes: 2000,
+  format: 'gemma4',
+  contextTokens: 2048,
+};
+const FILE = '/profile/oriel/models/fieldwork-small.gguf';
+const TIDES = 'https://tides.example';
+
+type Session = 'normal' | 'private';
+
+/** Lets everything that is ready to run, run. */
+const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** A store of the file that notes what it was asked. */
+function fakeFiles(initial: FileState = { kind: 'absent' }) {
+  const state = createStore<FileState>(initial);
+  const asked: string[] = [];
+  const made: OfferedModel[] = [];
+  /** What the file is found to be when it is looked at. */
+  const disk = { unchanged: true, confirm: (): Promise<boolean> => Promise.resolve(true) };
+  const make = (model: OfferedModel): ModelStore => {
+    made.push(model);
+    return {
+      model,
+      get: state.get,
+      subscribe: state.subscribe,
+      download: () => asked.push('download'),
+      cancel: () => asked.push('cancel'),
+      remove: () => asked.push('remove'),
+      path: () => (state.get().kind === 'ready' ? FILE : null),
+      confirm: () => {
+        asked.push('confirm');
+        return state.get().kind === 'ready' ? disk.confirm() : Promise.resolve(false);
+      },
+      unchanged: () => state.get().kind === 'ready' && disk.unchanged,
+      close: () => asked.push('close'),
+    };
+  };
+  return { state, asked, made, make, disk };
+}
+
+/** A host process that the test speaks for. */
+interface FakeProcess extends HostProcess {
+  readonly posted: FromMain[];
+  killed: boolean;
+  say(message: unknown): void;
+  exit(): void;
+}
+
+function fakeProcess(): FakeProcess {
+  let onMessage: (message: unknown) => void = () => undefined;
+  let onExit: (code: number) => void = () => undefined;
+  const process: FakeProcess = {
+    posted: [],
+    killed: false,
+    postMessage: (message) => process.posted.push(message),
+    on(
+      event: 'message' | 'exit',
+      listener: ((message: unknown) => void) & ((code: number) => void),
+    ) {
+      if (event === 'message') {
+        onMessage = listener;
+      } else {
+        onExit = listener;
+      }
+      return process;
+    },
+    kill() {
+      process.killed = true;
+      return true;
+    },
+    say: (message) => onMessage(message),
+    exit: () => onExit(1),
+  };
+  return process;
+}
+
+function fakePermissions(): GatePermissions & {
+  set(state: SitePermissionsState): void;
+  readonly questions: ((setting: PermissionSetting | null) => void)[];
+} {
+  const store = createStore<SitePermissionsState>({ sites: [] });
+  const questions: ((setting: PermissionSetting | null) => void)[] = [];
+  return {
+    get: store.get,
+    subscribe: store.subscribe,
+    set: store.set,
+    questions,
+    request: () => new Promise((resolve) => questions.push(resolve)),
+  };
+}
+
+const caller = (tab = 7): Caller => ({
+  webContentsId: tab,
+  renderProcessId: 3,
+  frameToken: '0'.repeat(32),
+  origin: TIDES,
+});
+
+function setup(
+  options: {
+    readonly file?: FileState;
+    readonly enabled?: boolean;
+    readonly memory?: number;
+    readonly files?: 'none' | 'broken';
+    /** The models that came with this copy, and where the file of the offered one stands. */
+    readonly shipped?: readonly ShippedModel[];
+    readonly shippedFile?: FileState;
+  } = {},
+) {
+  const files = fakeFiles(options.file);
+  const shipped = fakeFiles(options.shippedFile ?? { kind: 'checking' });
+  const enabled = createStore(options.enabled ?? true);
+  const hosts: FakeProcess[] = [];
+  /** Which host each session's pages are sent to, as it was said, oldest first. */
+  const registered: (readonly [Session, number | null])[] = [];
+  const timers: { readonly ms: number; readonly then: () => void; off: boolean }[] = [];
+  const pages = new Map<number, CallingPage<Session>>([
+    [7, { profile: 'normal', tabId: 'tab-7', tabUrl: `${TIDES}/za`, frameOrigin: TIDES }],
+  ]);
+  const permissions = fakePermissions();
+  const brokenFiles = (): ModelStore => {
+    throw new Error('no place');
+  };
+  const ai: AiService<Session> = createAi<Session, FakeProcess>({
+    totalMemory: options.memory ?? 4000,
+    catalogue: [MODEL],
+    files: options.files === 'none' ? null : options.files === 'broken' ? brokenFiles : files.make,
+    ...(options.shipped ? { shipped: { models: options.shipped, files: shipped.make } } : {}),
+    enabled,
+    host: {
+      fork: () => {
+        const process = fakeProcess();
+        hosts.push(process);
+        return process;
+      },
+      register: (session, process) =>
+        registered.push([session, process ? hosts.indexOf(process) : null]),
+      pageOf: (from) => pages.get(from.webContentsId),
+      contentsOf: () => [7],
+      now: () => 1_000_000,
+      after: (ms, then) => {
+        const timer = { ms, then, off: false };
+        timers.push(timer);
+        return () => {
+          timer.off = true;
+        };
+      },
+    },
+  });
+  const told: unknown[] = [];
+  ai.subscribe((value) => told.push(value.status));
+  return {
+    ai,
+    files,
+    shipped,
+    enabled,
+    hosts,
+    registered,
+    timers,
+    pages,
+    permissions,
+    told,
+    /** The newest host says that it listens and that its engine runs. */
+    async up(): Promise<FakeProcess> {
+      const host = hosts.at(-1);
+      host?.say({ type: 'ready' });
+      host?.say({ type: 'engine', state: 'ready', device: 'metal' });
+      await settle();
+      if (!host) {
+        throw new Error('no host was started');
+      }
+      return host;
+    },
+    /** Runs the wait that was set last. */
+    wait(): number | undefined {
+      const timer = timers.findLast((each) => !each.off);
+      if (timer) {
+        timer.off = true;
+        timer.then();
+      }
+      return timer?.ms;
+    },
+  };
+}
+
+const named = { path: FILE, format: 'gemma4', contextTokens: 2048 };
+
+describe('createAi', () => {
+  it('keeps the file of the model the computer is offered, and says where it stands', () => {
+    const { ai, files, told } = setup({ file: { kind: 'partial', receivedBytes: 300 } });
+    expect(files.made).toEqual([MODEL]);
+    expect(ai.get().status).toEqual({ kind: 'partial', receivedBytes: 300 });
+    files.state.set({ kind: 'downloading', receivedBytes: 500 });
+    files.state.set({ kind: 'ready' });
+    expect(told).toEqual([{ kind: 'downloading', receivedBytes: 500 }, { kind: 'ready' }]);
+    expect(ai.get().model?.id).toBe('fieldwork-small');
+  });
+
+  it('passes the person’s requests to the file, and stops it when the browser quits', () => {
+    const { ai, files } = setup({ enabled: false });
+    ai.download();
+    ai.cancel();
+    ai.remove();
+    ai.close();
+    expect(files.asked).toEqual(['download', 'cancel', 'remove', 'close']);
+  });
+
+  it('keeps no file and starts no host for a computer offered no model', () => {
+    const { ai, files, hosts } = setup({ memory: 1000 });
+    expect(files.made).toEqual([]);
+    expect(ai.get()).toEqual({ model: null, status: { kind: 'absent' } });
+    ai.download();
+    ai.restart();
+    ai.close();
+    expect(files.asked).toEqual([]);
+    expect(hosts).toEqual([]);
+  });
+
+  it('stays absent, with no host, when there is nowhere to keep the file', () => {
+    for (const files of ['none', 'broken'] as const) {
+      const { ai, hosts } = setup({ files });
+      expect(ai.get().status).toEqual({ kind: 'absent' });
+      expect(() => ai.download()).not.toThrow();
+      expect(ai.get().status).toEqual({ kind: 'absent' });
+      expect(hosts).toEqual([]);
+    }
+  });
+});
+
+describe('a model that came with Oriel', () => {
+  const { url: _fetched, ...rest } = MODEL;
+  const SHIPPED: ShippedModel = {
+    ...rest,
+    id: 'fieldwork-shipped',
+    file: 'fieldwork-shipped.gguf',
+  };
+  const NOT_THE_FILE: FileState = { kind: 'failed', reason: 'mismatch', receivedBytes: 0 };
+
+  it('is offered before one that would have to be fetched, and names no source', () => {
+    const { ai, files, shipped } = setup({ shipped: [SHIPPED] });
+    expect(shipped.made).toEqual([SHIPPED]);
+    expect(files.made).toEqual([]);
+    expect(ai.get()).toEqual({
+      model: {
+        id: 'fieldwork-shipped',
+        name: 'Fieldwork Small',
+        publisher: 'Fieldwork',
+        licence: 'Apache License 2.0',
+        sizeBytes: 1000,
+        source: null,
+      },
+      status: { kind: 'checking' },
+    });
+    shipped.state.set({ kind: 'ready' });
+    expect(ai.get().status).toEqual({ kind: 'ready' });
+  });
+
+  it('leaves a computer too small for it the model it can fetch', () => {
+    const { ai, files, shipped } = setup({ shipped: [{ ...SHIPPED, minMemoryBytes: 8000 }] });
+    expect(shipped.made).toEqual([]);
+    expect(files.made).toEqual([MODEL]);
+    expect(ai.get().model?.source).toBe('models.example');
+  });
+
+  it('is offered where nothing could be fetched', () => {
+    const { ai, hosts } = setup({
+      shipped: [SHIPPED],
+      shippedFile: { kind: 'ready' },
+      files: 'none',
+    });
+    expect(ai.get().status).toEqual({ kind: 'ready' });
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('answers pages from its file once that is checked, and not before', async () => {
+    const { shipped, up } = setup({ shipped: [SHIPPED] });
+    const host = await up();
+    expect(host.posted).toEqual([{ type: 'config', model: null }]);
+    shipped.state.set({ kind: 'ready' });
+    await settle();
+    expect(host.posted.at(-1)).toEqual({ type: 'config', model: named });
+  });
+
+  it('is said to have stopped when its file is not the listed one, and asking again looks at the file', () => {
+    const { ai, shipped } = setup({ shipped: [SHIPPED], shippedFile: NOT_THE_FILE });
+    expect(ai.get().status).toEqual({ kind: 'stopped' });
+    ai.restart();
+    expect(shipped.asked).toEqual(['download']);
+    shipped.state.set({ kind: 'checking' });
+    expect(ai.get().status).toEqual({ kind: 'checking' });
+    shipped.state.set({ kind: 'ready' });
+    expect(ai.get().status).toEqual({ kind: 'ready' });
+  });
+
+  it('is the only kind whose file is looked at when the model is started again', () => {
+    const { ai, files } = setup({ file: { kind: 'ready' } });
+    ai.restart();
+    expect(files.asked).not.toContain('download');
+  });
+});
+
+describe('the host', () => {
+  it('runs while the feature is switched on, and ends when it is switched off', async () => {
+    const { enabled, hosts, up, registered, ai } = setup({ enabled: false });
+    ai.attach({ session: 'normal', permissions: fakePermissions() });
+    expect(hosts).toEqual([]);
+    enabled.set(true);
+    expect(hosts).toHaveLength(1);
+    await up();
+    expect(registered).toEqual([['normal', 0]]);
+
+    enabled.set(false);
+    expect(hosts[0]?.killed).toBe(true);
+    expect(registered).toEqual([
+      ['normal', 0],
+      ['normal', null],
+    ]);
+    // On again: another process.
+    enabled.set(true);
+    expect(hosts).toHaveLength(2);
+  });
+
+  it('is sent a profile’s pages from when it listens, or from when the profile starts', async () => {
+    const { ai, up, registered } = setup();
+    ai.attach({ session: 'normal', permissions: fakePermissions() });
+    // Nobody listens yet.
+    expect(registered).toEqual([]);
+    await up();
+    ai.attach({ session: 'private', permissions: fakePermissions() });
+    expect(registered).toEqual([
+      ['normal', 0],
+      ['private', 0],
+    ]);
+    ai.detach('private');
+    ai.detach('private');
+    expect(registered.at(-1)).toEqual(['private', null]);
+    expect(registered).toHaveLength(3);
+  });
+
+  it('is told of the model once the file is ready, after the file was looked at again', async () => {
+    const { files, up } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    expect(files.asked).toEqual(['confirm']);
+    expect(host.posted).toEqual([{ type: 'config', model: named }]);
+  });
+
+  it('is told of no model until the file is ready, and again when it no longer is', async () => {
+    const { files, up } = setup();
+    const host = await up();
+    expect(host.posted).toEqual([{ type: 'config', model: null }]);
+
+    // How far a download has got is nothing the host needs to hear.
+    files.state.set({ kind: 'downloading', receivedBytes: 10 });
+    files.state.set({ kind: 'downloading', receivedBytes: 20 });
+    files.state.set({ kind: 'checking' });
+    await settle();
+    expect(host.posted).toHaveLength(1);
+
+    files.state.set({ kind: 'ready' });
+    await settle();
+    expect(host.posted.at(-1)).toEqual({ type: 'config', model: named });
+
+    // Removed: the host lets go of it.
+    files.state.set({ kind: 'absent' });
+    await settle();
+    expect(host.posted.at(-1)).toEqual({ type: 'config', model: null });
+    expect(host.posted).toHaveLength(3);
+  });
+
+  it('is told of no model when the file turns out not to be the checked one', async () => {
+    const { files, up } = setup({ file: { kind: 'ready' } });
+    files.disk.confirm = () => Promise.resolve(false);
+    const host = await up();
+    expect(host.posted).toEqual([{ type: 'config', model: null }]);
+  });
+
+  it('drops what an older look at the file finds out', async () => {
+    const { files, up } = setup({ file: { kind: 'ready' } });
+    let finish: (ok: boolean) => void = () => undefined;
+    files.disk.confirm = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const host = await up();
+    expect(host.posted).toEqual([]);
+    // The file is removed while it is being looked at.
+    files.state.set({ kind: 'absent' });
+    await settle();
+    finish(true);
+    await settle();
+    expect(host.posted).toEqual([{ type: 'config', model: null }]);
+  });
+});
+
+describe('a page that asks', () => {
+  it('is answered by the profile’s permissions once the model is ready', async () => {
+    const { ai, up, permissions } = setup({ file: { kind: 'ready' } });
+    ai.attach({ session: 'normal', permissions });
+    const host = await up();
+    host.posted.length = 0;
+
+    host.say({ type: 'ask', id: 1, op: 'availability', caller: caller() });
+    host.say({ type: 'ask', id: 2, op: 'create', caller: caller() });
+    expect(host.posted).toEqual([{ type: 'answer', id: 1, allowed: true }]);
+    permissions.questions[0]?.('allow');
+    await settle();
+    expect(host.posted.at(-1)).toEqual({ type: 'answer', id: 2, allowed: true });
+
+    // The person blocks the site: its conversations are over.
+    permissions.set({ sites: [{ origin: TIDES, grants: { 'language-model': 'block' } }] });
+    expect(host.posted.at(-1)).toEqual({ type: 'revoke', origin: TIDES, webContentsIds: [7] });
+  });
+
+  it('is refused while the file is not ready, or the engine has not said that it runs', async () => {
+    const { ai, hosts, permissions, files } = setup();
+    ai.attach({ session: 'normal', permissions });
+    permissions.set({ sites: [{ origin: TIDES, grants: { 'language-model': 'allow' } }] });
+    const host = hosts[0];
+    host?.say({ type: 'ready' });
+    await settle();
+    host?.say({ type: 'ask', id: 1, op: 'create', caller: caller() });
+    files.state.set({ kind: 'ready' });
+    await settle();
+    // The file is ready and the host knows of it, but its engine has not started.
+    host?.say({ type: 'ask', id: 2, op: 'create', caller: caller() });
+    host?.say({ type: 'engine', state: 'ready', device: 'cpu' });
+    host?.say({ type: 'ask', id: 3, op: 'create', caller: caller() });
+    expect(host?.posted.filter((message) => message.type === 'answer')).toEqual([
+      { type: 'answer', id: 1, allowed: false },
+      { type: 'answer', id: 2, allowed: false },
+      { type: 'answer', id: 3, allowed: true },
+    ]);
+  });
+
+  it('is refused when the file is not as it was checked, until it has been looked at again', async () => {
+    const { ai, up, permissions, files } = setup({ file: { kind: 'ready' } });
+    ai.attach({ session: 'normal', permissions });
+    permissions.set({ sites: [{ origin: TIDES, grants: { 'language-model': 'allow' } }] });
+    const host = await up();
+    host.posted.length = 0;
+    files.asked.length = 0;
+
+    files.disk.unchanged = false;
+    host.say({ type: 'ask', id: 1, op: 'create', caller: caller() });
+    expect(host.posted).toEqual([{ type: 'answer', id: 1, allowed: false }]);
+    expect(files.asked).toEqual(['confirm']);
+
+    // It hashed to the pin after all: the host is told of it anew, and pages are answered again.
+    files.disk.unchanged = true;
+    await settle();
+    host.say({ type: 'ask', id: 2, op: 'create', caller: caller() });
+    expect(host.posted.slice(1)).toEqual([
+      { type: 'config', model: named },
+      { type: 'answer', id: 2, allowed: true },
+    ]);
+  });
+
+  it('is refused once the feature is off, and a question of a host that is gone is nobody’s', async () => {
+    const { ai, up, permissions, enabled, hosts } = setup({ file: { kind: 'ready' } });
+    ai.attach({ session: 'normal', permissions });
+    const first = await up();
+    first.say({ type: 'ask', id: 1, op: 'create', caller: caller() });
+    enabled.set(false);
+    enabled.set(true);
+    const second = await up();
+    permissions.questions[0]?.('allow');
+    await settle();
+    expect(hosts).toHaveLength(2);
+    expect(first.posted.filter((message) => message.type === 'answer')).toEqual([]);
+    expect(second.posted.filter((message) => message.type === 'answer')).toEqual([]);
+  });
+
+  it('takes its question back through the host', async () => {
+    const { ai, up, permissions } = setup({ file: { kind: 'ready' } });
+    ai.attach({ session: 'normal', permissions });
+    const host = await up();
+    host.say({ type: 'ask', id: 1, op: 'create', caller: caller() });
+    host.say({ type: 'cancel', id: 1 });
+    permissions.questions[0]?.('allow');
+    await settle();
+    expect(host.posted.filter((message) => message.type === 'answer')).toEqual([]);
+  });
+});
+
+describe('an engine about to read the file', () => {
+  /** Looks at the file that the test ends when it likes, oldest first. */
+  function slowLooks(files: ReturnType<typeof fakeFiles>): ((ok: boolean) => void)[] {
+    const looks: ((ok: boolean) => void)[] = [];
+    files.disk.confirm = () => new Promise((resolve) => looks.push(resolve));
+    return looks;
+  }
+
+  it('is told yes, and not before the file has been looked at again', async () => {
+    const { files, up } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    host.posted.length = 0;
+    files.asked.length = 0;
+    const looks = slowLooks(files);
+
+    host.say({ type: 'load', id: 5 });
+    await settle();
+    expect(files.asked).toEqual(['confirm']);
+    expect(host.posted).toEqual([]);
+    looks[0]?.(true);
+    await settle();
+    // The answer and nothing else: the host knows of the model already.
+    expect(host.posted).toEqual([{ type: 'answer', id: 5, allowed: true }]);
+    expect(files.asked).toEqual(['confirm']);
+  });
+
+  it('is told no when the file is not the checked one any more, and then to answer nobody', async () => {
+    const { files, up } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    host.posted.length = 0;
+    files.disk.confirm = () => Promise.resolve(false);
+
+    host.say({ type: 'load', id: 5 });
+    await settle();
+    expect(host.posted).toEqual([
+      { type: 'answer', id: 5, allowed: false },
+      { type: 'config', model: null },
+    ]);
+  });
+
+  it('is told no when the file cannot be looked at, and yes again once it has been', async () => {
+    const { files, up } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    host.posted.length = 0;
+    files.disk.confirm = () => Promise.reject(new Error('the disk is gone'));
+
+    host.say({ type: 'load', id: 5 });
+    await settle();
+    expect(host.posted).toEqual([{ type: 'answer', id: 5, allowed: false }]);
+
+    // Nothing says by itself that the file can be read again: the next question is what has it looked at. That
+    // question is still answered with no, because the host was not told of this file since.
+    files.disk.confirm = () => Promise.resolve(true);
+    host.say({ type: 'load', id: 6 });
+    await settle();
+    host.say({ type: 'load', id: 7 });
+    await settle();
+    expect(host.posted.slice(1)).toEqual([
+      { type: 'answer', id: 6, allowed: false },
+      { type: 'config', model: named },
+      { type: 'answer', id: 7, allowed: true },
+    ]);
+  });
+
+  it('is told no when the host was told of no model while the file was looked at, whatever the look finds', async () => {
+    for (const found of [true, false]) {
+      const { files, up } = setup({ file: { kind: 'ready' } });
+      const host = await up();
+      host.posted.length = 0;
+      const looks = slowLooks(files);
+
+      host.say({ type: 'load', id: 5 });
+      // The person removes the model meanwhile.
+      files.state.set({ kind: 'absent' });
+      await settle();
+      expect(host.posted).toEqual([{ type: 'config', model: null }]);
+      looks[0]?.(found);
+      await settle();
+      // The host has its news already: it is not told a second time.
+      expect(host.posted, String(found)).toEqual([
+        { type: 'config', model: null },
+        { type: 'answer', id: 5, allowed: false },
+      ]);
+    }
+  });
+
+  it('is told no when the file was checked anew while it was looked at, though the model is the same', async () => {
+    const { files, up } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    host.posted.length = 0;
+    const looks = slowLooks(files);
+
+    host.say({ type: 'load', id: 5 });
+    files.state.set({ kind: 'checking' });
+    files.state.set({ kind: 'ready' });
+    await settle();
+    // The look that the new telling started ends first.
+    looks[1]?.(true);
+    await settle();
+    expect(host.posted).toEqual([
+      { type: 'config', model: null },
+      { type: 'config', model: named },
+    ]);
+    looks[0]?.(true);
+    await settle();
+    // What the host asked about was the file as it was told of it before.
+    expect(host.posted.at(-1)).toEqual({ type: 'answer', id: 5, allowed: false });
+    expect(host.posted).toHaveLength(3);
+  });
+
+  it('is told no while it has been told of no model, without a look at a file', async () => {
+    const { files, up } = setup();
+    const host = await up();
+    host.posted.length = 0;
+    files.asked.length = 0;
+
+    host.say({ type: 'load', id: 3 });
+    await settle();
+    expect(host.posted).toEqual([
+      { type: 'answer', id: 3, allowed: false },
+      { type: 'config', model: null },
+    ]);
+    expect(files.asked).toEqual([]);
+  });
+
+  it('is told no on a computer that is offered no model', async () => {
+    const { ai, hosts } = setup({ memory: 1000 });
+    void ai.probe();
+    hosts[0]?.say({ type: 'ready' });
+    hosts[0]?.say({ type: 'load', id: 2 });
+    await settle();
+    expect(hosts[0]?.posted).toEqual([{ type: 'answer', id: 2, allowed: false }]);
+  });
+
+  it('gets no answer once it is gone, and neither does the host that listens then', async () => {
+    for (const found of [true, false]) {
+      const { files, up, enabled } = setup({ file: { kind: 'ready' } });
+      const first = await up();
+      first.posted.length = 0;
+      const looks = slowLooks(files);
+
+      first.say({ type: 'load', id: 1 });
+      // The feature is switched off and on again while the file is looked at.
+      enabled.set(false);
+      enabled.set(true);
+      const second = await up();
+      looks[1]?.(true);
+      await settle();
+      expect(second.posted).toEqual([{ type: 'config', model: named }]);
+
+      // The new host numbers its questions from one as well: an answer to the old one's would be taken for its own.
+      looks[0]?.(found);
+      await settle();
+      expect(first.posted, String(found)).toEqual([]);
+      expect(second.posted, String(found)).toEqual([{ type: 'config', model: named }]);
+    }
+  });
+});
+
+describe('an engine in trouble', () => {
+  it('is said to be unusable when its own code cannot run here, and is not started again', () => {
+    const { ai, hosts, enabled, told } = setup({ file: { kind: 'ready' } });
+    hosts[0]?.say({ type: 'ready' });
+    hosts[0]?.say({ type: 'engine', state: 'failed', problem: 'native' });
+    expect(hosts[0]?.killed).toBe(true);
+    expect(ai.get().status).toEqual({ kind: 'unusable' });
+    expect(told).toEqual([{ kind: 'unusable' }]);
+
+    ai.restart();
+    enabled.set(false);
+    enabled.set(true);
+    expect(hosts).toHaveLength(1);
+    expect(ai.get().status).toEqual({ kind: 'unusable' });
+  });
+
+  it('is said to have stopped when the model cannot be loaded, and starts again when the person asks', async () => {
+    const { ai, up, hosts, told } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    host.say({ type: 'engine', state: 'failed', problem: 'model' });
+    expect(host.killed).toBe(true);
+    expect(ai.get().status).toEqual({ kind: 'stopped' });
+
+    ai.restart();
+    expect(hosts).toHaveLength(2);
+    expect(ai.get().status).toEqual({ kind: 'ready' });
+    expect(told).toEqual([{ kind: 'stopped' }, { kind: 'ready' }]);
+    const next = await up();
+    expect(next.posted).toEqual([{ type: 'config', model: named }]);
+  });
+
+  it('is started again when the host dies, and said to have stopped when it dies too often', async () => {
+    const { ai, up, hosts, wait, registered, told } = setup({ file: { kind: 'ready' } });
+    ai.attach({ session: 'normal', permissions: fakePermissions() });
+    const first = await up();
+    first.exit();
+    // Its pages are sent to nobody while there is no host.
+    expect(registered.at(-1)).toEqual(['normal', null]);
+    expect(ai.get().status).toEqual({ kind: 'ready' });
+    expect(wait()).toBe(RESTART_DELAYS_MS[0]);
+    const second = await up();
+    expect(registered.at(-1)).toEqual(['normal', 1]);
+    expect(second.posted).toEqual([{ type: 'config', model: named }]);
+
+    for (let death = 1; death < RESTART_DELAYS_MS.length; death++) {
+      hosts.at(-1)?.exit();
+      wait();
+    }
+    hosts.at(-1)?.exit();
+    expect(ai.get().status).toEqual({ kind: 'stopped' });
+    expect(told).toEqual([{ kind: 'stopped' }]);
+  });
+
+  it('says only the file’s state while the file is not ready, whatever the host does', async () => {
+    const { ai, up, told } = setup();
+    const host = await up();
+    host.say({ type: 'engine', state: 'failed', problem: 'model' });
+    expect(ai.get().status).toEqual({ kind: 'absent' });
+    expect(told).toEqual([]);
+  });
+});
+
+describe('a probe of the engine', () => {
+  it('starts the host with the feature off, says what the engine computes on, and ends the host again', async () => {
+    const { ai, hosts, up } = setup({ enabled: false });
+    expect(hosts).toHaveLength(0);
+    const probe = ai.probe();
+    expect(hosts).toHaveLength(1);
+    const host = await up();
+    await expect(probe).resolves.toBe('metal');
+    expect(host.killed).toBe(true);
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('needs no model: a computer that is offered none is probed all the same', async () => {
+    const { ai, hosts, up } = setup({ memory: 1000 });
+    expect(ai.get().model).toBeNull();
+    const probe = ai.probe();
+    await up();
+    await expect(probe).resolves.toBe('metal');
+    expect(hosts[0]?.killed).toBe(true);
+  });
+
+  it('says no when the engine’s own code cannot run here, and from then on at once', async () => {
+    const { ai, hosts } = setup({ enabled: false });
+    const probe = ai.probe();
+    hosts[0]?.say({ type: 'ready' });
+    hosts[0]?.say({ type: 'engine', state: 'failed', problem: 'native' });
+    await expect(probe).resolves.toBeNull();
+    expect(hosts[0]?.killed).toBe(true);
+    await expect(ai.probe()).resolves.toBeNull();
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('leaves the host that the feature keeps', async () => {
+    const { ai, hosts, up } = setup();
+    const host = await up();
+    await expect(ai.probe()).resolves.toBe('metal');
+    expect(host.killed).toBe(false);
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('answers every probe that waits, and keeps the host until the last of them is answered', async () => {
+    const { ai, hosts, up } = setup({ enabled: false });
+    const probes = [ai.probe(), ai.probe()];
+    expect(hosts).toHaveLength(1);
+    await up();
+    await expect(Promise.all(probes)).resolves.toEqual(['metal', 'metal']);
+    expect(hosts[0]?.killed).toBe(true);
+  });
+
+  it('is answered with no when the browser quits first', async () => {
+    const { ai, hosts } = setup({ enabled: false });
+    const probe = ai.probe();
+    ai.close();
+    await expect(probe).resolves.toBeNull();
+    expect(hosts[0]?.killed).toBe(true);
+  });
+});
+
+describe('quitting', () => {
+  it('ends the host, sends its pages to nobody and lets go of the file', async () => {
+    const { ai, up, files, registered, enabled, hosts } = setup({ file: { kind: 'ready' } });
+    ai.attach({ session: 'normal', permissions: fakePermissions() });
+    const host = await up();
+    files.asked.length = 0;
+    ai.close();
+    expect(host.killed).toBe(true);
+    expect(registered.at(-1)).toEqual(['normal', null]);
+    expect(files.asked).toEqual(['close']);
+    // Nothing starts after that.
+    enabled.set(false);
+    enabled.set(true);
+    ai.restart();
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('does not mind a session that is gone already', async () => {
+    const files = fakeFiles({ kind: 'ready' });
+    const process = fakeProcess();
+    const ai = createAi<Session, FakeProcess>({
+      totalMemory: 4000,
+      catalogue: [MODEL],
+      files: files.make,
+      enabled: createStore(true),
+      host: {
+        fork: () => process,
+        register: () => {
+          throw new Error('Object has been destroyed');
+        },
+        pageOf: () => undefined,
+        contentsOf: () => [],
+        now: () => 0,
+        after: () => () => undefined,
+      },
+    });
+    ai.attach({ session: 'normal', permissions: fakePermissions() });
+    process.say({ type: 'ready' });
+    await settle();
+    expect(() => ai.detach('normal')).not.toThrow();
+    expect(() => ai.close()).not.toThrow();
+  });
+});

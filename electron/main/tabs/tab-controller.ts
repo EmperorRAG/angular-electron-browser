@@ -1,0 +1,1206 @@
+import {
+  type ContextMenuParams,
+  type Input,
+  type NavigationEntry,
+  type Session,
+  type WebContents,
+  WebContentsView,
+  type WebPreferences,
+} from 'electron';
+import {
+  activeAfterClose,
+  type FindState,
+  INTERNAL_PAGE_TITLES,
+  moveItem,
+  NEW_TAB_URL,
+  type NewTabRequest,
+  type OriTabMove,
+  parseInternalUrl,
+  schemeOf,
+  securityOf,
+  type TabContent,
+  type TabState,
+  type TabsState,
+} from '@oriel/contract';
+import { isFaviconSource } from '../favicons/favicon-rules';
+import type { Favicons } from '../favicons/favicons';
+import type { ExternalRequest, HistoryStore, TabOwner } from '../services';
+import { type NavigationVerdict, navigationVerdict } from '../sessions/url-policy';
+import type { PageArea } from '../windows/page-area';
+import {
+  arrive,
+  type Awaited,
+  backTargets,
+  forwardTargets,
+  isVisit,
+  withFailed,
+  withoutFailed,
+} from './arrivals';
+import {
+  type CertificateGate,
+  createCertificateGate,
+  isCertificateError,
+  problemName,
+} from './certificate-rules';
+import { createKeyboard } from './keyboard';
+import { clampMoveIndex, indexAfterPinChange, insertIndex } from './tab-order';
+
+export interface TabControllerDeps {
+  readonly session: Session;
+  readonly area: PageArea;
+  readonly history: Pick<HistoryStore, 'record' | 'retitle'>;
+  /** The certificate problems the person chose to pass, for this run of the browser (see `certificate-rules`). */
+  readonly certificateExceptions: Set<string>;
+  /** Called with the new state after every change, at most once per turn of the event loop. */
+  readonly publish: (state: TabsState) => void;
+  /** A tab closed or went to another page: whatever its page was asking the person is over. */
+  readonly onPageLeft: (tabId: string) => void;
+  /** A page was stopped from opening a window. */
+  readonly onPopupBlocked: (tabId: string) => void;
+  /** A page went for an address that belongs to another app. It did not load; the person is asked what to do. */
+  readonly onExternal: (request: ExternalRequest) => void;
+  /** The person asked for the menu of something in a page: a right-click, the menu key, a long press. */
+  readonly onContextMenu: (
+    tabId: string,
+    contents: WebContents,
+    params: ContextMenuParams,
+    /** Where the page's top left corner is in the window: `params.x` and `params.y` count from there. */
+    origin: { readonly x: number; readonly y: number },
+  ) => void;
+  /** Fetches the icons pages name as theirs, and knows the one last seen on a site. */
+  readonly favicons: Pick<Favicons, 'fetch' | 'ofPage'>;
+  /**
+   * A key went down or up in a page, and the page has not seen it yet. `true`: the browser has used the key
+   * (a reserved shortcut) and the page must not get it.
+   */
+  readonly onKey: (input: Input) => boolean;
+  /**
+   * A page asks the person before it is left (`beforeunload`), usually because it holds work that is not saved.
+   * `closing`: its tab is being closed; otherwise the tab is going elsewhere or reloading. `true` lets the page
+   * go. The page waits for the answer, so it has to be there when this returns.
+   */
+  readonly confirmLeave: (page: { readonly title: string; readonly closing: boolean }) => boolean;
+  /** The page on show took the whole screen (a video, a game), or gave it back. */
+  readonly onPageFullscreen: (fullscreen: boolean) => void;
+  /**
+   * The window takes time to go into full screen and to come out of it, as macOS has it do. A page that gives
+   * the screen back on the way is not told so by Electron, and has to be told afterwards (`settleFullscreen`).
+   */
+  readonly animatesFullscreen: boolean;
+  /** The last tab was closed. */
+  readonly onEmpty: () => void;
+  /** The window is the one the person is working in. Only then is a view given the keyboard (see `keyboard`). */
+  readonly windowFocused: () => boolean;
+  /**
+   * The page that had the keyboard was put away, and the window UI draws what the tab shows in its place: the
+   * keyboard is the window UI's to take, and to put in what it draws for this tab.
+   */
+  readonly onKeyboardLeft: (tabId: string) => void;
+  /** A tab's page has taken the keyboard: the window UI is told, and lets go of the focus it had. */
+  readonly onKeyboardEntered: (tabId: string) => void;
+  readonly now?: () => number;
+}
+
+/** A tab's history, to give to another tab: a duplicate, a reopened tab, a restored session. */
+export interface TabHistory {
+  readonly entries: readonly NavigationEntry[];
+  readonly index: number;
+  /**
+   * The addresses among them whose page failed to load and has not loaded since, oldest first. Getting to one
+   * of them is a visit, also by a step or in a tab opened again. Kept while the browser runs, never on disk.
+   */
+  readonly failed?: readonly string[];
+}
+
+/** A tab as a saved session keeps it: its history, and how it stood in the strip. */
+export interface TabRecord extends TabHistory {
+  readonly pinned: boolean;
+  readonly active: boolean;
+}
+
+export interface OpenOptions extends Omit<NewTabRequest, 'url'> {
+  readonly pinned?: boolean;
+  /** Start with this history instead of one address. */
+  readonly history?: TabHistory;
+  /** Where in the strip. Without it: after `afterId`, or last. */
+  readonly index?: number;
+  /** Its page takes keyboard focus as soon as it shows: the person opened it from a page they were in. */
+  readonly focus?: boolean;
+}
+
+export type ZoomChange = 'in' | 'out' | 'reset';
+
+export interface TabController {
+  /** Opens a tab and returns its id. An address that may not load opens the new tab page instead. */
+  open(url?: string, options?: OpenOptions): string;
+  /**
+   * Opens a tab for each record, after the tabs there are, in the order given: a session that comes back. Only
+   * the active one loads now; the others load when they are first shown.
+   */
+  openRecords(records: readonly TabRecord[]): void;
+  /**
+   * Closes a tab. A web page is asked first and may have the person confirm (`confirmLeave`), so the tab can
+   * still be there afterwards. Asked again while the page has not answered, the tab closes without its leave.
+   */
+  close(id: string): void;
+  /** `false` when there is no such tab. */
+  activate(id: string): boolean;
+  /** Goes `by` tabs along the strip, wrapping at the ends. */
+  activateRelative(by: number): void;
+  /** Goes to the tab at `index`, or to the last one when there are fewer. */
+  activateIndex(index: number): void;
+  move(move: OriTabMove): void;
+  pin(id: string, pinned: boolean): void;
+  mute(id: string, muted: boolean): void;
+  /** Opens a copy of a tab, history included, next to it. Returns the copy's id. */
+  duplicate(id: string): string | null;
+  /** Reopens the tab closed last, where it was. */
+  reopen(): boolean;
+  /** `typed`: the person entered the address, as opposed to following a link or a bookmark. */
+  navigate(id: string, url: string, options?: { readonly typed?: boolean }): void;
+  back(id: string): void;
+  forward(id: string): void;
+  reload(id: string, options?: { readonly ignoreCache?: boolean }): void;
+  stop(id: string): void;
+  /**
+   * Loads the page behind a certificate warning anyway. Nothing happens unless the tab shows a warning about
+   * `failedUrl` that may be passed.
+   */
+  proceed(id: string, failedUrl: string): void;
+  openFind(id: string): void;
+  queryFind(id: string, query: string): void;
+  stepFind(id: string, forward: boolean): void;
+  closeFind(id: string): void;
+  zoom(id: string, change: ZoomChange): void;
+  print(id: string): void;
+  toggleDevTools(id: string): void;
+  /** Opens the newest window the tab's page was stopped from opening. */
+  openBlockedPopup(id: string): void;
+  /** Moves keyboard focus into the active tab's page, when a web page is showing. */
+  focusPage(): boolean;
+  /** The window UI's view has gained the keyboard: no page has it. */
+  keyboardInUi(): void;
+  /** The window has become the one the person is working in: the keyboard goes where it belongs by now. */
+  settleKeyboard(): void;
+  /** Brings a page that has the whole screen back into the window. `false` when none had it. */
+  leaveFullscreen(): boolean;
+  /**
+   * The window has arrived in full screen, or (`out`) has come back out of it: a page that gave the screen back
+   * on the way can be told now.
+   */
+  settleFullscreen(out: boolean): void;
+  activeId(): string | null;
+  has(id: string): boolean;
+  /** The tab a page belongs to, if it is one of this window's. */
+  ownerOf(contents: WebContents): TabOwner | undefined;
+  /** Each tab as a saved session keeps it, in strip order. */
+  records(): readonly TabRecord[];
+  state(): TabsState;
+  /** Closes every tab's web contents. The window is going away. */
+  dispose(): void;
+}
+
+interface Tab {
+  readonly id: string;
+  readonly view: WebContentsView;
+  title: string;
+  url: string;
+  /** Where the window UI shows the page's icon from, once the main process has fetched it. */
+  favicon: string | null;
+  loading: boolean;
+  audible: boolean;
+  pinned: boolean;
+  content: TabContent;
+  pendingUrl: string | null;
+  /**
+   * The address the whole tab is on its way to, whoever sent it there, as it stands after any redirect. Until
+   * the page arrives or the load gives up. A server there may ask the person to sign in (`TabOwner.goingTo`).
+   */
+  goingTo: string | null;
+  /** The person sent this tab somewhere from the address bar: its page takes keyboard focus once it shows. */
+  wantsFocus: boolean;
+  /** The navigation on its way was typed by the person. */
+  typed: boolean;
+  find: FindState | null;
+  /** The id of the newest `findInPage` request; older results are dropped. */
+  findRequest: number;
+  /** The tab went to another page with its find bar open: the page is searched once it has loaded. */
+  findAfterLoad: boolean;
+  /** Addresses of the windows the page was stopped from opening, oldest first. */
+  blockedPopups: readonly string[];
+  /** When the person last pressed a key or a button in the page. */
+  lastInputAt: number;
+  /** History to load when the tab is first shown: a restored tab costs nothing until then. */
+  waiting: TabHistory | null;
+  /**
+   * Where a navigation the browser started may end, and arriving is no visit to record: a step back or forward
+   * through the tab's history, a reload of the page on show, a tab that comes back with its history. The person
+   * has been there, and history has it. `null`: whatever arrives next is a visit.
+   */
+  awaited: Awaited;
+  /** The addresses whose page failed to load in this tab and has not loaded since (see `TabHistory.failed`). */
+  failed: readonly string[];
+  /** Its page has the whole screen (HTML full screen). */
+  fullscreen: boolean;
+  /**
+   * When its page gave the whole screen back, for as long as the page may not have been told that it did (see
+   * `settle`). `null`: it knows.
+   */
+  leftScreenAt: number | null;
+  /** The tab was asked to close: what to keep of it for "Reopen closed tab" once its page has gone. */
+  closing: ClosedTab | null;
+  /** Which of its requests may go on past a certificate problem, and whether its warning may be passed. */
+  readonly certificates: CertificateGate;
+}
+
+interface ClosedTab extends TabHistory {
+  readonly position: number;
+  readonly pinned: boolean;
+}
+
+/** `ERR_ABORTED`: the load was replaced or became a download. Not a failure to show. */
+const ABORTED = -3;
+const ZOOM_STEPS = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+const CLOSED_TABS_KEPT = 25;
+const BLOCKED_POPUPS_KEPT = 10;
+/** How long after a key or a click a page may open a window: Chromium's own allowance for user activation. */
+const POPUP_GRACE_MS = 5000;
+/**
+ * A window is at rest again within this long of a page giving the whole screen back: macOS takes most of a second
+ * to move a window into full screen, and as long again to bring it out.
+ */
+const FULLSCREEN_SETTLE_MS = 3000;
+
+/** What every tab's page runs with. A page opened by another page gets the same, whatever it asked for. */
+const PAGE_PREFERENCES = {
+  sandbox: true,
+  contextIsolation: true,
+  nodeIntegration: false,
+  webviewTag: false,
+  safeDialogs: true,
+  // Focus moves when the person or the shell moves it, never because a page loaded.
+  focusOnNavigation: false,
+  autoplayPolicy: 'document-user-activation-required',
+} as const satisfies WebPreferences;
+
+// Pages may not declare parts of themselves a window drag region: Electron honours `app-region` in every page.
+const NO_DRAG_REGIONS =
+  'html, html * { app-region: no-drag !important; -webkit-app-region: no-drag !important; }';
+
+let created = 0;
+
+function contentFor(url: string): TabContent {
+  const address = parseInternalUrl(url);
+  return address ? { kind: 'internal', page: address.page, path: address.path } : { kind: 'web' };
+}
+
+function titleFor(content: TabContent, contents: WebContents, url: string): string {
+  return content.kind === 'internal'
+    ? INTERNAL_PAGE_TITLES[content.page]
+    : contents.getTitle() || url;
+}
+
+function hostOf(url: string): string {
+  return URL.canParse(url) ? new URL(url).host : '';
+}
+
+/** `https://example.com` for a page on the web; `''` for anything without an origin of its own. */
+function originOf(url: string): string {
+  const origin = URL.canParse(url) ? new URL(url).origin : 'null';
+  return origin === 'null' ? '' : origin;
+}
+
+function withoutFragment(url: string): string {
+  const hash = url.indexOf('#');
+  return hash < 0 ? url : url.slice(0, hash);
+}
+
+/** Only pages on the web or on disk go into history; Oriel's own pages and error pages do not. */
+function isRecorded(url: string): boolean {
+  return ['http', 'https', 'file'].includes(schemeOf(url));
+}
+
+/** One window's tabs: their native views, what each one shows, and which is active. */
+export function createTabController(deps: TabControllerDeps): TabController {
+  const now = deps.now ?? Date.now;
+  let tabs: readonly Tab[] = [];
+  let closed: readonly ClosedTab[] = [];
+  let activeId: string | null = null;
+  let pending = false;
+  let disposed = false;
+  /** The page on show has the whole screen. */
+  let fullscreen = false;
+
+  const find = (id: string): Tab | undefined => tabs.find((tab) => tab.id === id);
+  const active = (): Tab | undefined => (activeId ? find(activeId) : undefined);
+
+  /**
+   * The page that had the keyboard was put away for something the window UI draws. The window UI is told once
+   * the state that shows what took the page's place has gone out, so it knows what it is being handed.
+   */
+  let keyboardLeft = false;
+  // The keyboard follows the page area: a view that is put away never keeps it.
+  const keyboard = createKeyboard<Tab>({
+    windowFocused: deps.windowFocused,
+    focusPage: (tab) => tab.view.webContents.focus(),
+    focusUi: () => {
+      keyboardLeft = true;
+    },
+    afterThisMoment: (done) => {
+      setImmediate(done);
+    },
+  });
+  const pinnedCount = (): number => tabs.filter((tab) => tab.pinned).length;
+
+  function snapshot(tab: Tab): TabState {
+    const contents = tab.view.webContents;
+    const history = contents.navigationHistory;
+    return {
+      id: tab.id,
+      title: tab.title,
+      url: tab.url,
+      favicon: tab.content.kind === 'web' ? tab.favicon : null,
+      loading: tab.loading,
+      audible: tab.audible,
+      muted: contents.isAudioMuted(),
+      pinned: tab.pinned,
+      crashed: tab.content.kind === 'crashed',
+      content: tab.content,
+      pendingUrl: tab.pendingUrl,
+      canGoBack: history.canGoBack(),
+      canGoForward: history.canGoForward(),
+      security: securityOf(tab.url),
+      zoomPercent: Math.round(contents.getZoomFactor() * 100),
+      find: tab.find,
+      blockedPopups: tab.blockedPopups.length,
+    };
+  }
+
+  function state(): TabsState {
+    return { tabs: tabs.map(snapshot), activeId, canReopenClosed: closed.length > 0 };
+  }
+
+  /** Publishes once the current turn's changes are all in. */
+  function changed(): void {
+    if (pending || disposed) {
+      return;
+    }
+    pending = true;
+    queueMicrotask(() => {
+      pending = false;
+      if (disposed) {
+        return;
+      }
+      deps.publish(state());
+      if (keyboardLeft) {
+        keyboardLeft = false;
+        handKeyboardOn();
+      }
+    });
+  }
+
+  /** Carries out what `keyboard` decided, by what the active tab shows now that the turn's changes are in. */
+  function handKeyboardOn(): void {
+    const tab = active();
+    if (!tab) {
+      return;
+    }
+    if (tab.content.kind === 'web') {
+      // It shows a page after all: the turn went on after the keyboard was sent to the window UI.
+      tab.view.webContents.focus();
+      keyboard.pageFocused(tab);
+    } else {
+      deps.onKeyboardLeft(tab.id);
+    }
+  }
+
+  /** The native view shows only for a web page; the window UI draws every other kind of content. */
+  function sync(): void {
+    const tab = active();
+    if (tab?.waiting) {
+      const history = tab.waiting;
+      tab.waiting = null;
+      restore(tab, history);
+    }
+    const page = tab?.content.kind === 'web' ? tab : undefined;
+    // Only the page on show may have the whole screen: one that is put away gives it back.
+    for (const other of tabs) {
+      if (other.fullscreen && other !== page) {
+        exitFullscreen(other);
+      }
+    }
+    deps.area.show(page?.view ?? null);
+    const full = page?.fullscreen ?? false;
+    if (full !== fullscreen) {
+      fullscreen = full;
+      deps.onPageFullscreen(full);
+    }
+    settle(false);
+    if (page?.wantsFocus) {
+      page.wantsFocus = false;
+      page.view.webContents.focus();
+      keyboard.pageFocused(page);
+    }
+    keyboard.shown(page ?? null);
+    changed();
+  }
+
+  /**
+   * Tells the page on show that it has the whole screen no longer, when it may not have heard. Chromium sends a
+   * page that news together with its size, and while the window is on its way into full screen or out of it
+   * Electron goes on saying that the page has the screen. Nothing is sent once the window has arrived, so a page
+   * that gave the screen back on the way would keep laying itself out for a screen it does not have. Being given
+   * its size again, when the window arrives and when the page is next on show, is what tells it.
+   */
+  function settle(atRest: boolean): void {
+    const tab = active();
+    if (tab?.content.kind !== 'web' || tab.leftScreenAt === null) {
+      return;
+    }
+    deps.area.resync();
+    if (atRest || now() - tab.leftScreenAt > FULLSCREEN_SETTLE_MS) {
+      tab.leftScreenAt = null;
+    }
+  }
+
+  /**
+   * Has a page give the whole screen back. Escape is how a person does that, and Chromium takes the key before
+   * the page can, so sending one is the way out that no page can refuse.
+   */
+  function exitFullscreen(tab: Tab): void {
+    const contents = tab.view.webContents;
+    if (!contents.isDestroyed()) {
+      contents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+      contents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    }
+  }
+
+  function load(tab: Tab, url: string): void {
+    tab.pendingUrl = url;
+    // A failed load is reported by `did-fail-load`; the rejection carries nothing more.
+    tab.view.webContents.loadURL(url).catch(() => undefined);
+    changed();
+  }
+
+  function restore(tab: Tab, history: TabHistory): void {
+    const entry = history.entries[history.index];
+    tab.awaited = entry ? new Set([entry.url]) : null;
+    tab.failed = history.failed ?? [];
+    tab.view.webContents.navigationHistory
+      .restore({ entries: [...history.entries], index: history.index })
+      .catch(() => undefined);
+  }
+
+  function historyOf(tab: Tab): TabHistory {
+    if (tab.waiting) {
+      return tab.waiting;
+    }
+    const history = tab.view.webContents.navigationHistory;
+    const entries = history.getAllEntries();
+    return entries.length
+      ? { entries, index: history.getActiveIndex(), failed: tab.failed }
+      : { entries: [{ url: tab.url, title: tab.title }], index: 0, failed: tab.failed };
+  }
+
+  /** Has history take a visit to the page the tab has arrived at. */
+  function record(tab: Tab, url: string, typed: boolean): void {
+    if (isRecorded(url)) {
+      deps.history.record({ url, title: tab.title, typed, at: now() });
+    }
+  }
+
+  function forget(tab: Tab): void {
+    const ids = tabs.map((each) => each.id);
+    tabs = tabs.filter((each) => each !== tab);
+    activeId = activeAfterClose(ids, tab.id, activeId);
+    deps.onPageLeft(tab.id);
+    sync();
+    if (!tabs.length && !disposed) {
+      deps.onEmpty();
+    }
+  }
+
+  function setZoom(tab: Tab, change: ZoomChange): void {
+    const contents = tab.view.webContents;
+    const current = Math.round(contents.getZoomFactor() * 100);
+    const next =
+      change === 'reset'
+        ? 100
+        : change === 'in'
+          ? (ZOOM_STEPS.find((step) => step > current) ?? current)
+          : (ZOOM_STEPS.findLast((step) => step < current) ?? current);
+    contents.setZoomFactor(next / 100);
+    changed();
+  }
+
+  function runFind(tab: Tab, forward: boolean, isNew: boolean): void {
+    if (!tab.find?.query || tab.content.kind !== 'web') {
+      return;
+    }
+    tab.findRequest = tab.view.webContents.findInPage(tab.find.query, {
+      forward,
+      findNext: isNew,
+    });
+  }
+
+  /**
+   * Judges an address a page wants to go to. One that belongs to another app is passed on for the person to
+   * decide, but only if they have just acted in the page: a page left alone cannot keep asking.
+   */
+  function pageVerdict(tab: Tab, url: string, mainFrame: boolean): NavigationVerdict {
+    const verdict = navigationVerdict({ url, initiator: 'page', mainFrame });
+    if (verdict === 'external' && now() - tab.lastInputAt <= POPUP_GRACE_MS) {
+      deps.onExternal({ tabId: tab.id, origin: originOf(tab.url), url });
+    }
+    return verdict;
+  }
+
+  function watch(tab: Tab): void {
+    const contents = tab.view.webContents;
+
+    contents.on('focus', () => {
+      keyboard.pageFocused(tab);
+      deps.onKeyboardEntered(tab.id);
+    });
+    contents.on('did-start-loading', () => {
+      tab.loading = true;
+      changed();
+    });
+    contents.on('did-start-navigation', (details) => {
+      if (details.isMainFrame && !details.isSameDocument) {
+        tab.goingTo = details.url;
+      }
+    });
+    contents.on('did-redirect-navigation', (details) => {
+      if (details.isMainFrame) {
+        tab.goingTo = details.url;
+      }
+    });
+    contents.on('did-stop-loading', () => {
+      tab.loading = false;
+      tab.pendingUrl = null;
+      tab.goingTo = null;
+      // Nothing is on its way any more: what arrives from here on was not started by a step or a reload.
+      tab.awaited = null;
+      // The find bar stays open across pages: the new one is searched for the same words. Whether the load
+      // finished or was stopped, what there is of the page is what there is to search.
+      if (tab.findAfterLoad) {
+        tab.findAfterLoad = false;
+        runFind(tab, true, true);
+      }
+      changed();
+    });
+    contents.on('did-navigate', (_event, url) => {
+      tab.url = url;
+      tab.pendingUrl = null;
+      tab.goingTo = null;
+      tab.content = contentFor(url);
+      tab.title = titleFor(tab.content, contents, url);
+      tab.favicon = deps.favicons.ofPage(url);
+      tab.blockedPopups = [];
+      tab.certificates.clear();
+      if (tab.find) {
+        // The counts were the page before's, and so is any answer still on its way. This page is searched
+        // once it has loaded (`did-stop-loading`).
+        tab.findRequest = 0;
+        tab.findAfterLoad = tab.find.query !== '';
+        tab.find = {
+          ...tab.find,
+          activeMatch: 0,
+          totalMatches: 0,
+          searching: tab.findAfterLoad ? 'page' : false,
+        };
+      }
+      void contents.insertCSS(NO_DRAG_REGIONS, { cssOrigin: 'user' }).catch(() => undefined);
+      const arrival = arrive(tab.awaited, url, false);
+      const failed = tab.failed.includes(url);
+      tab.awaited = arrival.awaited;
+      tab.failed = withoutFailed(tab.failed, url);
+      if (isVisit(arrival, failed)) {
+        record(tab, url, tab.typed);
+      }
+      tab.typed = false;
+      deps.onPageLeft(tab.id);
+      sync();
+    });
+    contents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (!isMainFrame) {
+        return;
+      }
+      // A new address within the same document (a single-page app's own navigation) is a visit; a jump to
+      // another part of the same page is not, and neither is a step back to where the person was.
+      const arrival = arrive(tab.awaited, url, true);
+      tab.awaited = arrival.awaited;
+      if (!arrival.returned && withoutFragment(url) !== withoutFragment(tab.url)) {
+        record(tab, url, false);
+      }
+      tab.url = url;
+      changed();
+    });
+    contents.on('did-fail-load', (_event, code, description, failedUrl, isMainFrame) => {
+      if (isMainFrame && (code !== ABORTED || tab.awaited?.has(failedUrl))) {
+        // The step or the reload came to nothing. What arrives next is something else.
+        tab.awaited = null;
+      }
+      // A load that another one replaced fails after that one has set out: only its own address is cleared.
+      if (isMainFrame && tab.goingTo === failedUrl) {
+        tab.goingTo = null;
+      }
+      if (!isMainFrame || code === ABORTED) {
+        return;
+      }
+      // The person has not seen this page yet. When a later try gets there, whatever kind it is, that is the visit.
+      tab.failed = withFailed(tab.failed, failedUrl);
+      tab.url = failedUrl;
+      tab.pendingUrl = null;
+      tab.wantsFocus = false;
+      tab.typed = false;
+      tab.title = failedUrl;
+      if (isCertificateError(code)) {
+        tab.content = {
+          kind: 'certificate',
+          error: problemName(description),
+          host: hostOf(failedUrl),
+          failedUrl,
+          passable: tab.certificates.failed({ code, description, failedUrl }),
+        };
+      } else {
+        tab.certificates.clear();
+        tab.content = { kind: 'error', code, description, failedUrl };
+      }
+      sync();
+    });
+    // Electron takes a yes here for any problem at all, so the yes is given only for what the person chose to
+    // pass. Left alone, the request is stopped and the load fails (`did-fail-load`).
+    contents.on('certificate-error', (event, url, error, certificate, callback, isMainFrame) => {
+      const request = {
+        url,
+        error,
+        fingerprint: certificate.fingerprint,
+        mainFrame: isMainFrame,
+      };
+      if (tab.certificates.met(request)) {
+        event.preventDefault();
+        callback(true);
+      }
+    });
+    contents.on('page-title-updated', (_event, title) => {
+      if (tab.content.kind === 'web') {
+        tab.title = title;
+        deps.history.retitle(tab.url, title);
+        changed();
+      }
+    });
+    contents.on('page-favicon-updated', (_event, icons) => {
+      const page = tab.url;
+      const icon = icons.find(isFaviconSource);
+      if (!icon || tab.content.kind !== 'web') {
+        return;
+      }
+      void deps.favicons.fetch(page, icon).then((address) => {
+        // The tab may have gone elsewhere, or have been closed, while the icon was on its way.
+        if (address && find(tab.id) === tab && tab.url === page && tab.favicon !== address) {
+          tab.favicon = address;
+          changed();
+        }
+      });
+    });
+    contents.on('audio-state-changed', (event) => {
+      tab.audible = event.audible;
+      changed();
+    });
+    contents.on('found-in-page', (_event, result) => {
+      // Chromium may report on its way to the answer: only its last report is the answer. And an answer to
+      // words or a page the tab has left behind is no answer at all.
+      if (tab.find && result.requestId === tab.findRequest && result.finalUpdate) {
+        tab.find = {
+          ...tab.find,
+          activeMatch: result.activeMatchOrdinal,
+          totalMatches: result.matches,
+          searching: false,
+        };
+        changed();
+      }
+    });
+    // Ctrl or Command with the wheel. Electron reports the wish; changing the zoom is ours to do.
+    contents.on('zoom-changed', (_event, direction) => setZoom(tab, direction));
+    // Reserved shortcuts are the browser's before they are the page's: no page can keep someone from opening a
+    // tab, closing one, or leaving the page with F6.
+    contents.on('before-input-event', (event, input) => {
+      if (deps.onKey(input)) {
+        event.preventDefault();
+      }
+    });
+    contents.on('input-event', (_event, input) => {
+      // A key reaches this event as `rawKeyDown`. Escape does not count: it is how a person, or the browser for
+      // them, takes the screen back from a page, and no sign that they want the page to open anything.
+      const key = input.type === 'rawKeyDown' || input.type === 'keyDown';
+      if (
+        input.type === 'mouseDown' ||
+        input.type === 'touchEnd' ||
+        (key && (input as Partial<Input>).key !== 'Escape')
+      ) {
+        tab.lastInputAt = now();
+      }
+    });
+    contents.on('enter-html-full-screen', () => {
+      tab.fullscreen = true;
+      tab.leftScreenAt = null;
+      sync();
+    });
+    contents.on('leave-html-full-screen', () => {
+      tab.fullscreen = false;
+      tab.leftScreenAt = deps.animatesFullscreen ? now() : null;
+      sync();
+    });
+    // A page with work that is not saved may ask before it is left (`beforeunload`). Electron wants the answer
+    // before this listener returns, which is why this is the browser's one native dialog.
+    contents.on('will-prevent-unload', (event) => {
+      const closing = tab.closing !== null;
+      // The person sees the page they are asked about.
+      activate(tab.id);
+      if (deps.confirmLeave({ title: tab.title, closing })) {
+        event.preventDefault();
+        return;
+      }
+      // The page stays: what was on its way is off.
+      tab.closing = null;
+      tab.pendingUrl = null;
+      tab.awaited = null;
+      tab.typed = false;
+      tab.wantsFocus = false;
+      changed();
+    });
+    contents.on('render-process-gone', (_event, details) => {
+      if (details.reason !== 'clean-exit') {
+        tab.loading = false;
+        tab.content = { kind: 'crashed', reason: details.reason };
+        // Nothing is left of the page to have the screen, or to be told that it lost it.
+        tab.fullscreen = false;
+        tab.leftScreenAt = null;
+        sync();
+      }
+    });
+    // The tab was closed, its page closed itself (`window.close()`), or the contents went away under us.
+    contents.on('destroyed', () => {
+      if (!tabs.includes(tab)) {
+        return;
+      }
+      if (tab.closing) {
+        closed = [...closed, tab.closing].slice(-CLOSED_TABS_KEPT);
+      }
+      tab.fullscreen = false;
+      deps.area.detach(tab.view);
+      forget(tab);
+    });
+
+    contents.on('context-menu', (_event, params) => {
+      const { x, y } = tab.view.getBounds();
+      deps.onContextMenu(tab.id, contents, params, { x, y });
+    });
+
+    // What a page may navigate itself or its frames to. Loads the browser starts never pass through here.
+    const judge = (event: {
+      readonly url: string;
+      readonly isMainFrame: boolean;
+      preventDefault(): void;
+    }): void => {
+      const verdict = pageVerdict(tab, event.url, event.isMainFrame);
+      if (verdict !== 'allow') {
+        event.preventDefault();
+      }
+    };
+    contents.on('will-frame-navigate', judge);
+    contents.on('will-redirect', judge);
+    // A new window is a new tab, next to the one that asked. One the person did not ask for is held back.
+    contents.setWindowOpenHandler(({ url, disposition }) => {
+      if (pageVerdict(tab, url, true) !== 'allow') {
+        return { action: 'deny' };
+      }
+      if (now() - tab.lastInputAt > POPUP_GRACE_MS) {
+        tab.blockedPopups = [...tab.blockedPopups, url].slice(-BLOCKED_POPUPS_KEPT);
+        deps.onPopupBlocked(tab.id);
+        changed();
+        return { action: 'deny' };
+      }
+      const background = disposition === 'background-tab';
+      const options: OpenOptions = { background, afterId: tab.id, focus: !background };
+      return {
+        action: 'allow',
+        // A tab does not close because the tab that opened it did.
+        outlivesOpener: true,
+        overrideBrowserWindowOptions: { webPreferences: PAGE_PREFERENCES },
+        // Chromium has already made the page for the new window when it calls this. The tab takes that page
+        // over instead of loading the address afresh, which keeps `window.opener` and the name of the window:
+        // sign-in windows that report back to the page that opened them depend on both. A link that asks for
+        // no opener comes without a page, and its tab loads the address itself.
+        createWindow: (made) => {
+          const guest = (made as { readonly webContents?: WebContents }).webContents;
+          const opened = guest ? adopt(guest, options, url) : find(open(url, options));
+          return (opened ?? tab).view.webContents;
+        },
+      };
+    });
+  }
+
+  /** Makes a tab around a new page, or around `adopted`: the page Chromium made for a window a page opened. */
+  function create(url: string, pinned: boolean, adopted?: WebContents): Tab {
+    const view = new WebContentsView(
+      adopted
+        ? { webContents: adopted }
+        : { webPreferences: { session: deps.session, ...PAGE_PREFERENCES } },
+    );
+    view.setBackgroundColor('#ffffff');
+    deps.area.attach(view);
+    const content = contentFor(url);
+    const tab: Tab = {
+      id: `tab-${++created}`,
+      view,
+      title: titleFor(content, view.webContents, url),
+      url,
+      // A site seen before has its icon at once, before the page has loaded or said which icon is its own.
+      favicon: deps.favicons.ofPage(url),
+      loading: false,
+      audible: false,
+      pinned,
+      content,
+      pendingUrl: null,
+      goingTo: null,
+      wantsFocus: false,
+      typed: false,
+      find: null,
+      findRequest: 0,
+      findAfterLoad: false,
+      blockedPopups: [],
+      lastInputAt: 0,
+      waiting: null,
+      awaited: null,
+      failed: [],
+      fullscreen: false,
+      leftScreenAt: null,
+      closing: null,
+      certificates: createCertificateGate(deps.certificateExceptions),
+    };
+    watch(tab);
+    return tab;
+  }
+
+  /** Where a new tab goes: pinned tabs keep to the start of the strip, and nothing else may sit among them. */
+  function placeFor(options: OpenOptions): number {
+    if (options.index === undefined) {
+      return insertIndex(tabs, options);
+    }
+    // A place that was asked for (a reopened tab goes back where it was) is kept on its own side of the line.
+    const pinned = pinnedCount();
+    return options.pinned
+      ? Math.min(options.index, pinned)
+      : Math.min(Math.max(options.index, pinned), tabs.length);
+  }
+
+  /** Puts a new tab in the strip, and on show unless it was opened in the background. */
+  function place(tab: Tab, options: OpenOptions): void {
+    const at = placeFor(options);
+    tabs = [...tabs.slice(0, at), tab, ...tabs.slice(at)];
+    if (!options.background || !active()) {
+      activeId = tab.id;
+      tab.wantsFocus = options.focus ?? false;
+    }
+  }
+
+  /**
+   * A tab for the page Chromium made when a page opened a window. The page loads on its own, and may have set
+   * out for `url` before anything here could hear of it.
+   */
+  function adopt(contents: WebContents, options: OpenOptions, url: string): Tab {
+    const tab = create(contents.getURL() || 'about:blank', false, contents);
+    tab.loading = contents.isLoading();
+    tab.goingTo = tab.loading ? url : null;
+    place(tab, options);
+    sync();
+    return tab;
+  }
+
+  /** Makes a tab and puts it in the strip. What changed is not shown until `sync`. */
+  function add(url: string, options: OpenOptions): Tab {
+    const entry = options.history?.entries[options.history.index];
+    const wanted = entry?.url ?? url;
+    const target =
+      navigationVerdict({ url: wanted, initiator: 'browser', mainFrame: true }) === 'allow'
+        ? wanted
+        : NEW_TAB_URL;
+    const tab = create(target, options.pinned ?? false);
+    place(tab, options);
+    if (options.history && target === wanted) {
+      tab.title = entry?.title || tab.title;
+      // A tab opened in the background with a history (a restored session) loads when it is first shown.
+      tab.waiting = options.history;
+    } else {
+      load(tab, target);
+    }
+    return tab;
+  }
+
+  function open(url: string = NEW_TAB_URL, options: OpenOptions = {}): string {
+    const tab = add(url, options);
+    sync();
+    return tab.id;
+  }
+
+  function openRecords(records: readonly TabRecord[]): void {
+    let shown: Tab | undefined;
+    for (const { pinned, active: wasActive, ...history } of records) {
+      const tab = add(NEW_TAB_URL, { history, pinned, background: true, index: tabs.length });
+      if (wasActive) {
+        shown ??= tab;
+      }
+    }
+    if (shown) {
+      activeId = shown.id;
+    }
+    // Once, when all are in the strip: only the tab on show loads its page.
+    sync();
+  }
+
+  function activate(id: string): boolean {
+    if (!find(id)) {
+      return false;
+    }
+    activeId = id;
+    sync();
+    return true;
+  }
+
+  return {
+    open,
+    openRecords,
+    state,
+    activate,
+    activeId: () => activeId,
+    has: (id) => find(id) !== undefined,
+    close(id) {
+      const tab = find(id);
+      if (!tab) {
+        return;
+      }
+      // Only a web page that has loaded can have something to say. A page that was asked and has not answered
+      // (it hangs) is not asked twice.
+      const ask = tab.content.kind === 'web' && !tab.waiting && !tab.closing;
+      tab.closing ??= { ...historyOf(tab), position: tabs.indexOf(tab), pinned: tab.pinned };
+      if (tab.fullscreen) {
+        // The page gives the whole screen back first, as it would for any other reason: that is what has
+        // Electron bring the window out of full screen, wherever the window is on its way to.
+        exitFullscreen(tab);
+      }
+      // The tab leaves the strip when its page has gone (`destroyed`): at once, unless the page asks the person.
+      tab.view.webContents.close({ waitForBeforeUnload: ask });
+    },
+    activateRelative(by) {
+      const index = tabs.findIndex((tab) => tab.id === activeId);
+      const next = tabs[(index + by + tabs.length) % tabs.length];
+      if (index >= 0 && next) {
+        activate(next.id);
+      }
+    },
+    activateIndex(index) {
+      const tab = tabs[Math.min(index, tabs.length - 1)];
+      if (tab) {
+        activate(tab.id);
+      }
+    },
+    move({ id, toIndex }) {
+      // A tab stays on its own side of the line between pinned and unpinned tabs.
+      tabs = moveItem(tabs, id, clampMoveIndex(tabs, id, toIndex));
+      changed();
+    },
+    pin(id, pinned) {
+      const tab = find(id);
+      if (!tab || tab.pinned === pinned) {
+        return;
+      }
+      // Pinning puts it last among the pinned tabs; unpinning puts it first among the others.
+      const to = indexAfterPinChange(tabs, id, pinned);
+      tab.pinned = pinned;
+      tabs = moveItem(tabs, id, to);
+      changed();
+    },
+    mute(id, muted) {
+      const tab = find(id);
+      if (tab) {
+        tab.view.webContents.setAudioMuted(muted);
+        changed();
+      }
+    },
+    duplicate(id) {
+      const tab = find(id);
+      if (!tab) {
+        return null;
+      }
+      return open(tab.url, { history: historyOf(tab), afterId: tab.id });
+    },
+    reopen() {
+      const last = closed.at(-1);
+      if (!last) {
+        return false;
+      }
+      closed = closed.slice(0, -1);
+      const { position, pinned, ...history } = last;
+      open(undefined, { history, index: position, pinned });
+      return true;
+    },
+    navigate(id, url, options = {}) {
+      const tab = find(id);
+      if (tab && navigationVerdict({ url, initiator: 'browser', mainFrame: true }) === 'allow') {
+        tab.wantsFocus = tab.id === activeId;
+        tab.typed = options.typed ?? false;
+        tab.waiting = null;
+        load(tab, url);
+        sync();
+      }
+    },
+    back(id) {
+      const tab = find(id);
+      const history = tab?.view.webContents.navigationHistory;
+      if (tab && history?.canGoBack()) {
+        tab.awaited = backTargets(history.getAllEntries(), history.getActiveIndex());
+        history.goBack();
+      }
+    },
+    forward(id) {
+      const tab = find(id);
+      const history = tab?.view.webContents.navigationHistory;
+      if (tab && history?.canGoForward()) {
+        tab.awaited = forwardTargets(history.getAllEntries(), history.getActiveIndex());
+        history.goForward();
+      }
+    },
+    reload(id, options = {}) {
+      const tab = find(id);
+      if (!tab) {
+        return;
+      }
+      // The page on show has been visited, also one that crashed since. A page that never loaded has not: when
+      // trying again gets there, that is the visit.
+      tab.awaited = ['web', 'crashed'].includes(tab.content.kind) ? new Set([tab.url]) : null;
+      const contents = tab.view.webContents;
+      if (options.ignoreCache) {
+        contents.reloadIgnoringCache();
+      } else {
+        contents.reload();
+      }
+    },
+    stop(id) {
+      find(id)?.view.webContents.stop();
+    },
+    proceed(id, failedUrl) {
+      const tab = find(id);
+      if (tab?.content.kind === 'certificate' && tab.certificates.pass(failedUrl)) {
+        load(tab, failedUrl);
+      }
+    },
+    openFind(id) {
+      const tab = find(id);
+      if (tab && tab.content.kind === 'web' && !tab.find) {
+        tab.find = { query: '', activeMatch: 0, totalMatches: 0, searching: false };
+        changed();
+      }
+    },
+    queryFind(id, query) {
+      const tab = find(id);
+      if (!tab || tab.content.kind !== 'web') {
+        return;
+      }
+      // Not known until the page has been searched: "no matches" must not be said before it is true.
+      tab.find = { query, activeMatch: 0, totalMatches: 0, searching: query ? 'query' : false };
+      if (query) {
+        runFind(tab, true, true);
+      } else {
+        // `findInPage` refuses empty text: clearing the field clears the highlights.
+        tab.findRequest = 0;
+        tab.view.webContents.stopFindInPage('clearSelection');
+      }
+      changed();
+    },
+    stepFind(id, forward) {
+      const tab = find(id);
+      if (tab) {
+        runFind(tab, forward, false);
+      }
+    },
+    closeFind(id) {
+      const tab = find(id);
+      if (tab?.find) {
+        tab.find = null;
+        tab.findRequest = 0;
+        tab.findAfterLoad = false;
+        tab.view.webContents.stopFindInPage('keepSelection');
+        changed();
+      }
+    },
+    zoom(id, change) {
+      const tab = find(id);
+      if (tab) {
+        setZoom(tab, change);
+      }
+    },
+    print(id) {
+      const tab = find(id);
+      if (tab?.content.kind === 'web') {
+        tab.view.webContents.print();
+      }
+    },
+    toggleDevTools(id) {
+      const tab = find(id);
+      if (tab?.content.kind === 'web') {
+        tab.view.webContents.toggleDevTools();
+      }
+    },
+    openBlockedPopup(id) {
+      const tab = find(id);
+      const url = tab?.blockedPopups.at(-1);
+      if (tab && url) {
+        tab.blockedPopups = tab.blockedPopups.slice(0, -1);
+        open(url, { afterId: tab.id });
+      }
+    },
+    focusPage() {
+      const tab = active();
+      if (tab?.content.kind !== 'web') {
+        return false;
+      }
+      tab.view.webContents.focus();
+      keyboard.pageFocused(tab);
+      return true;
+    },
+    keyboardInUi: () => keyboard.uiFocused(),
+    settleKeyboard() {
+      keyboard.settle();
+      if (keyboardLeft) {
+        changed();
+      }
+    },
+    leaveFullscreen() {
+      const full = tabs.filter((tab) => tab.fullscreen);
+      full.forEach(exitFullscreen);
+      return full.length > 0;
+    },
+    settleFullscreen: (out) => settle(out),
+    ownerOf(contents) {
+      const tab = tabs.find((each) => each.view.webContents === contents);
+      return tab ? { tabId: tab.id, url: tab.url, goingTo: tab.goingTo } : undefined;
+    },
+    records: () =>
+      tabs.map((tab) => ({ ...historyOf(tab), pinned: tab.pinned, active: tab.id === activeId })),
+    dispose() {
+      disposed = true;
+      const all = tabs;
+      tabs = [];
+      activeId = null;
+      // The window and its views are already gone; only the pages are left to close.
+      for (const tab of all) {
+        if (!tab.view.webContents.isDestroyed()) {
+          tab.view.webContents.close();
+        }
+      }
+    },
+  };
+}

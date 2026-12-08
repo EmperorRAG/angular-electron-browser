@@ -1,0 +1,701 @@
+/**
+ * The main process, imitated in memory, for everywhere the window UI runs without Electron: `npm run start:ui`,
+ * unit tests and the accessibility gate. It answers every channel of the contract and keeps state the way the
+ * real main process does (the list and tree arithmetic is shared code), but nothing loads, downloads or is
+ * saved: a navigation just changes the tab's address.
+ */
+import type { Provider } from '@angular/core';
+import {
+  activeAfterClose,
+  type AiModel,
+  CLEAR_DATA_RANGE_MS,
+  type CommandId,
+  COMMANDS,
+  DEFAULT_SETTINGS,
+  type DownloadState,
+  type EventChannel,
+  type Events,
+  HISTORY_INDEX_SIZE,
+  type HistoryEntry,
+  type HistoryIndexEntry,
+  insertBookmark,
+  INTERNAL_PAGE_TITLES,
+  INVOKE_GUARDS,
+  type InternalPage,
+  internalUrl,
+  type InvokeArg,
+  type InvokeChannel,
+  type InvokeResult,
+  moveBookmark,
+  moveItem,
+  NEW_TAB_URL,
+  type OrielBridge,
+  type OriBookmark,
+  parseInternalUrl,
+  removeBookmark,
+  type RemovedBookmark,
+  restoreBookmark,
+  sanitizeSettings,
+  securityOf,
+  settingsProblems,
+  SLICE_NAMES,
+  type SliceName,
+  type Slices,
+  type Snapshot,
+  type TabContent,
+  type TabState,
+  updateBookmark,
+  type WindowState,
+} from '@oriel/contract';
+import { ORIEL_BRIDGE } from '../bridge/bridge';
+
+export interface MockCall {
+  readonly channel: InvokeChannel;
+  readonly arg: unknown;
+}
+
+export interface MockOptions {
+  /** The tabs to start with, the first one active. Default: one new tab page. */
+  readonly urls?: readonly string[];
+  /** Slices to start from instead of the empty defaults. */
+  readonly slices?: Partial<Omit<Slices, 'tabs'>>;
+  /** Visits to start with, newest first. */
+  readonly history?: readonly HistoryEntry[];
+}
+
+export interface MockBridge extends OrielBridge {
+  /** Every request the UI has made, oldest first. */
+  readonly calls: readonly MockCall[];
+  /** The state as this stand-in for the main process holds it. */
+  slice<K extends SliceName>(name: K): Slices[K];
+  /** Replaces a slice and tells the UI, as the main process does when something changes on its side. */
+  set<K extends SliceName>(name: K, value: Slices[K]): void;
+  /** Changes one tab and tells the UI: `patchTab('mock-1', { loading: true })`. */
+  patchTab(id: string, patch: Partial<TabState>): void;
+  /** Sends the UI an event, such as a command the main process wants carried out. */
+  emit<K extends EventChannel>(channel: K, payload: Events[K]): void;
+}
+
+type Handlers = { readonly [K in InvokeChannel]: (arg: InvokeArg<K>) => InvokeResult<K> };
+type Listeners = { readonly [K in EventChannel]: Set<(payload: Events[K]) => void> };
+
+interface History {
+  readonly entries: readonly string[];
+  readonly index: number;
+}
+
+const MOCK_WINDOW: WindowState = {
+  platform: 'linux',
+  private: false,
+  focused: true,
+  fullscreen: false,
+  pageFullscreen: false,
+  titleBar: { start: 0, end: 0 },
+  backdrop: 'transparent',
+};
+
+/** The model a computer with plenty of memory is offered, as the main process describes it. */
+export const MOCK_MODEL: AiModel = {
+  id: 'gemma-4-e4b',
+  name: 'Gemma 4 E4B',
+  publisher: 'Google',
+  licence: 'Apache License 2.0',
+  sizeBytes: 5_154_941_280,
+  source: 'huggingface.co',
+};
+
+/** How many matches the mock "finds" for any words. */
+const FOUND = 3;
+
+function titleOf(url: string): string {
+  return URL.canParse(url) ? new URL(url).hostname || url : url;
+}
+
+function tabAt(id: string, history: History, keep: Partial<TabState> = {}): TabState {
+  const url = history.entries[history.index] ?? NEW_TAB_URL;
+  const address = parseInternalUrl(url);
+  const content: TabContent = address
+    ? { kind: 'internal', page: address.page, path: address.path }
+    : { kind: 'web' };
+  return {
+    favicon: null,
+    loading: false,
+    audible: false,
+    muted: false,
+    pinned: false,
+    crashed: false,
+    pendingUrl: null,
+    zoomPercent: 100,
+    find: null,
+    blockedPopups: 0,
+    ...keep,
+    id,
+    title: address ? INTERNAL_PAGE_TITLES[address.page] : titleOf(url),
+    url,
+    content,
+    canGoBack: history.index > 0,
+    canGoForward: history.index < history.entries.length - 1,
+    security: securityOf(url),
+  };
+}
+
+export function createMockBridge(options: MockOptions = {}): MockBridge {
+  const histories = new Map<string, History>();
+  const listeners: Listeners = {
+    state: new Set(),
+    command: new Set(),
+    notice: new Set(),
+    invalidate: new Set(),
+    page: new Set(),
+  };
+  const revisions = Object.fromEntries(SLICE_NAMES.map((name) => [name, 1])) as Record<
+    SliceName,
+    number
+  >;
+  const calls: MockCall[] = [];
+  let created = 0;
+  let closedUrls: readonly string[] = [];
+  /** What was removed, by the id of the removed item: each can be put back once, as in the main process. */
+  const removedBookmarks = new Map<string, RemovedBookmark>();
+  let visits: readonly HistoryEntry[] = options.history ?? [];
+
+  function makeTab(url: string): TabState {
+    const id = `mock-${++created}`;
+    const history: History = { entries: [url], index: 0 };
+    histories.set(id, history);
+    return tabAt(id, history);
+  }
+
+  const first = (options.urls ?? [NEW_TAB_URL]).map(makeTab);
+  let slices: Slices = {
+    window: MOCK_WINDOW,
+    bookmarks: { items: [] },
+    downloads: { items: [] },
+    prompts: { prompts: [] },
+    settings: DEFAULT_SETTINGS,
+    sitePermissions: { sites: [] },
+    ai: { model: MOCK_MODEL, status: { kind: 'absent' } },
+    ...options.slices,
+    tabs: { tabs: first, activeId: first[0]?.id ?? null, canReopenClosed: false },
+  };
+
+  function set<K extends SliceName>(name: K, value: Slices[K]): void {
+    slices = { ...slices, [name]: value };
+    revisions[name] += 1;
+    emit('state', { slice: name, rev: revisions[name], value } as Events['state']);
+  }
+
+  function emit<K extends EventChannel>(channel: K, payload: Events[K]): void {
+    for (const listener of [...listeners[channel]]) {
+      listener(payload);
+    }
+  }
+
+  function patchTab(id: string, patch: Partial<TabState>): void {
+    const { tabs } = slices;
+    set('tabs', {
+      ...tabs,
+      tabs: tabs.tabs.map((tab) => (tab.id === id ? { ...tab, ...patch } : tab)),
+    });
+  }
+
+  /** Moves a tab through its history, or adds an entry, and publishes the result. */
+  function travel(id: string, next: (history: History) => History): void {
+    const history = histories.get(id);
+    if (!history) {
+      return;
+    }
+    const moved = next(history);
+    histories.set(id, moved);
+    const { tabs } = slices;
+    set('tabs', {
+      ...tabs,
+      tabs: tabs.tabs.map((tab) => (tab.id === id ? tabAt(id, moved, tab) : tab)),
+    });
+  }
+
+  const step = (id: string, by: number): void =>
+    travel(id, (history) => {
+      const index = history.index + by;
+      return index >= 0 && index < history.entries.length ? { ...history, index } : history;
+    });
+
+  function go(id: string, url: string): void {
+    travel(id, (history) => ({
+      entries: [...history.entries.slice(0, history.index + 1), url],
+      index: history.index + 1,
+    }));
+    if (!parseInternalUrl(url)) {
+      visits = [
+        {
+          id: `mock-visit-${++created}`,
+          url,
+          title: titleOf(url),
+          visitedAt: Date.now(),
+          favicon: null,
+        },
+        ...visits,
+      ];
+      emit('invalidate', { topic: 'history' });
+    }
+  }
+
+  function openTab(url: string, background = false, afterId?: string): string {
+    const tab = makeTab(url);
+    const { tabs } = slices;
+    const opener = afterId ? tabs.tabs.findIndex((each) => each.id === afterId) : -1;
+    const at = opener < 0 ? tabs.tabs.length : opener + 1;
+    set('tabs', {
+      ...tabs,
+      tabs: [...tabs.tabs.slice(0, at), tab, ...tabs.tabs.slice(at)],
+      activeId: background && tabs.activeId ? tabs.activeId : tab.id,
+    });
+    return tab.id;
+  }
+
+  function closeTab(id: string): void {
+    const { tabs } = slices;
+    const tab = tabs.tabs.find((each) => each.id === id);
+    if (!tab) {
+      return;
+    }
+    closedUrls = [...closedUrls, tab.url];
+    histories.delete(id);
+    set('tabs', {
+      tabs: tabs.tabs.filter((each) => each.id !== id),
+      activeId: activeAfterClose(
+        tabs.tabs.map((each) => each.id),
+        id,
+        tabs.activeId,
+      ),
+      canReopenClosed: true,
+    });
+    set('prompts', { prompts: slices.prompts.prompts.filter((prompt) => prompt.tabId !== id) });
+  }
+
+  function openInternal(page: InternalPage): void {
+    const { tabs } = slices;
+    const holder = tabs.tabs.find(
+      (tab) => tab.content.kind === 'internal' && tab.content.page === page,
+    );
+    if (holder) {
+      set('tabs', { ...tabs, activeId: holder.id });
+    } else {
+      openTab(internalUrl(page));
+    }
+  }
+
+  /** Keeps a bookmark change that could be made. */
+  function commitBookmarks(items: readonly OriBookmark[] | null): boolean {
+    if (items) {
+      set('bookmarks', { items });
+    }
+    return items !== null;
+  }
+
+  function patchDownload(id: string, patch: Partial<DownloadState>): void {
+    set('downloads', {
+      items: slices.downloads.items.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    });
+  }
+
+  function dropPrompt(id: string): void {
+    set('prompts', { prompts: slices.prompts.prompts.filter((prompt) => prompt.id !== id) });
+  }
+
+  /** What the main process does for the commands a UI is likely to send while it runs against the mock. */
+  function runCommand(id: CommandId): void {
+    const activeId = slices.tabs.activeId;
+    if (COMMANDS[id].handler === 'ui') {
+      emit('command', { id, from: 'ui' });
+      return;
+    }
+    switch (id) {
+      case 'tab.new':
+        openTab(NEW_TAB_URL);
+        emit('command', { id: 'address.focus', from: 'ui' });
+        break;
+      case 'tab.close':
+        if (activeId) {
+          closeTab(activeId);
+        }
+        break;
+      case 'tab.reopen':
+        handlers['tab:reopen'](undefined);
+        break;
+      case 'bookmarks.toggleBar':
+        set('settings', {
+          ...slices.settings,
+          showBookmarksBar: !slices.settings.showBookmarksBar,
+        });
+        break;
+      case 'open.history':
+        openInternal('history');
+        break;
+      case 'open.downloads':
+        openInternal('downloads');
+        break;
+      case 'open.bookmarks':
+        openInternal('bookmarks');
+        break;
+      case 'open.settings':
+        openInternal('settings');
+        break;
+      case 'zoom.in':
+      case 'zoom.out':
+      case 'zoom.reset': {
+        const tab = slices.tabs.tabs.find((each) => each.id === activeId);
+        if (tab) {
+          const by = id === 'zoom.in' ? 10 : -10;
+          patchTab(tab.id, { zoomPercent: id === 'zoom.reset' ? 100 : tab.zoomPercent + by });
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  const handlers: Handlers = {
+    'state:get': () =>
+      Object.fromEntries(
+        SLICE_NAMES.map((name) => [name, { rev: revisions[name], value: slices[name] }]),
+      ) as unknown as Snapshot,
+    'ui:ready': () => undefined,
+    'app:info': () => ({ name: 'Oriel', version: '0.0.0', chromium: '156', electron: '45' }),
+
+    'layout:insets': () => undefined,
+    'layout:overlay': () => ({ backdrop: null }),
+    'focus:page': () => {
+      // As the main process does: the keyboard moves only when the active tab shows a web page, and the page
+      // then says that it has it. There is no page view here, so this document keeps the browser's own focus.
+      const tab = slices.tabs.tabs.find((each) => each.id === slices.tabs.activeId);
+      if (tab?.content.kind === 'web') {
+        emit('page', { kind: 'entered', tabId: tab.id });
+      }
+    },
+
+    'tab:new': (request) =>
+      openTab(request?.url ?? NEW_TAB_URL, request?.background, request?.afterId),
+    'tab:close': ({ id }) => closeTab(id),
+    'tab:activate': ({ id }) => {
+      const { tabs } = slices;
+      if (!tabs.tabs.some((tab) => tab.id === id)) {
+        return false;
+      }
+      set('tabs', { ...tabs, activeId: id });
+      return true;
+    },
+    'tab:move': ({ id, toIndex }) => {
+      const { tabs } = slices;
+      set('tabs', { ...tabs, tabs: moveItem(tabs.tabs, id, toIndex) });
+    },
+    'tab:pin': ({ id, pinned }) => {
+      const { tabs } = slices;
+      const tab = tabs.tabs.find((each) => each.id === id);
+      if (!tab) {
+        return;
+      }
+      const rest = tabs.tabs.filter((each) => each.id !== id);
+      const at = rest.filter((each) => each.pinned).length;
+      set('tabs', {
+        ...tabs,
+        tabs: [...rest.slice(0, at), { ...tab, pinned }, ...rest.slice(at)],
+      });
+    },
+    'tab:mute': ({ id, muted }) => patchTab(id, { muted }),
+    'tab:duplicate': ({ id }) => {
+      const tab = slices.tabs.tabs.find((each) => each.id === id);
+      return tab ? openTab(tab.url, false, id) : null;
+    },
+    'tab:reopen': () => {
+      const url = closedUrls.at(-1);
+      if (!url) {
+        return false;
+      }
+      closedUrls = closedUrls.slice(0, -1);
+      openTab(url);
+      set('tabs', { ...slices.tabs, canReopenClosed: closedUrls.length > 0 });
+      return true;
+    },
+
+    'nav:go': ({ id, url }) => go(id, url),
+    'nav:back': ({ id }) => step(id, -1),
+    'nav:forward': ({ id }) => step(id, 1),
+    'nav:reload': () => undefined,
+    'nav:stop': ({ id }) => patchTab(id, { loading: false }),
+    'nav:proceed': ({ id, failedUrl }) => {
+      const content = slices.tabs.tabs.find((each) => each.id === id)?.content;
+      if (content?.kind === 'certificate' && content.passable && content.failedUrl === failedUrl) {
+        patchTab(id, { content: { kind: 'web' } });
+      }
+    },
+
+    'find:open': ({ id }) => {
+      const tab = slices.tabs.tabs.find((each) => each.id === id);
+      if (tab && !tab.find) {
+        patchTab(id, { find: { query: '', activeMatch: 0, totalMatches: 0, searching: false } });
+      }
+    },
+    'find:query': ({ id, query }) => {
+      // As the main process answers: the words at once, and their count when the page has been searched.
+      patchTab(id, {
+        find: { query, activeMatch: 0, totalMatches: 0, searching: query ? 'query' : false },
+      });
+      if (query) {
+        setTimeout(() => {
+          const found = slices.tabs.tabs.find((each) => each.id === id)?.find;
+          if (found?.searching && found.query === query) {
+            patchTab(id, {
+              find: { query, activeMatch: 1, totalMatches: FOUND, searching: false },
+            });
+          }
+        });
+      }
+    },
+    'find:step': ({ id, forward }) => {
+      const found = slices.tabs.tabs.find((each) => each.id === id)?.find;
+      if (found?.totalMatches) {
+        const next = ((found.activeMatch - 1 + (forward ? 1 : FOUND - 1)) % FOUND) + 1;
+        patchTab(id, { find: { ...found, activeMatch: next } });
+      }
+    },
+    'find:close': ({ id }) => patchTab(id, { find: null }),
+
+    'popup:open': ({ id }) => {
+      patchTab(id, { blockedPopups: 0 });
+      openTab('https://popup.example/', false, id);
+    },
+
+    'bookmarks:add': ({ title, url, parentId, index }) => {
+      const node = { id: `mock-bm-${++created}`, title: title.trim() || url, url };
+      if (!commitBookmarks(insertBookmark(slices.bookmarks.items, node, parentId ?? null, index))) {
+        throw new Error('bookmarks:add: there is no such folder');
+      }
+      return node.id;
+    },
+    'bookmarks:add-folder': ({ title, parentId, index }) => {
+      const node = {
+        id: `mock-bm-${++created}`,
+        title: title.trim() || 'New folder',
+        children: [],
+      };
+      if (!commitBookmarks(insertBookmark(slices.bookmarks.items, node, parentId ?? null, index))) {
+        throw new Error('bookmarks:add-folder: there is no such folder');
+      }
+      return node.id;
+    },
+    // As in the main process, a change that cannot be made is refused with an error.
+    'bookmarks:update': ({ id, title, url }) => {
+      const changed = updateBookmark(slices.bookmarks.items, id, {
+        ...(title?.trim() ? { title: title.trim() } : {}),
+        ...(url === undefined ? {} : { url }),
+      });
+      if (!commitBookmarks(changed)) {
+        throw new Error('bookmarks:update: there is no such bookmark or folder');
+      }
+    },
+    'bookmarks:move': ({ id, parentId, index }) => {
+      if (!commitBookmarks(moveBookmark(slices.bookmarks.items, id, parentId, index))) {
+        throw new Error('bookmarks:move: there is no such bookmark or folder');
+      }
+    },
+    'bookmarks:remove': ({ id }) => {
+      const result = removeBookmark(slices.bookmarks.items, id);
+      if (!result) {
+        throw new Error('bookmarks:remove: there is no such bookmark or folder');
+      }
+      removedBookmarks.set(id, result.removed);
+      commitBookmarks(result.tree);
+    },
+    'bookmarks:undo-remove': ({ id }) => {
+      const taken = removedBookmarks.get(id);
+      if (!taken) {
+        return false;
+      }
+      removedBookmarks.delete(id);
+      return commitBookmarks(restoreBookmark(slices.bookmarks.items, taken));
+    },
+
+    'downloads:pause': ({ id }) => patchDownload(id, { state: 'paused', bytesPerSecond: 0 }),
+    'downloads:resume': ({ id }) => patchDownload(id, { state: 'in-progress' }),
+    'downloads:cancel': ({ id }) => patchDownload(id, { state: 'cancelled', bytesPerSecond: 0 }),
+    'downloads:retry': ({ id }) =>
+      patchDownload(id, { state: 'in-progress', receivedBytes: 0, error: undefined }),
+    'downloads:open': () => undefined,
+    'downloads:show': () => undefined,
+    'downloads:remove': ({ id }) =>
+      set('downloads', { items: slices.downloads.items.filter((item) => item.id !== id) }),
+    'downloads:clear': () =>
+      set('downloads', {
+        items: slices.downloads.items.filter(
+          (item) => item.state === 'in-progress' || item.state === 'paused',
+        ),
+      }),
+
+    'prompt:permission': ({ id, allow, remember }) => {
+      const prompt = slices.prompts.prompts.find((each) => each.id === id);
+      dropPrompt(id);
+      if (prompt?.kind === 'permission' && remember) {
+        handlers['permissions:set']({
+          origin: prompt.origin,
+          permission: prompt.permission,
+          setting: allow ? 'allow' : 'block',
+        });
+      }
+    },
+    'prompt:sign-in': ({ id }) => dropPrompt(id),
+    'prompt:external': ({ id }) => dropPrompt(id),
+    'prompt:cancel': ({ id }) => dropPrompt(id),
+
+    'permissions:set': ({ origin, permission, setting }) => {
+      const { sites } = slices.sitePermissions;
+      const grants = { ...sites.find((site) => site.origin === origin)?.grants };
+      if (setting === 'ask') {
+        delete grants[permission];
+      } else {
+        grants[permission] = setting;
+      }
+      const next = sites.filter((site) => site.origin !== origin);
+      if (Object.keys(grants).length) {
+        next.push({ origin, grants });
+      }
+      set('sitePermissions', {
+        sites: next.sort((a, b) => a.origin.localeCompare(b.origin)),
+      });
+    },
+    'permissions:clear': (request) =>
+      set('sitePermissions', {
+        sites: request?.origin
+          ? slices.sitePermissions.sites.filter((site) => site.origin !== request.origin)
+          : [],
+      }),
+    'site:clear-data': () => undefined,
+
+    'settings:set': (patch) => {
+      const next = sanitizeSettings({ ...slices.settings, ...patch }, slices.settings);
+      const problems = Object.values(settingsProblems(next));
+      if (problems.length) {
+        throw new Error(`Settings were not saved. ${problems.join(' ')}`);
+      }
+      set('settings', next);
+      return next;
+    },
+    'settings:reset': () => {
+      set('settings', DEFAULT_SETTINGS);
+      return DEFAULT_SETTINGS;
+    },
+
+    'history:query': ({ text, after, limit }) => {
+      const terms = text.toLowerCase().split(/\s+/).filter(Boolean);
+      // The list goes on after the visit the page comes after. One that has gone since leaves only its time.
+      const place = after ? visits.findIndex((entry) => entry.id === after.id) : -1;
+      const rest =
+        after === undefined
+          ? visits
+          : place >= 0
+            ? visits.slice(place + 1)
+            : visits.filter((entry) => entry.visitedAt < after.visitedAt);
+      const matches = rest.filter((entry) =>
+        terms.every((term) => `${entry.title} ${entry.url}`.toLowerCase().includes(term)),
+      );
+      return { entries: matches.slice(0, limit), more: matches.length > limit };
+    },
+    'history:remove': ({ ids }) => {
+      visits = visits.filter((entry) => !ids.includes(entry.id));
+      emit('invalidate', { topic: 'history' });
+    },
+    'history:index': () => {
+      const byUrl = new Map<string, HistoryIndexEntry>();
+      for (const entry of visits) {
+        const known = byUrl.get(entry.url);
+        byUrl.set(entry.url, {
+          url: entry.url,
+          title: known?.title ?? entry.title,
+          score: (known?.score ?? 0) + 1,
+          favicon: known?.favicon ?? entry.favicon,
+        });
+      }
+      return [...byUrl.values()].sort((a, b) => b.score - a.score).slice(0, HISTORY_INDEX_SIZE);
+    },
+
+    'data:clear': ({ range, history, downloads }) => {
+      const reach = CLEAR_DATA_RANGE_MS[range];
+      const since = Number.isFinite(reach) ? Date.now() - reach : 0;
+      if (history) {
+        visits = visits.filter((entry) => entry.visitedAt < since);
+        emit('invalidate', { topic: 'history' });
+      }
+      if (downloads) {
+        set('downloads', {
+          items: slices.downloads.items.filter((item) => item.startedAt < since),
+        });
+      }
+    },
+
+    // Nothing is fetched and no model runs here. Each request moves the state as the main process would;
+    // how far a download has got, and how it ends, is for whoever drives the mock to say (`set('ai', …)`).
+    'ai:download': () => {
+      const { model, status } = slices.ai;
+      if (
+        model &&
+        (status.kind === 'absent' || status.kind === 'partial' || status.kind === 'failed')
+      ) {
+        const receivedBytes = status.kind === 'absent' ? 0 : status.receivedBytes;
+        set('ai', { model, status: { kind: 'downloading', receivedBytes } });
+      }
+    },
+    'ai:cancel': () => {
+      const { model, status } = slices.ai;
+      if (status.kind === 'downloading') {
+        set('ai', { model, status: { kind: 'partial', receivedBytes: status.receivedBytes } });
+      }
+    },
+    'ai:remove': () => {
+      const { model, status } = slices.ai;
+      // A file that came with Oriel is part of it, and stays. Without an engine nothing is on the disk.
+      if (model?.source && status.kind !== 'absent' && status.kind !== 'unusable') {
+        set('ai', { model, status: { kind: 'absent' } });
+      }
+    },
+    'ai:restart': () => {
+      const { model, status } = slices.ai;
+      if (status.kind === 'stopped') {
+        set('ai', { model, status: { kind: 'ready' } });
+      }
+    },
+
+    'command:run': ({ id }) => runCommand(id),
+  };
+
+  return {
+    calls,
+    set,
+    emit,
+    patchTab,
+    slice: (name) => slices[name],
+    invoke: (channel, ...args) => {
+      calls.push({ channel, arg: args[0] });
+      const guard: (value: unknown) => boolean = INVOKE_GUARDS[channel];
+      const handler = handlers[channel] as (arg: unknown) => InvokeResult<typeof channel>;
+      // Answers arrive later, as they do over IPC; a handler that throws rejects, as IPC does. So does a request
+      // the main process would refuse unheard: what the UI sends has to pass the contract's guards here too.
+      return Promise.resolve().then(() => {
+        if (!guard(args[0])) {
+          throw new Error(`${channel}: refused, the argument is not valid`);
+        }
+        return handler(args[0]);
+      });
+    },
+    on<K extends EventChannel>(channel: K, listener: (payload: Events[K]) => void): () => void {
+      listeners[channel].add(listener);
+      return () => {
+        listeners[channel].delete(listener);
+      };
+    },
+  };
+}
+
+export function provideMockBridge(options?: MockOptions): Provider {
+  return { provide: ORIEL_BRIDGE, useFactory: () => createMockBridge(options) };
+}

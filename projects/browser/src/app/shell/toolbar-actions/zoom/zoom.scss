@@ -1,0 +1,53 @@
+@use '@angular/material' as mat;
+
+:host {
+  display: contents;
+}
+
+// As quiet as the icon buttons beside it, and as wide as "500%" needs (fit.ts counts on 56px).
+.zoom__button {
+  @include mat.button-overrides(
+    (
+      text-label-text-color: var(--mat-sys-on-surface),
+      text-state-layer-color: var(--mat-sys-on-surface),
+      text-horizontal-padding: 8px,
+    )
+  );
+  flex: none;
+  min-width: 56px;
+  font-variant-numeric: tabular-nums;
+}
+
+.zoom__steps {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 12px 8px;
+}
+
+// A button with its shortcut under it.
+.zoom__step {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+// As the keys beside a menu item are written.
+.zoom__keys {
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-body-medium);
+  font-family: var(--ori-font-mono);
+  white-space: nowrap;
+}
+
+// Fixed, so the buttons do not move under the pointer while the number changes.
+.zoom__percent {
+  min-width: 56px;
+  text-align: center;
+  font: var(--mat-sys-title-medium);
+  font-variant-numeric: tabular-nums;
+  // One line as tall as a button (Material's own height for one), so the number stays in line with the buttons'
+  // words and not with the keys under them. After `font`, which sets a line height of its own.
+  line-height: var(--mat-button-text-container-height, 40px);
+}

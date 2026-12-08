@@ -1,0 +1,13 @@
+/* The UI view's preload. It runs sandboxed: it may import `electron` and nothing from Node. */
+/* esbuild enforces that (platform "browser"); this config only type-checks. */
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "importHelpers": false,
+    "experimentalDecorators": false,
+    "lib": ["ES2023", "DOM"],
+    "types": []
+  },
+  "include": ["preload/**/*.ts"]
+}

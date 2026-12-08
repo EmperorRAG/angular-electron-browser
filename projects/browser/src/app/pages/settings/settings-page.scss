@@ -1,0 +1,102 @@
+@use './settings';
+
+:host {
+  display: block;
+}
+
+// The address can name a section. Its heading takes the focus and lands a little under the top edge.
+.page-section__title {
+  @include settings.focus-ring;
+  scroll-margin-top: 24px;
+}
+
+// Form fields, one under the other.
+.settings__fields {
+  @include settings.row;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+  padding-block: 16px;
+}
+
+// As wide as the surface in a narrow window, and no wider than an address is comfortable to read.
+.settings__field {
+  width: 100%;
+  max-width: 560px;
+}
+
+// A hint under a field keeps the design system's type; it only has to wrap well in a narrow window.
+.settings__wrap {
+  @include settings.wrap;
+}
+
+// A named choice: the name gives way first, and under 96px the choice moves to a line of its own.
+.settings__choice {
+  @include settings.row;
+  flex-wrap: wrap;
+}
+
+.settings__text {
+  display: flex;
+  flex: 1 1 96px;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.settings__label {
+  @include settings.label;
+}
+
+.settings__problem {
+  @include settings.hint;
+  color: var(--mat-sys-error);
+}
+
+// The picker's three choices stay on one line. In a window too narrow for them the picker scrolls sideways
+// inside its row instead of widening the page; the padding keeps its focus ring from being cut off.
+.settings__picker {
+  max-width: 100%;
+  margin: -6px;
+  padding: 6px;
+  overflow-x: auto;
+}
+
+// Something to do, and under it what it does.
+.settings__action {
+  @include settings.row;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.settings__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.settings__keys {
+  font: var(--mat-sys-body-medium);
+  font-family: var(--ori-font-mono);
+  color: var(--mat-sys-on-surface-variant);
+}
+
+.settings__hint {
+  @include settings.hint;
+}
+
+.settings__version {
+  @include settings.row;
+  flex-wrap: wrap;
+
+  dt {
+    @include settings.label;
+    flex: 1 1 auto;
+  }
+
+  // Version numbers are read character by character: the font that tells 0 from O.
+  dd {
+    @include settings.hint;
+    font-family: var(--ori-font-mono);
+  }
+}

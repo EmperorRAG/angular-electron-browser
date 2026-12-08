@@ -1,0 +1,14 @@
+/* The AI host: the utility process that runs the language model. Type-check only: tools/electron-build.mjs bundles it. */
+/* It shares no code with the main process but `protocol.ts`, which both sides import and which imports nothing. */
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "importHelpers": false,
+    "experimentalDecorators": false,
+    "lib": ["ES2023"],
+    "types": ["node"]
+  },
+  "include": ["ai-host/**/*.ts"],
+  "exclude": ["**/*.spec.ts"]
+}

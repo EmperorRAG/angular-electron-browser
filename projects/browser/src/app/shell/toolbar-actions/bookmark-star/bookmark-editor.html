@@ -1,0 +1,43 @@
+<ori-toolbar-popup [labelledBy]="titleId">
+  <form class="bookmark-editor" [formRoot]="editor">
+    <h2 class="bookmark-editor__title" [id]="titleId">
+      {{ bookmark().added ? 'Bookmark added' : 'Edit bookmark' }}
+    </h2>
+
+    <mat-form-field>
+      <mat-label>Name</mat-label>
+      <input matInput type="text" autocomplete="off" oriAutoSelect [formField]="editor.name" />
+      <mat-error>{{ editor.name().errors()[0]?.message }}</mat-error>
+    </mat-form-field>
+
+    <mat-form-field>
+      <mat-label>Folder</mat-label>
+      <mat-select oriOpensToChoose [formField]="editor.folder">
+        <mat-select-trigger>{{ folderTitle() }}</mat-select-trigger>
+        @for (folder of folders(); track folder.id) {
+          <mat-option [value]="folder.id">
+            <span
+              class="bookmark-editor__folder"
+              [style.padding-inline-start.px]="folder.depth * 16"
+              >{{ folder.title }}</span
+            >
+            <!-- The indent shows which folder holds which; this says it. -->
+            @if (folder.inside) {
+              <span class="visually-hidden">, in {{ folder.inside }}</span>
+            }
+          </mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    @if (problem()) {
+      <p class="bookmark-editor__problem" role="alert">{{ problem() }}</p>
+    }
+
+    <!-- Remove is tonal, not a plain text button: it takes the bookmark away, so it has more weight than a Cancel. -->
+    <div class="bookmark-editor__actions">
+      <button matButton="tonal" type="button" [disabled]="busy()" (click)="remove()">Remove</button>
+      <button matButton="filled" type="submit" [disabled]="busy()">Done</button>
+    </div>
+  </form>
+</ori-toolbar-popup>

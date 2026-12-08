@@ -12,7 +12,8 @@
     "experimentalDecorators": true,
     "importHelpers": true,
     "paths": {
-      "oriel-ui": ["./projects/oriel-ui/src/public-api.ts"]
+      "oriel-ui": ["./projects/oriel-ui/src/public-api.ts"],
+      "@oriel/contract": ["./contract/index.ts"]
     },
     "target": "ES2022",
     "module": "preserve"
@@ -32,6 +33,27 @@
     },
     {
       "path": "./projects/oriel-ui/tsconfig.spec.json"
+    },
+    {
+      "path": "./projects/browser/tsconfig.app.json"
+    },
+    {
+      "path": "./projects/browser/tsconfig.mock.json"
+    },
+    {
+      "path": "./projects/browser/tsconfig.spec.json"
+    },
+    {
+      "path": "./contract/tsconfig.json"
+    },
+    {
+      "path": "./electron/tsconfig.json"
+    },
+    {
+      "path": "./electron/tsconfig.preload.json"
+    },
+    {
+      "path": "./tsconfig.node.json"
     }
   ]
 }

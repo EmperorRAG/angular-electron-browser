@@ -1,0 +1,54 @@
+// What the sign-in card and the "another app" card share. It follows the library's permission prompt on
+// purpose, so the three questions a page can ask read as one family: the same width, surface, type and focus ring.
+:host {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+  width: 344px;
+  max-width: 100%;
+  padding: 20px 24px;
+  border-radius: var(--mat-sys-corner-large);
+  background: var(--mat-sys-surface-container-high);
+  color: var(--mat-sys-on-surface);
+  box-shadow: var(--mat-sys-level3);
+  outline: none;
+
+  &:focus-visible {
+    outline: 3px solid var(--mat-sys-primary);
+    outline-offset: 2px;
+  }
+}
+
+.prompt-card__title {
+  margin: 0;
+  font: var(--mat-sys-title-medium);
+  overflow-wrap: anywhere;
+}
+
+// Who asks, and for what. A long host wraps and is never cut: its end is the part that says whose it is.
+.prompt-card__request {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.prompt-card__sentence {
+  margin: 0;
+  font: var(--mat-sys-body-large);
+}
+
+.prompt-card__detail {
+  margin: 0;
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-body-medium);
+}
+
+.prompt-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-block-start: 4px;
+}

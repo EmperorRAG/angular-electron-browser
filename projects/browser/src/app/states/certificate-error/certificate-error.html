@@ -1,0 +1,59 @@
+<ori-state-frame
+  [tab]="tab()"
+  icon="ori:warning"
+  tone="warning"
+  heading="Your connection is not private"
+>
+  <p class="page-lead">
+    This site’s certificate could not be verified, so someone may be able to see or change what you
+    send to <span class="certificate-error__host">{{ error().host }}</span>.
+  </p>
+
+  <!-- A disclosure: Angular Aria's accordion with a single trigger and the region it controls. -->
+  <div ngAccordionGroup>
+    <div class="page-actions">
+      <button matButton="filled" type="button" (click)="goBack()">Go back</button>
+      <button
+        matButton
+        type="button"
+        ngAccordionTrigger
+        #advanced="ngAccordionTrigger"
+        [panel]="details"
+        [(expanded)]="expanded"
+      >
+        Advanced
+        <mat-icon
+          iconPositionEnd
+          aria-hidden="true"
+          [svgIcon]="advanced.expanded() ? 'ori:keyboard_arrow_up' : 'ori:keyboard_arrow_down'"
+        />
+      </button>
+    </div>
+
+    <div class="certificate-error__details" ngAccordionPanel #details="ngAccordionPanel">
+      <ng-template ngAccordionContent>
+        <p class="certificate-error__text">
+          The site may be set up wrongly, the clock on your computer may be wrong, or someone may be
+          intercepting your connection.
+        </p>
+        <p class="certificate-error__technical">Error code: {{ error().error }}</p>
+        @if (error().passable) {
+          <p class="certificate-error__text">
+            If you continue, Oriel will accept this certificate for
+            <span class="certificate-error__host">{{ error().host }}</span> until you quit.
+          </p>
+          <!-- Quieter than "Go back" on purpose: going on is possible, never suggested. -->
+          <button class="certificate-error__proceed" matButton type="button" (click)="proceed()">
+            Continue to {{ error().host }} (unsafe)
+          </button>
+        } @else {
+          <p class="certificate-error__text certificate-error__text--last">
+            You cannot continue to <span class="certificate-error__host">{{ error().host }}</span>:
+            Oriel lets nobody pass this kind of problem with a certificate. It may not last, so try
+            again later.
+          </p>
+        }
+      </ng-template>
+    </div>
+  </div>
+</ori-state-frame>

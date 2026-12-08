@@ -42,3 +42,12 @@ __screenshots__/
 # System files
 .DS_Store
 Thumbs.db
+
+# Browser app: packages and test output
+/release
+/test-results
+/playwright-report
+/blob-report
+
+# Helper worktrees
+/.claude/worktrees/

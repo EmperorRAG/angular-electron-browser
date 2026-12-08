@@ -1,0 +1,22 @@
+:host {
+  display: block;
+}
+
+.state-frame__icon {
+  display: block;
+  width: 48px;
+  height: 48px;
+  margin: 0 0 16px;
+  color: var(--mat-sys-on-surface-variant);
+}
+
+:host(.state-frame--warning) .state-frame__icon {
+  color: var(--mat-sys-error);
+}
+
+.state-frame__title {
+  // As wide as its words, so the focus ring is drawn around them and not across the page.
+  width: fit-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}

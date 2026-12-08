@@ -1,0 +1,12 @@
+[
+  {
+    "id": "stories-260k",
+    "name": "Stories 260K",
+    "publisher": "Andrej Karpathy",
+    "licence": "MIT License",
+    "file": "stories260K.gguf",
+    "minMemoryBytes": 1,
+    "format": "plain",
+    "contextTokens": 2048
+  }
+]

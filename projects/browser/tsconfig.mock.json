@@ -1,0 +1,9 @@
+/* The window UI against the mock bridge: `ng serve browser` and the accessibility gate's build. */
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "types": []
+  },
+  "files": ["src/main.mock.ts"],
+  "include": ["src/**/*.d.ts"]
+}

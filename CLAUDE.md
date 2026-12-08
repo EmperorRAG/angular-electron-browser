@@ -1,13 +1,47 @@
 # Oriel
 
-Oriel is the design system for M-J's planned desktop web browser: Electron (Chromium) with an Angular UI. This workspace holds the design system only. **The browser hasn't been designed yet. Plan its architecture with M-J; don't assume one.**
+Oriel is M-J's desktop web browser, Electron (Chromium) with an Angular UI, and the design system that UI is made of. This workspace holds both. M-J decided the browser's architecture (below): keep to it, and plan a change to it with M-J before making one.
 
 ## What's here
 
+- `electron/main/` — the browser's main process. `electron/preload/` — the window UI's preload, one file.
+- `electron/ai-host/` — the AI host: the utility process that runs the language model. `electron/main/ai/` is the main process's side of it.
+- `contract/` — what the main process and the window UI share, imported as `@oriel/contract`: channels, state shapes, the command table, guards and pure logic.
+- `projects/browser/` — the window UI: an Angular app made of `oriel-ui` components. Its `tsconfig.json` is for editors only (it gives every file a project for the language services); builds and tests read `tsconfig.app.json`, `tsconfig.mock.json` and `tsconfig.spec.json`.
+- `e2e/` — Playwright tests that drive the real app against the fixture site (`tools/fixture-server.mjs`).
 - `projects/oriel-ui/` — the Angular library: browser-chrome components, standalone directives and pipes, `provideOriel()`, and the Sass theme (`@use 'oriel-ui/styles' as ori`).
 - `src/` — the preview runtime behind the Claude Design System artifact. It is not an app shell.
 - `design-system/` — the design system's docs, tokens, fonts and icons, copied from the artifact. In those docs, `source/oriel-ui/` means `projects/oriel-ui/`, `source/previews/` means `src/`, `source/tools/` means `tools/`, and `fonts/` means `design-system/fonts/`.
-- `tools/` — theme, icon, token, bundle, gallery and accessibility scripts (`tools/README.md`).
+- `tools/` — build, development, packaging, theme, icon, token, bundle, gallery and accessibility scripts (`tools/README.md`).
+
+## The browser's architecture
+
+Each window is a `BaseWindow` whose content view holds one UI view (`oriel://chrome/`, the Angular app: full window, transparent, sandboxed, with the preload) and one `WebContentsView` per tab (sandboxed, no preload, only the active one shown).
+
+- **The main process owns all state.** The window UI renders the snapshots main publishes (one slice each, with a revision) and sends intents back. Don't keep a second copy of main's state in the UI; a store may show a click at once and then converge on main's answer.
+- **Main is made of functions**: each module exports `createX(deps)` and takes Electron's parts as `deps` or as plain shapes. The modules that hold the rules never import `electron`; `electron/main/pure-modules.spec.ts` lists them and fails if one does. `new` is for Electron's own classes only. The AI host is made the same way, with one allowance: Electron's hook for a language model is a class to extend, so `electron/ai-host/page-model.ts` holds the only class (thin, and without a constructor), and `electron/ai-host/engine-llama.ts` uses `new` for the engine library's classes.
+- **The contract is the only thing both sides import**, and it imports nothing from Electron, Angular or Node. A new request is a channel in `contract/channels.ts`, a guard for its argument in `contract/guards.ts`, a handler in `electron/main/windows/window-ipc.ts` and an answer in the mock bridge (`projects/browser/src/app/mock/mock-bridge.ts`).
+- **Web pages get no bridge.** Handlers are registered on the UI view's own `ipc`, each call is checked for its sender and its argument, and a file path never crosses to the UI. A page, a server and a file on disk are hostile: validate what they give before using it.
+- **The language model has a process of its own, the AI host.** It is the utility process that Electron's hook takes (`session.registerLocalAIHandler`), and the only process that touches a model. A page reaches it through Chromium's own Prompt API (`LanguageModel`): no preload, no channel of Oriel's. The host keeps conversations in memory as plain data and asks main before it answers, and main decides for every call (`electron/main/ai/ai-policy.ts`, `ai-gate.ts`): the setting is on, the model's file is the checked one, the caller is the tab's own site at an address a permission can be given to, and not a file on the computer (to Chromium every local file is one site), and the person has allowed that site (permission kind `language-model`). A page can never start the download, and is told `unavailable` until all of that holds.
+- **llama.cpp runs in the AI host outside Chromium's sandbox, over text that pages send.** What stands against that, and must be kept:
+  - Every size is held to a limit before the model sees it (`electron/ai-host/messages.ts`, `schema.ts`, `sessions.ts`), and the host counts tokens itself: the library drops turns without a word when a context runs full.
+  - Page text reaches the model as plain strings in the library's own turns, never as text the library reads markers in: no control token of the model's is read from it, so a page cannot write a turn. Six of Gemma 4's markers are not control tokens to llama.cpp, which reads them in any text (`<|tool_call>`, `<tool_call|>`, `<tool_response|>`, `<|"|>`, `<|channel>`, `<channel|>`). That crosses no line today: a page writes every role of its own conversation, the host gives the model no tools, and its thinking is off. Settle it before the model is given a tool, or does something for Oriel itself.
+  - The host logs nothing and is started without output streams (`electron/main/ai/host-options.ts`), so whatever the library prints goes nowhere. No error from it carries text of a page or of the model. Conversations are never written to disk.
+  - The host starts with a few named environment variables, and main treats every message from it as hostile (the guards in `electron/ai-host/protocol.ts`).
+  - Before the engine reads a word of a site's, the host names the site and waits until main has heard (`busy`). A host that dies has then died for a site main knows: a site it dies for twice is refused for the rest of the run. While a host works for a site, main asks it every ten seconds whether it is there and how far its engine has got (`ping`): one that stops answering, or whose engine gets no further for ten minutes, is ended as if it had died (`electron/main/ai/host-supervisor.ts`).
+  - Only a model whose SHA-256 is pinned in `electron/main/ai/catalogue.ts`, or listed inside the package's archive, is loaded. Its file is hashed before the host is told of it, and the engine reads it only after main has looked at it once more (the host's `load` question, before every load): a file that is not as it was when it was hashed is hashed again first.
+  - A packaged host checks the engine's native files against the list inside the archive before it loads one (`electron/ai-host/native-check.ts`).
+- **`node-llama-cpp` is the only package that ships as `node_modules`, and the only native code.** It is pinned exactly, never built or fetched at install (`config.nodeLlamaCppPostinstall` in `package.json`), and loaded by `import()` in the AI host alone. `tools/package.mjs` stages it, from folders of their own that `package-lock.json` says came from the npm registry under a SHA-512 (a link stops the packaging), and patches one line of it on Linux under a pair of hashes: after an upgrade, the packaging stops until someone has looked at the patch again.
+- **Whether this Oriel is a packaged one is asked of `isPackaged` (`electron/main/paths.ts`), never of `app.isPackaged` alone.** Electron goes by the program's file name; `isPackaged` also knows an app that runs from an archive. What only an unpackaged Oriel does hangs on it: the tests' environment variables and Chromium's debugging switches. `electron/main/paths.spec.ts` fails if something reads Electron's answer past it.
+- **The window UI makes no markup from text and fetches nothing.** Its content security policy (`electron/main/sessions/csp.ts`) allows the app's own scripts, styles by nonce and no network, with Trusted Types limited to Angular's two policies: `innerHTML` and `bypassSecurityTrust…` in the app fail at run time, and the end-to-end tests' `ui` fixture fails a test on such an error. Main fetches site icons.
+- **One address policy** (`electron/main/sessions/url-policy.ts`) decides what may load, for every navigation, redirect and new window.
+- **One command table** (`contract/commands.ts`) feeds the application menu, main's key matching and the UI's shortcut hints. The UI registers no global shortcut of its own: main dispatches commands, the reserved ones before the page sees the key.
+- **Raise and dock.** While a menu, popup, question or dialog is open, main raises the UI view above the page; the find bar and the notices dock in bands and the page shrinks. CDK overlays are tracked for this by themselves; a popup that is plain DOM needs its own raise (`projects/browser/src/app/overlay/`). Tooltips never raise, so they must stay inside the chrome.
+- **Oriel's own pages** (new tab, history, bookmarks, downloads, settings) and the error, crashed and certificate states are drawn by the window UI in the page area, without the Router: the address belongs to the tab, and main owns it. Each page is loaded with `@defer`; the three states are in the code the UI starts with. Such a tab keeps a hidden native view with a blank placeholder, so Back and Forward use Chromium's history.
+- **The mock bridge keeps the UI runnable without Electron**: `npm run start:ui`, the UI's unit tests and the accessibility gate all use it. What main does for the UI, the mock must do too.
+- **On disk** (`<userData>/oriel/`): JSON documents through `electron/main/persistence/`, and `history.sqlite`. `models/` holds the language model's file, which main fetches from its pinned address when the person asks for it in Settings, and `ai.json` says what was hashed. A private window is given no storage and writes nothing.
+
+`README.md` has the overview and every script; `tools/README.md` describes the gates, the fixture site and packaging.
 
 ## Read before writing UI code
 
@@ -26,9 +60,17 @@ Oriel is the design system for M-J's planned desktop web browser: Electron (Chro
 
 ## Checks and generated files
 
+`npm run check` runs every gate in order. One at a time:
+
 - `npm run build:lib` — the library must compile (full AOT, strict templates).
-- `npm run check:a11y` — axe-core in all four themes, again with overlays open, plus the tab strip's and toolbar's keyboard contracts. Needs `npx playwright install chromium` once.
+- `npm run check:a11y` — axe-core on the design-system previews in all four themes, again with overlays open, plus the tab strip's and toolbar's keyboard contracts. Needs `npm run setup` once (Playwright's Chromium and Electron's binary).
 - `npm run check:contrast` — every colour pair of the four themes against its WCAG target.
+- `npm run build`, `npm run typecheck`, `npm run check:rules` — the browser builds and type-checks, and holds nothing the requirements rule out (constructors, legacy decorators and directives, `any`, zone.js). The build fails when one of Oriel's own pages is in the code the window UI starts with (`tools/check-chunks.mjs`): a new Oriel page goes into that script's list.
+- `npm test` — unit tests: `npm run test:node` (contract, main process, AI host, and the chunk gate in `tools/`), `test:ui` (`ng test browser`) and `test:lib`.
+- `npm run check:a11y:browser` — axe-core on the window UI in all four themes: the shell, every open state and every Oriel page. A new surface or state gets an entry in `tools/a11y-states/`.
+- `npm run e2e` — the real app against the fixture site. Run `npm run build` first, and don't rebuild `dist/` while it runs. New behaviour of the main process gets a test here as well as a unit test. The language model's tests fetch nothing from outside: an engine that answers by rule stands in for the model (`ORIEL_AI_ENGINE=scripted`, which only an unpackaged Oriel takes), and the real engine runs the model of 1.2 MB in `e2e/fixtures/models/`.
+- `npm run check:package` — packages the build with that small model inside and starts it once: the archive, the fuses, the engine's native files and the model that came with the package are all checked (`tools/README.md`, Packaging). Run `npm run build` first. It is not part of `npm run check`; CI runs it on all three systems.
+- CI (`.github/workflows/ci.yml`) is the gate on what is merged into `main`, and nothing else: it runs for pull requests into `main`, never for a push to a branch. Test a branch with the scripts above.
 - Generated, never edited by hand: `projects/oriel-ui/styles/_theme-colors.scss` and `_aaa-overrides.scss`, `design-system/tokens.json` (`npm run theme`), `projects/oriel-ui/src/lib/icons/icon-set.ts` (`npm run icons`).
 
 The Angular CLI MCP server in `.mcp.json` gives you Angular's current documentation and best practices. Angular's own guidance follows, generated by `ng generate ai-config --tool=claude-code` (Angular CLI 22.3).

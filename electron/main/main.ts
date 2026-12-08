@@ -1,0 +1,254 @@
+/**
+ * The main process. It owns every piece of browser state; the window UI renders snapshots of it and sends
+ * intents back. Start-up order matters and is fixed here: scheme privileges, sandbox and paths before the app
+ * is ready; services, guards and the first window after.
+ */
+import { app, nativeTheme, protocol, screen } from 'electron';
+import { mkdirSync, watch } from 'node:fs';
+import path from 'node:path';
+import { type AiState, ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
+import { createQuitHold } from './app/quit-hold';
+import { createServices, shippedModels } from './app/services';
+import { installAppMenu } from './commands/app-menu';
+import { createCommandRunner } from './commands/run-command';
+import { isPackaged, UI_ROOT } from './paths';
+import { openStorage } from './persistence/storage';
+import { watchSignIn } from './prompts/sign-in';
+import { guardClientCertificates } from './security/client-certificates';
+import { guardAllWebContents } from './security/web-contents-guard';
+import type { Services } from './services';
+import { createSessionKeeper, type SessionKeeper } from './session-restore/session-keeper';
+import { browserUserAgent } from './sessions/user-agent';
+import { createWindowManager, type WindowManager } from './windows/window-manager';
+
+const platform: OrielPlatform =
+  process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux';
+/**
+ * `ORIEL_SMOKE=1` is the packaging check: start, wait for the window UI's first render, say so, start the
+ * engine that runs the language model, say how that went and what became of the models that came with the
+ * package, and quit. It proves that the packaged files, the `oriel:` protocol, the preload and the bridge all
+ * work together, that the engine's native files load from where the package put them, and that a model the
+ * package was given is found and is the file that was listed.
+ */
+const smoke = process.env['ORIEL_SMOKE'] === '1';
+/** Long enough for a system that looks native files over the first time they are loaded: a quarter of a minute. */
+const SMOKE_TIMEOUT_MS = 60_000;
+/** What an engine may be said to compute on, in the smoke start's own line. */
+const DEVICE = /^[a-z0-9-]{1,32}$/;
+
+// `oriel:` behaves like https: real origins, relative addresses, a secure context. It gets no way round the
+// content security policy, no service workers and no cross-origin access.
+protocol.registerSchemesAsPrivileged([
+  { scheme: ORIEL_SCHEME, privileges: { standard: true, secure: true } },
+]);
+app.enableSandbox();
+
+// Tests, and anyone who wants a second profile, point the app at their own folders.
+for (const [name, variable] of [
+  ['userData', 'ORIEL_USER_DATA_DIR'],
+  ['downloads', 'ORIEL_DOWNLOADS_DIR'],
+] as const) {
+  const folder = process.env[variable];
+  if (folder) {
+    mkdirSync(folder, { recursive: true });
+    app.setPath(name, folder);
+  }
+}
+
+// Nobody drives a packaged browser from outside. Chromium's own debugging switches would hand any program that
+// can start Oriel its pages, cookies and all, and no fuse covers them (the fuses cover Node's `--inspect`), so
+// they are dropped before Chromium reads them. Unpackaged, the end-to-end tests start the app with them.
+if (isPackaged(app.isPackaged)) {
+  for (const name of [
+    'remote-debugging-port',
+    'remote-debugging-pipe',
+    'remote-debugging-address',
+    'remote-allow-origins',
+  ]) {
+    app.commandLine.removeSwitch(name);
+  }
+}
+
+app.userAgentFallback = browserUserAgent(app.userAgentFallback);
+guardAllWebContents();
+guardClientCertificates();
+
+/** Development only: `tools/dev.mjs` rebuilds the UI into `dist/browser`; show the new build at once. */
+function reloadUiWhenRebuilt(windows: WindowManager): void {
+  let timer: NodeJS.Timeout | undefined;
+  watch(UI_ROOT, { recursive: true }, () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      for (const window of windows.all()) {
+        window.ui.webContents.reloadIgnoringCache();
+      }
+    }, 250);
+  });
+}
+
+/** The `ai` slice once nothing is hashing the model's file any more. */
+function settledAi(ai: Services['ai']): Promise<AiState> {
+  return new Promise((resolve) => {
+    let stop = (): void => undefined;
+    const look = (state: AiState): void => {
+      if (state.status.kind !== 'checking') {
+        stop();
+        resolve(state);
+      }
+    };
+    stop = ai.subscribe(look);
+    look(ai.get());
+  });
+}
+
+/**
+ * The second half of the smoke start: whether the engine starts, and what became of the models the package was
+ * given. `oriel:smoke:models 1 stories-260k ready` says that one model came with this copy, that this computer
+ * is offered it, and that its file hashed to what the package listed. `oriel:smoke:models 0`: none came with it.
+ */
+async function smokeEngine(ai: Services['ai']): Promise<void> {
+  const device = await ai.probe();
+  console.log(
+    device === null
+      ? 'oriel:smoke:ai-failed'
+      : `oriel:smoke:ai-ok ${DEVICE.test(device) ? device : 'unknown'}`,
+  );
+  const { model, status } = await settledAi(ai);
+  const count = shippedModels().length;
+  // A model without a source is one that came with Oriel. Its id is one the list's rules let through.
+  console.log(
+    model?.source === null
+      ? `oriel:smoke:models ${count} ${model.id} ${status.kind}`
+      : `oriel:smoke:models ${count}`,
+  );
+}
+
+async function start(): Promise<void> {
+  await app.whenReady();
+  if (smoke) {
+    setTimeout(() => {
+      console.error('oriel:smoke:timeout');
+      app.exit(1);
+    }, SMOKE_TIMEOUT_MS);
+  }
+
+  // The services, the saved session and the windows need each other: the windows are made first, and look the
+  // others up late.
+  const windows: WindowManager = createWindowManager({
+    platform,
+    services: () => services,
+    session: () => session,
+    workAreas: () => screen.getAllDisplays().map((display) => display.workArea),
+    runCommand: (id, window, from) => runCommand(id, window, from),
+    onUiReady() {
+      if (smoke) {
+        console.log('oriel:smoke:ok');
+        void smokeEngine(services.ai).then(() => app.quit());
+      }
+    },
+  });
+  const storage = openStorage(path.join(app.getPath('userData'), 'oriel'));
+  const services: Services = createServices({
+    storage,
+    ownerOf: (contents) => windows.ownerOf(contents),
+    notify: (notice, isPrivate) => windows.notify(notice, isPrivate),
+  });
+  // What the last run left is read here, before this run has a window to write about.
+  const session: SessionKeeper = createSessionKeeper({
+    file: storage.file('session'),
+    windows: () => windows.snapshots(),
+    keepsTabs: () => services.settings.get().restoreTabs,
+  });
+  // "Continue where you left off" may have been turned on or off: the tabs are kept from now on, or dropped.
+  services.settings.subscribe(() => session.changed());
+  // Leaving the browser goes the long way round: `before-quit`, below, writes what is to be kept first.
+  const quit = (): void => app.quit();
+  const runCommand = createCommandRunner({ services, windows, quit });
+  watchSignIn({ prompts: services.prompts, ownerOf: (contents) => windows.ownerOf(contents) });
+
+  // Light, dark or as the system has it. Electron applies the choice to every page too: a site that follows
+  // `prefers-color-scheme` follows the browser, as people expect of one.
+  const applyAppearance = (): void => {
+    nativeTheme.themeSource = services.settings.get().appearance;
+  };
+  applyAppearance();
+  services.settings.subscribe(applyAppearance);
+
+  installAppMenu({
+    platform,
+    appName: app.getName(),
+    windows,
+    settings: services.settings,
+    runCommand,
+    quit,
+  });
+
+  // "Continue where you left off": each window of the last run, where it was, with its tabs. The one used last
+  // is the last of them, and the only one that takes the keyboard.
+  const left = session.saved?.windows ?? [];
+  for (const [at, { tabs, ...place }] of left.entries()) {
+    try {
+      windows.open({ place, tabs, behind: at < left.length - 1 });
+    } catch (error) {
+      // One window that cannot be made keeps neither the others nor the browser from opening.
+      console.error('Oriel: a window of the last session could not be opened.', error);
+    }
+  }
+  if (!windows.all().length) {
+    // One window, where the last one was.
+    windows.open();
+  }
+  app.on('activate', () => {
+    if (!windows.all().length) {
+      windows.open();
+    }
+  });
+  app.on('second-instance', () => {
+    const window = windows.current();
+    if (!window) {
+      windows.open();
+      return;
+    }
+    if (window.base.isMinimized()) {
+      window.base.restore();
+    }
+    window.base.focus();
+  });
+
+  // Quitting waits for whatever is still to be written, however often it is asked for meanwhile.
+  const holdsQuit = createQuitHold({
+    save: () => {
+      // The windows are still open: as they are now is how the next run finds them.
+      session.quitting();
+      return storage.flush();
+    },
+    quit,
+    failed: (error) => console.error('Oriel: the last changes were not saved.', error),
+  });
+  app.on('before-quit', (event) => {
+    if (holdsQuit()) {
+      event.preventDefault();
+    }
+  });
+  // Every window has closed by now, so nothing is left to record a visit.
+  app.on('will-quit', () => services.close());
+
+  if (__ORIEL_DEV__) {
+    reloadUiWhenRebuilt(windows);
+  }
+}
+
+app.on('window-all-closed', () => {
+  if (platform !== 'mac') {
+    app.quit();
+  }
+});
+
+if (app.requestSingleInstanceLock()) {
+  start().catch((error: unknown) => {
+    console.error('Oriel could not start.', error);
+    app.exit(1);
+  });
+} else {
+  app.quit();
+}

@@ -1,0 +1,81 @@
+// States of the window's shell for tools/a11y-browser.mjs: the chrome, and what the page area shows under it.
+// The gate opens the app once for each state and theme, runs `steps`, waits for `proof` and runs axe.
+// How to add a state: tools/README.md.
+//
+// The mock starts with three tabs: mock-1 is the New tab page and is active, mock-2 shows
+// https://tides.example/za/hout-bay and mock-3 shows http://radio.example/live.
+
+/** While a web page shows, the page is a native view outside this document: no main landmark, no heading. */
+const WEB_PAGE = ['landmark-one-main', 'page-has-heading-one'];
+const PAGE_URL = 'https://tides.example/za/hout-bay';
+
+export const STATES = [
+  {
+    name: 'web tab active',
+    skip: WEB_PAGE,
+    steps: async (page, mock) => {
+      await mock.invoke('tab:activate', { id: 'mock-2' });
+    },
+    proof: 'role=region[name="Page content"]',
+  },
+  {
+    // The list of suggestions hangs from the address bar, over the page area.
+    name: 'address bar suggestions',
+    skip: WEB_PAGE,
+    steps: async (page, mock) => {
+      await mock.invoke('tab:activate', { id: 'mock-2' });
+      await page.getByRole('combobox', { name: 'Address and search bar' }).fill('tide');
+    },
+    proof: 'ori-omnibox [role="option"]',
+  },
+  {
+    name: 'new tab page',
+    proof: 'main:not([hidden]) ori-new-tab-page h1',
+  },
+  {
+    // What the main process publishes when a page cannot be loaded (did-fail-load).
+    name: 'load error',
+    steps: async (page, mock) => {
+      await mock.invoke('tab:activate', { id: 'mock-2' });
+      await mock.patchTab('mock-2', {
+        title: PAGE_URL,
+        content: {
+          kind: 'error',
+          code: -105,
+          description: 'ERR_NAME_NOT_RESOLVED',
+          failedUrl: PAGE_URL,
+        },
+      });
+    },
+    proof: 'main:not([hidden]) ori-load-error h1',
+  },
+  {
+    name: 'certificate error',
+    steps: async (page, mock) => {
+      await mock.invoke('tab:activate', { id: 'mock-2' });
+      await mock.patchTab('mock-2', {
+        title: PAGE_URL,
+        content: {
+          kind: 'certificate',
+          error: 'ERR_CERT_AUTHORITY_INVALID',
+          host: 'tides.example',
+          failedUrl: PAGE_URL,
+          passable: true,
+        },
+      });
+    },
+    proof: 'main:not([hidden]) ori-certificate-error h1',
+  },
+  {
+    // What the main process publishes when a page's process stops (render-process-gone).
+    name: 'crashed tab',
+    steps: async (page, mock) => {
+      await mock.invoke('tab:activate', { id: 'mock-2' });
+      await mock.patchTab('mock-2', {
+        crashed: true,
+        content: { kind: 'crashed', reason: 'crashed' },
+      });
+    },
+    proof: 'main:not([hidden]) ori-crashed h1',
+  },
+];

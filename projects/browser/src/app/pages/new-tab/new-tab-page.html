@@ -1,0 +1,60 @@
+<!-- The tab and the address bar already say where this is, so the heading is for screen readers only. -->
+<h1 class="page-title visually-hidden">New tab</h1>
+
+@if (inPrivate()) {
+  <section class="page-section new-tab__note">
+    <h2 class="new-tab__heading">You’re in a private window</h2>
+    <p class="page-lead">
+      When you close the last private window, Oriel forgets the pages you visited in it, and their
+      cookies and site data.
+    </p>
+    <p class="page-lead">
+      Your network, your employer and the sites you visit can still see what you do. Files you
+      download and bookmarks you add are kept.
+    </p>
+  </section>
+} @else {
+  @for (section of sections(); track section.title) {
+    <section class="page-section">
+      <div class="new-tab__section-header">
+        <h2 class="page-section__title">{{ section.title }}</h2>
+        @if (section.showAll) {
+          <a
+            class="new-tab__show-all"
+            matButton
+            [href]="bookmarksUrl"
+            (click)="showBookmarks($event)"
+            (auxclick)="showBookmarks($event)"
+            >Show all bookmarks</a
+          >
+        }
+      </div>
+      <ul class="new-tab__tiles">
+        @for (tile of section.tiles; track tile.key) {
+          <li>
+            <a class="new-tab__tile" [oriPageLink]="tile.url" [tabId]="tab().id">
+              <span class="new-tab__icon"><img [oriFavicon]="tile.favicon" /></span>
+              <span class="new-tab__text">
+                <span class="new-tab__title">{{ tile.title }}</span>
+                <span class="new-tab__address">{{ tile.url | oriDisplayUrl }}</span>
+              </span>
+            </a>
+          </li>
+        }
+      </ul>
+    </section>
+  }
+
+  @if (welcome()) {
+    <section class="page-section new-tab__note">
+      <h2 class="new-tab__heading">Welcome to Oriel</h2>
+      <p class="page-lead">
+        To get started, type a web address or a search in the address bar.
+        @if (addressKeys(); as keys) {
+          Press <kbd class="new-tab__keys">{{ keys | oriKeys }}</kbd> to go there from anywhere.
+        }
+      </p>
+      <p class="page-lead">The sites you visit most and your bookmarks will appear on this page.</p>
+    </section>
+  }
+}

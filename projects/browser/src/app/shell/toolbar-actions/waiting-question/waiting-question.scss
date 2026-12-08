@@ -1,0 +1,17 @@
+@use '@angular/material' as mat;
+
+:host {
+  display: contents;
+}
+
+// Filled, so that a question left without an answer is not overlooked among the plain buttons. The name and
+// the icon say what it is; the colour only draws the eye.
+.waiting-question {
+  @include mat.icon-button-overrides(
+    (
+      icon-color: var(--mat-sys-on-primary-container),
+      state-layer-color: var(--mat-sys-on-primary-container),
+    )
+  );
+  background-color: var(--mat-sys-primary-container);
+}

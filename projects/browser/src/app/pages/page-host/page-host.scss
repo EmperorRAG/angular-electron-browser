@@ -1,0 +1,35 @@
+:host {
+  display: contents;
+}
+
+// Fills the page area and scrolls on its own, as a web page would.
+.page-host__page {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 32px 24px 48px;
+  background: var(--mat-sys-surface-container-lowest);
+  color: var(--mat-sys-on-surface);
+
+  &[hidden] {
+    display: none;
+  }
+
+  // Oriel pages and states share one measure, so the eye lands in the same place on each.
+  > * {
+    display: block;
+    max-width: 880px;
+    margin-inline: auto;
+  }
+}
+
+// A state (an error, a crash, a warning) starts lower on the page, as far as the window's height allows: in a low
+// window, or a zoomed one, its message and its button still show without scrolling.
+.page-host__page--state {
+  padding-block-start: clamp(32px, 12vh, 96px);
+
+  > * {
+    max-width: 560px;
+  }
+}

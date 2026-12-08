@@ -10,7 +10,7 @@ const ICONS = {
   volume_up: 'Tab playing audio', volume_off: 'Tab muted', keyboard_arrow_up: 'Previous match', keyboard_arrow_down: 'Next match',
   // site security & permissions
   lock: 'Secure connection', warning: 'Not secure / warning', info: 'Site information', tune: 'Site settings',
-  videocam: 'Camera permission', mic: 'Microphone permission', location_on: 'Location permission', notifications: 'Notifications permission', content_paste: 'Clipboard permission',
+  videocam: 'Camera permission', mic: 'Microphone permission', location_on: 'Location permission', notifications: 'Notifications permission', content_paste: 'Clipboard permission', neurology: 'On-device AI permission',
   // downloads & files
   description: 'Document file', image: 'Image file', folder_zip: 'Archive file', draft: 'Generic file', pause: 'Pause download', play_arrow: 'Resume download',
   check_circle: 'Completed', error: 'Error', replay: 'Retry', delete: 'Delete / clear data', cookie: 'Cookies', settings: 'Settings',
