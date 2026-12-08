@@ -46,6 +46,10 @@ const PUNCTUATION_CODES: ReadonlyMap<string, string> = new Map([
 // Spelled out, not matched with the `i` flag: only these fifty-two characters are ASCII letters.
 const ASCII_LETTER = /^[A-Za-z]$/;
 const ASCII_DIGIT = /^[0-9]$/;
+/** One ASCII character that can be seen: a letter, a digit or punctuation. */
+const ASCII_VISIBLE = /^[\x21-\x7e]$/;
+/** The `code` of a place where a US keyboard has a letter. */
+const LETTER_CODE = /^Key[A-Z]$/;
 
 /**
  * Whether a key press is the shortcut.
@@ -58,6 +62,9 @@ const ASCII_DIGIT = /^[0-9]$/;
  *   and `Mod+0` on AZERTY, where the digits need Shift.
  * - A press that typed an ASCII letter or digit is never compared by position: on Dvorak the key at the position
  *   of T types "y", and it must not close a tab.
+ * - Nor is a press that typed ASCII punctuation where a US keyboard has a letter: Dvorak has the apostrophe at
+ *   the position of Q and the comma at that of W, and neither may leave the browser or close a tab
+ *   (`isReadByPosition`).
  */
 export function matchesInput(input: KeyInput, shortcut: OriParsedShortcut): boolean {
   if (
@@ -71,7 +78,7 @@ export function matchesInput(input: KeyInput, shortcut: OriParsedShortcut): bool
   }
   return (
     keyName(input.key) === keyName(shortcut.key) ||
-    (isReadByPosition(input.key) && input.code === codeOf(shortcut.key))
+    (isReadByPosition(input) && input.code === codeOf(shortcut.key))
   );
 }
 
@@ -111,7 +118,7 @@ export function createKeyMatcher<T>(
     if (byKey.has(typed)) {
       return byKey.get(typed);
     }
-    return isReadByPosition(input.key) ? byCode.get(modifiers + input.code) : undefined;
+    return isReadByPosition(input) ? byCode.get(modifiers + input.code) : undefined;
   };
 }
 
@@ -134,9 +141,24 @@ function keyName(key: string): string {
   return key.length === 1 ? key.toUpperCase() : key;
 }
 
-/** A press that typed an ASCII letter or digit says which key it is. Any other may be a layout's doing. */
-function isReadByPosition(key: string): boolean {
-  return !ASCII_LETTER.test(key) && !ASCII_DIGIT.test(key);
+/**
+ * Whether a press may be taken for a shortcut by the position of its key.
+ *
+ * - Not when it typed an ASCII letter or digit: that says which key it is.
+ * - Not when it typed ASCII punctuation where a US keyboard has a letter. A layout that puts punctuation there
+ *   has, as a rule, the letter on another key, and that key is the shortcut's: Dvorak types "q" where a US
+ *   keyboard has X. Greek and Hebrew are the exceptions, with punctuation at Q or W and no Latin letter for it.
+ *   Nothing here can tell them from Dvorak, so their press is nobody's here either. It goes on to the page and
+ *   then to the application menu, whose shortcuts the system reads with the layout: the worst that happens is
+ *   that a page keeps a key it should not get, never that a tab closes for a comma.
+ * - Any other press has only its position to go by: a letter of another script, a dead key, and punctuation
+ *   where a US keyboard has a digit or punctuation (AZERTY types "&" where the 1 is).
+ */
+function isReadByPosition(input: KeyInput): boolean {
+  if (ASCII_LETTER.test(input.key) || ASCII_DIGIT.test(input.key)) {
+    return false;
+  }
+  return !(ASCII_VISIBLE.test(input.key) && LETTER_CODE.test(input.code));
 }
 
 /** The position of a shortcut's key on a US keyboard, for the keys that have one character there. */

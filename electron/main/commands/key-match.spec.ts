@@ -177,6 +177,31 @@ describe('matchesInput', () => {
     expect(matchesInput({ ...input, code: '' }, parseShortcut(combo, platform))).toBe(false);
   });
 
+  it.each<[string, OriPlatform, KeyInput]>([
+    // Dvorak: the apostrophe and the comma are where a US keyboard has Q and W.
+    ['Mod+Q', 'other', press("'", 'KeyQ', 'control')],
+    ['Mod+Q', 'mac', press("'", 'KeyQ', 'meta')],
+    ['Mod+W', 'other', press(',', 'KeyW', 'control')],
+    ['Mod+W', 'mac', press(',', 'KeyW', 'meta')],
+    ['Mod+Shift+W', 'other', press('<', 'KeyW', 'control', 'shift')],
+    ['Mod+Shift+Q', 'mac', press('"', 'KeyQ', 'meta', 'shift')],
+    // Colemak has the semicolon where P is, AZERTY the comma where M is.
+    ['Mod+P', 'other', press(';', 'KeyP', 'control')],
+    ['Mod+M', 'other', press(',', 'KeyM', 'control')],
+    // Greek has the semicolon at Q, Hebrew the slash at Q and the apostrophe at W.
+    ['Mod+Q', 'other', press(';', 'KeyQ', 'control')],
+    ['Mod+Q', 'other', press('/', 'KeyQ', 'control')],
+    ['Mod+W', 'other', press("'", 'KeyW', 'control')],
+  ])(
+    'does not match %s on %s by position when the key typed ASCII punctuation',
+    (combo, platform, input) => {
+      expect(matchesInput(input, parseShortcut(combo, platform))).toBe(false);
+      // What only another script types there, or what has not been typed yet, still goes by the position.
+      expect(matchesInput({ ...input, key: 'й' }, parseShortcut(combo, platform))).toBe(true);
+      expect(matchesInput({ ...input, key: 'Dead' }, parseShortcut(combo, platform))).toBe(true);
+    },
+  );
+
   it.each<[string, KeyInput]>([
     // Dvorak: the key at the position of T types "y", the one at K types "t".
     ['Mod+T', press('y', 'KeyT', 'control')],
@@ -339,7 +364,13 @@ describe('createKeyMatcher', () => {
     expect(other(press('w', 'Comma', 'control'))).toBe('tab.close');
     expect(other(press('=', 'BracketRight', 'control'))).toBe('zoom.in');
     expect(other(press('-', 'Quote', 'control'))).toBe('zoom.out');
+    // The apostrophe is where a US keyboard has Q, and "q" where it has X.
+    expect(other(press("'", 'KeyQ', 'control'))).toBeUndefined();
+    expect(other(press('q', 'KeyX', 'control'))).toBe('app.quit');
+    expect(commandMatcher('windows')(press('q', 'KeyX', 'control'))).toBeUndefined();
     const mac = commandMatcher('mac');
+    expect(mac(press("'", 'KeyQ', 'meta'))).toBeUndefined();
+    expect(mac(press('q', 'KeyX', 'meta'))).toBe('app.quit');
     expect(mac(press('=', 'BracketRight', 'meta'))).toBe('zoom.in');
     expect(mac(press(']', 'Equal', 'meta'))).toBe('nav.forward');
     expect(mac(press('[', 'Minus', 'meta'))).toBe('nav.back');
@@ -418,9 +449,13 @@ describe('createKeyMatcher', () => {
       { keys: 'Mod+, Mod+= Mod+0 Mod+[', value: 'c' },
       { keys: 'F6 Shift+F6 Ctrl+Tab Mod+Space', value: 'd' },
       { keys: 'Alt+Mod+I', value: 'e' },
+      { keys: 'Mod+Q Mod+W', value: 'f' },
     ];
     const keys = [
       't',
+      'q',
+      "'",
+      ';',
       'T',
       'y',
       'd',
@@ -440,6 +475,7 @@ describe('createKeyMatcher', () => {
     ];
     const codes = [
       'KeyT',
+      'KeyQ',
       'KeyK',
       'KeyD',
       'KeyI',

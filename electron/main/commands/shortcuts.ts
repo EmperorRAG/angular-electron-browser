@@ -13,15 +13,23 @@ import {
 } from '@oriel/contract';
 import { createKeyMatcher, type KeyInput } from './key-match';
 
-/** Answers a key press with the reserved command it stands for, if any. */
+/**
+ * Answers a key press with the reserved command it stands for, if any.
+ *
+ * The press is matched against the whole table, not against the reserved commands alone: a press that is
+ * another command's is no reserved one's, wherever its key sits. Dvorak has the comma where a US keyboard has
+ * W, and `Mod+,` opens the settings there: read against the reserved commands alone, it had no binding for
+ * what it typed, fell back on the position of its key and closed the tab.
+ */
 export function createReservedMatcher(
   platform: OrielPlatform,
 ): (input: KeyInput) => CommandId | undefined {
-  return createKeyMatcher(
-    COMMAND_IDS.filter((id) => commandSpec(id).reserved === true).map((id) => ({
-      keys: commandKeys(id, platform),
-      value: id,
-    })),
+  const match = createKeyMatcher(
+    COMMAND_IDS.map((id) => ({ keys: commandKeys(id, platform), value: id })),
     platform === 'mac' ? 'mac' : 'other',
   );
+  return (input) => {
+    const id = match(input);
+    return id !== undefined && commandSpec(id).reserved === true ? id : undefined;
+  };
 }
