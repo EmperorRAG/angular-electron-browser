@@ -92,11 +92,16 @@ describe('App', () => {
       address(fixture).focus();
 
       bridge.emit('page', { kind: 'left', tabId: id });
-      await fixture.whenStable();
 
-      const heading = fixture.nativeElement.querySelector('main:not([hidden]) h1') as HTMLElement;
+      // The page is drawn when the browser has a moment for it, and `whenStable` does not wait for that moment.
+      // Until then the keyboard is owed to the page, and its heading takes it on arriving.
+      const heading = await vi.waitFor(() => {
+        const found = fixture.nativeElement.querySelector('main:not([hidden]) h1');
+        expect(found).not.toBeNull();
+        return found as HTMLElement;
+      });
       expect(heading.textContent).toBe('Settings');
-      expect(document.activeElement).toBe(heading);
+      await vi.waitFor(() => expect(document.activeElement).toBe(heading));
     });
   });
 });
