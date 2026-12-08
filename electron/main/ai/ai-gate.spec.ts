@@ -575,6 +575,27 @@ describe('the gate', () => {
     expect(made.answers()).toEqual([[1, false]]);
   });
 
+  it('answers an id once when the later question under it is answered at once', async () => {
+    const made = setup();
+    made.ask(1, 'create');
+    made.ask(2, 'create');
+    // The same ids again, for what main answers without the person: whether the model is there, and a page
+    // that is in no tab.
+    made.ask(1, 'availability');
+    made.ask(2, 'create', caller(2, TIDES, 99));
+    expect(made.answers()).toEqual([
+      [1, true],
+      [2, false],
+    ]);
+    // The person's yes comes for a question in which nobody waits any more.
+    made.normal.questions[0]?.answer('allow');
+    await settle();
+    expect(made.answers()).toEqual([
+      [1, true],
+      [2, false],
+    ]);
+  });
+
   it('ends a site’s conversations when its kept yes is taken back, blocked or forgotten', () => {
     const made = setup();
     made.normal.set(kept(TIDES, 'allow'));

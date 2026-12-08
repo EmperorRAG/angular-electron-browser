@@ -262,19 +262,20 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
 
   return {
     ask(message) {
+      // An id the host has used for a question that still waits: the later question is the one it means, and
+      // the only one of the two that is answered.
+      cancel(message.id);
       const verdict = judged(message);
       if (typeof verdict === 'boolean') {
         deps.send({ type: 'answer', id: message.id, allowed: verdict });
         return;
       }
-      // An id the host has used for a question that still waits: the later question is the one it means.
-      cancel(message.id);
       const key = JSON.stringify([verdict.tabId, verdict.origin]);
       const asked = open.get(verdict.profile)?.get(key);
-      // The host lets no more than `MAX_ASKS` of its questions wait, and a site in a tab has one question with
-      // the person, so neither number is reached by a page, whatever it does. A host that reaches one is not
-      // the host Oriel started any more: it is told no, and nothing more of it is kept here or put to the
-      // person.
+      // The host itself lets no more than `MAX_ASKS` of its questions wait and tells a page no beyond that,
+      // and a site in a tab has one question with the person. So a host that brings either count here to its
+      // limit is not the host Oriel started any more: it is told no, and nothing more of it is kept here or
+      // put to the person.
       if (waiting.size >= MAX_ASKS || (!asked && unanswered >= MAX_ASKS)) {
         deps.send({ type: 'answer', id: message.id, allowed: false });
         return;
