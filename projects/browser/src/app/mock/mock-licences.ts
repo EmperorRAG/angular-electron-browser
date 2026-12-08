@@ -11,10 +11,10 @@ import type { LicenceList } from '@oriel/contract';
  */
 export const MOCK_LICENCES: LicenceList = {
   groups: [
-    { id: 'oriel', entries: [{ id: 'oriel', name: 'Oriel', version: '0.0.0', licence: 'MIT' }] },
+    { id: 'oriel', entries: [{ id: 'oriel-1', name: 'Oriel', version: '0.0.0', licence: 'MIT' }] },
     {
       id: 'platform',
-      entries: [{ id: 'electron', name: 'Electron', version: '45.6.1', licence: 'MIT' }],
+      entries: [{ id: 'platform-1', name: 'Electron', version: '45.6.1', licence: 'MIT' }],
     },
     {
       id: 'ui',

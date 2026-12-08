@@ -14,6 +14,10 @@ describe('the mock bridge and the licences', () => {
     const ids = list.groups.flatMap((group) => group.entries.map((entry) => entry.id));
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids.every((id) => INVOKE_GUARDS['licences:text']({ id }))).toBe(true);
+    // And named as the build names them: the group, then the part's place in it.
+    expect(ids).toEqual(
+      list.groups.flatMap((group) => group.entries.map((_, index) => `${group.id}-${index + 1}`)),
+    );
   });
 
   it('answers each part with its text, and a part it does not list with null', async () => {

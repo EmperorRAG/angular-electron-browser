@@ -35,7 +35,7 @@ function goodFile() {
   };
 }
 
-const CREDITS = 'file:///Applications/Oriel.app/Contents/Resources/app.asar/licences/credits.html';
+const CREDITS = 'file:///Applications/Oriel.app/Contents/Resources/licences/credits.html';
 
 function licences(file: unknown, credits: string | null = CREDITS) {
   const read = vi.fn(() => file);

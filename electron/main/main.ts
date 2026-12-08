@@ -131,15 +131,17 @@ async function smokeEngine(ai: Services['ai']): Promise<void> {
   }
 }
 
-/** How long the credits' tab may take to load: a file of 5.6 MB from inside the archive. */
+/** How long the credits' tab may take to load: a file of 5.6 MB from beside the archive. */
 const CREDITS_TIMEOUT_MS = 15_000;
 
 /**
  * The licences' part of the smoke start: how many parts the list that came with the package holds
  * (`oriel:smoke:licences 123`), then the credits opened in a tab as the window UI's request opens them, and
- * `oriel:smoke:credits-ok` once that tab's document has loaded with Chromium's title for it, "Credits":
- * Chromium's credits load from inside the archive. `oriel:smoke:credits-failed` otherwise, with the reason on
- * stderr (`oriel:smoke:credits -6 ERR_FILE_NOT_FOUND`: a tab's error code and Chromium's words for it).
+ * `oriel:smoke:credits-ok` once that tab's document has loaded with Chromium's title for it, "Credits": the
+ * document beside the archive is the pinned one (`licences/credits.ts`), and a tab loads it from there.
+ * `oriel:smoke:credits-failed` otherwise, with the reason on stderr: `oriel:smoke:credits not there` when the
+ * app has no credits or not the pinned ones, or a tab's error code with Chromium's words for it
+ * (`oriel:smoke:credits -6 ERR_FILE_NOT_FOUND`).
  */
 async function smokeLicences(services: Services, windows: WindowManager): Promise<void> {
   const list = services.licences.list();

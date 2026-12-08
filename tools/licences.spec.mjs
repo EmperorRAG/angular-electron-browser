@@ -1,5 +1,6 @@
 // The licences tool's own test: small workspaces written to a temporary folder, and the tool run on each.
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,11 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { LICENCE_GROUPS, MAX_LICENCE_TEXT_LENGTH } from '@oriel/contract';
+import { createCredits, readCreditsPin } from '../electron/main/licences/credits';
 import { createLicences, LICENCE_LIMITS } from '../electron/main/licences/licences';
+import { licenceFilesIn } from '../electron/main/paths';
 import { ENGINE_BUILD } from './engine-packages.mjs';
 import {
   collectLicences,
   creditsCopy,
+  creditsPin,
   GROUPS,
   LIMITS,
   NOTICES,
@@ -34,7 +38,10 @@ const MIT = (holder) =>
   `MIT License\n\nCopyright (c) 2026 ${holder}\n\nPermission is hereby granted, free of charge, …\n`;
 const INTEGRITY = `sha512-${'A'.repeat(86)}==`;
 
-/** Chromium's credits as Electron ships them, with two projects: one with a homepage, one with a sentence. */
+/**
+ * Chromium's credits as Electron ships them, with two projects: one with a homepage, one with a sentence. Their
+ * texts hold letters that are not ASCII, as the real ones do.
+ */
 function credits({ head = '', body = '' } = {}) {
   const project = (title, href) =>
     [
@@ -45,7 +52,7 @@ function credits({ head = '', body = '' } = {}) {
       '<input type="checkbox" hidden>',
       '</label>',
       '<div class="license">',
-      `<pre>Copyright the ${title} authors. Use it with care &amp; &quot;joy&quot;.</pre>`,
+      `<pre>Copyright © the ${title} authors, Søren and 山田. Use it with care &amp; &quot;joy&quot;.</pre>`,
       '</div>',
       '</div>',
       '',
@@ -517,6 +524,43 @@ describe('the licences tool', () => {
       }
     });
 
+    it('are written with their pin: the size and the SHA-256 of the file beside it', async () => {
+      const root = workspace();
+      const result = await collect(root);
+      writeLicences(root, result);
+      const folder = path.join(root, OUT);
+
+      expect(fs.readdirSync(folder).sort()).toEqual([
+        'credits.html',
+        'credits.json',
+        'licences.json',
+      ]);
+      const document = fs.readFileSync(path.join(folder, 'credits.html'));
+      expect(document.toString('utf8')).toBe(result.credits.html);
+      const pin = fs.readFileSync(path.join(folder, 'credits.json'), 'utf8');
+      expect(pin).toBe(
+        `{"bytes":${document.length},"sha256":"${createHash('sha256').update(document).digest('hex')}"}\n`,
+      );
+      expect(creditsPin(document)).toEqual(JSON.parse(pin));
+      // Counted in bytes, not in characters: the credits hold names that are not ASCII.
+      expect(creditsPin(Buffer.from('é', 'utf8'))).toEqual({
+        bytes: 2,
+        sha256: createHash('sha256')
+          .update(Buffer.from([0xc3, 0xa9]))
+          .digest('hex'),
+      });
+    });
+
+    it('are written with a pin the main process takes, and holds the document to', async () => {
+      const root = workspace();
+      writeLicences(root, await collect(root));
+      const files = licenceFilesIn(path.join(root, OUT));
+
+      expect(readCreditsPin(JSON.parse(fs.readFileSync(files.pin, 'utf8')))).not.toBeNull();
+      const credits = createCredits(files);
+      expect(credits.url()).toMatch(/^file:\/\/\/.+\/dist\/licences\/credits\.html$/);
+    });
+
     it('are left out when Electron’s binary is not installed, and the list is written all the same', async () => {
       const root = workspace({ files: { 'node_modules/electron/dist': null } });
       const result = await collect(root);
@@ -538,11 +582,11 @@ describe('the licences tool', () => {
   });
 
   describe('as a command', () => {
-    it('writes both files, the same bytes each time, and says what it wrote in one line', async () => {
+    it('writes its three files, the same bytes each time, and says what it wrote in one line', async () => {
       const root = workspace();
       const first = await run(process.execPath, [TOOL], { cwd: root });
       const files = () =>
-        ['licences.json', 'credits.html'].map((name) =>
+        ['licences.json', 'credits.html', 'credits.json'].map((name) =>
           fs.readFileSync(path.join(root, OUT, name)),
         );
       const before = files();

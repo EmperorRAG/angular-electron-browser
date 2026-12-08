@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { isPackaged } from './paths';
+import { isPackaged, licenceFiles, licenceFilesFor, licenceFilesIn } from './paths';
 
 const ELECTRON = path.resolve(__dirname, '..');
 
@@ -13,6 +13,71 @@ function sources(): string[] {
     )
     .map((entry) => path.join(entry.parentPath, entry.name));
 }
+
+describe('licenceFiles', () => {
+  // Paths as this system writes them: the function is asked about the Oriel that runs here.
+  const at = (...parts: string[]): string => path.join(path.sep, ...parts);
+
+  it('finds all three files in the build’s folder of a checkout', () => {
+    expect(licenceFiles(at('work', 'oriel', 'dist'))).toEqual({
+      list: at('work', 'oriel', 'dist', 'licences', 'licences.json'),
+      pin: at('work', 'oriel', 'dist', 'licences', 'credits.json'),
+      document: at('work', 'oriel', 'dist', 'licences', 'credits.html'),
+    });
+  });
+
+  it('finds the list and the pin inside a package’s archive, and the document beside it', () => {
+    const resources = at('Applications', 'Oriel.app', 'Contents', 'Resources');
+    expect(licenceFiles(path.join(resources, 'app.asar'))).toEqual({
+      list: path.join(resources, 'app.asar', 'licences', 'licences.json'),
+      pin: path.join(resources, 'app.asar', 'licences', 'credits.json'),
+      document: path.join(resources, 'licences', 'credits.html'),
+    });
+  });
+
+  it('takes a folder for an archive only by what its own name ends in', () => {
+    // As `isPackaged` does: a folder of that name further up does not make a package.
+    const root = at('work', 'copy.asar', 'dist');
+    expect(licenceFiles(root).document).toBe(path.join(root, 'licences', 'credits.html'));
+  });
+
+  it('reads this checkout’s own folder when it is given no root', () => {
+    const dist = path.resolve(ELECTRON, 'licences');
+    expect(licenceFiles()).toEqual(licenceFilesIn(dist));
+  });
+
+  it('names the three files of one folder', () => {
+    expect(licenceFilesIn(at('tmp', 'credits'))).toEqual({
+      list: at('tmp', 'credits', 'licences.json'),
+      pin: at('tmp', 'credits', 'credits.json'),
+      document: at('tmp', 'credits', 'credits.html'),
+    });
+  });
+});
+
+describe('licenceFilesFor', () => {
+  const at = (...parts: string[]): string => path.join(path.sep, ...parts);
+  const DIST = at('work', 'oriel', 'dist');
+  const ARCHIVE = at('opt', 'Oriel', 'resources', 'app.asar');
+  const NAMED = at('tmp', 'a-test', 'licences');
+
+  it('gives an unpackaged Oriel the files of the folder that is named', () => {
+    expect(licenceFilesFor(false, NAMED, DIST)).toEqual(licenceFilesIn(NAMED));
+  });
+
+  it('gives an unpackaged Oriel its own files when no folder is named', () => {
+    expect(licenceFilesFor(false, undefined, DIST)).toEqual(licenceFiles(DIST));
+    expect(licenceFilesFor(false, '', DIST)).toEqual(licenceFiles(DIST));
+  });
+
+  it('gives a packaged Oriel its own files, whatever is named', () => {
+    expect(licenceFilesFor(true, NAMED, ARCHIVE)).toEqual(licenceFiles(ARCHIVE));
+    expect(licenceFilesFor(true, NAMED, ARCHIVE).pin).toBe(
+      path.join(ARCHIVE, 'licences', 'credits.json'),
+    );
+    expect(licenceFilesFor(true, undefined, ARCHIVE)).toEqual(licenceFiles(ARCHIVE));
+  });
+});
 
 describe('isPackaged', () => {
   const ARCHIVE = '/Applications/Oriel.app/Contents/Resources/app.asar';

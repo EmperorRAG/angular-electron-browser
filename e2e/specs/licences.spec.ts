@@ -1,12 +1,13 @@
 import type { Page } from '@playwright/test';
 import type { TabState } from '@oriel/contract';
-import { readFileSync } from 'node:fs';
+import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { expect, invoke, pageByUrl, SITE, slice, test } from '../support/app';
+import { expect, invoke, launchApp, pageByUrl, SITE, slice, test } from '../support/app';
 
 /**
  * The Licences page on the real build: the list `tools/licences.mjs` wrote into dist/licences/ as the build's
- * last step, read by the main process, and Chromium's credits, which a tab loads from that folder.
+ * last step, read by the main process, and Chromium's credits, which a tab loads from that folder while they are
+ * the document the build pinned.
  */
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -64,6 +65,18 @@ const part = (ui: Page, name: string) =>
     });
 
 const tabsOf = async (ui: Page): Promise<readonly TabState[]> => (await slice(ui, 'tabs')).tabs;
+
+/** The button of the page that opens Chromium's credits. */
+const creditsButton = (ui: Page) =>
+  licencesPage(ui).getByRole('button', { name: 'Open Chromium’s credits' });
+
+/** Changes one byte near the end of a file, and nothing of its length. */
+function changeOneByte(file: string): void {
+  const bytes = readFileSync(file);
+  const at = bytes.length - 2;
+  bytes[at] = (bytes[at] ?? 0) ^ 1;
+  writeFileSync(file, bytes);
+}
 const activeTab = async (ui: Page): Promise<TabState | undefined> => {
   const { tabs, activeId } = await slice(ui, 'tabs');
   return tabs.find((tab) => tab.id === activeId);
@@ -134,9 +147,7 @@ test.describe('the Licences page', () => {
     const list = await invoke(ui, 'licences:list');
     expect(list.credits).toBe(true);
     expect(JSON.stringify(list)).not.toMatch(/file:|credits\.html/);
-    const open = licencesPage(ui).getByRole('button', { name: 'Open Chromium’s credits' });
-
-    await open.click();
+    await creditsButton(ui).click();
 
     await expect.poll(async () => (await tabsOf(ui)).length).toBe(3);
     const tabs = await tabsOf(ui);
@@ -163,4 +174,75 @@ test.describe('the Licences page', () => {
     expect(focusable).toBe(0);
     expect(await credits.locator('script, link').count()).toBe(0);
   });
+});
+
+/**
+ * The app on licence files of the test's own: a copy of the build's folder inside the profile, named to the app
+ * in ORIEL_LICENCES_DIR, which only an unpackaged Oriel takes. `spoiled` changes one byte of the credits in that
+ * copy before the app starts.
+ */
+const copied = test.extend<{ spoiled: boolean; licencesFolder: string }>({
+  spoiled: [false, { option: true }],
+  licencesFolder: async ({ profile, spoiled }, use) => {
+    const folder = path.join(profile, 'licences');
+    cpSync(path.join(ROOT, 'dist/licences'), folder, { recursive: true });
+    if (spoiled) {
+      changeOneByte(path.join(folder, 'credits.html'));
+    }
+    await use(folder);
+  },
+  app: async ({ profile, licencesFolder }, use) => {
+    const app = await launchApp(profile, { ORIEL_LICENCES_DIR: licencesFolder });
+    await use(app);
+    await app.close();
+  },
+});
+
+copied.describe('Chromium’s credits that are not the pinned document', () => {
+  copied.describe('from the start', () => {
+    copied.use({ spoiled: true });
+
+    copied('are not offered, and no tab is given them', async ({ ui }) => {
+      await invoke(ui, 'tab:new', { url: LICENCES_URL });
+      await expect(licencesPage(ui).getByRole('heading', { level: 1 })).toHaveText('Licences');
+
+      // The list is the copy's own, whole: only the credits are missing from the page.
+      const list = await invoke(ui, 'licences:list');
+      expect(list.credits).toBe(false);
+      expect(list.groups.map((group) => group.id)).toEqual(written().groups.map(({ id }) => id));
+      await expect(licencesPage(ui).getByRole('heading', { level: 2 })).toHaveCount(6);
+      await expect(creditsButton(ui)).toHaveCount(0);
+
+      // Asked for all the same, as a page that listed them earlier would ask: no tab opens.
+      const before = (await tabsOf(ui)).length;
+      expect(await invoke(ui, 'licences:credits')).toBe(false);
+      expect(await tabsOf(ui)).toHaveLength(before);
+    });
+  });
+
+  copied(
+    'are looked at again at each press: changed since the page listed them, they open in no tab',
+    async ({ ui, licencesFolder }) => {
+      await invoke(ui, 'tab:new', { url: LICENCES_URL });
+      // The copy is as the build wrote it: the page offers the credits.
+      await expect(creditsButton(ui)).toBeVisible();
+      const before = (await tabsOf(ui)).length;
+
+      changeOneByte(path.join(licencesFolder, 'credits.html'));
+      await creditsButton(ui).click();
+
+      await expect(ui.getByText('Chromium’s credits could not be opened.')).toBeVisible();
+      expect(await tabsOf(ui)).toHaveLength(before);
+      expect((await invoke(ui, 'licences:list')).credits).toBe(false);
+
+      // Put back as it was, it is the pinned document again, and a tab is given it.
+      changeOneByte(path.join(licencesFolder, 'credits.html'));
+      await creditsButton(ui).click();
+      await expect.poll(async () => (await tabsOf(ui)).length).toBe(before + 1);
+      await expect
+        .poll(async () => (await activeTab(ui))?.url)
+        .toMatch(/^file:\/\/\/.+\/licences\/credits\.html$/);
+      await expect.poll(async () => (await activeTab(ui))?.title).toBe('Credits');
+    },
+  );
 });

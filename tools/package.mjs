@@ -12,21 +12,24 @@
 //      the native files of this system only. Each must be a folder of its own in node_modules that came from
 //      the npm registry under a hash: a link, or a package from anywhere else, stops the packaging. A list of
 //      the native files, each with its SHA-256, is written beside the host (electron/ai-native.json), and the
-//      licences of llama.cpp go in as licences/llama.cpp.txt. The build's list of licences and its copy of
-//      Chromium's credits (tools/licences.mjs) go in as licences/: the list must name the engine's packages
-//      that are staged, and with --models it names the models that come with the package as well.
+//      licences of llama.cpp go in as licences/llama.cpp.txt. The build's list of licences (tools/licences.mjs)
+//      goes in as licences/licences.json: it must name the engine's packages that are staged, and with --models
+//      it names the models that come with the package as well. Beside it goes the pin of Chromium's credits
+//      (licences/credits.json): the size and the SHA-256 of the build's copy of them.
 //   2. Stops if a staged file contains zone.js or the mock bridge, is a source map, or is native code that is
 //      not the engine's, and if one of Oriel's own files links a source map.
 //   3. Packages dist/app/ as an asar archive with @electron/packager, from the Electron zip that
 //      `npx install-electron` cached. The engine's native files are kept beside the archive
 //      (app.asar.unpacked): nothing native can be loaded from inside one. Checks that the archive holds the
 //      staged files and nothing else, that only those native files lie outside it, and that nothing native
-//      lies inside it.
+//      lies inside it. Chromium's credits go beside the archive too, in <resources>/licences: a tab loads no
+//      file from inside one.
 //   4. Flips the Electron fuses (https://www.electronjs.org/docs/latest/tutorial/fuses), signs ad hoc on macOS,
-//      reads the fuses and the signature back, and checks that the native files are still the listed ones.
+//      reads the fuses and the signature back, and checks that the native files are still the listed ones and
+//      the credits still the pinned document.
 //   5. Starts the packaged app with ORIEL_SMOKE=1 on a throwaway profile, waits for the UI's first render and
 //      for the AI host to load the engine's native files, hears what the app made of the models it was
-//      given, how many parts its list of licences holds, and that a tab loaded Chromium's credits from inside
+//      given, how many parts its list of licences holds, and that a tab loaded Chromium's credits from beside
 //      the archive.
 //
 // Models. `--models <folder>` names a folder with the .gguf files and a `models.json` that lists them: for each,
@@ -39,7 +42,8 @@
 //
 // Electron checks the archive against a hash kept in the app, on macOS and Windows. What lies beside the
 // archive is outside that check, which is why the host holds the native files to the list inside it before
-// it loads one (electron/ai-host/native-check.ts). On Linux Electron checks neither.
+// it loads one (electron/ai-host/native-check.ts), and the main process holds Chromium's credits to the pin
+// inside it before a tab is given them (electron/main/licences/credits.ts). On Linux Electron checks neither.
 //
 // Nothing here signs with an identity, notarises or uploads: the result is for testing, not for release.
 // Exits 1 on any failure.
@@ -59,7 +63,7 @@ import {
 import { packager } from '@electron/packager';
 import { ICO_PNG_SIZE, isPng, PNG_SIZE, readIco } from './app-icon.mjs';
 import { ENGINE, ENGINE_BUILD, ENGINE_BUILDS, enginePackages } from './engine-packages.mjs';
-import { finishList, licenceText, NOTICES } from './licences.mjs';
+import { creditsPin, finishList, licenceText, NOTICES, pinText } from './licences.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -85,11 +89,23 @@ const NATIVE_LIST = 'electron/ai-native.json';
  */
 const ENGINE_NOTICE = ['tools/notices/llama.cpp.txt', 'licences/llama.cpp.txt'];
 /**
- * What the build wrote about the licences (tools/licences.mjs), and where it goes in the app: inside the archive,
- * where electron/main/paths.ts looks for it and Electron's check of the archive covers it.
+ * What the build wrote about the licences (tools/licences.mjs), and where it goes in the app. The list and the
+ * pin of Chromium's credits go inside the archive, where electron/main/paths.ts looks for them and Electron's
+ * check of the archive covers them.
  */
-const LICENCES = { folder: 'dist/licences', staged: 'licences', list: 'licences.json' };
+const LICENCES = {
+  folder: 'dist/licences',
+  staged: 'licences',
+  list: 'licences.json',
+  pin: 'credits.json',
+};
+/**
+ * Chromium's credits themselves, and the folder they go to beside the archive (<resources>/licences): a tab
+ * loads no file from inside an archive. The app gives a tab the file only while it is the pinned one
+ * (electron/main/licences/credits.ts).
+ */
 const CREDITS = 'credits.html';
+const CREDITS_FOLDER = 'licences';
 /** The parts of the engine that are no package: the list names them, and nothing is staged for them. */
 const ENGINE_NOT_PACKAGES = NOTICES.filter((row) => row.group === 'engine' && !row.pin.package).map(
   (row) => row.name,
@@ -232,7 +248,7 @@ const SMOKE_ICON = /^oriel:smoke:icon (window|dock) (\d+)x(\d+)$/;
 const SMOKE_GUARD_MS = 90_000;
 /** How many parts the list of licences inside the archive holds, as the app read it. */
 const SMOKE_LICENCES = /^oriel:smoke:licences (\d+)$/;
-/** A tab loaded the copy of Chromium's credits from inside the archive, with its title. */
+/** The app found Chromium's credits beside the archive to be the pinned document, and a tab loaded them. */
 const SMOKE_CREDITS_OK = 'oriel:smoke:credits-ok';
 
 function fail(message) {
@@ -304,10 +320,14 @@ function checkBuild() {
   }
   // The build leaves them out when Electron's binary is not installed. A package without them would name
   // Chromium's licences nowhere.
-  if (!fs.existsSync(`${LICENCES.folder}/${CREDITS}`)) {
+  const credits = [CREDITS, LICENCES.pin].filter(
+    (name) => !fs.existsSync(`${LICENCES.folder}/${name}`),
+  );
+  if (credits.length) {
     fail(
-      `${LICENCES.folder}/${CREDITS}, Chromium's credits, not found: the build had no Electron binary to take ` +
-        'them from. Run `npx install-electron`, then `npm run build`.',
+      `${credits.map((name) => `${LICENCES.folder}/${name}`).join(' and ')} not found: Chromium's credits ` +
+        'and their pin. The build had no Electron binary to take them from. Run `npx install-electron`, ' +
+        'then `npm run build`.',
     );
   }
   const maps = fs.readdirSync(ELECTRON_BUILD).filter((name) => name.endsWith('.map'));
@@ -594,10 +614,11 @@ function stage(manifest, shipped) {
 }
 
 /**
- * Puts the build's list of licences and Chromium's credits into the app. The list's engine must be the packages
- * staged, by name and version: a list written before node_modules changed names others than ship. With models
- * that come with the package, the list's last group names them too, each with the text of the folder's
- * licence files. Returns how many parts the staged list holds.
+ * Puts the build's list of licences and the pin of Chromium's credits into the app. The list's engine must be
+ * the packages staged, by name and version: a list written before node_modules changed names others than ship.
+ * With models that come with the package, the list's last group names them too, each with the text of the
+ * folder's licence files. The pin must be that of the build's document as it lies there now: a document changed
+ * since the build is not the one the build looked at. Returns how many parts the staged list holds, and the pin.
  */
 function stageLicences(packages, shipped) {
   const file = `${LICENCES.folder}/${LICENCES.list}`;
@@ -661,10 +682,17 @@ function stageLicences(packages, shipped) {
   } catch (error) {
     fail(error.message);
   }
+  const credits = creditsPin(fs.readFileSync(`${LICENCES.folder}/${CREDITS}`));
+  if (fs.readFileSync(`${LICENCES.folder}/${LICENCES.pin}`, 'utf8') !== pinText(credits)) {
+    fail(
+      `${LICENCES.folder}/${LICENCES.pin} is not the pin of ${LICENCES.folder}/${CREDITS}: one of them was ` +
+        'changed since the build. Run `npm run build` again.',
+    );
+  }
   fs.mkdirSync(`${STAGE}/${LICENCES.staged}`, { recursive: true });
   fs.writeFileSync(`${STAGE}/${LICENCES.staged}/${LICENCES.list}`, finished.json);
-  fs.copyFileSync(`${LICENCES.folder}/${CREDITS}`, `${STAGE}/${LICENCES.staged}/${CREDITS}`);
-  return finished.parts;
+  fs.writeFileSync(`${STAGE}/${LICENCES.staged}/${LICENCES.pin}`, pinText(credits));
+  return { parts: finished.parts, credits };
 }
 
 /** Whether these bytes are native code, by how they begin or by the file's name. */
@@ -907,6 +935,40 @@ function checkModels(target, shipped) {
 }
 
 /**
+ * Puts Chromium's credits where the app looks for them: <resources>/licences. Before the app is signed, so that
+ * on macOS the signature seals them like every other resource.
+ */
+function copyCredits(target) {
+  const folder = path.join(target.resources, CREDITS_FOLDER);
+  fs.mkdirSync(folder);
+  fs.copyFileSync(`${LICENCES.folder}/${CREDITS}`, path.join(folder, CREDITS));
+}
+
+/**
+ * The licences folder of the packaged app must hold Chromium's credits, of the size and the hash that the pin
+ * inside the archive says, and nothing else. Run after signing, as the last word on what ships: the app gives a
+ * tab no other document.
+ */
+function checkCredits(target, pin) {
+  const folder = path.join(target.resources, CREDITS_FOLDER);
+  const file = path.join(folder, CREDITS);
+  const problems = [];
+  const found = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!found?.isFile() || found.size !== pin.bytes || hashOfFile(file) !== pin.sha256) {
+    problems.push(`${CREDITS} is not the document that is pinned inside the archive`);
+  }
+  const entries = fs.existsSync(folder) ? fs.readdirSync(folder, { withFileTypes: true }) : [];
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.name !== CREDITS) {
+      problems.push(`${entry.name} was not put there`);
+    }
+  }
+  if (problems.length) {
+    fail(`${folder} does not hold exactly Chromium's credits.${list(problems)}`);
+  }
+}
+
+/**
  * Oriel's icon must be in the package where the system looks for one, as `npm run app-icon` made it: on macOS
  * the file the bundle names as its icon; on Windows inside the program's file; on Linux inside the archive,
  * where the app reads the picture it gives its windows. Returns what it found, in the words of the summary.
@@ -1059,6 +1121,10 @@ function smokeStart(binary, shipped, licences) {
       ORIEL_SMOKE: '1',
       ORIEL_USER_DATA_DIR: path.join(profile, 'data'),
       ORIEL_DOWNLOADS_DIR: path.join(profile, 'downloads'),
+      // A folder that holds no licences, named as the tests name theirs to an unpackaged Oriel. A packaged one
+      // must not look there: its list and the pin of the credits are the ones inside its archive, and it says
+      // below how many parts it read and that the credits loaded.
+      ORIEL_LICENCES_DIR: path.join(profile, 'no-licences'),
     },
   });
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
@@ -1082,7 +1148,7 @@ function smokeStart(binary, shipped, licences) {
     const windows = icon ? ", the windows' icon read from the archive" : '';
     return (
       `${SMOKE_OK}${windows}, the engine on ${engine}${model}, ${parts} licences and Chromium's ` +
-      `credits loaded in a tab, after ${seconds} s`
+      `credits loaded in a tab from beside the archive, after ${seconds} s`
     );
   }
   const output = [stdout, run.stderr ?? '']
@@ -1161,7 +1227,7 @@ function removeProfile(profile) {
 
 /**
  * What is wrong with what the app said of the licences, or nothing. It must have read as many parts as were staged,
- * and loaded Chromium's credits from the archive in a tab of its own.
+ * and found Chromium's credits beside the archive to be the pinned document and loaded them in a tab of its own.
  */
 function licencesProblem(parts, staged, lines) {
   if (parts !== staged) {
@@ -1207,7 +1273,10 @@ function printSummary(result) {
     row(index ? '' : 'Models', model.id ? `${model.name}, ${mib(model.sizeBytes)}` : 'none');
   });
   row('Icon', icon);
-  row('Licences', `${licences} parts, and Chromium's credits`);
+  row(
+    'Licences',
+    `${licences.parts} parts in the archive; Chromium's credits beside it, ${mib(licences.credits.bytes)}`,
+  );
   row('Signature', MAC ? 'ad hoc, accepted by codesign --verify --deep --strict' : 'none');
   fuses.forEach(({ name, on, note }, index) => {
     const state = `${name.padEnd(widest)}  ${on ? 'on' : 'off'}`;
@@ -1235,7 +1304,7 @@ const own = [...staged.keys()].filter((file) => !file.startsWith('node_modules/'
 console.log(
   `Staged ${staged.size} files in ${STAGE}: ${own} of Oriel's own and ${staged.size - own} of the ` +
     `${packages.length} packages the engine needs` +
-    `${patched ? ', one of them patched' : ''}, and the list of ${licences} licences. ` +
+    `${patched ? ', one of them patched' : ''}, and the list of ${licences.parts} licences. ` +
     "No zone.js, no mock bridge, no source maps of Oriel's.",
 );
 
@@ -1252,11 +1321,13 @@ if (integrity && !integrityIsRecorded(target, archive.headerHash)) {
       'With the integrity fuse on, the app would not start; without it, the archive is not validated.',
   );
 }
+copyCredits(target);
 if (shipped) {
   copyModels(target, shipped);
 }
 console.log(
-  `Packaged ${target.archive}: the staged files and nothing else, the engine's native files beside it` +
+  `Packaged ${target.archive}: the staged files and nothing else, the engine's native files beside it, ` +
+    `Chromium's credits in ${CREDITS_FOLDER}/` +
     `${shipped ? `, ${shipped.models.length} of the models in ${MODELS_FOLDER}/` : ''}.`,
 );
 
@@ -1266,14 +1337,17 @@ const fuses = await readFuses(target.binary, plan);
 if (MAC) {
   checkSignature(target.app);
 }
-// Signing must have left the native files, and the models, as they are listed inside the archive.
+// Signing must have left the native files, the credits and the models as they are listed inside the archive.
 const outside = checkOutside(target, staged);
+checkCredits(target, licences.credits);
 if (shipped) {
   checkModels(target, shipped);
 }
 console.log(`Flipped and read back ${fuses.length} fuses${MAC ? ', signed ad hoc' : ''}.`);
 
-const smoke = options.smoke ? smokeStart(target.binary, shipped, licences) : 'skipped (--no-smoke)';
+const smoke = options.smoke
+  ? smokeStart(target.binary, shipped, licences.parts)
+  : 'skipped (--no-smoke)';
 printSummary({
   manifest,
   electronVersion,

@@ -20,25 +20,60 @@ export const shippedModelsFolder = (): string => path.join(process.resourcesPath
  */
 export const ICONS_FOLDER = path.join(__dirname, 'icons');
 
-/**
- * What the build wrote about the licences of everything Oriel ships (`tools/licences.mjs`): the list with every
- * text, and Chromium's own credits. It lies beside the UI build, and in the same place inside a package's
- * archive, where Electron's check of the archive covers it.
- */
-export const LICENCES_FOLDER = path.join(__dirname, '..', 'licences');
-/** The list in that folder: every part with its licence's text. */
-export const LICENCES_LIST = path.join(LICENCES_FOLDER, 'licences.json');
-/** Chromium's credits in that folder: one document, which a tab loads as it is. */
-export const LICENCES_CREDITS = path.join(LICENCES_FOLDER, 'credits.html');
-
 /** The archive a packaged Oriel runs from, as it ends the path of the app's root. */
 const ARCHIVE = /\.asar$/;
 /** The app's root, which main.js lies under in `electron/`: `dist/` in a checkout, the archive in a package. */
 const APP_ROOT = path.dirname(__dirname);
 
+/** What the build wrote about the licences of everything Oriel ships (`tools/licences.mjs`), file by file. */
+export interface LicenceFiles {
+  /** The list: every part with its licence's text. */
+  readonly list: string;
+  /** What Chromium's credits must be for a tab to have them: the document's size and its SHA-256. */
+  readonly pin: string;
+  /** Chromium's credits: one document, which a tab loads as it is. */
+  readonly document: string;
+}
+
+/** The three files in one folder, under the names the build gives them. */
+export const licenceFilesIn = (folder: string): LicenceFiles => ({
+  list: path.join(folder, 'licences.json'),
+  pin: path.join(folder, 'credits.json'),
+  document: path.join(folder, 'credits.html'),
+});
+
+/**
+ * Where those files are in the Oriel that runs from `root`. A checkout has all three in `dist/licences`, beside
+ * the UI build. A package has the list and the pin in the same place inside its archive, where Electron's check
+ * of the archive covers them, and the document beside the archive, in `<resources>/licences`: a tab loads no
+ * file from inside an archive. Electron's check does not reach there, so the document is held to the pin before
+ * a tab is given it (`licences/credits.ts`).
+ */
+export function licenceFiles(root: string = APP_ROOT): LicenceFiles {
+  const inside = licenceFilesIn(path.join(root, 'licences'));
+  return ARCHIVE.test(root)
+    ? { ...inside, document: licenceFilesIn(path.join(path.dirname(root), 'licences')).document }
+    : inside;
+}
+
+/**
+ * The licence files this Oriel reads. An unpackaged one (development and the end-to-end tests) takes all three
+ * from the folder `named` when there is one: the tests name theirs in `ORIEL_LICENCES_DIR`, to hand the app
+ * credits that are not the pinned ones.
+ *
+ * A packaged Oriel reads its own, whatever is named: its list and its pin are the ones inside its archive, and
+ * the pin is what the document beside the archive is held to. Whoever can set a variable for the app could
+ * otherwise name a pin of their own, and with it any document as Oriel's.
+ */
+export const licenceFilesFor = (
+  packaged: boolean,
+  named: string | undefined,
+  root: string = APP_ROOT,
+): LicenceFiles => (!packaged && named ? licenceFilesIn(named) : licenceFiles(root));
+
 /**
  * Whether this copy of Oriel is a packaged one. That is what shuts the doors the tests come in by (a catalogue
- * of their own, an engine that answers by rule, Chromium's debugging switches).
+ * of their own, an engine that answers by rule, licence files of their own, Chromium's debugging switches).
  *
  * `named` is Electron's own answer, `app.isPackaged`, and it goes by the program's file name alone: whatever is
  * called `electron` is unpackaged to it, and a file can be given another name. So code that runs from an archive

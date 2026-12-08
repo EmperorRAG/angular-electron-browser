@@ -2,7 +2,6 @@ import { app, type Session, shell, type WebContents } from 'electron';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import type { NoticeEvent } from '@oriel/contract';
 import { createAi } from '../ai/ai';
 import {
@@ -23,14 +22,9 @@ import { existingFolder, fileExists, freeBytes, markAsDownloaded } from '../down
 import { createFavicons, type Favicons } from '../favicons/favicons';
 import { createNoHistory } from '../history/history-store';
 import { openHistory } from '../history/open-history';
+import { createCredits } from '../licences/credits';
 import { createLicences } from '../licences/licences';
-import {
-  isPackaged,
-  LICENCES_CREDITS,
-  LICENCES_LIST,
-  SHIPPED_MODELS_LIST,
-  shippedModelsFolder,
-} from '../paths';
+import { isPackaged, licenceFilesFor, SHIPPED_MODELS_LIST, shippedModelsFolder } from '../paths';
 import { createPermissions } from '../permissions/permissions';
 import { createExternalOpener } from '../prompts/external';
 import { createPromptQueue } from '../prompts/prompt-queue';
@@ -125,10 +119,10 @@ const MAX_LICENCES_BYTES = 4 * 1024 * 1024;
  * The list of licences as the build wrote it, parsed and nothing more: `licences/licences.ts` decides what of it
  * is a list. `undefined` when there is none to read, as in a checkout that was never built.
  */
-function licencesFile(): unknown {
+function licencesFile(file: string): unknown {
   try {
-    if (statSync(LICENCES_LIST).size <= MAX_LICENCES_BYTES) {
-      return JSON.parse(readFileSync(LICENCES_LIST, 'utf8')) as unknown;
+    if (statSync(file).size <= MAX_LICENCES_BYTES) {
+      return JSON.parse(readFileSync(file, 'utf8')) as unknown;
     }
   } catch {
     // Not there, not JSON: no list either way.
@@ -193,9 +187,14 @@ export function createServices(deps: ServicesDeps): Services {
       ),
     }),
   });
+  // Only an unpackaged Oriel takes the folder a test names: `licenceFilesFor` says why.
+  const licenceFiles = licenceFilesFor(
+    isPackaged(app.isPackaged),
+    process.env['ORIEL_LICENCES_DIR'],
+  );
   const licences = createLicences({
-    read: licencesFile,
-    creditsUrl: () => (existsSync(LICENCES_CREDITS) ? pathToFileURL(LICENCES_CREDITS).href : null),
+    read: () => licencesFile(licenceFiles.list),
+    creditsUrl: createCredits(licenceFiles).url,
   });
   let normal: Profile | undefined;
   let privateProfile: Profile | undefined;

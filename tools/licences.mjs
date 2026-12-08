@@ -3,7 +3,7 @@
 // (oriel://licences); the main process reads the list as it would a stranger's file
 // (electron/main/licences/licences.ts) and opens the credits in a tab of their own.
 //
-//   node tools/licences.mjs     writes dist/licences/licences.json and dist/licences/credits.html
+//   node tools/licences.mjs     writes dist/licences/licences.json, credits.html and credits.json
 //
 // The list has six groups, in the contract's order (contract/licences.ts):
 //
@@ -27,11 +27,15 @@
 // Chromium's credits are Electron's dist/LICENSES.chromium.html, copied with three changes: `lang` on <html>, the
 // two style sheets that load only in Chrome taken out, and one <style> that makes the document readable without
 // them. Each thing changed must be there as expected, or the build stops: an Electron upgrade that changes the
-// file is looked at, not passed on half changed. Without Electron's binary (node_modules/electron/dist), as in
-// CI's build job, the list is written without the credits, and the tool says so.
+// file is looked at, not passed on half changed. Beside the copy goes its pin, credits.json: the copy's size and
+// its SHA-256. The main process gives a tab the document only while it is the pinned one
+// (electron/main/licences/credits.ts), and a package keeps the pin inside its archive and the document beside it
+// (tools/package.mjs). Without Electron's binary (node_modules/electron/dist), as in CI's build job, the list is
+// written without the credits and their pin, and the tool says so.
 //
 // Nothing is fetched: every text is on the disk. The same files give the same bytes: sorted, and no dates. The
 // tool writes nothing at all when it fails, and exits 1 with `licences: …`.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +46,8 @@ import { ENGINE, ENGINE_BUILD, enginePackages } from './engine-packages.mjs';
 export const OUT = 'dist/licences';
 export const LIST_FILE = 'licences.json';
 export const CREDITS_FILE = 'credits.html';
+/** What the credits must be for a tab to have them: `{ bytes, sha256 }` of the file beside it. */
+export const CREDITS_PIN_FILE = 'credits.json';
 
 /** The groups in the contract's order (LICENCE_GROUPS of contract/licences.ts: the spec holds them equal). */
 export const GROUPS = ['oriel', 'platform', 'ui', 'design', 'engine', 'model'];
@@ -666,6 +672,17 @@ export async function collectLicences({
   return { ...finished, credits };
 }
 
+/**
+ * The pin of a document: how many bytes it has, and their SHA-256 in hex. `readCreditsPin` of
+ * electron/main/licences/credits.ts reads exactly this, and nothing with a field more.
+ */
+export function creditsPin(document) {
+  return { bytes: document.length, sha256: createHash('sha256').update(document).digest('hex') };
+}
+
+/** A pin as its file holds it: one line. */
+export const pinText = (pin) => `${JSON.stringify(pin)}\n`;
+
 /** Writes what `collectLicences` gathered into `<root>/dist/licences/`, in place of what was there. */
 export function writeLicences(root, { json, credits }) {
   const folder = path.join(root, OUT);
@@ -674,7 +691,10 @@ export function writeLicences(root, { json, credits }) {
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(path.join(folder, LIST_FILE), json);
   if (credits) {
-    fs.writeFileSync(path.join(folder, CREDITS_FILE), credits.html);
+    // The bytes that are written are the bytes that are pinned.
+    const document = Buffer.from(credits.html, 'utf8');
+    fs.writeFileSync(path.join(folder, CREDITS_FILE), document);
+    fs.writeFileSync(path.join(folder, CREDITS_PIN_FILE), pinText(creditsPin(document)));
   }
 }
 
