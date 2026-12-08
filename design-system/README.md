@@ -65,7 +65,7 @@ Oriel speaks rarely, and briefly. A browser's own words should never compete wit
 ## Iconography
 
 - Use **Material Symbols Outlined**, weight 400, as SVG (Apache-2.0). They are registered in the `ori` namespace by `provideOriel()`, so write `<mat-icon svgIcon="ori:arrow_back" aria-hidden="true" />`. No icon font loads and nothing is fetched.
-- The curated set is in the **Icons** asset group (55 icons). Add an icon by adding its Material Symbols name to `source/tools/icons.mjs` and regenerating. Never draw an icon by hand.
+- The curated set is in the **Icons** asset group (56 icons). Add an icon by adding its Material Symbols name to `source/tools/icons.mjs` and regenerating. Never draw an icon by hand.
 - Icons are decorative (`aria-hidden="true"`) unless they are the only content of a control. Then the control has an `aria-label`, and an icon button also gets a `matTooltip` with the same words.
 - `star-fill` is the only filled glyph. It means “saved” (the bookmark toggle, beside `aria-pressed="true"`).
 - Favicons are site content, not icons. Render them with `<img [oriFavicon]="url" />`: they are decorative with `alt=""` and fall back to a globe.

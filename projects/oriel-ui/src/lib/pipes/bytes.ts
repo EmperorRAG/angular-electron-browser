@@ -2,7 +2,10 @@ import { inject, LOCALE_ID, Pipe, PipeTransform } from '@angular/core';
 
 const UNITS = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte'] as const;
 
-/** `{{ 1536 | oriBytes }}` → `1.5 kB`, localised with `Intl.NumberFormat` and the app's `LOCALE_ID`. */
+/**
+ * `{{ 1536 | oriBytes }}` → `1.5 kB`, localised with `Intl.NumberFormat` and the app's `LOCALE_ID`. Whole bytes
+ * are spelt out (`0 bytes`, `1 byte`, `999 bytes`): the short form of that unit has no plural in English.
+ */
 @Pipe({ name: 'oriBytes' })
 export class OriBytes implements PipeTransform {
   private readonly locale = inject(LOCALE_ID);
@@ -20,7 +23,7 @@ export class OriBytes implements PipeTransform {
     return new Intl.NumberFormat(this.locale, {
       style: 'unit',
       unit: UNITS[unit],
-      unitDisplay: 'short',
+      unitDisplay: unit === 0 ? 'long' : 'short',
       maximumFractionDigits: unit === 0 ? 0 : 1,
     }).format(value);
   }
