@@ -41,6 +41,8 @@ export interface AiHostParts<S, P extends HostProcess> {
   readonly now: () => number;
   /** Calls `then` once, `ms` from now. Returns a function that calls it off. */
   readonly after: (ms: number, then: () => void) => () => void;
+  /** The time between two questions to a host at work, when it is not the usual one (`pingEveryOf`). */
+  readonly pingEveryMs?: number;
 }
 
 export interface AiDeps<S, P extends HostProcess> {
@@ -186,6 +188,7 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     fork: host.fork,
     now: host.now,
     after: host.after,
+    pingEveryMs: host.pingEveryMs,
     up(process) {
       listening = process;
       for (const session of sessions) {

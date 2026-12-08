@@ -7,9 +7,11 @@
  * the site it was working for is remembered, so that a page that kills the host cannot do so for ever.
  *
  * The host says whose text its engine is about to read and waits for this module's word before it reads any:
- * when it then dies of the text, the site is known. A host that goes silent while it works for a site is taken
- * for hung, stopped, and counted as one that died for that site: native code that never returns would
- * otherwise keep every other site waiting for good.
+ * when it then dies of the text, the site is known. While it works for a site it is asked every few seconds
+ * whether it is there, and how far its engine has got. A host that stops answering no longer reads its
+ * messages. One that answers, and whose engine gets no further for minutes, is stuck in the engine's native
+ * code, which runs beside the thread that answers. Either is stopped, and counted as a host that died for that
+ * site: it would otherwise keep every other site waiting for good.
  *
  * Pure: the process is a plain shape that Electron's `UtilityProcess` fits, and the clock is handed in.
  */
@@ -19,11 +21,30 @@ import { MAX_STRIKES, RESTART_WINDOW_MS, restartDelay } from './ai-policy';
 
 /** How often a host that works for a site is asked whether it is there. */
 export const PING_EVERY_MS = 10_000;
+/** The shortest time between two such questions that a test may ask for. */
+export const MIN_PING_EVERY_MS = 50;
 /**
  * How many times in a row it may leave that unanswered before it is taken for hung. More than one, so that a
  * computer that slept through a question, or was slow for a moment, loses no host for it.
  */
 export const MAX_SILENT_PINGS = 3;
+/**
+ * How many times in a row it may answer that its engine has got no further before the engine is taken for
+ * stuck: ten minutes. An engine reads a conversation a few hundred tokens at a time and writes it one by one,
+ * so a slow computer still gets further in far less; one that does not is answering nobody.
+ */
+export const MAX_STALLED_PINGS = 60;
+
+/**
+ * The time between two questions to a working host that the end-to-end tests ask for, so that they need not
+ * wait minutes for a host to be taken for hung. Only an unpackaged Oriel reads it (`app/services.ts`). It is a
+ * whole number of milliseconds and never more than the usual time: it can make the watch quicker, never
+ * slacker. Anything else is the usual time.
+ */
+export function pingEveryOf(asked: string | undefined): number {
+  const ms = asked !== undefined && /^\d{1,5}$/.test(asked) ? Number(asked) : PING_EVERY_MS;
+  return ms >= MIN_PING_EVERY_MS && ms <= PING_EVERY_MS ? ms : PING_EVERY_MS;
+}
 
 /** The host process, as far as the supervisor uses it. */
 export interface HostProcess {
@@ -55,6 +76,8 @@ export interface SupervisorDeps<P extends HostProcess = HostProcess> {
   readonly now: () => number;
   /** Calls `then` once, `ms` from now. Returns a function that calls it off. */
   readonly after: (ms: number, then: () => void) => () => void;
+  /** The time between two questions to a host that works for a site. Left out: `PING_EVERY_MS`. */
+  readonly pingEveryMs?: number;
   /** A host has said that it listens: pages may be sent to it, and it may be told which model to use. */
   readonly up: (process: P) => void;
   /** That host is gone, or about to be stopped: no page may be sent to it, and what it had asked is void. */
@@ -86,6 +109,7 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
   deps: SupervisorDeps<P>,
 ): HostSupervisor {
   const store = createStore<HostState>(OFF);
+  const pingEvery = deps.pingEveryMs ?? PING_EVERY_MS;
   let wanted = false;
   let running: P | null = null;
   /** The running host has said that it listens. */
@@ -101,6 +125,10 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
   let pinged = false;
   /** How many such questions in a row it has left unanswered. */
   let silent = 0;
+  /** How far the host last said its engine had got. `null`: it has not said since it took up this work. */
+  let reached: number | null = null;
+  /** How many answers in a row have said that the engine got no further. */
+  let stalled = 0;
   let callOffPing = (): void => undefined;
 
   /** The host works for nobody, or is gone: nobody asks whether it is there. */
@@ -109,6 +137,8 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
     callOffPing = (): void => undefined;
     pinged = false;
     silent = 0;
+    // The first answer of the next piece of work says where the engine stands, and the count starts from it.
+    reached = null;
   }
 
   /** Lets go of the host that runs, if one does. Nothing it says or does after this is looked at. */
@@ -171,10 +201,19 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
     }
   }
 
+  /** The host is taken for hung: it is stopped, and counted as one that died for the site it worked for. */
+  function hung(process: P): void {
+    died();
+    try {
+      process.kill();
+    } catch {
+      // It was gone already.
+    }
+  }
+
   /**
    * Asks the host that works for a site whether it is there, again and again until it rests. One that has left
-   * too many of these in a row unanswered does not read its messages any more: it is stopped, and counted as
-   * a host that died for the site.
+   * too many of these in a row unanswered does not read its messages any more, and is taken for hung.
    */
   function watch(process: P): void {
     unwatch();
@@ -185,20 +224,15 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
       if (pinged) {
         silent += 1;
         if (silent >= MAX_SILENT_PINGS) {
-          died();
-          try {
-            process.kill();
-          } catch {
-            // It was gone already.
-          }
+          hung(process);
           return;
         }
       }
       pinged = true;
       tell(process, { type: 'ping' });
-      callOffPing = deps.after(PING_EVERY_MS, round);
+      callOffPing = deps.after(pingEvery, round);
     };
-    callOffPing = deps.after(PING_EVERY_MS, round);
+    callOffPing = deps.after(pingEvery, round);
   }
 
   function heard(process: P, message: unknown): void {
@@ -231,8 +265,22 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
         unwatch();
         break;
       case 'pong':
+        if (!pinged) {
+          // Nobody asked: a second answer to one question says nothing new.
+          break;
+        }
         pinged = false;
         silent = 0;
+        if (message.progress !== reached) {
+          reached = message.progress;
+          stalled = 0;
+          break;
+        }
+        // It reads its messages, and its engine is where it was at the question before.
+        stalled += 1;
+        if (stalled >= MAX_STALLED_PINGS) {
+          hung(process);
+        }
         break;
       case 'ask':
       case 'cancel':

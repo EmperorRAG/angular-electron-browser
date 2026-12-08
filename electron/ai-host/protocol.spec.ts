@@ -27,7 +27,8 @@ const FROM_HOST: readonly FromHost[] = [
   { type: 'load', id: 42 },
   { type: 'busy', id: 43, origin: 'https://notes.example' },
   { type: 'idle' },
-  { type: 'pong' },
+  { type: 'pong', progress: 0 },
+  { type: 'pong', progress: 8192 },
 ];
 
 const MODEL = { path: '/data/oriel/models/small.gguf', format: 'gemma4', contextTokens: 8192 };
@@ -124,6 +125,13 @@ describe('isFromHost', () => {
       { type: 'busy', id: 1, origin: 7 },
       { type: 'busy', id: 1, origin: '' },
       { type: 'busy', id: 1, origin: 'x'.repeat(MAX_ORIGIN_LENGTH + 1) },
+      // Without how far the engine has got, main could not tell a host that is slow from one that is stuck.
+      { type: 'pong' },
+      { type: 'pong', progress: -1 },
+      { type: 'pong', progress: 1.5 },
+      { type: 'pong', progress: '7' },
+      { type: 'pong', progress: Number.NaN },
+      { type: 'pong', progress: Number.MAX_SAFE_INTEGER + 1 },
     ];
     for (const value of refused) {
       expect(isFromHost(value), JSON.stringify(value)).toBe(false);

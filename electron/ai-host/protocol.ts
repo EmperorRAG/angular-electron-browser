@@ -84,8 +84,11 @@ export type FromHost =
    */
   | { readonly type: 'busy'; readonly id: number; readonly origin: string }
   | { readonly type: 'idle' }
-  /** The answer to a `ping`: the host still reads its messages. */
-  | { readonly type: 'pong' };
+  /**
+   * The answer to a `ping`: the host still reads its messages. `progress`: how far its engine has got, a number
+   * that grows as the engine reads and writes (`Engine.progress`).
+   */
+  | { readonly type: 'pong'; readonly progress: number };
 
 export type FromMain =
   /** The model to answer with, or `null`: answer nobody, and let go of what is in memory. */
@@ -100,7 +103,10 @@ export type FromMain =
     }
   /** Let go of the model in memory. Conversations stay: they are plain data. */
   | { readonly type: 'unload' }
-  /** Are you there? A host that works for a site and says nothing to this for a while is taken for hung. */
+  /**
+   * Are you there, and how far has the engine got? A host that works for a site and says nothing to this for a
+   * while is taken for hung, and so is one that says for long that its engine has got no further.
+   */
   | { readonly type: 'ping' };
 
 const FRAME_TOKEN = /^[0-9A-Fa-f]{32}$/;
@@ -156,8 +162,9 @@ export function isFromHost(value: unknown): value is FromHost {
   switch (value['type']) {
     case 'ready':
     case 'idle':
-    case 'pong':
       return hasOnly(value, ['type']);
+    case 'pong':
+      return hasOnly(value, ['type', 'progress']) && isCount(value['progress']);
     case 'engine':
       if (value['state'] === 'ready') {
         return hasOnly(value, ['type', 'state', 'device']) && isText(value['device'], 64);

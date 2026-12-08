@@ -27,6 +27,8 @@ export interface HostPartsDeps {
    * (`app/services.ts`), and a host that runs from a packaged one takes no notice.
    */
   readonly scripted: boolean;
+  /** The time between two questions to a host at work (`pingEveryOf` in `host-supervisor.ts`). */
+  readonly pingEveryMs: number;
 }
 
 /** The variables the host is started with, by platform: where temporary files go, and what Windows cannot do without. */
@@ -112,6 +114,8 @@ export function createHostParts(deps: HostPartsDeps): AiHostParts<Session, Utili
         .map((contents) => contents.id),
 
     now: () => Date.now(),
+
+    pingEveryMs: deps.pingEveryMs,
 
     after(ms, then) {
       const timer = setTimeout(then, ms);

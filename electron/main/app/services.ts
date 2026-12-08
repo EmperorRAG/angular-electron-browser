@@ -12,6 +12,7 @@ import {
   type ShippedModel,
 } from '../ai/catalogue';
 import { createHostParts } from '../ai/host-parts';
+import { pingEveryOf } from '../ai/host-supervisor';
 import { createModelStore } from '../ai/model-store';
 import { createNetHop } from '../ai/net-hop';
 import { createShippedStore } from '../ai/shipped-store';
@@ -159,6 +160,11 @@ export function createServices(deps: ServicesDeps): Services {
       // The engine that answers by rule is for the end-to-end tests. A packaged Oriel never asks for it: whoever
       // can set a variable for the app could otherwise have every site answered by a script.
       scripted: !isPackaged(app.isPackaged) && process.env['ORIEL_AI_ENGINE'] === 'scripted',
+      // The tests of the watch on a hung host ask for a shorter time between its questions. A packaged Oriel
+      // keeps the usual one.
+      pingEveryMs: pingEveryOf(
+        isPackaged(app.isPackaged) ? undefined : process.env['ORIEL_AI_PING_MS'],
+      ),
     }),
   });
   let normal: Profile | undefined;

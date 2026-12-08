@@ -4,7 +4,10 @@ import { MAX_STRIKES, RESTART_DELAYS_MS, RESTART_WINDOW_MS } from './ai-policy';
 import {
   createHostSupervisor,
   MAX_SILENT_PINGS,
+  MAX_STALLED_PINGS,
+  MIN_PING_EVERY_MS,
   PING_EVERY_MS,
+  pingEveryOf,
   type HostProcess,
   type HostRequest,
   type HostState,
@@ -57,7 +60,8 @@ interface Timer {
   off: boolean;
 }
 
-function setup(): {
+/** `every`: the time between two questions to a host at work, when the supervisor is given one. */
+function setup(every?: number): {
   readonly supervisor: HostSupervisor;
   /** Every host that was started, oldest first. */
   readonly hosts: FakeProcess[];
@@ -97,10 +101,12 @@ function setup(): {
         timer.off = true;
       };
     },
+    ...(every === undefined ? {} : { pingEveryMs: every }),
     up: (process) => calls.push(`up ${hosts.findIndex((host) => host === process)}`),
     down: () => calls.push('down'),
     heard: (message) => heard.push(message),
   });
+  const pace = every ?? PING_EVERY_MS;
   supervisor.subscribe((state) => states.push(state));
   return {
     supervisor,
@@ -112,7 +118,7 @@ function setup(): {
     clock,
     failFork,
     wait: () => {
-      const timer = timers.findLast((each) => !each.off && each.ms !== PING_EVERY_MS);
+      const timer = timers.findLast((each) => !each.off && each.ms !== pace);
       if (timer) {
         timer.off = true;
         timer.then();
@@ -120,7 +126,7 @@ function setup(): {
       return timer?.ms;
     },
     tick: () => {
-      const due = timers.filter((each) => !each.off && each.ms === PING_EVERY_MS);
+      const due = timers.filter((each) => !each.off && each.ms === pace);
       // Never two at a time: each question is the only one under way.
       expect(due.length).toBeLessThanOrEqual(1);
       for (const timer of due) {
@@ -133,8 +139,8 @@ function setup(): {
 }
 
 /** A supervisor whose host runs and has said that its engine does. */
-function running(): ReturnType<typeof setup> {
-  const made = setup();
+function running(every?: number): ReturnType<typeof setup> {
+  const made = setup(every);
   made.supervisor.want(true);
   made.hosts[0]?.say({ type: 'ready' });
   made.hosts[0]?.say({ type: 'engine', state: 'ready', device: 'metal' });
@@ -147,6 +153,39 @@ const caller = {
   frameToken: '0'.repeat(32),
   origin: TIDES,
 };
+
+describe('pingEveryOf', () => {
+  it('is the usual time unless a shorter one is asked for', () => {
+    expect(pingEveryOf(undefined)).toBe(PING_EVERY_MS);
+    expect(pingEveryOf('150')).toBe(150);
+    expect(pingEveryOf('00150')).toBe(150);
+    expect(pingEveryOf(String(MIN_PING_EVERY_MS))).toBe(MIN_PING_EVERY_MS);
+    expect(pingEveryOf(String(PING_EVERY_MS))).toBe(PING_EVERY_MS);
+  });
+
+  it('takes nothing that would let the watch go, or that is no plain number', () => {
+    for (const asked of [
+      String(MIN_PING_EVERY_MS - 1),
+      String(PING_EVERY_MS + 1),
+      '0',
+      '99999',
+      '100000',
+      '',
+      ' 150',
+      '150 ',
+      '150ms',
+      '1.5e2',
+      '150.0',
+      '0x96',
+      '-150',
+      '+150',
+      'Infinity',
+      'NaN',
+    ]) {
+      expect(pingEveryOf(asked), JSON.stringify(asked)).toBe(PING_EVERY_MS);
+    }
+  });
+});
 
 describe('the host’s supervisor', () => {
   it('starts no host until one is wanted', () => {
@@ -248,7 +287,9 @@ describe('the host’s supervisor', () => {
       { type: 'busy', id: 1, origin: '' },
       { type: 'busy', origin: TIDES },
       { type: 'load' },
-      { type: 'pong', extra: 1 },
+      { type: 'pong' },
+      { type: 'pong', progress: -1 },
+      { type: 'pong', progress: 1, extra: 1 },
       { type: 'ready', extra: 1 },
       { type: 'answer', id: 1, allowed: true },
     ];
@@ -404,10 +445,10 @@ describe('the host’s supervisor', () => {
     expect(pings(host)).toBe(0);
     expect(made.tick()).toBe(true);
     expect(pings(host)).toBe(1);
-    host?.say({ type: 'pong' });
+    host?.say({ type: 'pong', progress: 512 });
     expect(made.tick()).toBe(true);
     expect(pings(host)).toBe(2);
-    host?.say({ type: 'pong' });
+    host?.say({ type: 'pong', progress: 1024 });
     host?.say({ type: 'idle' });
     expect(made.tick()).toBe(false);
     expect(pings(host)).toBe(2);
@@ -466,7 +507,7 @@ describe('the host’s supervisor', () => {
       for (let round = 0; round < MAX_SILENT_PINGS; round += 1) {
         made.tick();
       }
-      host?.say({ type: 'pong' });
+      host?.say({ type: 'pong', progress: time });
     }
     expect(host?.killed).toBe(false);
     // One round short of too many, and then the next piece of work: a host that says so reads its messages.
@@ -485,6 +526,129 @@ describe('the host’s supervisor', () => {
       made.tick();
     }
     expect(host?.killed).toBe(true);
+  });
+
+  /** A question whether the host is there, and its answer with how far the engine has got. */
+  const answered = (
+    made: ReturnType<typeof setup>,
+    host: FakeProcess | undefined,
+    at: number,
+  ): void => {
+    expect(made.tick()).toBe(true);
+    host?.say({ type: 'pong', progress: at });
+  };
+
+  it('takes a host for stuck whose engine gets no further for so many answers, and stops it', () => {
+    const made = running();
+    const [host] = made.hosts;
+    host?.say({ type: 'busy', id: 1, origin: TIDES });
+    // The first answer says where the engine stands. Then as many that say the same as there may be, less one.
+    answered(made, host, 512);
+    for (let round = 1; round < MAX_STALLED_PINGS; round += 1) {
+      answered(made, host, 512);
+      expect(host?.killed, `after ${round} answers that say the same`).toBe(false);
+    }
+    answered(made, host, 512);
+    expect(host?.killed).toBe(true);
+    expect(made.calls).toEqual(['up 0', 'down']);
+    expect(made.supervisor.get()).toEqual({ kind: 'starting' });
+    // Nobody asks a host that is gone.
+    expect(made.tick()).toBe(false);
+
+    // It counts as one death, though the process ends only now, and the next host is started as after any.
+    host?.exit();
+    expect(made.wait()).toBe(RESTART_DELAYS_MS[0]);
+    expect(made.hosts).toHaveLength(2);
+    made.hosts[1]?.exit();
+    expect(made.wait()).toBe(RESTART_DELAYS_MS[1]);
+  });
+
+  it('holds the site to account that a host’s engine got stuck for', () => {
+    const made = running();
+    for (let stuck = 0; stuck < MAX_STRIKES; stuck += 1) {
+      expect(made.supervisor.struck(TIDES)).toBe(false);
+      const host = made.hosts.at(-1);
+      host?.say({ type: 'ready' });
+      host?.say({ type: 'busy', id: 1, origin: TIDES });
+      for (let round = 0; round <= MAX_STALLED_PINGS; round += 1) {
+        answered(made, host, 0);
+      }
+      expect(host?.killed).toBe(true);
+      made.wait();
+    }
+    expect(made.supervisor.struck(TIDES)).toBe(true);
+    expect(made.supervisor.struck('https://harbour.example')).toBe(false);
+  });
+
+  it('counts anew when the engine gets further, however little, and with each piece of work', () => {
+    const made = running();
+    const [host] = made.hosts;
+    host?.say({ type: 'busy', id: 1, origin: TIDES });
+    // One answer short of too many, again and again, each time a token further.
+    for (let at = 1; at <= 3; at += 1) {
+      for (let round = 0; round < MAX_STALLED_PINGS; round += 1) {
+        answered(made, host, at);
+      }
+    }
+    expect(host?.killed).toBe(false);
+    // The same, with the engine where it was and the next piece of work begun: with a word that the host rested
+    // in between, and without one.
+    for (let time = 0; time < 4; time += 1) {
+      if (time % 2 === 0) {
+        host?.say({ type: 'idle' });
+      }
+      host?.say({ type: 'busy', id: 2 + time, origin: TIDES });
+      for (let round = 0; round < MAX_STALLED_PINGS; round += 1) {
+        answered(made, host, 3);
+      }
+    }
+    expect(host?.killed).toBe(false);
+    answered(made, host, 3);
+    expect(host?.killed).toBe(true);
+  });
+
+  it('counts one answer for each question, however many the host gives', () => {
+    const made = running();
+    const [host] = made.hosts;
+    host?.say({ type: 'busy', id: 1, origin: TIDES });
+    // An answer nobody asked for is not where the count starts from either.
+    host?.say({ type: 'pong', progress: 7 });
+    for (let round = 0; round < MAX_STALLED_PINGS; round += 1) {
+      answered(made, host, 7);
+      host?.say({ type: 'pong', progress: 7 });
+      host?.say({ type: 'pong', progress: 7 });
+    }
+    expect(host?.killed).toBe(false);
+    answered(made, host, 7);
+    expect(host?.killed).toBe(true);
+  });
+
+  it('takes a host that answers late for neither silent nor stuck', () => {
+    const made = running();
+    const [host] = made.hosts;
+    host?.say({ type: 'busy', id: 1, origin: TIDES });
+    // Every answer comes one question short of too late, and says that the engine got further.
+    for (let at = 1; at <= MAX_STALLED_PINGS + 5; at += 1) {
+      for (let round = 0; round < MAX_SILENT_PINGS; round += 1) {
+        made.tick();
+      }
+      host?.say({ type: 'pong', progress: at });
+    }
+    expect(host?.killed).toBe(false);
+  });
+
+  it('asks at the pace it is given, and counts as it does at its own', () => {
+    const made = running(150);
+    const [host] = made.hosts;
+    host?.say({ type: 'busy', id: 1, origin: TIDES });
+    for (let round = 0; round <= MAX_SILENT_PINGS; round += 1) {
+      expect(host?.killed).toBe(false);
+      expect(made.tick()).toBe(true);
+    }
+    expect(host?.killed).toBe(true);
+    // Every wait for an answer was the given one: none took the usual time.
+    expect(made.timers.filter((timer) => timer.ms === 150)).toHaveLength(MAX_SILENT_PINGS + 1);
+    expect(made.timers.filter((timer) => timer.ms === PING_EVERY_MS)).toEqual([]);
   });
 
   it('asks no host whether it is there that was stopped on purpose', () => {

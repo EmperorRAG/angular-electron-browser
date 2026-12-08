@@ -8,9 +8,17 @@ const MODEL: HostModel = { path: '/models/test.gguf', format: 'gemma4', contextT
 
 const user = (text: string): Turn => ({ role: 'user', text });
 
-/** An engine that takes no time over a word, with its model in memory. */
+/**
+ * An engine that takes no time over a word, with its model in memory. Told to hang it throws: the real thing
+ * would take the test's own thread for good.
+ */
 async function loaded(): Promise<ReturnType<typeof createScriptedEngine>> {
-  const engine = createScriptedEngine({ wait: () => Promise.resolve() });
+  const engine = createScriptedEngine({
+    wait: () => Promise.resolve(),
+    hang: () => {
+      throw new Error('the thread is kept');
+    },
+  });
   await engine.load(MODEL);
   return engine;
 }
@@ -111,11 +119,73 @@ describe('the scripted engine', () => {
     ).resolves.toMatchObject({ text: '4' });
   });
 
+  it('says how far it has got: the tokens it has read and the pieces it has written', async () => {
+    const engine = await loaded();
+    expect(engine.progress()).toBe(0);
+    // Counting a conversation is no work on it.
+    await engine.count([user('Is the tide in?')]);
+    expect(engine.progress()).toBe(0);
+    const seen: number[] = [];
+    await engine.generate(
+      [user('/words 3')],
+      options({ onText: () => seen.push(engine.progress()) }),
+    );
+    // Five tokens read, and then a piece at a time.
+    expect(seen).toEqual([6, 7, 8]);
+    expect(engine.progress()).toBe(8);
+    // It never goes back, whatever becomes of the model.
+    await engine.unload();
+    expect(engine.progress()).toBe(8);
+  });
+
   it('fails when told to, after one word', async () => {
     const engine = await loaded();
     const given = options();
     await expect(engine.generate([user('/fail')], given)).rejects.toThrow('told to fail');
     expect(given.heard).toEqual(['Almost']);
+  });
+
+  it('gets no further when told to stall, until it is stopped', async () => {
+    const engine = await loaded();
+    const stop = new AbortController();
+    const given = options({ signal: stop.signal });
+    let ended: unknown;
+    const answer = engine.generate([user('/stall')], given).then((made) => {
+      ended = made;
+    });
+    // What it read counts. Nothing after that does: no word comes, however long it is left.
+    expect(engine.progress()).toBe(4);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ended).toBeUndefined();
+    expect(given.heard).toEqual([]);
+    expect(engine.progress()).toBe(4);
+
+    stop.abort();
+    await answer;
+    expect(ended).toEqual({ text: '', stop: 'abort' });
+    expect(engine.progress()).toBe(4);
+
+    // Stopped before it began, it ends at once.
+    await expect(
+      engine.generate([user('/stall')], options({ signal: AbortSignal.abort() })),
+    ).resolves.toEqual({ text: '', stop: 'abort' });
+  });
+
+  it('keeps the thread when told to hang, before a word is written', async () => {
+    const engine = await loaded();
+    const given = options();
+    await expect(engine.generate([user('/hang')], given)).rejects.toThrow('the thread is kept');
+    expect(given.heard).toEqual([]);
+    // What it read counts here too.
+    expect(engine.progress()).toBe(4);
+    // No other message takes the thread.
+    await expect(
+      engine.generate([user('/stall')], options({ signal: AbortSignal.abort() })),
+    ).resolves.toBeDefined();
+    await expect(engine.generate([user('hang')], given)).resolves.toMatchObject({
+      text: 'Echo: hang',
+      stop: 'done',
+    });
   });
 
   it('stops at the most tokens it may write', async () => {

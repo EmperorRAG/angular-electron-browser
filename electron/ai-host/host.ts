@@ -142,6 +142,16 @@ export function createHost(deps: HostDeps): Host {
     });
   }
 
+  /** How far the engine has got, as a number main takes: main drops an answer that holds anything else. */
+  function reached(): number {
+    try {
+      const progress = engine.progress();
+      return Number.isSafeInteger(progress) && progress >= 0 ? progress : 0;
+    } catch {
+      return 0;
+    }
+  }
+
   const ask = (op: AskOp, caller: Caller, signal?: AbortSignal): Promise<boolean> =>
     put((id) => ({ type: 'ask', id, op, caller }), caller.origin, signal);
 
@@ -183,7 +193,7 @@ export function createHost(deps: HostDeps): Host {
           void sessions.unload().catch(() => undefined);
           break;
         case 'ping':
-          deps.post({ type: 'pong' });
+          deps.post({ type: 'pong', progress: reached() });
           break;
       }
     },

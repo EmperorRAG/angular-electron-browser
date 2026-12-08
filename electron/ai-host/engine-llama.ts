@@ -221,6 +221,15 @@ export function createLlamaEngine(deps: LlamaEngineDeps): Engine {
   let starting: Promise<string> | null = null;
   let started: Started | null = null;
   let loaded: Loaded | null = null;
+  /** What the models that were let go of had read and written, in tokens. */
+  let past = 0;
+
+  /**
+   * The tokens the model in memory has read and written. The library counts them as it hands them to the
+   * native code, a few hundred at a time for what it reads and one by one for what it writes.
+   */
+  const worked = ({ sequence }: Loaded): number =>
+    sequence.tokenMeter.usedInputTokens + sequence.tokenMeter.usedOutputTokens;
 
   async function start(): Promise<string> {
     await deps.verify();
@@ -266,6 +275,7 @@ export function createLlamaEngine(deps: LlamaEngineDeps): Engine {
     const gone = loaded;
     loaded = null;
     if (gone) {
+      past += worked(gone);
       // The context first: it belongs to the model.
       await gone.context.dispose().catch(() => undefined);
       await gone.model.dispose().catch(() => undefined);
@@ -418,5 +428,7 @@ export function createLlamaEngine(deps: LlamaEngineDeps): Engine {
         throw new Error('ai-host: the engine could not answer');
       }
     },
+
+    progress: () => past + (loaded ? worked(loaded) : 0),
   };
 }

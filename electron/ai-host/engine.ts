@@ -66,4 +66,10 @@ export interface Engine {
    * nothing an earlier call read or wrote has a say in it.
    */
   generate(turns: readonly Turn[], options: GenerateOptions): Promise<Generated>;
+  /**
+   * How far the engine has got: a number that grows with every stretch of a conversation it reads and every
+   * piece it writes, and never goes back. Whoever watches the engine tells one that is slow from one that is
+   * stuck by it: a slow one still gets further.
+   */
+  progress(): number;
 }

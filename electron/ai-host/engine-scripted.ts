@@ -1,14 +1,16 @@
 /**
  * An engine with no model behind it: it answers by rule. The end-to-end tests run the browser with it, so that
- * everything round the model (the permission, the limits, the line, a host that dies) is tested on every
- * computer in seconds, and nothing has to be downloaded for it. Main starts the host with this engine only in
- * an app that is not packaged.
+ * everything round the model (the permission, the limits, the line, a host that dies or hangs) is tested on
+ * every computer in seconds, and nothing has to be downloaded for it. Main starts the host with this engine only
+ * in an app that is not packaged.
  *
  * What it writes, going by the page's last message:
  * - `/words 40`: forty words, `word 1` to `word 40`.
  * - `/system`: the conversation's system prompt, or `(none)`.
  * - `/turns`: how many turns the conversation holds as the engine was given it, the system prompt included.
  * - `/fail`: one word, then an error.
+ * - `/stall`: nothing, until it is stopped. The engine gets no further, and its process still hears.
+ * - `/hang`: nothing, ever. The engine keeps the one thread of its process, which hears nothing more.
  * - anything else: `Echo: ` and the message itself, exactly as it came.
  * With a schema, it writes the plainest JSON that follows it.
  *
@@ -35,6 +37,8 @@ export interface ScriptedOptions {
   readonly wordMs?: number;
   /** Waits `ms`. The engine takes its time between words through this. */
   readonly wait?: (ms: number) => Promise<void>;
+  /** Keeps the thread for good, for `/hang`. A test hands in something that throws instead. */
+  readonly hang?: () => never;
 }
 
 /** What the engine says it computes on. */
@@ -149,8 +153,16 @@ export function sampleOf(schema: Schema): unknown {
   }
 }
 
-/** The pieces of the answer to a conversation, and whether writing them ends in an error. */
-function script(turns: readonly Turn[]): { readonly pieces: string[]; readonly fails: boolean } {
+/**
+ * What the engine does with a conversation: the pieces of its answer, and what becomes of it. `fails`: writing
+ * ends in an error. `stalls`, `hangs`: it never comes to write (see the top of this file).
+ */
+interface Script {
+  readonly pieces: string[];
+  readonly end?: 'fails' | 'stalls' | 'hangs';
+}
+
+function script(turns: readonly Turn[]): Script {
   const last = turns.findLast((turn) => turn.role === 'user')?.text ?? '';
   const [command, argument] = wordsOf(last);
   switch (command) {
@@ -158,28 +170,49 @@ function script(turns: readonly Turn[]): { readonly pieces: string[]; readonly f
       const count = Math.min(Math.max(Number.parseInt(argument ?? '', 10) || 0, 0), 100_000);
       return {
         pieces: Array.from({ length: count }, (_, at) => `${at ? ' ' : ''}word ${at + 1}`),
-        fails: false,
       };
     }
     case '/system':
-      return {
-        pieces: piecesOf(turns.find((turn) => turn.role === 'system')?.text ?? '(none)'),
-        fails: false,
-      };
+      return { pieces: piecesOf(turns.find((turn) => turn.role === 'system')?.text ?? '(none)') };
     case '/turns':
-      return { pieces: [String(turns.length)], fails: false };
+      return { pieces: [String(turns.length)] };
     case '/fail':
-      return { pieces: ['Almost'], fails: true };
+      return { pieces: ['Almost'], end: 'fails' };
+    case '/stall':
+      return { pieces: [], end: 'stalls' };
+    case '/hang':
+      return { pieces: [], end: 'hangs' };
     default:
-      return { pieces: piecesOf(`Echo: ${last}`), fails: false };
+      return { pieces: piecesOf(`Echo: ${last}`) };
   }
+}
+
+/** Never returns, and lets nothing else run: what a thread does that is caught in a loop. */
+function hangForGood(): never {
+  for (;;) {
+    // Nothing: only the end of the process ends this.
+  }
+}
+
+/** Resolves when the signal fires, or at once when it has. */
+function stopped(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+    } else {
+      signal.addEventListener('abort', () => resolve(), { once: true });
+    }
+  });
 }
 
 export function createScriptedEngine(options: ScriptedOptions = {}): Engine {
   const wordMs = options.wordMs ?? 5;
   const wait =
     options.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const hang = options.hang ?? hangForGood;
   let loaded: HostModel | null = null;
+  /** The tokens read and the pieces written so far. */
+  let steps = 0;
 
   function needsModel(): void {
     if (!loaded) {
@@ -203,9 +236,17 @@ export function createScriptedEngine(options: ScriptedOptions = {}): Engine {
     },
     async generate(turns, { signal, schema, maxTokens, onText }): Promise<Generated> {
       needsModel();
-      const { pieces, fails } = schema
-        ? { pieces: piecesOf(JSON.stringify(sampleOf(schema), null, 1)), fails: false }
+      const { pieces, end }: Script = schema
+        ? { pieces: piecesOf(JSON.stringify(sampleOf(schema), null, 1)) }
         : script(turns);
+      steps += scriptedCount(turns);
+      if (end === 'hangs') {
+        hang();
+      }
+      if (end === 'stalls') {
+        await stopped(signal);
+        return { text: '', stop: 'abort' };
+      }
       let text = '';
       // One piece after the other, each in its own time: that is what writing an answer is.
       for (const [at, piece] of pieces.entries()) {
@@ -216,13 +257,15 @@ export function createScriptedEngine(options: ScriptedOptions = {}): Engine {
           return { text, stop: 'length' };
         }
         text += piece;
+        steps += 1;
         onText(piece);
         await wait(wordMs);
-        if (fails) {
+        if (end === 'fails') {
           throw new Error('ai-host: the scripted engine was told to fail');
         }
       }
       return { text, stop: signal.aborted ? 'abort' : 'done' };
     },
+    progress: () => steps,
   };
 }

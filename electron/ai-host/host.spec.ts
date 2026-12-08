@@ -318,12 +318,49 @@ describe('the host', () => {
     expect(made.posted.at(-1)).toEqual({ type: 'idle' });
   });
 
-  it('answers when main asks whether it is there', async () => {
+  it('answers when main asks whether it is there, with how far the engine has got', async () => {
     const made = await running();
     made.host.receive({ type: 'ping' });
+    expect(made.posted).toEqual([{ type: 'pong', progress: 0 }]);
+    // An answer is written: five pieces, after the five tokens of what was asked.
+    const PageModel = made.host.modelFor(details());
+    const created = PageModel?.create({});
+    answer(made, true);
+    const model = await created;
+    const stream = await model?.prompt(user('/words 5'), {});
+    for await (const chunk of stream ?? []) {
+      void chunk;
+    }
+    made.posted.length = 0;
     made.host.receive({ type: 'ping' });
-    expect(made.posted).toEqual([{ type: 'pong' }, { type: 'pong' }]);
+    made.host.receive({ type: 'ping' });
+    expect(made.posted).toEqual([
+      { type: 'pong', progress: 10 },
+      { type: 'pong', progress: 10 },
+    ]);
     expect(made.posted.every(isFromHost)).toBe(true);
+  });
+
+  it('says that the engine has got nowhere when the engine says nothing main would take', async () => {
+    const scripted = createScriptedEngine({ wait: () => Promise.resolve() });
+    const said: unknown[] = [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1, '7', undefined];
+    for (const progress of said) {
+      const made = setup({ ...scripted, progress: () => progress as number });
+      made.host.receive({ type: 'ping' });
+      expect(made.posted, String(progress)).toEqual([{ type: 'pong', progress: 0 }]);
+    }
+    const made = setup({
+      ...scripted,
+      progress: () => {
+        throw new Error('no meter');
+      },
+    });
+    made.host.receive({ type: 'ping' });
+    expect(made.posted).toEqual([{ type: 'pong', progress: 0 }]);
+    // What an engine does say is passed on as it is.
+    const far = setup({ ...scripted, progress: () => Number.MAX_SAFE_INTEGER });
+    far.host.receive({ type: 'ping' });
+    expect(far.posted).toEqual([{ type: 'pong', progress: Number.MAX_SAFE_INTEGER }]);
   });
 
   it('refuses the conversation main says no to', async () => {

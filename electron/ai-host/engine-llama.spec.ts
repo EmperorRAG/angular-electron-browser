@@ -397,6 +397,36 @@ describe('the llama engine, with a small model', { timeout: 120_000 }, () => {
     expect(written(sequence)).toContain('Once upon a time');
   });
 
+  it('says how far it has got: every token the model has read and written, and never less', async () => {
+    const { engine, sequence } = await opened();
+    expect(engine.progress()).toBe(0);
+    const turns = [user('Once upon a time')];
+    // Counting a conversation hands the model nothing.
+    const counted = await engine.count(turns);
+    expect(engine.progress()).toBe(0);
+    const seen: number[] = [];
+    await engine.generate(
+      turns,
+      options({ maxTokens: 8, onText: () => seen.push(engine.progress()) }),
+    );
+    // The model had read all it was given before its first word, and got further with the words after it.
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen[0]).toBeGreaterThanOrEqual(counted);
+    expect([...seen].sort((a, b) => a - b)).toEqual(seen);
+    expect(seen.at(-1)).toBeGreaterThan(seen[0] ?? 0);
+    // Nothing was taken out of this context yet: what the model read and wrote is what it holds.
+    const first = engine.progress();
+    expect(first).toBe(sequence.nextTokenIndex);
+
+    // It never goes back: not when the model is let go, and not when another takes its place.
+    await engine.unload();
+    expect(engine.progress()).toBe(first);
+    await engine.load({ ...MODEL, contextTokens: 256 });
+    expect(engine.progress()).toBe(first);
+    await engine.generate(turns, options({ conversation: 2, maxTokens: 4 }));
+    expect(engine.progress()).toBeGreaterThanOrEqual(first + counted);
+  });
+
   it('goes on from the words an answer is to begin with, and hands back what it added, space and all', async () => {
     const { engine, sequence } = await opened();
     const prefix = 'Once upon a time there was a big';
