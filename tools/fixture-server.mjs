@@ -45,6 +45,16 @@
 //                             location.href to the same address 3 seconds after it is clicked; <output id="state">
 //                             says "waiting", then "counting down", then "sent"
 //   /context, /image.svg      a link, an image, a paragraph of text and an editable field, for context menus
+//   /ai                       the language model through the Prompt API (`LanguageModel`), by buttons: "Check the
+//                             model" writes what availability() says into <output id="model"> ("no API" without
+//                             one); "Start a conversation" calls create() and writes "asking", then "open" or
+//                             "refused: <error name>" into <output id="conversation">; "Ask" sends the text of the
+//                             field "Prompt" with promptStreaming(), adds each chunk to <output id="answer">,
+//                             counts them in <output id="chunks"> and writes "answering", then "answered" or
+//                             "failed: <error name>" into <output id="state">; "Stop" aborts whichever of the two
+//                             is under way; "End the conversation" calls destroy()
+//   /ai-embed                 frames /ai from the other loopback name with allow="language-model": another site
+//                             inside this page
 //   /models/info              {"sizeBytes", "sha256"} of the fixture's model: 3 MiB made from a fixed seed
 //   /models/<run>/pinned/<name>
 //                             a model's pinned address, as Hugging Face's: 302 to a signed address under
@@ -141,6 +151,56 @@ function reportText() {
   }
   return `${lines.join('\n')}\n`;
 }
+
+const AI_SCRIPT = `
+  const element = (id) => document.getElementById(id);
+  const show = (id, text) => { element(id).textContent = text; };
+  let conversation = null;
+  let stop = null;
+  element('check').addEventListener('click', async () => {
+    show('model', 'checking');
+    try {
+      show('model', 'LanguageModel' in self ? await LanguageModel.availability() : 'no API');
+    } catch (error) {
+      show('model', 'failed: ' + error.name);
+    }
+  });
+  element('start').addEventListener('click', async () => {
+    show('conversation', 'asking');
+    stop = new AbortController();
+    try {
+      conversation = await LanguageModel.create({ signal: stop.signal });
+      show('conversation', 'open');
+    } catch (error) {
+      conversation = null;
+      show('conversation', 'refused: ' + error.name);
+    }
+  });
+  element('ask').addEventListener('click', async () => {
+    show('answer', '');
+    show('chunks', '0');
+    show('state', 'answering');
+    stop = new AbortController();
+    let chunks = 0;
+    try {
+      const stream = conversation.promptStreaming(element('prompt').value, { signal: stop.signal });
+      for await (const chunk of stream) {
+        element('answer').textContent += chunk;
+        chunks += 1;
+        show('chunks', String(chunks));
+      }
+      show('state', 'answered');
+    } catch (error) {
+      show('state', 'failed: ' + error.name);
+    }
+  });
+  element('stop').addEventListener('click', () => { if (stop) stop.abort(); });
+  element('end').addEventListener('click', () => {
+    if (conversation) conversation.destroy();
+    conversation = null;
+    show('conversation', 'ended');
+  });
+`;
 
 const PERMISSION_SCRIPT = `
   const result = document.getElementById('result');
@@ -241,6 +301,18 @@ const PAGES = {
       '<button type="button" data-ask="notifications">Ask for notifications</button> ' +
       '<button type="button" data-ask="camera">Ask for camera</button></p>' +
       `<p>Result: <output id="result">nothing asked yet</output></p><script>${PERMISSION_SCRIPT}</script>`,
+  ),
+  '/ai': page(
+    'AI check',
+    '<p><button type="button" id="check">Check the model</button> ' +
+      '<button type="button" id="start">Start a conversation</button> ' +
+      '<button type="button" id="end">End the conversation</button></p>' +
+      '<p><label for="prompt">Prompt</label> <input id="prompt" type="text" value="Is the tide in?" size="40"> ' +
+      '<button type="button" id="ask">Ask</button> <button type="button" id="stop">Stop</button></p>' +
+      '<p>Model: <output id="model">not checked</output></p>' +
+      '<p>Conversation: <output id="conversation">none</output></p>' +
+      '<p>State: <output id="state">idle</output>, after <output id="chunks">0</output> chunks</p>' +
+      `<p>Answer: <output id="answer"></output></p><script>${AI_SCRIPT}</script>`,
   ),
   '/beforeunload': page(
     'Leave check',
@@ -537,6 +609,19 @@ const ROUTES = {
         'Third-party check',
         `<p>The frame shows this site under its other name, ${other}: a third party to this page.</p>` +
           `<iframe title="Cookies the other site receives" src="${source}" width="480" height="160"></iframe>`,
+      ),
+    );
+  },
+  '/ai-embed': ({ request, response }) => {
+    const other = (request.headers.host ?? '').startsWith('localhost') ? '127.0.0.1' : 'localhost';
+    const source = `http://${other}:${request.socket.localPort}/ai`;
+    send(
+      response,
+      200,
+      page(
+        'Embedded AI check',
+        `<p>The frame shows this site under its other name, ${other}: another site inside this page, which the page lets use the language model.</p>` +
+          `<iframe title="AI check of the other site" src="${source}" allow="language-model" width="640" height="320"></iframe>`,
       ),
     );
   },
