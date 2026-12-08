@@ -195,7 +195,14 @@ export class FindBand {
       this.open();
       return;
     }
-    this.step(forward);
+    // Through the bar, which then says where the step has landed: a step it has not heard of is a count
+    // written from outside, and such a count is never said. A bar that is not drawn yet has nothing to say.
+    const bar = this.bar();
+    if (bar) {
+      bar.step(forward ? 'next' : 'previous');
+    } else {
+      this.step(forward);
+    }
     if (from === 'page') {
       // The window UI was given keyboard focus to receive the command. The person was in the page: back there.
       void this.bridge.invoke('focus:page');

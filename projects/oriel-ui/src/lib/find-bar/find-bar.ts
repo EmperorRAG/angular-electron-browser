@@ -47,7 +47,8 @@ interface CountSource extends Counts {
  * The count is said once, through the live announcer, when it has held still for a moment after the person
  * typed or stepped: one result for a word, not one per letter, and nothing for a value written from outside.
  *
- * Keys while the field has focus: Enter = next, Shift+Enter = previous, Escape = close.
+ * Keys while the field has focus: Enter = next, Shift+Enter = previous, Escape = close. A shortcut of the
+ * application's own (Find next, Find previous) steps through `step()`, so its result is said as well.
  */
 @Component({
   selector: 'ori-find-bar',
@@ -141,20 +142,33 @@ export class OriFindBar implements FormValueControl<string> {
     this.field().nativeElement.select();
   }
 
+  /**
+   * Steps for a shortcut of the application's own (Find next, Find previous): `next` or `previous` is emitted,
+   * and the count that follows is said, as after Enter. A step the bar has not heard of is a count written
+   * from outside, which is never said.
+   *
+   * It does not ask whether a match is known, as Enter and the two buttons do: such a shortcut may be pressed
+   * while the page is still searched, and "No matches" is worth saying once more to someone who asked again.
+   */
+  step(direction: 'next' | 'previous'): void {
+    this.asked.update((count) => count + 1);
+    (direction === 'next' ? this.next : this.previous).emit();
+  }
+
   protected onInput(text: string): void {
     this.value.set(text);
     this.asked.update((count) => count + 1);
   }
 
-  protected step(event: Event, direction: 'next' | 'previous'): void {
+  protected onEnter(event: Event, direction: 'next' | 'previous'): void {
     event.preventDefault();
     this.go(direction);
   }
 
+  /** Enter and the two buttons step only while there is a match to go to. A disabled button can still be pressed. */
   protected go(direction: 'next' | 'previous'): void {
     if (this.hasMatches()) {
-      this.asked.update((count) => count + 1);
-      (direction === 'next' ? this.next : this.previous).emit();
+      this.step(direction);
     }
   }
 }

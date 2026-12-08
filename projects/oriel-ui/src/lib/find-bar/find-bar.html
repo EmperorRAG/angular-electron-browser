@@ -10,8 +10,8 @@
     [value]="value()"
     (input)="onInput(field.value)"
     (blur)="touch.emit()"
-    (keydown.enter)="step($event, 'next')"
-    (keydown.shift.enter)="step($event, 'previous')"
+    (keydown.enter)="onEnter($event, 'next')"
+    (keydown.shift.enter)="onEnter($event, 'previous')"
     (keydown.escape)="closed.emit()"
   />
   <!-- For the eye. The live announcer says the count once it has settled (see find-bar.ts). -->

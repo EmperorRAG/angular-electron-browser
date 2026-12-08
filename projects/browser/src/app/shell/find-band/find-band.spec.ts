@@ -390,6 +390,8 @@ describe('FindBand', () => {
   });
 
   describe('Find next and Find previous', () => {
+    afterEach(() => vi.useRealTimers());
+
     it('step when the bar is open with a query', async () => {
       const { id, sent, show, command } = await render();
       await show(found('tide', 1, 3));
@@ -412,6 +414,41 @@ describe('FindBand', () => {
       await command('find.next', 'page');
 
       expect(channels().slice(before)).toEqual(['find:step', 'focus:page']);
+    });
+
+    it('have the bar say where the step has landed, on a bar that only came back with its tab too', async () => {
+      const { bridge, id, count, sent, show } = await render();
+      await show(found('tide', 1, 3));
+      vi.useFakeTimers();
+
+      bridge.emit('command', { id: 'find.previous', from: 'page' });
+      await vi.advanceTimersByTimeAsync(900);
+
+      expect(sent('find:step')).toEqual([{ id, forward: false }]);
+      expect(count()).toBe('3 of 3');
+      expect(document.querySelector('.cdk-live-announcer-element')?.textContent).toBe('3 of 3');
+    });
+
+    it('step while the page is still searched, as the main process takes one request after the other', async () => {
+      const { id, sent, show, command } = await render();
+      await show(searching('tide', 'query'));
+
+      await command('find.next');
+
+      expect(sent('find:step')).toEqual([{ id, forward: true }]);
+    });
+
+    it('step a bar that is not drawn yet', async () => {
+      const { bridge, id, bar, sent, stable } = await render();
+      bridge.patchTab(id, { find: found('tide', 1, 3) });
+      expect(bar()).toBeNull();
+
+      bridge.emit('command', { id: 'find.next', from: 'ui' });
+      await turn();
+      await stable();
+
+      expect(sent('find:step')).toEqual([{ id, forward: true }]);
+      expect(sent('find:open')).toEqual([]);
     });
 
     it('open the bar when it is closed', async () => {

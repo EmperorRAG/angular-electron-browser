@@ -1,4 +1,5 @@
-import { Component, signal } from '@angular/core';
+import { LiveAnnouncer } from '@angular/cdk/a11y';
+import { Component, signal, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { form, FormField } from '@angular/forms/signals';
 import { OriFindSearching } from '../models';
@@ -26,6 +27,7 @@ import { OriFindBar } from './find-bar';
   `,
 })
 class Host {
+  readonly bar = viewChild.required(OriFindBar);
   readonly text = signal('');
   readonly findForm = form(this.text);
   readonly active = signal(0);
@@ -48,7 +50,9 @@ class Host {
   step(by: 1 | -1): void {
     this.steps.push(by);
     const total = this.total();
-    this.active.set(((this.active() - 1 + by + total) % total) + 1);
+    if (total) {
+      this.active.set(((this.active() - 1 + by + total) % total) + 1);
+    }
   }
 
   answer(active: number, total: number, searching: OriFindSearching = false): void {
@@ -248,6 +252,20 @@ describe('OriFindBar', () => {
       expect(button('Previous match').getAttribute('aria-disabled')).toBe('true');
     });
 
+    it('steps for a shortcut of its owner’s, and does not ask whether a match is known', async () => {
+      await write('tide', 1, 3);
+
+      host.bar().step('next');
+      host.bar().step('previous');
+      expect(host.steps).toEqual([1, -1]);
+
+      // The page is still searched for the words: whether the shortcut applies is its owner's to say.
+      host.answer(0, 0, 'query');
+      await stable();
+      host.bar().step('previous');
+      expect(host.steps).toEqual([1, -1, -1]);
+    });
+
     it('names each button in its tooltip with the same words, and keeps the keys on the field', () => {
       for (const name of ['Previous match', 'Next match', 'Close find bar']) {
         expect(button(name).getAttribute('mattooltip')).toBe(name);
@@ -315,6 +333,36 @@ describe('OriFindBar', () => {
       await pass(900);
 
       expect(said()).toBe('2 of 3');
+    });
+
+    it('says where a step for its owner’s shortcut has landed, on a bar written from outside too', async () => {
+      await write('tide', 3, 3);
+      vi.useFakeTimers();
+
+      host.bar().step('next');
+      await pass(900);
+
+      expect(host.steps).toEqual([1]);
+      expect(said()).toBe('1 of 3');
+    });
+
+    it('says “No matches” once more to someone whose shortcut asked again', async () => {
+      const announce = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
+      await write('zebra', 0, 0);
+      vi.useFakeTimers();
+      await pass(2000);
+      expect(announce).not.toHaveBeenCalled();
+
+      host.bar().step('next');
+      await pass(900);
+      expect(announce.mock.calls).toEqual([['No matches', 'polite']]);
+
+      host.bar().step('next');
+      await pass(900);
+      expect(announce.mock.calls).toEqual([
+        ['No matches', 'polite'],
+        ['No matches', 'polite'],
+      ]);
     });
 
     it('says nothing for a value written from outside, nor for its count', async () => {
