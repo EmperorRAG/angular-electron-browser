@@ -407,6 +407,8 @@ describe('the licences tool', () => {
       ).rejects.toThrow('dist/browser/3rdpartylicenses.txt is not there.');
       for (const broken of [
         'Package: tslib\nLicense: {\n  "type": "0BSD"\n}\n\ntext\n',
+        'Package: tslib\nLicense: {"type":"0BSD"}\n\ntext\n',
+        'Package: tslib\nLicense: ""\n\ntext\n',
         'Package: tslib\nLicense: "0BSD"\ntext\n',
         'License: "0BSD"\n\ntext\n',
       ]) {

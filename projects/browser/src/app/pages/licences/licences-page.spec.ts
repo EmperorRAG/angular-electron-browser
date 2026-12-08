@@ -82,6 +82,13 @@ function button(fixture: Page, name: string): HTMLButtonElement | undefined {
   return [...host(fixture).querySelectorAll('button')].find((each) => words(each) === name);
 }
 
+/** Clicks a button as a pointer does: the button takes focus first. jsdom's `click()` leaves focus where it was. */
+function pressButton(fixture: Page, name: string): void {
+  const found = button(fixture, name);
+  found?.focus();
+  found?.click();
+}
+
 async function open(fixture: Page, name: string): Promise<HTMLElement> {
   const trigger = part(fixture, name);
   trigger.click();
@@ -184,7 +191,7 @@ describe('LicencesPage', () => {
       expect(headings(fixture)).toEqual([]);
 
       failing.mockRestore();
-      button(fixture, 'Try again')?.click();
+      pressButton(fixture, 'Try again');
       await settled(fixture);
 
       // The button has gone with the problem; focus waits on the title, right above the list.
@@ -277,7 +284,7 @@ describe('LicencesPage', () => {
       expect(panel.querySelector('.licences__text')).toBeNull();
 
       failing.mockRestore();
-      button(fixture, 'Try again')?.click();
+      pressButton(fixture, 'Try again');
       await settled(fixture);
 
       // The button has gone with the problem; focus waits on the part's own button, right above its text.
