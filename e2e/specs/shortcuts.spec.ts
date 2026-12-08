@@ -23,12 +23,18 @@ const HELLO = `${SITE}/hello`;
 /** A page that keeps every key press for itself and writes the last one in its title. */
 const KEYS = `${SITE}/keys`;
 
-/** Loads a fixture page in the active tab and waits until its native view is the one on top. */
+/**
+ * Loads a fixture page in the active tab, and waits until it has loaded and its native view is the one on top.
+ *
+ * The address is there before the page's script has run, and a key pressed in between is seen by nobody. A
+ * person is never that fast; a test on a slow computer is.
+ */
 async function show(app: ElectronApplication, ui: Page, url: string): Promise<Page> {
   const address = ui.getByRole('combobox', { name: 'Address and search bar' });
   await writeAddress(ui, url);
   await address.press('Enter');
   const page = await pageByUrl(app, url);
+  await page.waitForLoadState();
   await expect.poll(() => stackTop(app)).toBe(url);
   return page;
 }
