@@ -11,7 +11,10 @@ import { expect, invoke, pageByUrl, SITE, slice, test } from '../support/app';
 
 const ROOT = path.resolve(__dirname, '../..');
 const LICENCES_URL = 'oriel://licences/';
-/** Where the credits are in a checkout. The window UI is never told. */
+/**
+ * Where the credits are in a checkout. No answer to the Licences page says it: the window UI learns it only as the
+ * new tab's own address, in the tabs slice, as it learns any tab's.
+ */
 const CREDITS = /^file:\/\/\/.+\/dist\/licences\/credits\.html$/;
 
 /** What the build wrote: every part of every group, with its text. */
@@ -127,6 +130,7 @@ test.describe('the Licences page', () => {
     await invoke(ui, 'tab:new', { url: `${SITE}/hello`, background: true });
     await invoke(ui, 'nav:go', { id: first?.id ?? '', url: LICENCES_URL });
     // What the page is told of the credits: that there are some. Never where they are.
+    // (`licences:credits` answers a boolean; its type in the contract allows nothing else.)
     const list = await invoke(ui, 'licences:list');
     expect(list.credits).toBe(true);
     expect(JSON.stringify(list)).not.toMatch(/file:|credits\.html/);
