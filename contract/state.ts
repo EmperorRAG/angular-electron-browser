@@ -5,6 +5,7 @@
 import type {
   OriBookmark,
   OriDownload,
+  OriFindSearching,
   OriPermissionKind,
   OriSecurityState,
   OriTabData,
@@ -78,7 +79,7 @@ export interface FindState {
    * - `page`: the tab went to another page, which is searched once it has loaded.
    * "No matches" is true only once this is `false`.
    */
-  readonly searching: false | 'query' | 'page';
+  readonly searching: OriFindSearching;
 }
 
 /** One tab. `OriTabData` is what the tab strip renders; the rest drives the toolbar and the page area. */

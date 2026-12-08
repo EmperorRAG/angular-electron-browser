@@ -1,5 +1,6 @@
 import { Component, computed, signal } from '@angular/core';
 import { Toolbar } from '@angular/aria/toolbar';
+import { form, FormField } from '@angular/forms/signals';
 import { MatIconButton } from '@angular/material/button';
 import { MatIcon } from '@angular/material/icon';
 import { MatMenu, MatMenuItem, MatMenuTrigger } from '@angular/material/menu';
@@ -174,11 +175,11 @@ const PAGE_TEXT =
 
 @Component({
   selector: 'ori-demo-find-bar',
-  imports: [OriFindBar],
+  imports: [OriFindBar, FormField],
   template: `
     <div class="frame">
       <ori-find-bar
-        [(query)]="query"
+        [formField]="findForm"
         [activeMatch]="active()"
         [totalMatches]="total()"
         [autoFocus]="false"
@@ -192,6 +193,8 @@ const PAGE_TEXT =
 })
 export class FindBarDemo {
   protected readonly query = signal('tide');
+  /** The bar is a Signal Forms control: the form owns its text. */
+  protected readonly findForm = form(this.query);
   private readonly index = signal(0);
   protected readonly total = computed(() => {
     const q = this.query().trim().toLowerCase();
@@ -284,7 +287,7 @@ export class PermissionPromptDemo {
       <div class="page" role="region" aria-label="Page content">
         <div class="page__placeholder">{{ active()?.title }}</div>
         @if (findOpen()) {
-          <ori-find-bar class="page__find" [totalMatches]="3" [activeMatch]="1" query="tide" [autoFocus]="false" (closed)="findOpen.set(false)" />
+          <ori-find-bar class="page__find" [totalMatches]="3" [activeMatch]="1" value="tide" [autoFocus]="false" (closed)="findOpen.set(false)" />
         }
         <ori-permission-prompt class="page__prompt" origin="https://tides.example" permission="location" />
       </div>
