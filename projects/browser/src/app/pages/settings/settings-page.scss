@@ -85,6 +85,41 @@
   @include settings.hint;
 }
 
+// The way to the Licences page, under the versions: a row that is a link as a whole.
+.settings__more {
+  margin-block-start: 8px;
+}
+
+.settings__link {
+  @include settings.row;
+  min-height: 56px;
+  color: var(--mat-sys-on-surface);
+  text-decoration: none;
+
+  .settings__label {
+    flex: 1 1 auto;
+  }
+
+  mat-icon {
+    flex: none;
+    color: var(--mat-sys-on-surface-variant);
+  }
+
+  &:hover {
+    background: color-mix(
+      in srgb,
+      var(--mat-sys-on-surface) calc(var(--mat-sys-hover-state-layer-opacity) * 100%),
+      transparent
+    );
+  }
+
+  // Drawn inside the row: the list clips what reaches past its rounded corners.
+  &:focus-visible {
+    outline: 3px solid var(--mat-sys-primary);
+    outline-offset: -3px;
+  }
+}
+
 .settings__version {
   @include settings.row;
   flex-wrap: wrap;

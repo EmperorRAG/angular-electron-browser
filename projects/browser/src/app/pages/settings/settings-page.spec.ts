@@ -295,6 +295,23 @@ describe('SettingsPage', () => {
       expect(host(fixture).querySelector('dl')?.textContent).toContain('Chromium');
       expect(host(fixture).textContent).not.toContain('Try again');
     });
+
+    it('leads to the Licences page from About Oriel, in the same tab', async () => {
+      const fixture = await render();
+      const about = heading(fixture, 'About Oriel').closest('section');
+      const link = [...(about?.querySelectorAll('a') ?? [])].find(
+        (each) => each.textContent?.trim() === 'Licences',
+      );
+
+      expect(link?.getAttribute('href')).toBe('oriel://licences/');
+      link?.click();
+      await settled(fixture);
+
+      expect(mockBridge().calls.filter((call) => call.channel === 'nav:go')).toEqual([
+        { channel: 'nav:go', arg: { id: 'mock-1', url: 'oriel://licences/' } },
+      ]);
+      expect(activeTab().content).toEqual({ kind: 'internal', page: 'licences', path: '/' });
+    });
   });
 
   describe('saving', () => {
