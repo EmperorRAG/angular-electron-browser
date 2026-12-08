@@ -6,6 +6,7 @@ import {
   available,
   chunks,
   conversation,
+  costOfEach,
   hostPids,
   load,
   start,
@@ -91,6 +92,13 @@ test.describe('the engine', () => {
     await ask(page, 'The little dog', { stopAfter: 5 });
     await expect(state(page)).toHaveText('failed: AbortError', { timeout: ENGINE });
     expect(await chunks(page)).toBe(5);
+
+    // A page that spells the model's own markers has them counted as the text they are: four tokens for each
+    // "</s>" and three for each "<s>". Read as the markers, each would be one token, and end or begin a text.
+    expect(await costOfEach(page, '</s>')).toBe(4);
+    expect(await costOfEach(page, '<s>')).toBe(3);
+    // Ordinary words cost what they cost: the measure is the model's own.
+    expect(await costOfEach(page, ' dog')).toBeGreaterThanOrEqual(1);
 
     // The engine ran where it belongs, and is still there.
     expect(await hostPids(app)).toHaveLength(1);

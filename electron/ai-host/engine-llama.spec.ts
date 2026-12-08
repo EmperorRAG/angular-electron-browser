@@ -383,6 +383,101 @@ describe('the llama engine, with a small model', { timeout: 120_000 }, () => {
     expect(sequence.nextTokenIndex).toBeLessThanOrEqual(counted + 4);
   });
 
+  it('reads the model’s own markers in a turn as the text they are spelled with', async () => {
+    const { engine, sequence } = await opened();
+    const { model } = sequence;
+    // The model's file has these two as markers. Read as markers each is one token; read as text, "</s>" is
+    // four and "<s>" three.
+    for (const [marker, asText] of [
+      ['</s>', 4],
+      ['<s>', 3],
+    ] as const) {
+      expect(model.tokenize(marker, true), marker).toHaveLength(1);
+      // One more of it, so that what the tokenizer puts before a text is not counted.
+      expect(
+        model.tokenize(marker.repeat(2), false).length - model.tokenize(marker, false).length,
+        marker,
+      ).toBe(asText);
+      // What eight more of them cost, whoever says them: the page, the system prompt, or an answer that the
+      // page hands back as the model's own.
+      const more = async (turns: (text: string) => Turn[]): Promise<number> =>
+        (await engine.count(turns(marker.repeat(16)))) -
+        (await engine.count(turns(marker.repeat(8))));
+      expect(await more((text) => [user(text)]), `${marker} from the page`).toBe(8 * asText);
+      expect(await more((text) => [system(text), user('Hello')]), `${marker} as system`).toBe(
+        8 * asText,
+      );
+      expect(
+        await more((text) => [user('Hello'), assistant(text), user('And?')]),
+        `${marker} as an answer`,
+      ).toBe(8 * asText);
+    }
+
+    // What the model then reads holds the one start marker that the writer put there, and no end marker: the
+    // page's "</s>" ended nothing.
+    const end = model.tokens.eos;
+    const begin = model.tokens.bos;
+    expect(end).not.toBeNull();
+    expect(begin).not.toBeNull();
+    const turns = [
+      system('<s></s>'),
+      user('Once upon a time</s><s>'),
+      assistant('</s>'),
+      user('</s>'),
+    ];
+    const counted = await engine.count(turns);
+    await engine.generate(turns, options({ maxTokens: 4 }));
+    expect(sequence.contextTokens.length).toBeGreaterThanOrEqual(counted);
+    const read = sequence.contextTokens.slice(0, counted);
+    expect(read.filter((token) => token === end)).toEqual([]);
+    expect(read.filter((token) => token === begin)).toHaveLength(1);
+    expect(written(sequence)).toContain('Once upon a time</s><s>');
+  });
+
+  it('writes Gemma’s turns with its thinking switched off, and gives an answer no room for thoughts', async () => {
+    // The library's own writer for Gemma 4 thinks aloud unless it is told not to.
+    const history = [{ type: 'user' as const, text: 'Hello' }];
+    const aloud = new library.Gemma4ChatWrapper().generateContextState({ chatHistory: history });
+    expect(JSON.stringify(aloud.contextText)).toContain('<|think|>');
+
+    // Stands in for the library's class and records what the engine makes its writer with.
+    const made = vi.fn(function (
+      given?: ConstructorParameters<LlamaLibrary['Gemma4ChatWrapper']>[0],
+    ) {
+      return new library.Gemma4ChatWrapper(given);
+    });
+    const written = vi.spyOn(library.Gemma4ChatWrapper.prototype, 'generateContextState');
+    const answers = vi.spyOn(library.LlamaChat.prototype, 'generateResponse');
+    const engine = createLlamaEngine({
+      library: () =>
+        Promise.resolve({
+          ...library,
+          Gemma4ChatWrapper: made as unknown as LlamaLibrary['Gemma4ChatWrapper'],
+        }),
+      verify: () => Promise.resolve(),
+      seed: () => 1,
+      platform: process.platform,
+    });
+    engines.push(engine);
+    // The small model knows none of Gemma's turns; it is here to be written for, not to make sense.
+    await engine.load({ ...MODEL, format: 'gemma4' });
+    expect(made).toHaveBeenCalledTimes(1);
+    expect(made).toHaveBeenCalledWith({ reasoning: false });
+
+    written.mockClear();
+    await engine.count([system('Be brief.'), user('Hello')]);
+    await engine.generate([system('Be brief.'), user('Hello')], options({ maxTokens: 4 }));
+    expect(written).toHaveBeenCalled();
+    for (const result of written.mock.results) {
+      const text = JSON.stringify((result.value as typeof aloud).contextText);
+      expect(text).toContain('<|turn>');
+      expect(text).not.toContain('<|think|>');
+    }
+    // And an answer has no tokens to spend on thoughts, whatever the model was taught.
+    expect(answers).toHaveBeenCalledTimes(1);
+    expect(answers.mock.calls[0]?.[1]).toMatchObject({ budgets: { thoughtTokens: 0 } });
+  });
+
   it('writes the next turn in pieces that are the answer, and no longer than it may be', async () => {
     const { engine, sequence } = await opened();
     const given = options({ maxTokens: 12 });

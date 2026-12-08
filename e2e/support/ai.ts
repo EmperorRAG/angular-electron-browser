@@ -144,6 +144,31 @@ export function askAndTakeBack(page: Page, count: number): Promise<number> {
   }, count);
 }
 
+/**
+ * What one more of `text` costs in tokens, as a conversation of the page's own script measures a message:
+ * sixteen of them in a row against eight, by eight. Whatever a message costs besides its text is in both.
+ */
+export function costOfEach(page: Page, text: string): Promise<number> {
+  return page.evaluate(async (each) => {
+    const { LanguageModel } = globalThis as unknown as {
+      LanguageModel: {
+        create(): Promise<{
+          measureContextUsage(input: string): Promise<number>;
+          destroy(): void;
+        }>;
+      };
+    };
+    const conversation = await LanguageModel.create();
+    try {
+      const sixteen = await conversation.measureContextUsage(each.repeat(16));
+      const eight = await conversation.measureContextUsage(each.repeat(8));
+      return (sixteen - eight) / 8;
+    } finally {
+      conversation.destroy();
+    }
+  }, text);
+}
+
 /** What the page's own script was given at each step of `talkItThrough`. */
 export interface TalkedThrough {
   /** The most tokens a conversation may hold. */
