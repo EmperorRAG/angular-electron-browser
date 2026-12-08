@@ -139,6 +139,22 @@
       </div>
     </div>
   </section>
+
+  <section class="page-section">
+    <!-- Focus waits on the heading when the model leaves the section with it: the switch is off, the file gone. -->
+    <h2 #heading #aiHeading class="page-section__title" tabindex="-1" [id]="uid + '-ai'">
+      On-device AI
+    </h2>
+    <div class="page-list" role="group" [attr.aria-labelledby]="uid + '-ai'">
+      <ori-settings-switch
+        label="Let sites use an AI model on this computer"
+        [hint]="text.onDeviceAi"
+        [field]="settingsForm.onDeviceAi"
+        (changed)="commit('onDeviceAi')"
+      />
+      <ori-on-device-ai [switchedOn]="settingsForm.onDeviceAi().value()" [otherwise]="aiHeading" />
+    </div>
+  </section>
 </form>
 
 <section class="page-section">

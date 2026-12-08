@@ -8,7 +8,9 @@ import {
   type Settings,
   type TabState,
 } from '@oriel/contract';
+import { leaveAsChromium } from '../../../testing/leaving-focus';
 import { mockBridge } from '../../../testing/mock';
+import { MOCK_MODEL } from '../../mock/mock-bridge';
 import { Confirm, type ConfirmRequest } from '../../shared/confirm';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
@@ -176,6 +178,7 @@ describe('SettingsPage', () => {
         'Search',
         'Appearance',
         'Privacy',
+        'On-device AI',
         'Site permissions',
         'About Oriel',
         'Reset',
@@ -209,6 +212,17 @@ describe('SettingsPage', () => {
       );
       const label = host(fixture).querySelector(`label[for="${cookies.id}"]:not(:empty)`);
       expect(label?.textContent?.trim()).toBe('Block third-party cookies');
+    });
+
+    it('says what the on-device AI switch does, and that it is off at first', async () => {
+      const fixture = await render();
+      const ai = toggle(fixture, 'Let sites use an AI model on this computer');
+
+      expect(referenced(ai, 'aria-describedby')).toBe(
+        'A site asks before it uses the model. What it sends to the model and what the model writes stay on this computer.',
+      );
+      expect(ai.getAttribute('aria-checked')).toBe('false');
+      expect(ai.hasAttribute('disabled')).toBe(false);
     });
 
     it('says that an empty home page means the New tab page', async () => {
@@ -295,6 +309,24 @@ describe('SettingsPage', () => {
         'false',
       );
       expect(mockBridge().slice('settings').restoreTabs).toBe(false);
+    });
+
+    it('saves the on-device AI switch the moment it changes, and shows the model under it', async () => {
+      const fixture = await render();
+      const ai = toggle(fixture, 'Let sites use an AI model on this computer');
+      expect(host(fixture).querySelector('ori-on-device-ai h3')).toBeNull();
+
+      ai.click();
+      await settled(fixture);
+
+      expect(saves()).toEqual([{ onDeviceAi: true }]);
+      expect(mockBridge().slice('settings').onDeviceAi).toBe(true);
+      expect(ai.getAttribute('aria-checked')).toBe('true');
+      expect(host(fixture).querySelector('ori-on-device-ai h3')?.textContent?.trim()).toBe(
+        'Gemma 4 E4B',
+      );
+      // It only opens the door for sites: nothing is downloaded.
+      expect(mockBridge().calls.some((call) => call.channel.startsWith('ai:'))).toBe(false);
     });
 
     it('saves each change when a switch is flipped again before the first answer is back', async () => {
@@ -601,7 +633,7 @@ describe('SettingsPage', () => {
         {
           title: 'Reset settings?',
           message:
-            'Start-up, home, search, appearance and privacy settings go back to their defaults. Site permissions are not changed.',
+            'Start-up, home, search, appearance, privacy and on-device AI settings go back to their defaults. Site permissions and the AI model’s file are not changed.',
           confirm: 'Reset',
           destructive: true,
         },
@@ -617,6 +649,20 @@ describe('SettingsPage', () => {
       expect(toggle(fixture, 'Continue where you left off').getAttribute('aria-checked')).toBe(
         'true',
       );
+    });
+
+    it('turns on-device AI off', async () => {
+      publish({ onDeviceAi: true });
+      const fixture = await render();
+      const ai = toggle(fixture, 'Let sites use an AI model on this computer');
+      expect(ai.getAttribute('aria-checked')).toBe('true');
+
+      button(fixture, 'Reset settings').click();
+      await settled(fixture);
+
+      expect(mockBridge().slice('settings').onDeviceAi).toBe(false);
+      expect(ai.getAttribute('aria-checked')).toBe('false');
+      expect(host(fixture).querySelector('ori-on-device-ai h3')).toBeNull();
     });
 
     it('resets nothing when the person does not confirm', async () => {
@@ -646,6 +692,44 @@ describe('SettingsPage', () => {
       expect(toggle(fixture, 'Continue where you left off').getAttribute('aria-checked')).toBe(
         'false',
       );
+    });
+  });
+
+  describe('on-device AI', () => {
+    // As in the browser the page runs in: a button that leaves the page is told that it has lost focus.
+    let asBefore = (): void => undefined;
+    beforeEach(() => {
+      asBefore = leaveAsChromium();
+    });
+    afterEach(() => asBefore());
+
+    it('puts focus on the section’s heading when the model leaves with it', async () => {
+      mockBridge().set('ai', { model: MOCK_MODEL, status: { kind: 'ready' } });
+      const fixture = await render();
+      const remove = button(fixture, 'Remove');
+
+      remove.focus();
+      remove.click();
+      await settled(fixture);
+
+      expect(confirm.asked.map((each) => each.title)).toEqual(['Remove Gemma 4 E4B?']);
+      expect(host(fixture).querySelector('ori-on-device-ai h3')).toBeNull();
+      expect(document.activeElement).toBe(heading(fixture, 'On-device AI'));
+    });
+
+    it('keeps the model on show when the switch is turned off with its file on the disk', async () => {
+      mockBridge().set('ai', { model: MOCK_MODEL, status: { kind: 'ready' } });
+      publish({ onDeviceAi: true });
+      const fixture = await render();
+
+      toggle(fixture, 'Let sites use an AI model on this computer').click();
+      await settled(fixture);
+
+      expect(saves()).toEqual([{ onDeviceAi: false }]);
+      expect(host(fixture).querySelector('ori-on-device-ai h3')?.textContent?.trim()).toBe(
+        'Gemma 4 E4B',
+      );
+      expect(button(fixture, 'Remove')).toBeTruthy();
     });
   });
 
@@ -679,6 +763,7 @@ describe('SettingsPage', () => {
         '/search': 'Search',
         '/appearance': 'Appearance',
         '/privacy': 'Privacy',
+        '/ai': 'On-device AI',
         '/permissions': 'Site permissions',
         '/about': 'About Oriel',
       };

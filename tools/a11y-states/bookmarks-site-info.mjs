@@ -3,7 +3,8 @@
 //
 // The mock starts with three tabs: mock-1 is the New tab page and is active, mock-2 shows
 // https://tides.example/za/hout-bay and mock-3 shows http://radio.example/live. The bookmarks bar is on, with
-// four items: two bookmarks, the folder "Reading" and one more bookmark. tides.example has two saved answers.
+// four items: two bookmarks, the folder "Reading" and one more bookmark. tides.example has three saved answers:
+// location, notifications and on-device AI.
 
 /** While a web page shows, the page is a native view outside this document: no main landmark, no heading. */
 const WEB_PAGE = ['landmark-one-main', 'page-has-heading-one'];
@@ -83,7 +84,7 @@ export const STATES = [
       await mock.invoke('tab:activate', { id: 'mock-2' });
       await openSiteInfo(page);
     },
-    proof: `${dialog('tides.example')} >> role=radiogroup[name="Location"]`,
+    proof: `${dialog('tides.example')} >> role=radiogroup[name="On-device AI"]`,
   },
   {
     name: 'site information for a site with every permission answered',
@@ -99,6 +100,7 @@ export const STATES = [
               location: 'allow',
               notifications: 'block',
               clipboard: 'allow',
+              'language-model': 'block',
             },
           },
         ],
@@ -106,7 +108,7 @@ export const STATES = [
       await mock.invoke('tab:activate', { id: 'mock-2' });
       await openSiteInfo(page);
     },
-    proof: `${dialog('tides.example')} >> role=radiogroup[name="Clipboard"]`,
+    proof: `${dialog('tides.example')} >> role=radiogroup[name="On-device AI"] >> role=radio[name="Block"][checked]`,
   },
   {
     name: 'site information for a connection that is not secure, no saved permissions',

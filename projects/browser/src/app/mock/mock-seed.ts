@@ -127,7 +127,10 @@ export const SEED_HISTORY: readonly HistoryEntry[] = VISITED.map(([title, url, a
 
 export const SEED_SITE_PERMISSIONS: readonly SitePermissions[] = [
   { origin: 'https://meet.example', grants: { camera: 'allow', microphone: 'allow' } },
-  { origin: 'https://tides.example', grants: { location: 'allow', notifications: 'block' } },
+  {
+    origin: 'https://tides.example',
+    grants: { location: 'allow', notifications: 'block', 'language-model': 'allow' },
+  },
 ];
 
 /** Prompts for a tab, for states that need one on screen. */
