@@ -37,6 +37,9 @@
   },
   "private": true,
   "packageManager": "npm@10.9.9",
+  "config": {
+    "nodeLlamaCppPostinstall": "skip"
+  },
   "dependencies": {
     "@angular/aria": "^22.3.2",
     "@angular/cdk": "^22.3.2",
@@ -48,6 +51,7 @@
     "@angular/material": "^22.3.2",
     "@angular/platform-browser": "^22.3.0",
     "@angular/router": "^22.3.0",
+    "node-llama-cpp": "3.22.4",
     "rxjs": "~7.8.0",
     "tslib": "^2.3.0"
   },
