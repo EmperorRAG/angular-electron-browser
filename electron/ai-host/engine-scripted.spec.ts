@@ -18,6 +18,7 @@ async function loaded(): Promise<ReturnType<typeof createScriptedEngine>> {
 function options(over: Partial<GenerateOptions> = {}): GenerateOptions & { heard: string[] } {
   const heard: string[] = [];
   return {
+    conversation: 1,
     signal: new AbortController().signal,
     schema: null,
     maxTokens: 1000,

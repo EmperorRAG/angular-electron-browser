@@ -3,6 +3,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const HOST = __dirname;
+/** The engine's library: llama.cpp for Node. */
+const LIBRARY = 'node-llama-cpp';
 
 const sources = readdirSync(HOST)
   .filter((name) => name.endsWith('.ts') && !name.endsWith('.spec.ts'))
@@ -30,14 +32,32 @@ describe('the AI host’s boundaries', () => {
 
   // The host is its own bundle in its own process. What it shares with main is `protocol.ts`, which main
   // imports from here: the host imports nothing of main's, of the contract's or of the window UI's.
-  it('imports only its own files, Node and Electron', () => {
+  it('imports only its own files, Node, Electron and the engine’s library', () => {
     for (const name of sources) {
       const outside = importsOf(name).filter(
         (module) =>
-          !/^\.\/[\w-]+$/.test(module) && !module.startsWith('node:') && module !== 'electron',
+          !/^\.\/[\w-]+$/.test(module) &&
+          !module.startsWith('node:') &&
+          module !== 'electron' &&
+          module !== LIBRARY,
       );
       expect(outside, name).toEqual([]);
     }
+  });
+
+  // The library is native code that reads what pages send. One file knows how it is used, and that file takes
+  // its types only: the entry loads it, when the engine starts, after its native files have been checked.
+  it('meets the engine’s library in one file, and loads it only from the entry', () => {
+    expect(sources.filter((name) => importsOf(name).includes(LIBRARY))).toEqual([
+      'engine-llama.ts',
+      'main.ts',
+    ]);
+    const engine = readFileSync(path.join(HOST, 'engine-llama.ts'), 'utf8');
+    expect(engine.match(/^import (?!type )[^;]*'node-llama-cpp';/gm)).toBeNull();
+    expect(engine.match(/(?<!typeof )import\('node-llama-cpp'\)/g)).toBeNull();
+    const entry = readFileSync(path.join(HOST, 'main.ts'), 'utf8');
+    expect(entry.match(/from 'node-llama-cpp'/g)).toBeNull();
+    expect(entry.match(/import\('node-llama-cpp'\)/g)).toHaveLength(1);
   });
 
   it('holds one class, in the file that meets Electron’s hook', () => {

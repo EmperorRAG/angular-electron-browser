@@ -4,8 +4,12 @@
  */
 import type { AiModel } from '@oriel/contract';
 
-/** How a model's conversation is written out for it. The engine has one writer for each. */
-export const CHAT_FORMATS = ['gemma4'] as const;
+/**
+ * How a model's conversation is written out for it. The engine has one writer for each (`engine-llama.ts`).
+ * `plain` is for a model that was taught no turns of its own, which is what the tests' small model is: no
+ * model of the catalogue below has it.
+ */
+export const CHAT_FORMATS = ['gemma4', 'plain'] as const;
 export type ChatFormat = (typeof CHAT_FORMATS)[number];
 
 export interface CatalogueModel {

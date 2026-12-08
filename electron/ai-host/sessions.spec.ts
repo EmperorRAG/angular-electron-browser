@@ -378,6 +378,21 @@ describe('prompt', () => {
     await expect(conversation.prompt(user('/turns'))).resolves.toBe('3');
   });
 
+  it('tells the engine which conversation it writes for: one number each, a copy’s its own', async () => {
+    const { sessions, engine } = setup();
+    const generate = vi.spyOn(engine, 'generate');
+    const first = await sessions.create(page(1), {});
+    const second = await sessions.create(page(2, HARBOUR), {});
+    await first.prompt(user('One'));
+    await second.prompt(user('Two'));
+    await first.prompt(user('Three'));
+    const copy = first.clone();
+    await copy.prompt(user('Four'));
+    const [one, two, three, four] = generate.mock.calls.map(([, options]) => options.conversation);
+    expect(three).toBe(one);
+    expect(new Set([one, two, four]).size).toBe(3);
+  });
+
   it('goes on from the assistant’s own words when the page marks them so', async () => {
     const { sessions, engine } = setup();
     const generate = vi.spyOn(engine, 'generate');

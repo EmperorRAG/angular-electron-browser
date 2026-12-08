@@ -1,0 +1,45 @@
+stories260K.gguf
+================
+
+A language model of about 260,000 parameters that writes very short children's stories. Oriel's tests load it
+to run the real engine without fetching anything: electron/ai-host/engine-llama.spec.ts and
+e2e/specs/ai-engine.spec.ts. It is test data. No build of Oriel contains it.
+
+  Size      1,185,376 bytes
+  SHA-256   270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d
+
+Where it comes from, as read on 8 December 2026:
+
+  The file           https://huggingface.co/ggml-org/models, tinyllamas/stories260K.gguf
+                     The llama.cpp project's models for its own tests, converted to the GGUF format. That
+                     repository states no licence of its own.
+  The weights        https://huggingface.co/karpathy/tinyllamas (stories260K), by Andrej Karpathy, published
+                     under the MIT licence for the llama2.c project.
+  The training data  The TinyStories data set, https://huggingface.co/datasets/roneneldan/TinyStories,
+                     published under CDLA-Sharing-1.0. It is not in this repository.
+
+The weights' page names the MIT licence without its text. What follows is the text and the copyright line of
+the llama2.c project, which the weights were published for, by the same author
+(https://github.com/karpathy/llama2.c/blob/master/LICENSE):
+
+MIT License
+
+Copyright (c) 2023 Andrej
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

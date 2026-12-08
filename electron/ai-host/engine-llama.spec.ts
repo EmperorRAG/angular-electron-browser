@@ -1,0 +1,579 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { Llama, LlamaChat, LlamaContextSequence, LlamaOptions } from 'node-llama-cpp';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { CHAT_FORMATS } from '../main/ai/catalogue';
+import type { Engine, GenerateOptions, Turn } from './engine';
+import {
+  LLAMA_FORMATS,
+  SPARE_TOKENS,
+  createLlamaEngine,
+  grammarSchemaOf,
+  type LlamaLibrary,
+} from './engine-llama';
+import type { HostModel } from './protocol';
+import { readSchema, type Schema } from './schema';
+
+/**
+ * The tests' model (`e2e/fixtures/models/NOTICE.txt`): a quarter of a million parameters that write children's
+ * stories. It was taught no turns, so it never ends an answer by itself: every test here says how long an
+ * answer may be, holds it to a schema or stops it.
+ */
+const TINY = path.join(__dirname, '../../e2e/fixtures/models/stories260K.gguf');
+const MODEL: HostModel = { path: TINY, format: 'plain', contextTokens: 512 };
+
+const system = (text: string): Turn => ({ role: 'system', text });
+const user = (text: string): Turn => ({ role: 'user', text });
+const assistant = (text: string): Turn => ({ role: 'assistant', text });
+
+function options(over: Partial<GenerateOptions> = {}): GenerateOptions & { heard: string[] } {
+  const heard: string[] = [];
+  return {
+    conversation: 1,
+    signal: new AbortController().signal,
+    schema: null,
+    maxTokens: 12,
+    prefix: '',
+    onText: (text) => heard.push(text),
+    ...over,
+    heard,
+  };
+}
+
+/** The schema as the host hands it to an engine. */
+function schemaOf(value: unknown): Schema {
+  const read = readSchema(value);
+  if (!read.ok) {
+    throw new Error(`not a schema the host takes: ${read.problem}`);
+  }
+  return read.schema;
+}
+
+describe('a schema for the engine’s grammar', () => {
+  it('is the host’s schema again, in new objects', () => {
+    const schema = schemaOf({
+      type: 'object',
+      properties: {
+        kind: { enum: ['dog', 'cat', 3, null] },
+        fixed: { const: 'yes' },
+        name: { type: 'string', minLength: 1, maxLength: 8 },
+        born: { type: 'string', format: 'date' },
+        either: { oneOf: [{ type: 'boolean' }, { type: 'null' }] },
+        many: { type: ['string', 'null'] },
+        friends: {
+          type: 'array',
+          items: { type: 'boolean' },
+          prefixItems: [{ const: 1 }],
+          minItems: 1,
+          maxItems: 3,
+        },
+      },
+      additionalProperties: false,
+    });
+    const made = grammarSchemaOf(schema);
+    expect(made).toEqual(schema);
+    expect(made).not.toBe(schema);
+    expect(JSON.stringify(made)).toBe(JSON.stringify(schema));
+  });
+
+  it('keeps an open object’s limits and what its other properties may be', () => {
+    const schema = schemaOf({
+      type: 'object',
+      additionalProperties: { type: 'boolean' },
+      minProperties: 1,
+      maxProperties: 4,
+    });
+    expect(grammarSchemaOf(schema)).toEqual({
+      type: 'object',
+      additionalProperties: { type: 'boolean' },
+      minProperties: 1,
+      maxProperties: 4,
+    });
+  });
+
+  it('leaves a number’s range behind, wherever the number is', () => {
+    const schema = schemaOf({
+      type: 'object',
+      properties: {
+        ratio: { type: 'number', minimum: 0, maximum: 1 },
+        marks: {
+          type: 'array',
+          items: { type: 'integer', exclusiveMinimum: 0, exclusiveMaximum: 1000 },
+          maxItems: 2,
+        },
+      },
+      additionalProperties: false,
+    });
+    expect(grammarSchemaOf(schema)).toEqual({
+      type: 'object',
+      properties: {
+        ratio: { type: 'number' },
+        marks: { type: 'array', items: { type: 'integer' }, maxItems: 2 },
+      },
+      additionalProperties: false,
+    });
+  });
+});
+
+describe('the llama engine, starting', () => {
+  const passes = (): Promise<void> => Promise.resolve();
+
+  /** A library that starts on `gpu` and can do nothing else. */
+  function fakeLibrary(gpu: string | false): {
+    library: LlamaLibrary;
+    getLlama: ReturnType<typeof vi.fn>;
+  } {
+    const getLlama = vi.fn(() => Promise.resolve({ gpu }));
+    return {
+      library: { getLlama, LlamaLogLevel: { disabled: 'disabled' } } as unknown as LlamaLibrary,
+      getLlama,
+    };
+  }
+
+  it('loads nothing of the library until the native files are checked', async () => {
+    const order: string[] = [];
+    let pass = (): void => undefined;
+    const { library } = fakeLibrary(false);
+    const engine = createLlamaEngine({
+      verify: () =>
+        new Promise<void>((resolve) => {
+          order.push('check');
+          pass = resolve;
+        }),
+      library: () => {
+        order.push('library');
+        return Promise.resolve(library);
+      },
+      seed: () => 1,
+      platform: 'linux',
+    });
+    const starting = engine.start();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(order).toEqual(['check']);
+    pass();
+    await expect(starting).resolves.toBe('cpu');
+    expect(order).toEqual(['check', 'library']);
+  });
+
+  it('does not start on native files that fail the check, however often it is asked', async () => {
+    const library = vi.fn<() => Promise<LlamaLibrary>>();
+    const verify = vi.fn(() => Promise.reject(new Error('not the ones')));
+    const engine = createLlamaEngine({ verify, library, seed: () => 1, platform: 'darwin' });
+    await expect(engine.start()).rejects.toThrow('not the ones');
+    await expect(engine.start()).rejects.toThrow('not the ones');
+    await expect(engine.load(MODEL)).rejects.toThrow('not the ones');
+    await expect(engine.count([user('Hello')])).rejects.toThrow('no model is loaded');
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(library).not.toHaveBeenCalled();
+  });
+
+  it('asks the library for what was installed with Oriel: nothing built, nothing fetched, nothing logged', async () => {
+    for (const [platform, gpu] of [
+      ['darwin', 'auto'],
+      ['linux', false],
+      ['win32', false],
+    ] as const) {
+      const { library, getLlama } = fakeLibrary(false);
+      const engine = createLlamaEngine({
+        verify: passes,
+        library: () => Promise.resolve(library),
+        seed: () => 1,
+        platform,
+      });
+      await engine.start();
+      await engine.start();
+      expect(getLlama, platform).toHaveBeenCalledTimes(1);
+      expect(getLlama.mock.calls[0]?.[0], platform).toMatchObject({
+        build: 'never',
+        skipDownload: true,
+        usePrebuiltBinaries: true,
+        progressLogs: false,
+        gpu,
+        logLevel: 'disabled',
+      });
+    }
+  });
+
+  it('says what it computes on', async () => {
+    for (const [gpu, device] of [
+      [false, 'cpu'],
+      ['metal', 'metal'],
+      ['vulkan', 'vulkan'],
+    ] as const) {
+      const { library } = fakeLibrary(gpu);
+      const engine = createLlamaEngine({
+        verify: passes,
+        library: () => Promise.resolve(library),
+        seed: () => 1,
+        platform: 'darwin',
+      });
+      await expect(engine.start()).resolves.toBe(device);
+    }
+  });
+
+  it('fails to start when the library cannot be loaded or has no build for this computer', async () => {
+    const { library, getLlama } = fakeLibrary(false);
+    getLlama.mockRejectedValue(new Error('no build'));
+    await expect(
+      createLlamaEngine({
+        verify: passes,
+        library: () => Promise.resolve(library),
+        seed: () => 1,
+        platform: 'linux',
+      }).start(),
+    ).rejects.toThrow('no build');
+    await expect(
+      createLlamaEngine({
+        verify: passes,
+        library: () => Promise.reject(new Error('no library')),
+        seed: () => 1,
+        platform: 'linux',
+      }).start(),
+    ).rejects.toThrow('no library');
+  });
+
+  it('has a writer for every format a catalogue may name, and for no other', () => {
+    expect([...LLAMA_FORMATS].sort()).toEqual([...CHAT_FORMATS].sort());
+  });
+});
+
+// The first load of the native files can take a quarter of a minute where the system looks them over.
+describe('the llama engine, with a small model', { timeout: 120_000 }, () => {
+  let library: LlamaLibrary;
+  const engines: Engine[] = [];
+  const folders: string[] = [];
+  /** What the next answers are drawn by, first to last. After them: 1, 2, 3 and so on. */
+  const seeds: number[] = [];
+  let drawn = 0;
+
+  beforeAll(async () => {
+    const real = await import('node-llama-cpp');
+    // One start serves every engine of these tests: each start of the library adds a listener to the process.
+    let started: Promise<Llama> | null = null;
+    const once = (given?: LlamaOptions): Promise<Llama> => (started ??= real.getLlama(given));
+    library = { ...real, getLlama: once as LlamaLibrary['getLlama'] };
+  }, 120_000);
+
+  afterEach(async () => {
+    seeds.length = 0;
+    drawn = 0;
+    for (const engine of engines.splice(0)) {
+      await engine.unload();
+    }
+    for (const folder of folders.splice(0)) {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
+  function created(): Engine {
+    const engine = createLlamaEngine({
+      library: () => Promise.resolve(library),
+      verify: () => Promise.resolve(),
+      seed: () => {
+        drawn += 1;
+        return seeds.shift() ?? drawn;
+      },
+      platform: process.platform,
+    });
+    engines.push(engine);
+    return engine;
+  }
+
+  /** An engine with the model in memory, and the one sequence of its context as the library holds it. */
+  async function opened(
+    model: HostModel = MODEL,
+  ): Promise<{ engine: Engine; sequence: LlamaContextSequence }> {
+    const sequences = vi.spyOn(library.LlamaContext.prototype, 'getSequence');
+    const engine = created();
+    await engine.load(model);
+    const sequence = sequences.mock.results.at(-1)?.value;
+    if (!sequence) {
+      throw new Error('the engine made no sequence');
+    }
+    return { engine, sequence };
+  }
+
+  /** What the sequence holds, as text. */
+  const written = (sequence: LlamaContextSequence): string =>
+    sequence.model.detokenize(sequence.contextTokens);
+
+  it('computes on the processor, or on a Mac’s own graphics', async () => {
+    const device = await created().start();
+    expect(process.platform === 'darwin' ? ['metal', 'cpu'] : ['cpu']).toContain(device);
+  });
+
+  it('needs a model before it counts or writes, and has none once it let go of it', async () => {
+    const engine = created();
+    await engine.start();
+    await expect(engine.count([user('Hello')])).rejects.toThrow('no model is loaded');
+    await expect(engine.generate([user('Hello')], options())).rejects.toThrow('no model is loaded');
+    // A model may be asked for before the engine was told to start.
+    const other = created();
+    await other.load(MODEL);
+    await expect(other.count([user('Hello')])).resolves.toBeGreaterThan(0);
+    await other.unload();
+    await other.unload();
+    await expect(other.count([user('Hello')])).rejects.toThrow('no model is loaded');
+    await other.load(MODEL);
+    await expect(other.count([user('Hello')])).resolves.toBeGreaterThan(0);
+  });
+
+  it('loads a model once, and anew when it is to hold a context of another length', async () => {
+    const loads = vi.spyOn(library.Llama.prototype, 'loadModel');
+    const engine = created();
+    await engine.load(MODEL);
+    await engine.load({ ...MODEL });
+    expect(loads).toHaveBeenCalledTimes(1);
+    await engine.load({ ...MODEL, contextTokens: 256 });
+    expect(loads).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a format it has no writer for, without loading the file', async () => {
+    const loads = vi.spyOn(library.Llama.prototype, 'loadModel');
+    const engine = created();
+    for (const format of ['chatml', '', 'constructor', 'toString', '__proto__', 'Plain']) {
+      await expect(engine.load({ ...MODEL, format }), format).rejects.toThrow(
+        'the engine cannot write this model’s conversations',
+      );
+    }
+    expect(loads).not.toHaveBeenCalled();
+  });
+
+  it('refuses a file that is no model, and one that is not there, without naming it', async () => {
+    const folder = mkdtempSync(path.join(tmpdir(), 'oriel-engine-'));
+    folders.push(folder);
+    const file = path.join(folder, 'words.gguf');
+    writeFileSync(file, 'These are words, not weights. '.repeat(64));
+    const engine = created();
+    for (const named of [file, path.join(folder, 'none.gguf')]) {
+      const said = await engine.load({ ...MODEL, path: named }).then(
+        () => 'loaded',
+        (error: unknown) => String(error),
+      );
+      expect(said).toBe('Error: ai-host: the model could not be loaded');
+    }
+    await expect(engine.count([user('Hello')])).rejects.toThrow('no model is loaded');
+    // The engine is none the worse for it.
+    await engine.load(MODEL);
+    await expect(engine.count([user('Hello')])).resolves.toBeGreaterThan(0);
+  });
+
+  it('counts a conversation as the model will read it', async () => {
+    const { engine, sequence } = await opened();
+    const turns = [user('Once upon a time there was a little dog.')];
+    const counted = await engine.count(turns);
+    expect(counted).toBeGreaterThan(8);
+    await expect(engine.count(turns)).resolves.toBe(counted);
+    await expect(engine.count([system('Tell a story.'), ...turns])).resolves.toBeGreaterThan(
+      counted,
+    );
+    // With an answer at its end, a conversation is counted as it stands: no answer is to follow.
+    const answered = await engine.count([...turns, assistant('He liked to play.')]);
+    expect(answered).toBeGreaterThan(counted);
+    expect(
+      await engine.count([...turns, assistant('He liked to play.'), user('And?')]),
+    ).toBeGreaterThan(answered);
+    // Nothing was worked out for any of it.
+    expect(sequence.nextTokenIndex).toBe(0);
+    // What the model reads before it writes is what was counted.
+    await engine.generate(turns, options({ maxTokens: 4 }));
+    expect(sequence.nextTokenIndex).toBeGreaterThanOrEqual(counted);
+    expect(sequence.nextTokenIndex).toBeLessThanOrEqual(counted + 4);
+  });
+
+  it('writes the next turn in pieces that are the answer, and no longer than it may be', async () => {
+    const { engine, sequence } = await opened();
+    const given = options({ maxTokens: 12 });
+    const answer = await engine.generate([user('Once upon a time')], given);
+    expect(answer.stop).toBe('length');
+    expect(answer.text.trim()).not.toBe('');
+    expect(given.heard.join('')).toBe(answer.text);
+    expect(given.heard.length).toBeGreaterThan(1);
+    expect(given.heard.length).toBeLessThanOrEqual(12);
+    expect(given.heard).not.toContain('');
+    // The page's words reached the model as they were written.
+    expect(written(sequence)).toContain('Once upon a time');
+  });
+
+  it('goes on from the words an answer is to begin with, and hands back what it added, space and all', async () => {
+    const { engine, sequence } = await opened();
+    const prefix = 'Once upon a time there was a big';
+    let spaced = 0;
+    for (let conversation = 1; conversation <= 16; conversation += 1) {
+      const given = options({ conversation, prefix, maxTokens: 6 });
+      const answer = await engine.generate([user('Tell a story.')], given);
+      expect(answer.stop).toBe('length');
+      expect(given.heard.join('')).toBe(answer.text);
+      expect(answer.text).not.toContain(prefix);
+      // The sequence holds the prefix and then the answer, but for the last token, which nothing read yet.
+      expect(written(sequence)).toContain(`${prefix}${given.heard.slice(0, -1).join('')}`);
+      spaced += answer.text.startsWith(' ') ? 1 : 0;
+    }
+    // The model went on with a new word some times and with a comma other times.
+    expect(spaced).toBeGreaterThan(0);
+    expect(spaced).toBeLessThan(16);
+  });
+
+  it('draws each answer by a number of its own: the same number, the same answer, whoever asked before', async () => {
+    const { engine } = await opened();
+    const turns = [user('Once upon a time')];
+    // The numbers of the five answers looked at are 5, 9, 5, 6 and 7, each followed by one for another's.
+    seeds.push(5, 100, 9, 101, 5, 102, 6, 103, 7, 104);
+    const texts: string[] = [];
+    for (const conversation of [1, 2, 3, 4, 5]) {
+      // Each in a conversation of its own, with another's words read in between.
+      texts.push((await engine.generate(turns, options({ conversation, maxTokens: 16 }))).text);
+      await engine.generate([user('The cat sat.')], options({ conversation: 100 + conversation }));
+    }
+    expect(texts[2]).toBe(texts[0]);
+    expect(new Set(texts).size).toBeGreaterThan(1);
+    // One number for each answer: five here, and five in between.
+    expect(drawn).toBe(10);
+  });
+
+  it('holds an answer to a schema: JSON that follows it, and then it is done', async () => {
+    const { engine } = await opened();
+    const schema = schemaOf({
+      type: 'object',
+      properties: {
+        kind: { enum: ['dog', 'cat'] },
+        happy: { type: 'boolean' },
+        name: { type: 'string', maxLength: 8 },
+        friends: { type: 'array', items: { enum: [1, 2, 3] }, maxItems: 3 },
+      },
+      additionalProperties: false,
+    });
+    for (const conversation of [1, 2, 3]) {
+      const given = options({ conversation, schema, maxTokens: 300 });
+      const answer = await engine.generate([user('Tell me about your pet.')], given);
+      expect(answer.stop).toBe('done');
+      expect(given.heard.join('')).toBe(answer.text);
+      const said = JSON.parse(answer.text) as Record<string, unknown>;
+      expect(Object.keys(said).sort()).toEqual(['friends', 'happy', 'kind', 'name']);
+      expect(['dog', 'cat']).toContain(said['kind']);
+      expect(typeof said['happy']).toBe('boolean');
+      expect(typeof said['name']).toBe('string');
+      expect((said['name'] as string).length).toBeLessThanOrEqual(8);
+      const friends = said['friends'] as unknown[];
+      expect(Array.isArray(friends)).toBe(true);
+      expect(friends.length).toBeLessThanOrEqual(3);
+      expect(friends.every((friend) => [1, 2, 3].includes(friend as number))).toBe(true);
+    }
+  });
+
+  it('stops when it is told to: before the first word, or with what was written until then', async () => {
+    const { engine } = await opened();
+    const turns = [user('Once upon a time')];
+
+    const before = new AbortController();
+    before.abort();
+    const never = options({ signal: before.signal });
+    await expect(engine.generate(turns, never)).resolves.toEqual({ text: '', stop: 'abort' });
+    expect(never.heard).toEqual([]);
+
+    // Stopped while the engine makes ready: the library is asked, and throws.
+    const early = new AbortController();
+    const asked = vi.spyOn(library.LlamaChat.prototype, 'generateResponse');
+    const starting = engine.generate(turns, options({ signal: early.signal, conversation: 2 }));
+    early.abort();
+    await expect(starting).resolves.toEqual({ text: '', stop: 'abort' });
+    expect(asked).toHaveBeenCalledTimes(1);
+
+    const middle = new AbortController();
+    const heard: string[] = [];
+    const answer = await engine.generate(
+      turns,
+      options({
+        signal: middle.signal,
+        maxTokens: 400,
+        onText: (text) => {
+          heard.push(text);
+          if (heard.length === 3) {
+            middle.abort();
+          }
+        },
+      }),
+    );
+    expect(answer.stop).toBe('abort');
+    expect(answer.text).toBe(heard.join(''));
+    expect(heard.length).toBeGreaterThanOrEqual(3);
+    expect(heard.length).toBeLessThan(40);
+
+    // And it writes again afterwards.
+    const after = await engine.generate(turns, options({ maxTokens: 6 }));
+    expect(after.stop).toBe('length');
+    expect(after.text).not.toBe('');
+  });
+
+  it('cuts an answer off short of the context’s end, so that no turn is ever dropped for it', async () => {
+    const model = { ...MODEL, contextTokens: 256 };
+    const { engine, sequence } = await opened(model);
+    const turns = [user('Once upon a time there was a little dog who liked to play in the park.')];
+    const counted = await engine.count(turns);
+    const given = options({ maxTokens: 100_000 });
+    const answer = await engine.generate(turns, given);
+    expect(answer.stop).toBe('length');
+    expect(given.heard.join('')).toBe(answer.text);
+    // All the room but the spare tokens, and not one more: had the library made room by itself, the sequence
+    // would hold far less.
+    expect(sequence.nextTokenIndex).toBeLessThanOrEqual(model.contextTokens - SPARE_TOKENS);
+    expect(sequence.nextTokenIndex).toBeGreaterThanOrEqual(model.contextTokens - SPARE_TOKENS - 2);
+    expect(written(sequence)).toContain('there was a little dog who liked to play in the park.');
+    expect(counted).toBeLessThan(64);
+  });
+
+  it('writes nothing for a conversation that leaves no room, and does not ask the library', async () => {
+    const model = { ...MODEL, contextTokens: 256 };
+    const { engine, sequence } = await opened(model);
+    const turns: Turn[] = [];
+    while ((await engine.count(turns)) < model.contextTokens - SPARE_TOKENS) {
+      turns.push(user('Once upon a time there was a little dog who liked to play.'));
+    }
+    const asked = vi.spyOn(library.LlamaChat.prototype, 'generateResponse');
+    const given = options({ maxTokens: 1000 });
+    await expect(engine.generate(turns, given)).resolves.toEqual({ text: '', stop: 'length' });
+    expect(given.heard).toEqual([]);
+    expect(asked).not.toHaveBeenCalled();
+    expect(sequence.nextTokenIndex).toBe(0);
+    // One turn fewer leaves room again.
+    const fewer = await engine.generate(turns.slice(1), options({ maxTokens: 1000 }));
+    expect(fewer.stop).toBe('length');
+    expect(fewer.text).not.toBe('');
+    expect(asked).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps what it worked out for a conversation’s next turn, and lets it go before another’s', async () => {
+    const { engine, sequence } = await opened();
+    const cleared = vi.spyOn(library.LlamaContextSequence.prototype, 'clearHistory');
+    /** How much the sequence holds each time the library is asked for an answer. */
+    const held: number[] = [];
+    const answerOf = library.LlamaChat.prototype.generateResponse;
+    vi.spyOn(library.LlamaChat.prototype, 'generateResponse').mockImplementation(function (
+      this: LlamaChat,
+      ...given: Parameters<LlamaChat['generateResponse']>
+    ) {
+      held.push(sequence.nextTokenIndex);
+      return answerOf.apply(this, given);
+    } as LlamaChat['generateResponse']);
+
+    const first = [user('Once upon a time there was a little dog.')];
+    const one = await engine.generate(first, options({ conversation: 7, maxTokens: 6 }));
+    const second = [...first, assistant(one.text), user('And then?')];
+    await engine.generate(second, options({ conversation: 7, maxTokens: 6 }));
+    // The same conversation: nothing was let go, and its first turn was still there.
+    expect(cleared).toHaveBeenCalledTimes(1);
+    expect(held).toEqual([0, expect.any(Number)]);
+    expect(held[1]).toBeGreaterThanOrEqual(await engine.count(first));
+
+    // Another conversation, with the very same words: it starts from nothing.
+    await engine.generate(second, options({ conversation: 8, maxTokens: 6 }));
+    expect(cleared).toHaveBeenCalledTimes(2);
+    expect(held[2]).toBe(0);
+
+    // And so does the first one when it comes back.
+    await engine.generate(second, options({ conversation: 7, maxTokens: 6 }));
+    expect(cleared).toHaveBeenCalledTimes(3);
+    expect(held[3]).toBe(0);
+  });
+});

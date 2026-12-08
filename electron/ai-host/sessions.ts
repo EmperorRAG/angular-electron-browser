@@ -133,6 +133,8 @@ export interface Sessions {
 }
 
 interface State {
+  /** A number no other conversation has, for as long as the host runs. The engine is told it. */
+  readonly id: number;
   readonly page: Page;
   readonly system: Turn | null;
   turns: readonly Turn[];
@@ -243,6 +245,8 @@ export function createSessions(deps: SessionsDeps): Sessions {
   const asking = new Map<string, Promise<boolean>>();
   let model: HostModel | null = null;
   let callOffUnload = (): void => undefined;
+  /** Counts the conversations there have been: each is told from every other by its number. */
+  let lastConversation = 0;
 
   function pageOf(caller: Caller): Page {
     const key = keyOf(caller);
@@ -488,6 +492,7 @@ export function createSessions(deps: SessionsDeps): Sessions {
           const { kept, costs, total } = await makeRoom(state, added, using);
           signal.throwIfAborted();
           const generated = await engine.generate(withSystem(state.system, [...kept, ...added]), {
+            conversation: state.id,
             signal,
             schema,
             maxTokens: using.contextTokens - total,
@@ -539,7 +544,9 @@ export function createSessions(deps: SessionsDeps): Sessions {
         }
         const { page } = state;
         takePlace(page);
+        lastConversation += 1;
         const copy: State = {
+          id: lastConversation,
           page,
           system: state.system,
           turns: state.turns,
@@ -608,7 +615,9 @@ export function createSessions(deps: SessionsDeps): Sessions {
         if (!(await deps.ask('create', caller, signal))) {
           throw refusal('refused');
         }
+        lastConversation += 1;
         const state: State = {
+          id: lastConversation,
           page,
           system,
           turns,

@@ -7,34 +7,42 @@
  * what the model writes stay in this process's memory and go nowhere else.
  */
 import { LanguageModelUtility, localAIHandler } from 'electron';
-import type { Engine } from './engine';
+import { randomInt } from 'node:crypto';
+import path from 'node:path';
+import { createLlamaEngine } from './engine-llama';
 import { createScriptedEngine } from './engine-scripted';
 import { createHost } from './host';
+import { NATIVE_LIST, verifyNative } from './native-check';
 import { SCRIPTED_ENGINE_ARGUMENT } from './protocol';
 
-/**
- * No engine: its own code "cannot run here", which main shows in Settings as it is.
- * The engine that runs a real model takes this one's place.
- */
-function createAbsentEngine(): Engine {
-  const absent = (): Promise<never> => Promise.reject(new Error('ai-host: no engine'));
-  return {
-    start: absent,
-    load: absent,
-    unload: () => Promise.resolve(),
-    count: absent,
-    generate: absent,
-  };
-}
+/** The archive a packaged Oriel runs from, as it ends the path of the app's root. */
+const ARCHIVE = /\.asar$/;
 
-// A packaged Oriel runs from its archive, and there nobody is answered by rule, whatever was asked for. Main
-// does not ask for it in a packaged app either: this is the second lock on the same door.
-const packaged = __dirname.includes('.asar');
+// This file lies in `electron/` under the app's root, which in a packaged Oriel is the archive.
+const root = path.dirname(__dirname);
+const packaged = ARCHIVE.test(root);
+// A packaged Oriel answers nobody by rule, whatever was asked for. Main does not ask for it in a packaged app
+// either: this is the second lock on the same door.
 const scripted = !packaged && process.argv.includes(SCRIPTED_ENGINE_ARGUMENT);
+
+/**
+ * The engine that runs a real model. Its library stays out of this file's bundle and is loaded from
+ * `node_modules` when the engine starts. In a packaged Oriel the library's native files lie beside the
+ * archive, and are held to the list inside it before one of them is loaded.
+ */
+const real = (): ReturnType<typeof createLlamaEngine> =>
+  createLlamaEngine({
+    library: () => import('node-llama-cpp'),
+    verify: packaged
+      ? () => verifyNative({ list: path.join(__dirname, NATIVE_LIST), root: `${root}.unpacked` })
+      : () => Promise.resolve(),
+    seed: () => randomInt(2 ** 32),
+    platform: process.platform,
+  });
 
 const port = process.parentPort;
 const host = createHost({
-  engine: scripted ? createScriptedEngine() : createAbsentEngine(),
+  engine: scripted ? createScriptedEngine() : real(),
   Base: LanguageModelUtility,
   post: (message) => port.postMessage(message),
   after: (ms, then) => {

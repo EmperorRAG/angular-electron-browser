@@ -18,6 +18,12 @@ export interface Turn {
 }
 
 export interface GenerateOptions {
+  /**
+   * Which conversation this is: a number no other conversation has. An engine may keep what it worked out for
+   * the earlier turns of a conversation to answer its next one sooner. It never does so from one conversation
+   * to another: how long an answer takes must say nothing about what another page sent.
+   */
+  readonly conversation: number;
   /** Stops the writing. What was written until then is the answer. */
   readonly signal: AbortSignal;
   /** The answer must be JSON that follows this schema. `null`: any text. */
@@ -55,6 +61,9 @@ export interface Engine {
   unload(): Promise<void>;
   /** How many tokens these turns are, written out the way the model reads a conversation. Needs `load` first. */
   count(turns: readonly Turn[]): Promise<number>;
-  /** Writes the next turn of the conversation. Needs `load` first. Nothing of an earlier call is remembered. */
+  /**
+   * Writes the next turn of the conversation. Needs `load` first. The turns given are all the answer goes by:
+   * nothing an earlier call read or wrote has a say in it.
+   */
   generate(turns: readonly Turn[], options: GenerateOptions): Promise<Generated>;
 }
