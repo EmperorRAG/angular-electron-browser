@@ -15,7 +15,9 @@ import type {
   NewBookmark,
   NewBookmarkFolder,
   NoticeEvent,
+  OriPermissionKind,
   PermissionChange,
+  PermissionSetting,
   Prompt,
   PromptKind,
   PromptsState,
@@ -149,6 +151,17 @@ export interface TabOwner {
 export interface Permissions extends Store<SitePermissionsState> {
   /** Installs the permission handlers on a session. `owner` says which tab a request came from. */
   watch(session: Session, owner: (contents: WebContents) => TabOwner | undefined): void;
+  /**
+   * Asks the person whether a site may use something Chromium itself asks no permission for: the language model.
+   * `origin` is the site as answers are kept under it, and whoever asks has made sure the tab shows it. The
+   * answer is kept when the person asks for that. `null`: the question went away unanswered and nothing was
+   * kept, or the site is one that may hold no permission.
+   */
+  request(
+    tabId: string,
+    origin: string,
+    permission: OriPermissionKind,
+  ): Promise<PermissionSetting | null>;
   set(change: PermissionChange): void;
   /** Forgets one site's remembered answers, or every site's. */
   clear(origin?: string): void;

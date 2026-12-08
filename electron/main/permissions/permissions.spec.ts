@@ -530,6 +530,100 @@ describe('permission requests', () => {
   });
 });
 
+describe('a question that main asks for itself', () => {
+  const model = (tabId = 'tab-1', rememberable = true) => ({
+    kind: 'permission',
+    tabId,
+    origin: SITE,
+    permission: 'language-model',
+    rememberable,
+  });
+
+  it('asks the person, and says what they answered', async () => {
+    const { permissions, asked, answer, writes } = setUp();
+    const first = permissions.request('tab-1', SITE, 'language-model');
+    await settled();
+    expect(asked()).toEqual([model()]);
+    answer(true);
+    await expect(first).resolves.toBe('allow');
+
+    const second = permissions.request('tab-1', SITE, 'language-model');
+    await settled();
+    answer(false);
+    await expect(second).resolves.toBe('block');
+    // Neither answer was to be kept.
+    expect(permissions.get()).toEqual({ sites: [] });
+    expect(writes).toEqual([]);
+  });
+
+  it('keeps the answer when the person asks for that', async () => {
+    const { permissions, answer, writes } = setUp();
+    const asking = permissions.request('tab-1', SITE, 'language-model');
+    await settled();
+    answer(false, true);
+    await expect(asking).resolves.toBe('block');
+    const kept = { sites: [{ origin: SITE, grants: { 'language-model': 'block' } }] };
+    expect(permissions.get()).toEqual(kept);
+    expect(writes).toEqual([kept]);
+  });
+
+  it('says `null` for a question that went away, and keeps nothing', async () => {
+    const { permissions, prompts } = setUp();
+    const cancelled = permissions.request('tab-1', SITE, 'language-model');
+    await settled();
+    prompts.cancel(prompts.get().prompts[0]?.id ?? '');
+    await expect(cancelled).resolves.toBeNull();
+
+    const left = permissions.request('tab-1', SITE, 'language-model');
+    await settled();
+    prompts.cancelForTab('tab-1');
+    await expect(left).resolves.toBeNull();
+    expect(permissions.get()).toEqual({ sites: [] });
+  });
+
+  it('asks once for the same thing in the same tab', async () => {
+    const { permissions, asked, answer } = setUp();
+    const first = permissions.request('tab-1', SITE, 'language-model');
+    const second = permissions.request('tab-1', SITE, 'language-model');
+    const elsewhere = permissions.request('tab-2', SITE, 'language-model');
+    await settled();
+    expect(asked()).toEqual([model(), model('tab-2')]);
+    answer(true);
+    await expect(Promise.all([first, second])).resolves.toEqual(['allow', 'allow']);
+    answer(false);
+    await expect(elsewhere).resolves.toBe('block');
+  });
+
+  it('asks nobody about a site that may hold no permission', async () => {
+    const { permissions, asked } = setUp();
+    for (const origin of [
+      'http://meet.example',
+      `${SITE}/`,
+      PAGE,
+      'oriel://settings',
+      'null',
+      '',
+      'not an origin',
+    ]) {
+      await expect(
+        permissions.request('tab-1', origin, 'language-model'),
+        origin,
+      ).resolves.toBeNull();
+    }
+    expect(asked()).toEqual([]);
+  });
+
+  it('offers no remembering in a private profile, and keeps nothing there', async () => {
+    const { permissions, asked, answer } = setUp({ private: true });
+    const asking = permissions.request('tab-1', SITE, 'language-model');
+    await settled();
+    expect(asked()).toEqual([model('tab-1', false)]);
+    answer(true, true);
+    await expect(asking).resolves.toBe('allow');
+    expect(permissions.get()).toEqual({ sites: [] });
+  });
+});
+
 describe('a private profile', () => {
   it('asks without offering to remember, and remembers nothing', async () => {
     const { tab, request, asked, answer, permissions, writes, read } = setUp({

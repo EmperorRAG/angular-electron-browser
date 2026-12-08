@@ -1,9 +1,9 @@
 import type { Session, WebContents } from 'electron';
-import type { OriPermissionKind, SitePermissionsState } from '@oriel/contract';
+import type { OriPermissionKind, PermissionSetting, SitePermissionsState } from '@oriel/contract';
 import type { JsonFile, Permissions, PromptQueue, TabOwner } from '../services';
 import { createStore } from '../store';
 import { permissionOrigin } from './origin';
-import { planCheck, planRequest } from './policy';
+import { isTrustworthyOrigin, planCheck, planRequest } from './policy';
 import {
   NO_SITE_PERMISSIONS,
   readSitePermissions,
@@ -64,7 +64,7 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
     file ? readSitePermissions(file.read()) : NO_SITE_PERMISSIONS,
   );
   /** The questions that are open, by tab, origin and kind. Asking the same thing again waits for the same answer. */
-  const open = new Map<string, Promise<boolean>>();
+  const open = new Map<string, Promise<PermissionSetting | null>>();
 
   function replace(next: SitePermissionsState): void {
     if (next !== store.get()) {
@@ -73,8 +73,15 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
     }
   }
 
-  /** Asks the person about one kind. `true` is a yes; a question that was cancelled is a no that nobody keeps. */
-  function ask(tabId: string, origin: string, permission: OriPermissionKind): Promise<boolean> {
+  /**
+   * Asks the person about one kind, and keeps the answer when they ask for that. `null`: the question was
+   * cancelled, which is a no that nobody keeps.
+   */
+  function ask(
+    tabId: string,
+    origin: string,
+    permission: OriPermissionKind,
+  ): Promise<PermissionSetting | null> {
     const key = JSON.stringify([tabId, origin, permission]);
     const waiting = open.get(key);
     if (waiting) {
@@ -84,14 +91,15 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
       .ask<'permission'>({ kind: 'permission', tabId, origin, permission, rememberable: remembers })
       .then((answer) => {
         if (answer === null) {
-          return false;
+          return null;
         }
+        const setting: PermissionSetting = answer.allow ? 'allow' : 'block';
         if (remembers && answer.remember) {
-          replace(withSetting(store.get(), origin, permission, answer.allow ? 'allow' : 'block'));
+          replace(withSetting(store.get(), origin, permission, setting));
         }
-        return answer.allow;
+        return setting;
       })
-      .catch(() => false)
+      .catch(() => null)
       .finally(() => open.delete(key));
     open.set(key, asked);
     return asked;
@@ -132,7 +140,11 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
       }
       const now = owner(contents);
       const stillThere = now?.tabId === tab.tabId && permissionOrigin(now.url) === origin;
-      if (remembered === 'block' || !stillThere || !(await ask(tab.tabId, origin, kind))) {
+      if (
+        remembered === 'block' ||
+        !stillThere ||
+        (await ask(tab.tabId, origin, kind)) !== 'allow'
+      ) {
         return false;
       }
     }
@@ -209,6 +221,13 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
       // A page's file picker was pointed at a place the system keeps to itself. Electron's documentation does
       // not say what happens when nobody answers, so this does: no.
       session.on('file-system-access-restricted', (_event, _details, callback) => callback('deny'));
+    },
+    request(tabId, origin, permission) {
+      // Whoever may hold no permission is not asked about: there is nothing the person could say yes to.
+      if (permissionOrigin(origin) !== origin || !isTrustworthyOrigin(origin)) {
+        return Promise.resolve(null);
+      }
+      return ask(tabId, origin, permission);
     },
     set({ origin, permission, setting }) {
       if (remembers) {
