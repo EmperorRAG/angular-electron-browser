@@ -1,5 +1,5 @@
-import type { OriBookmark } from '@oriel/contract';
-import { arrange, fitCount, menuItems, OVERFLOW_FOLDER } from './arrange';
+import { OriBookmark } from '../models';
+import { arrange, fitCount, menuItems, OVERFLOW_ID } from './arrange';
 
 const NOTES: OriBookmark = { id: 'a', title: 'Orchard Notes', url: 'https://orchard.example/' };
 const TIDES: OriBookmark = { id: 'b', title: 'Tide times', url: 'https://tides.example/' };
@@ -13,6 +13,7 @@ const READING: OriBookmark = {
 const MAIL: OriBookmark = { id: 'd', title: 'Fieldwork Mail', url: 'https://mail.example/' };
 
 const titles = (items: readonly OriBookmark[]): string[] => items.map((item) => item.title);
+const ALL = 'All bookmarks';
 
 describe('menuItems', () => {
   it('gives the bookmarks of a folder as they are', () => {
@@ -69,24 +70,19 @@ describe('arrange', () => {
   const items = [NOTES, TIDES, READING, MAIL];
 
   it('gives every item and no folder of its own before anything is measured', () => {
-    expect(titles(arrange(items, null))).toEqual([
-      'Orchard Notes',
-      'Tide times',
-      'Reading',
-      'Fieldwork Mail',
-    ]);
+    expect(titles(arrange(items, null, ALL))).toEqual(['Orchard Notes', 'Tide times', 'Reading', 'Fieldwork Mail']);
   });
 
   it('gives every item and no folder of its own when they all fit', () => {
-    expect(titles(arrange(items, 4))).toEqual(titles(items));
-    expect(titles(arrange(items, 9))).toEqual(titles(items));
+    expect(titles(arrange(items, 4, ALL))).toEqual(titles(items));
+    expect(titles(arrange(items, 9, ALL))).toEqual(titles(items));
   });
 
   it('gives the items that fit, then one folder with the rest', () => {
-    const shown = arrange(items, 2);
+    const shown = arrange(items, 2, ALL);
     expect(titles(shown)).toEqual(['Orchard Notes', 'Tide times', 'All bookmarks']);
     const folder = shown.at(-1);
-    expect(folder?.id).toBe(OVERFLOW_FOLDER.id);
+    expect(folder?.id).toBe(OVERFLOW_ID);
     expect(titles(folder?.children ?? [])).toEqual([
       'Reading / Signals guide',
       'Reading / Later / Lighthouse walks',
@@ -94,9 +90,13 @@ describe('arrange', () => {
     ]);
   });
 
+  it('names the folder with the words it is given', () => {
+    expect(arrange(items, 1, 'Alle Lesezeichen').at(-1)?.title).toBe('Alle Lesezeichen');
+  });
+
   it('gives only the folder when nothing fits', () => {
     for (const count of [0, -1]) {
-      const shown = arrange(items, count);
+      const shown = arrange(items, count, ALL);
       expect(titles(shown)).toEqual(['All bookmarks']);
       // The five bookmarks of the four items: the folder gives its two.
       expect(shown[0]?.children).toHaveLength(5);
@@ -104,12 +104,12 @@ describe('arrange', () => {
   });
 
   it('lists what is in a folder on the bar without its inner folders', () => {
-    const reading = arrange(items, null)[2];
+    const reading = arrange(items, null, ALL)[2];
     expect(titles(reading?.children ?? [])).toEqual(['Signals guide', 'Later / Lighthouse walks']);
   });
 
   it('gives nothing for no bookmarks', () => {
-    expect(arrange([], null)).toEqual([]);
-    expect(arrange([], 0)).toEqual([]);
+    expect(arrange([], null, ALL)).toEqual([]);
+    expect(arrange([], 0, ALL)).toEqual([]);
   });
 });

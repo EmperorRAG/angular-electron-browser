@@ -14,7 +14,7 @@ const MENU = ['region'];
 /** A window too narrow for every bookmark, and too short for the whole popup. */
 const SMALL = { width: 480, height: 360 };
 
-/** A bookmark or a folder on the bar. The band's copy for measuring is hidden, so it never matches. */
+/** A bookmark or a folder on the bar. The bar's ruler, for measuring, is hidden: it never matches. */
 const onBar = (name) => `ori-bookmarks-band >> role=button[name="${name}"]`;
 const dialog = (name) => `role=dialog[name="${name}"]`;
 

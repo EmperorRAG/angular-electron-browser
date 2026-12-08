@@ -1,6 +1,7 @@
 @use '@angular/material' as mat;
 
 :host {
+  position: relative; // for the ruler
   display: block;
   padding: 2px 8px;
   background: var(--mat-sys-surface);
@@ -12,6 +13,20 @@
   align-items: center;
   gap: 4px;
   overflow: hidden;
+}
+
+// The ruler takes no room and shows nothing: it lies under the bar, cut off at its edges, and each of its items
+// keeps the width it would have with all the room in the world.
+.ori-bookmark-bar__ruler {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  visibility: hidden;
+  pointer-events: none;
+
+  > .ori-bookmark-bar__items {
+    width: max-content;
+  }
 }
 
 .ori-bookmark {
