@@ -55,6 +55,7 @@ import {
 } from '@electron/fuses';
 import { packager } from '@electron/packager';
 import { ICO_PNG_SIZE, isPng, PNG_SIZE, readIco } from './app-icon.mjs';
+import { ENGINE, ENGINE_BUILD, ENGINE_BUILDS, enginePackages } from './engine-packages.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -69,22 +70,6 @@ const BUNDLES = ['main.js', 'preload.js', 'ai-host.js'];
 const STAGE = 'dist/app';
 const OUT = 'release';
 
-/** The library the AI host runs models with (tools/electron-build.mjs leaves it out of the host's bundle). */
-const ENGINE = 'node_modules/node-llama-cpp';
-/** Where the library's native builds are installed, one package for each system and graphics card. */
-const ENGINE_BUILDS = 'node_modules/@node-llama-cpp';
-/**
- * The build Oriel ships for each system: Metal on Apple silicon, the processor everywhere else
- * (electron/ai-host/engine-llama.ts asks for no other).
- */
-const ENGINE_BUILD = {
-  'darwin-arm64': 'mac-arm64-metal',
-  'darwin-x64': 'mac-x64',
-  'linux-arm64': 'linux-arm64',
-  'linux-x64': 'linux-x64',
-  'win32-arm64': 'win-arm64',
-  'win32-x64': 'win-x64',
-}[`${process.platform}-${process.arch}`];
 /** The native files, which stay outside the archive. The host's check looks under ENGINE_BUILDS for them. */
 const NATIVE_FILES = '**/node_modules/@node-llama-cpp/*/bins/**';
 const isNative = (file) => /^node_modules\/@node-llama-cpp\/[^/]+\/bins\//.test(file);
@@ -109,26 +94,6 @@ const NOT_STAGED = new RegExp(
     '^node_modules/node-llama-cpp/llama/gitRelease\\.bundle$',
   ].join('|'),
 );
-/**
- * Packages with a native file of their own that nothing in Oriel loads: the library's downloader copies files
- * with them, and Oriel fetches models itself.
- */
-const NOT_STAGED_PACKAGES = /^node_modules\/@reflink\/reflink-/;
-/**
- * How package-lock.json names an installed package: `node_modules/<name>`, and that once more for each package
- * nested in another. A name begins with a letter or a digit, after its scope's `@` when it has one, so no part
- * of such a path is `.` or `..`: it names a folder inside node_modules and nowhere else.
- */
-const PACKAGE_NAME = '(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*';
-const PACKAGE_PLACE = new RegExp(
-  `^node_modules/${PACKAGE_NAME}(?:/node_modules/${PACKAGE_NAME})*$`,
-);
-/**
- * Where every package of the engine comes from. Its entry in package-lock.json says so, with the SHA-512 of
- * the tarball it was unpacked from.
- */
-const REGISTRY = 'https://registry.npmjs.org/';
-const INTEGRITY = /^sha512-[A-Za-z0-9+/]{86}==$/;
 /** How native code begins: ELF, Mach-O (either byte order and width, one system or several) and Windows' MZ. */
 const NATIVE_MAGIC = /^(7f454c46|feedfac[ef]|c[ef]faedfe|cafebab[ef]|4d5a)/;
 const NATIVE_NAME = /\.(node|dylib|so|dll|exe)$/;
@@ -484,117 +449,15 @@ function readModels(folder) {
 }
 
 /**
- * What is wrong with an entry of package-lock.json as the name of something to copy into the app, or `null`.
- * The lock file decides which folders are staged, and a change to it is long and easily waved through. So an
- * entry is read as a stranger's: a place that could lead out of node_modules, a link to a folder elsewhere, and
- * a package that did not come from the registry under a hash each stop the packaging.
+ * The packages the engine's library needs to run on this system (tools/engine-packages.mjs): the list the
+ * licences were collected by is the list staged.
  */
-function lockProblem(at, entry) {
-  if (!PACKAGE_PLACE.test(at)) {
-    return `${JSON.stringify(at)} is no package's place in node_modules`;
+function stagedEnginePackages() {
+  try {
+    return enginePackages();
+  } catch (error) {
+    fail(error.message);
   }
-  if (entry.link) {
-    return `${at} is a link to another folder in package-lock.json`;
-  }
-  if (typeof entry.resolved !== 'string' || !entry.resolved.startsWith(REGISTRY)) {
-    return `${at} does not come from ${REGISTRY} in package-lock.json`;
-  }
-  if (typeof entry.integrity !== 'string' || !INTEGRITY.test(entry.integrity)) {
-    return `${at} has no SHA-512 in package-lock.json`;
-  }
-  return null;
-}
-
-/**
- * Whether an installed package's folder is the folder its path names, with no link anywhere on the way to it
- * from the workspace: what a link leads to is not what package-lock.json vouches for.
- */
-function isOwnFolder(at) {
-  return fs.realpathSync(at) === path.join(fs.realpathSync('.'), at);
-}
-
-/**
- * The packages the engine's library needs to run, itself included, as paths in node_modules: what
- * package-lock.json says it depends on, and they on others, found the way Node finds a package. Of the
- * library's native builds only this system's is kept. A package that is optional and not installed here is for
- * another system; any other package that is missing stops the packaging, and so does an entry of the lock file
- * that `lockProblem` finds fault with.
- */
-function enginePackages() {
-  if (!ENGINE_BUILD) {
-    fail(`the engine has no build that Oriel ships for ${process.platform} ${process.arch}.`);
-  }
-  const { packages } = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
-  /** Where `name` is found from the package at `from`: nearest first, as `require` looks. */
-  const find = (from, name) => {
-    for (let at = from; ; at = at.slice(0, at.lastIndexOf('/node_modules/'))) {
-      const candidate = `${at}/node_modules/${name}`;
-      if (packages[candidate]) {
-        return candidate;
-      }
-      if (!at.includes('/node_modules/')) {
-        return packages[`node_modules/${name}`] ? `node_modules/${name}` : null;
-      }
-    }
-  };
-  const wanted = `${ENGINE_BUILDS}/${ENGINE_BUILD}`;
-  const found = new Set();
-  const problems = [];
-  const visit = (at, optional) => {
-    if (found.has(at) || NOT_STAGED_PACKAGES.test(at)) {
-      return;
-    }
-    if (at.startsWith(`${ENGINE_BUILDS}/`) && at !== wanted) {
-      return;
-    }
-    const entry = packages[at];
-    const wrong = lockProblem(at, entry);
-    if (wrong) {
-      problems.push(wrong);
-      return;
-    }
-    if (!fs.existsSync(`${at}/package.json`)) {
-      if (!optional && !entry.optional) {
-        problems.push(`${at} is not installed`);
-      }
-      return;
-    }
-    if (!isOwnFolder(at)) {
-      problems.push(`${at} is reached through a link`);
-      return;
-    }
-    if (entry.dev) {
-      problems.push(`${at} is a development dependency in package-lock.json`);
-    }
-    found.add(at);
-    const needs = [
-      ...Object.keys(entry.dependencies ?? {}).map((name) => [name, false]),
-      ...Object.keys(entry.optionalDependencies ?? {}).map((name) => [name, true]),
-      // A peer is somebody else's to install. One that is marked optional is not needed to run.
-      ...Object.keys(entry.peerDependencies ?? {})
-        .filter((name) => !entry.peerDependenciesMeta?.[name]?.optional)
-        .map((name) => [name, false]),
-    ];
-    for (const [name, mayBeAbsent] of needs) {
-      const next = find(at, name);
-      if (next) {
-        visit(next, mayBeAbsent);
-      } else if (!mayBeAbsent) {
-        problems.push(`${at} needs ${name}, which package-lock.json does not hold`);
-      }
-    }
-  };
-  if (!packages[ENGINE]) {
-    fail(`package-lock.json does not hold ${ENGINE}. Run \`npm ci\`.`);
-  }
-  visit(ENGINE, false);
-  if (!found.has(wanted)) {
-    problems.push(`${wanted}, the engine's native build for this system, is not installed`);
-  }
-  if (problems.length) {
-    fail(`the engine's packages cannot be staged. Run \`npm ci\`.${list(problems)}`);
-  }
-  return [...found].sort();
 }
 
 /** Copies one installed package, without the packages nested in it: each of those is staged for itself. */
@@ -678,7 +541,7 @@ function stage(manifest, shipped) {
     fs.mkdirSync(path.dirname(`${STAGE}/${WINDOW_ICON}`), { recursive: true });
     fs.copyFileSync(`dist/${WINDOW_ICON}`, `${STAGE}/${WINDOW_ICON}`);
   }
-  const packages = enginePackages();
+  const packages = stagedEnginePackages();
   packages.forEach(stagePackage);
   const patched = patchEngine();
   listNativeFiles();
