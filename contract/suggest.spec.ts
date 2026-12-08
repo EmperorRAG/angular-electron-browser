@@ -707,6 +707,20 @@ describe('suggest: open tabs', () => {
     expect(list[1]).toMatchObject({ tabId: 't2' });
   });
 
+  it('lists the tab on the typed address however the address was typed', () => {
+    const from = sources([], [], [tab('t2', TIDES, 'Hout Bay (open)')]);
+    // Neither is found in the tab's address or title as typed: both are that address to the parser.
+    for (const typed of ['tides.example:443/za/hout-bay', 'tides.example/za/./hout-bay']) {
+      const list = suggest(typed, from);
+      expect(list.map((entry) => [entry.kind, entry.url])).toEqual([
+        ['url', TIDES],
+        ['tab', TIDES],
+        ['search', searchUrl(typed, TEMPLATE)],
+      ]);
+      expect(list[1]).toMatchObject({ tabId: 't2' });
+    }
+  });
+
   it('counts the tab on the typed address among the tabs', () => {
     const open = ['', '/a', '/b', '/c', '/d'].map((path, index) =>
       tab(`t${index}`, `https://tides.example/0${path}`, 'Tide'),

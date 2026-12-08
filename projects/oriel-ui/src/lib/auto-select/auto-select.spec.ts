@@ -72,6 +72,33 @@ describe('OriAutoSelect', () => {
     expect([field.selectionStart, field.selectionEnd]).toEqual([1, 1]);
   });
 
+  it('does not select after a key that types nothing: the caret stays where the key put it', async () => {
+    field.focus();
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }),
+    );
+    const select = vi.spyOn(field, 'select');
+
+    await fixture.whenStable();
+    expect(field.value).toBe(FULL);
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('does not select after text that came without a key, as a paste from a menu does', async () => {
+    field.focus();
+    field.dispatchEvent(
+      new InputEvent('beforeinput', { data: 'reef', inputType: 'insertFromPaste', bubbles: true }),
+    );
+    field.setRangeText('reef', field.selectionStart ?? 0, field.selectionEnd ?? 0, 'end');
+    field.dispatchEvent(
+      new InputEvent('input', { data: 'reef', inputType: 'insertFromPaste', bubbles: true }),
+    );
+
+    await fixture.whenStable();
+    expect(field.value).toBe('reef');
+    expect([field.selectionStart, field.selectionEnd]).toEqual([4, 4]);
+  });
+
   it('does not select once focus has left the field', async () => {
     field.focus();
     const select = vi.spyOn(field, 'select');

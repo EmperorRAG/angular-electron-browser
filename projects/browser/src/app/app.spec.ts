@@ -122,6 +122,44 @@ describe('App', () => {
     expect(input.value).toBe('harbour-radio.example/schedule');
   });
 
+  it.each([
+    ['has gone', false],
+    ['is not the one on show when the main process has answered', true],
+  ])(
+    'leaves the keyboard where it is when the tab chosen in the address bar %s',
+    async (_why, answer) => {
+      const fixture = await render();
+      const bridge = mockBridge();
+      await bridge.invoke('tab:new', {
+        url: 'https://harbour-radio.example/schedule',
+        background: true,
+      });
+      await fixture.whenStable();
+      const input = fixture.nativeElement.querySelector(
+        'input[role="combobox"]',
+      ) as HTMLInputElement;
+      input.focus();
+      input.value = 'harbour';
+      input.dispatchEvent(new Event('input'));
+      await fixture.whenStable();
+      const option = [...fixture.nativeElement.querySelectorAll('[role="option"]')].find(
+        (each: HTMLElement) => each.textContent?.includes('Switch to tab'),
+      ) as HTMLElement;
+      const enter = vi.spyOn(TestBed.inject(PageLanding), 'enter');
+      // The main process answers, and shows no other tab: the one chosen was closed meanwhile, or another
+      // took its place at once.
+      const invoke = vi.spyOn(bridge, 'invoke').mockResolvedValueOnce(answer);
+
+      option.click();
+      await new Promise((resolve) => setTimeout(resolve));
+      await fixture.whenStable();
+
+      expect(invoke.mock.calls[0]?.[0]).toBe('tab:activate');
+      expect(bridge.slice('tabs').activeId).toBe('mock-1');
+      expect(enter).not.toHaveBeenCalled();
+    },
+  );
+
   it('says on the site-information button whether its dialog is open', async () => {
     const fixture = await render();
     await mockBridge().invoke('tab:new', { url: 'https://example.com/' });
