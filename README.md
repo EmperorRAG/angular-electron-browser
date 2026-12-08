@@ -89,7 +89,7 @@ BaseWindow                         one per browser window
 | --- | --- |
 | `npm start` | The browser in development: watch builds of the UI, the main process, the preload and the AI host. |
 | `npm run start:ui` | The window UI alone at http://localhost:4200, against the mock bridge. |
-| `npm run build` | The production build: the UI into `dist/browser`; the main process, the preload and the AI host into `dist/electron`. |
+| `npm run build` | The production build: the UI into `dist/browser`; the main process, the preload and the AI host into `dist/electron`. It fails when one of Oriel's own pages is in the code the window UI starts with. |
 | `npm run package` | Packages that build as an unsigned app in `release/` with the model engine's library, hardens its Electron fuses and starts it once. `npm run package -- --models <folder>` ships language models inside it. |
 | `npm run check:package` | The same, with the tests' small model shipped inside: the packaged engine must start, and the model must be found and checked. CI runs this one. |
 | `npm run check` | Every gate below, in order. |
@@ -99,7 +99,7 @@ BaseWindow                         one per browser window
 | `npm run check:a11y` | axe-core on every design-system preview in four themes, again with overlays open, plus keyboard contracts. |
 | `npm run typecheck` | TypeScript on the contract, the main process, the preload, the AI host and the Node-side specs. |
 | `npm run check:rules` | Fails on what the project rules out: constructors, legacy decorators and directives, `any`, zone.js. |
-| `npm test` | Unit tests: the contract and the main process (Vitest), the window UI and the library (`ng test`). |
+| `npm test` | Unit tests: the contract, the main process, the AI host and the build's chunk gate (Vitest), the window UI and the library (`ng test`). |
 | `npm run check:a11y:browser` | axe-core on the window UI in four themes: the shell, every open state and every Oriel page, plus keyboard contracts. |
 | `npm run e2e` | End-to-end tests of the real app. Run `npm run build` first. |
 | `npm run gallery` | Builds the preview bundle and serves all previews in four themes. |

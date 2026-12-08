@@ -13,6 +13,7 @@ Every script runs from the workspace root, most of them through `npm run`. All o
 | `npm run check:a11y:browser` | `a11y-browser.mjs`, `a11y-states/*.mjs` | The accessibility gate of the browser's window UI (below). Exits 1 on any problem. |
 | `npm run check:rules` | `check-rules.mjs` | The static rules gate (below). Exits 1 on any violation. |
 | `npm start` | `dev.mjs` | The browser in development: watch builds of the window UI (`ng build --watch`), and of the main process, the preload and the AI host (`electron-build.mjs --dev`). The app loads the UI from `oriel://chrome/` as a packaged app does, reloads it when it is rebuilt, and restarts when the main process, the preload or the AI host changes. |
+| `npm run build:browser` | `check-chunks.mjs` | The window UI's production build into `dist/browser` (`ng build browser`), then the chunk gate (below): the build fails when one of Oriel's own pages is in the code the app starts with. |
 | `npm run build:electron` | `electron-build.mjs` | Bundles the main process into `dist/electron/main.js` (Node 24), the preload into `dist/electron/preload.js` and the AI host into `dist/electron/ai-host.js` (Node 24), each one CommonJS file with `electron` left out. The preload is built for the browser platform, so an import from Node fails the build: a sandboxed preload may require only `electron`. The AI host's bundle also leaves out `node-llama-cpp`: that library is an ES module with native files beside it, and the host loads it from `node_modules` when it runs. |
 | `npm run package` | `package.mjs` | Packages the production build as a desktop app in `release/`, hardens its Electron fuses, checks the result and starts it once (below). Run `npm run build` first. Exits 1 on any failure. |
 | `npm run check:package` | `package.mjs` | The same with `--models e2e/fixtures/models`: the package carries the tests' small language model, and its start must say that the model was found and checked (below). CI runs this one. |
@@ -118,6 +119,16 @@ Run one table with `node tools/a11y-browser.mjs tab-menu`, or with `npm run chec
 | `no-zone-in-build`, `no-mock-in-build` | A file in `dist/browser/` that holds zone.js or the mock bridge (`__orielMock`). Checked when the folder exists, so run the gate after `npm run build`. |
 
 Ambient declarations (`declare class …`, `.d.ts` files) describe code that lives elsewhere, so `no-class` and `no-constructor` leave them alone. To check other folders, name them: `node tools/check-rules.mjs projects/oriel-ui/src`.
+
+## Chunk gate
+
+Oriel's own pages (new tab, history, bookmarks, downloads and settings) are drawn inside `@defer`, so the build gives each a file of its own, which is fetched when a tab first shows that page. Angular does not say when that stops being so: take a `@defer` away, or use a page's component in code that is loaded at the start, and the page is part of the first load again, without a warning. `check-chunks.mjs` runs after `ng build browser` in `npm run build:browser`, and fails the build for it.
+
+- **What the app starts with** is every script file that `dist/browser/index.html` loads or preloads, and every file those import or re-export from, however far that goes. `import()` is not followed: it is how a deferred page is fetched. The files are parsed with the TypeScript compiler API, so text that only looks like an import counts for nothing.
+- **A page** is where its component is defined (`selectors:[["ori-settings-page"]]` in the built code). The five selectors are in `PAGES` at the top of the script, and a sixth page goes into that list: the script's test (`check-chunks.spec.mjs`, part of `npm run test:node`) fails until the list names exactly what the page host's template defers.
+- **It fails when it cannot be sure**: no `index.html`, no script in it or a script written into it, a file that is missing or cannot be parsed, an import that leaves the build, or a page that is defined in no file at all.
+
+It prints `check-chunks: ori-history-page is in main-….js, which the app starts with (index.html → main-….js)` for each problem and exits 1, or `Chunks: 5 pages, none in the 1 file the app starts with.` To check another build, name its folder: `node tools/check-chunks.mjs dist/browser-mock`.
 
 ## Fixture site
 
