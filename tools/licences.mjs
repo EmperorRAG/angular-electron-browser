@@ -1,0 +1,706 @@
+// The build's last step (`npm run build`): the list of everything Oriel is made of and ships with, each part with
+// its licence's text, and a copy of Chromium's credits that a tab can show. The licences page shows them
+// (oriel://licences); the main process reads the list as it would a stranger's file
+// (electron/main/licences/licences.ts) and opens the credits in a tab of their own.
+//
+//   node tools/licences.mjs     writes dist/licences/licences.json and dist/licences/credits.html
+//
+// The list has six groups, in the contract's order (contract/licences.ts):
+//
+//   oriel     Oriel itself: LICENSE, with the name and the version of package.json.
+//   platform  Electron: node_modules/electron/LICENSE, the npm package's own file. Chromium, Node.js and the rest
+//             of what Electron is built from are in Chromium's credits, not in the list.
+//   ui        Every package the window UI's build holds, as the Angular build lists them in
+//             dist/browser/3rdpartylicenses.txt, with the version of each from its package.json.
+//   design    The fonts that ship (design-system/tokens.json › type.fonts), each with its OFL file in
+//             design-system/fonts, and Material Symbols, the icons.
+//   engine    llama.cpp, node-llama-cpp and every package staged with it for this system
+//             (tools/engine-packages.mjs), each with all of its own licence files. A package that is there twice,
+//             nested in two places, is one part.
+//   model     The models of the catalogue (electron/main/ai/catalogue.ts), which Oriel fetches when asked to.
+//             tools/package.mjs adds the models that come with a package.
+//
+// A part whose text is not in its own files has it from tools/notices/, and NOTICES below pins each such part to
+// the name and the version the notice was written for: an upgrade stops the build until someone has read the
+// notice against the new version. Any other part without a licence text stops the build too.
+//
+// Chromium's credits are Electron's dist/LICENSES.chromium.html, copied with three changes: `lang` on <html>, the
+// two style sheets that load only in Chrome taken out, and one <style> that makes the document readable without
+// them. Each thing changed must be there as expected, or the build stops: an Electron upgrade that changes the
+// file is looked at, not passed on half changed. Without Electron's binary (node_modules/electron/dist), as in
+// CI's build job, the list is written without the credits, and the tool says so.
+//
+// Nothing is fetched: every text is on the disk. The same files give the same bytes: sorted, and no dates. The
+// tool writes nothing at all when it fails, and exits 1 with `licences: …`.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+import { ENGINE, ENGINE_BUILD, enginePackages } from './engine-packages.mjs';
+
+/** Where the build's output goes, from the workspace. The main process looks there (electron/main/paths.ts). */
+export const OUT = 'dist/licences';
+export const LIST_FILE = 'licences.json';
+export const CREDITS_FILE = 'credits.html';
+
+/** The groups in the contract's order (LICENCE_GROUPS of contract/licences.ts: the spec holds them equal). */
+export const GROUPS = ['oriel', 'platform', 'ui', 'design', 'engine', 'model'];
+
+/**
+ * The most the main process reads (LICENCE_LIMITS of electron/main/licences/licences.ts, MAX_LICENCE_TEXT_LENGTH
+ * of the contract and the size limit of electron/main/app/services.ts). The tool fails rather than write a list
+ * the app would refuse.
+ */
+export const LIMITS = {
+  entries: 1000,
+  parts: 2000,
+  name: 256,
+  version: 128,
+  licence: 256,
+  text: 512 * 1024,
+  bytes: 4 * 1024 * 1024,
+};
+
+/** A package's licence files, in the root of its folder: `LICENSE`, `license.md`, `LICENSE-MIT.txt`, `NOTICE`. */
+export const LICENCE_FILE = /^(LICEN[CS]E|NOTICE|COPYING)([-_.][\w.-]*)?$/i;
+/** Files an operating system drops into folders. They are nobody's licence. */
+const OS_CLUTTER = new Set(['.DS_Store', 'Thumbs.db']);
+
+/**
+ * The parts whose licence text Oriel keeps itself, in tools/notices/, each pinned to what its notice was written
+ * for. `pin` is one of:
+ *
+ * - `{ package, version }`: the package installed in node_modules must be that version. A package that brings
+ *   licence files of its own needs no notice, and has none: the tool stops when it has both.
+ * - `{ llamaCpp }`: the release of llama.cpp that node-llama-cpp builds (its llama/llama.cpp.info.json).
+ * - `{ model, sha256 }`: the catalogue's model of that id, by the SHA-256 of its file.
+ *
+ * Every notice must be used: one for a part that is no longer there stops the build as well.
+ */
+export const NOTICES = [
+  {
+    group: 'design',
+    name: 'Material Symbols',
+    licence: 'Apache-2.0',
+    file: 'material-symbols.txt',
+    // The icons are drawn from this package's files (tools/icons.mjs).
+    pin: { package: '@material-symbols/svg-400', version: '0.50.0' },
+  },
+  {
+    group: 'engine',
+    name: 'llama.cpp',
+    licence: 'MIT',
+    file: 'llama.cpp.txt',
+    // The engine's native files are built from it, and bring no text.
+    pin: { llamaCpp: 'v1.0.0' },
+  },
+  {
+    group: 'engine',
+    name: '@reflink/reflink',
+    licence: 'MIT',
+    file: 'reflink.txt',
+    // It declares MIT, and brings no licence file.
+    pin: { package: '@reflink/reflink', version: '0.1.19' },
+  },
+  {
+    group: 'model',
+    name: 'Gemma 4 E4B',
+    licence: 'Apache-2.0',
+    file: 'gemma.txt',
+    pin: {
+      model: 'gemma-4-e4b',
+      sha256: '676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee',
+    },
+  },
+  {
+    group: 'model',
+    name: 'Gemma 4 E2B',
+    licence: 'Apache-2.0',
+    file: 'gemma.txt',
+    pin: {
+      model: 'gemma-4-e2b',
+      sha256: 'fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634',
+    },
+  },
+];
+
+/** What the Angular build writes between two packages in 3rdpartylicenses.txt, and how each package begins. */
+const UI_SEPARATOR = `${'-'.repeat(80)}\n`;
+const UI_BLOCK = /^Package: ([^\n]+)\nLicense: ([^\n]+)\n\n([\s\S]*)\n$/;
+
+const list = (problems) => `\n- ${problems.join('\n- ')}`;
+
+function fail(message) {
+  throw new Error(message);
+}
+
+/** By name, then by version, as plain text compares: the same order on every system. */
+const byName = (a, b) =>
+  a.name < b.name
+    ? -1
+    : a.name > b.name
+      ? 1
+      : a.version < b.version
+        ? -1
+        : a.version > b.version
+          ? 1
+          : 0;
+
+/**
+ * A licence text as the page shows it: UTF-8 (a file that is not stops the build), without a byte order mark,
+ * with plain line ends, without blank lines before it or white space after it. `''` for a file with no text.
+ */
+function asText(bytes, file) {
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    fail(`${file} is not UTF-8 text.`);
+  }
+  return text
+    .replace(/^﻿/, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/^(?:[ \t]*\n)+/, '')
+    .trimEnd();
+}
+
+function readText(root, file) {
+  const at = path.join(root, file);
+  if (!fs.existsSync(at)) {
+    fail(`${file} is not there.`);
+  }
+  return asText(fs.readFileSync(at), file);
+}
+
+function readJson(root, file) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
+  } catch (error) {
+    fail(`${file} cannot be read as JSON: ${error.message}`);
+  }
+}
+
+/** What an installed package says of itself: its name, its version and its licence by name. */
+function packageOf(root, folder) {
+  const file = `${folder}/package.json`;
+  const { name, version, license } = readJson(root, file);
+  if (typeof name !== 'string' || typeof version !== 'string') {
+    fail(`${file} names no package and version.`);
+  }
+  if (typeof license !== 'string' || license.trim() === '') {
+    fail(`${file}: ${name} ${version} names no licence (its "license" is not a string).`);
+  }
+  return { name, version, licence: license };
+}
+
+/**
+ * The text of the licence files in `folder` (its root, not below): one file's text as it is, several each under
+ * its name. `''` when there is none, or none with text in it.
+ */
+export function licenceText(root, folder) {
+  const names = fs
+    .readdirSync(path.join(root, folder), { withFileTypes: true })
+    .filter(
+      (entry) => entry.isFile() && !OS_CLUTTER.has(entry.name) && LICENCE_FILE.test(entry.name),
+    )
+    .map((entry) => entry.name)
+    .sort();
+  const texts = names
+    .map((name) => ({ name, text: readText(root, `${folder}/${name}`) }))
+    .filter(({ text }) => text !== '');
+  if (texts.length <= 1) {
+    return texts[0]?.text ?? '';
+  }
+  return texts
+    .map(({ name, text }) => `${name}\n${'-'.repeat(name.length)}\n\n${text}`)
+    .join('\n\n\n');
+}
+
+/** Keeps track of which notices were used: each must be, once. */
+function noticeBook(root, notices) {
+  const used = new Set();
+  return {
+    /** The notice for a part of this group and name, or `undefined`. */
+    find: (group, name) => notices.find((row) => row.group === group && row.name === name),
+    /** Reads a notice's text and marks it used. */
+    use(row) {
+      if (used.has(row)) {
+        fail(`tools/notices/${row.file} is given for ${row.name} twice.`);
+      }
+      used.add(row);
+      const text = readText(root, `tools/notices/${row.file}`);
+      if (!text) {
+        fail(`tools/notices/${row.file} is empty.`);
+      }
+      return text;
+    },
+    unused: () => notices.filter((row) => !used.has(row)),
+  };
+}
+
+/** The pinned version of a notice for a package must be the one installed. */
+function checkPackagePin(row, found) {
+  if (row.pin.package !== found.name || row.pin.version !== found.version) {
+    fail(
+      `tools/notices/${row.file} was written for ${row.pin.package} ${row.pin.version}, and ` +
+        `${found.name} ${found.version} is installed. Read the notice against the new version, and pin it ` +
+        'in NOTICES (tools/licences.mjs) once it is right for it.',
+    );
+  }
+}
+
+function orielPart(root) {
+  const { productName, version, license } = readJson(root, 'package.json');
+  if (
+    typeof productName !== 'string' ||
+    typeof version !== 'string' ||
+    typeof license !== 'string'
+  ) {
+    fail('package.json has no productName, version and license.');
+  }
+  return [{ name: productName, version, licence: license, text: readText(root, 'LICENSE') }];
+}
+
+function platformParts(root) {
+  const electron = packageOf(root, 'node_modules/electron');
+  return [{ ...electron, name: 'Electron', text: readText(root, 'node_modules/electron/LICENSE') }];
+}
+
+/** The packages of the window UI's build, as the Angular build lists them, each with its version. */
+function uiParts(root, notices) {
+  const file = 'dist/browser/3rdpartylicenses.txt';
+  if (!fs.existsSync(path.join(root, file))) {
+    fail(`${file} is not there. Run \`ng build browser\` first: the production build writes it.`);
+  }
+  const content = asText(fs.readFileSync(path.join(root, file)), file);
+  const blocks = `${content}\n`.split(UI_SEPARATOR).slice(1, -1);
+  if (
+    !`${content}\n`.startsWith(UI_SEPARATOR) ||
+    !`${content}\n`.endsWith(UI_SEPARATOR) ||
+    !blocks.length
+  ) {
+    fail(`${file} is not as the Angular build writes it: packages between lines of 80 dashes.`);
+  }
+  const seen = new Set();
+  return blocks.map((block, index) => {
+    const [, name, licenceJson, rawText] = UI_BLOCK.exec(block) ?? [];
+    let licence;
+    try {
+      licence = JSON.parse(licenceJson ?? '');
+    } catch {
+      // Below.
+    }
+    if (!name || typeof licence !== 'string' || licence.trim() === '') {
+      fail(
+        `${file}: package ${index + 1} cannot be read (Package:, License: as a string, the text).`,
+      );
+    }
+    if (seen.has(name)) {
+      fail(`${file} lists ${name} twice: two versions, which the file does not tell apart.`);
+    }
+    seen.add(name);
+    const found = packageOf(root, `node_modules/${name}`);
+    if (found.name !== name) {
+      fail(`node_modules/${name}/package.json names another package, ${found.name}.`);
+    }
+    const text = asText(Buffer.from(rawText), file);
+    return {
+      name,
+      version: found.version,
+      licence,
+      text: text || noticeText(notices, 'ui', found),
+    };
+  });
+}
+
+/** A package's text from its notice, or a stop: the part has no licence text anywhere. */
+function noticeText(notices, group, found) {
+  const row = notices.find(group, found.name);
+  if (!row) {
+    fail(
+      `${found.name} ${found.version} brings no licence text. Find its licence, and give it a notice in ` +
+        'tools/notices/ and NOTICES (tools/licences.mjs) that says what is known of it.',
+    );
+  }
+  checkPackagePin(row, found);
+  return notices.use(row);
+}
+
+/** The fonts that ship, each with its OFL file, and the icons. */
+function designParts(root, notices) {
+  const tokens = readJson(root, 'design-system/tokens.json');
+  const fonts = tokens?.type?.fonts;
+  if (!Array.isArray(fonts) || !fonts.length) {
+    fail('design-system/tokens.json names no fonts under type.fonts.');
+  }
+  const families = new Set();
+  for (const font of fonts) {
+    if (typeof font?.family !== 'string' || typeof font.file !== 'string') {
+      fail('design-system/tokens.json › type.fonts has a font without a family and a file.');
+    }
+    if (!fs.existsSync(path.join(root, 'dist/browser', font.file))) {
+      fail(
+        `dist/browser/${font.file} is not there: ${font.family} does not ship as tokens.json says.`,
+      );
+    }
+    families.add(font.family);
+  }
+  const parts = [...families].map((family) => {
+    const file = `design-system/fonts/OFL-${family.replace(/\s+/g, '')}.txt`;
+    const text = readText(root, file);
+    if (!/SIL OPEN FONT LICENSE Version 1\.1/.test(text)) {
+      fail(`${file} is not the SIL Open Font License, Version 1.1.`);
+    }
+    return { name: family, version: '', licence: 'OFL-1.1', text };
+  });
+  const icons = notices.find('design', 'Material Symbols');
+  if (!icons) {
+    fail('NOTICES has no notice for Material Symbols, the icons.');
+  }
+  const found = packageOf(root, `node_modules/${icons.pin.package}`);
+  checkPackagePin(icons, found);
+  if (found.licence !== icons.licence) {
+    fail(`${found.name} is under ${found.licence}, and NOTICES says ${icons.licence}.`);
+  }
+  parts.push({
+    name: icons.name,
+    version: found.version,
+    licence: icons.licence,
+    text: notices.use(icons),
+  });
+  return parts.sort(byName);
+}
+
+/**
+ * llama.cpp, node-llama-cpp and the packages it needs on this system, those in name order. One package installed
+ * in two places is one part: both copies came from the registry under one hash, and must have one text.
+ */
+function engineParts(root, notices, engineBuild) {
+  let packages;
+  try {
+    packages = enginePackages({ root, build: engineBuild });
+  } catch (error) {
+    fail(error.message);
+  }
+  const parts = new Map();
+  for (const folder of packages) {
+    const found = packageOf(root, folder);
+    const own = licenceText(root, folder);
+    if (own && notices.find('engine', found.name)) {
+      fail(
+        `${found.name} ${found.version} brings licence files of its own now. Remove its notice from ` +
+          'tools/notices/ and NOTICES (tools/licences.mjs).',
+      );
+    }
+    const key = `${found.name}@${found.version}`;
+    const text =
+      own || (parts.has(key) ? parts.get(key).text : noticeText(notices, 'engine', found));
+    if (parts.has(key) && parts.get(key).text !== text) {
+      fail(`${found.name} ${found.version} is installed twice, with two licence texts.`);
+    }
+    parts.set(key, { ...found, text });
+  }
+  const llama = notices.find('engine', 'llama.cpp');
+  if (!llama) {
+    fail('NOTICES has no notice for llama.cpp, which the engine is built from.');
+  }
+  const info = readJson(root, `${ENGINE}/llama/llama.cpp.info.json`);
+  if (info?.llamaCppGithubRepo !== 'ggml-org/llama.cpp' || info.tag !== llama.pin.llamaCpp) {
+    fail(
+      `node-llama-cpp builds llama.cpp ${info?.tag} of ${info?.llamaCppGithubRepo}, and ` +
+        `tools/notices/${llama.file} was written for ${llama.pin.llamaCpp}. Read it again from the new ` +
+        'sources, and pin it in NOTICES (tools/licences.mjs).',
+    );
+  }
+  const engine = parts.get(`node-llama-cpp@${readJson(root, `${ENGINE}/package.json`).version}`);
+  if (!engine) {
+    fail(`${ENGINE} is not among the packages the engine needs.`);
+  }
+  const rest = [...parts.values()].filter((part) => part !== engine).sort(byName);
+  return [
+    { name: llama.name, version: info.tag, licence: llama.licence, text: notices.use(llama) },
+    engine,
+    ...rest,
+  ];
+}
+
+/** The catalogue's models, read from electron/main/ai/catalogue.ts as the main process has them. */
+async function catalogueOf(root) {
+  const entry = path.join(root, 'electron/main/ai/catalogue.ts');
+  let bundled;
+  try {
+    bundled = await build({
+      entryPoints: [entry],
+      bundle: true,
+      write: false,
+      format: 'esm',
+      platform: 'neutral',
+      logLevel: 'silent',
+    });
+  } catch (error) {
+    fail(`electron/main/ai/catalogue.ts cannot be read: ${error.message}`);
+  }
+  const code = Buffer.from(bundled.outputFiles[0].text).toString('base64');
+  const { CATALOGUE } = await import(`data:text/javascript;base64,${code}`);
+  if (!Array.isArray(CATALOGUE)) {
+    fail('electron/main/ai/catalogue.ts has no CATALOGUE.');
+  }
+  return CATALOGUE;
+}
+
+async function modelParts(root, notices) {
+  const catalogue = await catalogueOf(root);
+  return catalogue.map((model) => {
+    const row = notices.find('model', model.name);
+    if (!row || row.pin.model !== model.id || row.pin.sha256 !== model.sha256) {
+      fail(
+        `the catalogue's ${model.name} (${model.id}, ${model.sha256}) has no notice pinned to its file. ` +
+          'Read its licence, and give it a notice in tools/notices/ and NOTICES (tools/licences.mjs).',
+      );
+    }
+    return { name: model.name, version: '', licence: row.licence, text: notices.use(row) };
+  });
+}
+
+/** Gives every part its id, `<group>-<n>` from 1, and holds the list to what the main process reads. */
+export function finishList(groups) {
+  const problems = [];
+  let parts = 0;
+  const finished = GROUPS.filter((id) => groups[id]?.length).map((id) => ({
+    id,
+    entries: groups[id].map(({ name, version, licence, text }, index) => {
+      const entry = { id: `${id}-${index + 1}`, name, version, licence, text };
+      for (const [field, least] of [
+        ['name', 1],
+        ['version', 0],
+        ['licence', 1],
+      ]) {
+        const value = entry[field];
+        if (
+          typeof value !== 'string' ||
+          value.length < least ||
+          value.length > LIMITS[field] ||
+          /[\u0000-\u001f\u007f-\u009f]/.test(value)
+        ) {
+          problems.push(
+            `${name}: its ${field} is not one line of 1 to ${LIMITS[field]} characters`,
+          );
+        }
+      }
+      if (typeof text !== 'string' || text.length < 1 || text.length > LIMITS.text) {
+        problems.push(`${name}: its text is not 1 to ${LIMITS.text} characters long`);
+      }
+      return entry;
+    }),
+  }));
+  for (const group of finished) {
+    parts += group.entries.length;
+    if (group.entries.length > LIMITS.entries) {
+      problems.push(`the group ${group.id} has more than ${LIMITS.entries} parts`);
+    }
+  }
+  if (parts > LIMITS.parts) {
+    problems.push(`the list has more than ${LIMITS.parts} parts`);
+  }
+  const json = `${JSON.stringify({ groups: finished }, null, 2)}\n`;
+  if (Buffer.byteLength(json) > LIMITS.bytes) {
+    problems.push(`the list is larger than ${LIMITS.bytes} bytes`);
+  }
+  if (problems.length) {
+    fail(`the list is not one the app reads.${list(problems)}`);
+  }
+  return { groups: finished, parts, json };
+}
+
+// Chromium's credits, and what the copy changes in them.
+const CREDITS_SOURCE = 'node_modules/electron/dist/LICENSES.chromium.html';
+const HTML = '\n<html>\n';
+const CHROME_SHEETS =
+  '<link rel="stylesheet" href="chrome://resources/css/text_defaults.css">\n' +
+  '<link rel="stylesheet" href="chrome://credits/credits.css">\n';
+/** What the copy relies on being there, once: the title the tab shows, and the system's colours. */
+const KEPT = [
+  '<title>Credits</title>',
+  '<meta name="color-scheme" content="light dark">',
+  '<span class="page-title">Credits</span>',
+];
+const META = [
+  '<meta charset="utf-8">',
+  '<meta name="viewport" content="width=device-width">',
+  '<meta name="color-scheme" content="light dark">',
+];
+/** Each project's button that shows its licence in Chrome, and the one that shows them all: hidden in the copy. */
+const PROJECT_LABEL = '<label class="show" tabindex="0">';
+const ALL_LABEL = '<label class="show show-all" tabindex="0">';
+const CHECKBOX = '<input type="checkbox" hidden>';
+const PROJECT = '<div class="product">';
+const LAYOUT_STYLE = 'style="clear:both; overflow:auto;"';
+/** The elements the copy may hold: none that loads anything or runs anything. */
+const ELEMENTS = new Set([
+  'a',
+  'body',
+  'div',
+  'head',
+  'html',
+  'input',
+  'label',
+  'meta',
+  'pre',
+  'span',
+  'style',
+  'title',
+]);
+/**
+ * In place of Chrome's sheets: the buttons that do nothing without Chrome's script are hidden, every licence
+ * shows, titles read as titles, and nothing is wider than the window, 320 pixels included. The colours are the
+ * system's, by the document's own `color-scheme`.
+ */
+const STYLE = `<style>
+  body { margin: 1rem; font: 1rem/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
+  label.show { display: none; }
+  .page-title { display: block; margin-block-end: 1rem; font-size: 2rem; font-weight: bold; }
+  .open-sourced { margin-block-end: 2rem; }
+  .product { margin-block: 2rem; }
+  .product .title { display: block; font-size: 1.25rem; font-weight: bold; }
+  .homepage { display: block; }
+  pre { white-space: pre-wrap; font-size: 0.875rem; }
+</style>
+`;
+
+const count = (text, part) => text.split(part).length - 1;
+
+/**
+ * The copy of Chromium's credits that Oriel shows, and how many projects they name. Fails when the document is
+ * not exactly as expected, before or after the change.
+ */
+export function creditsCopy(html) {
+  const problems = [];
+  const once = (part, what) => {
+    const times = count(html, part);
+    if (times !== 1) {
+      problems.push(`${what} is there ${times} times, not once`);
+    }
+  };
+  once(HTML, '<html> on a line of its own');
+  once(CHROME_SHEETS, 'the two style sheets of chrome://, one after the other');
+  KEPT.forEach((part) => once(part, part));
+  const projects = count(html, PROJECT);
+  const labels = count(html, '<label');
+  if (
+    count(html, ALL_LABEL) !== 1 ||
+    count(html, PROJECT_LABEL) + 1 !== labels ||
+    labels - 1 !== projects
+  ) {
+    problems.push(
+      `the buttons are not one for each project and one for all of them (${labels} labels, ${projects} projects)`,
+    );
+  }
+  if (count(html, '<input') !== count(html, CHECKBOX) || count(html, CHECKBOX) !== labels) {
+    problems.push('the buttons do not each hold one hidden checkbox');
+  }
+  if (count(html, '<meta') !== META.length || !META.every((meta) => count(html, meta) === 1)) {
+    problems.push(`the <meta> elements are not ${META.join(', ')}`);
+  }
+  if (count(html, 'style=') !== 1 || count(html, LAYOUT_STYLE) !== 1) {
+    problems.push(`a style attribute other than ${LAYOUT_STYLE}`);
+  }
+  if (problems.length) {
+    fail(`${CREDITS_SOURCE} is not the document tools/licences.mjs knows.${list(problems)}`);
+  }
+  const copy = html.replace(HTML, '\n<html lang="en">\n').replace(CHROME_SHEETS, STYLE);
+  const elements = new Set(
+    [...copy.matchAll(/<([a-zA-Z][a-zA-Z0-9-]*)/g)].map((match) => match[1].toLowerCase()),
+  );
+  const strangers = [...elements].filter((element) => !ELEMENTS.has(element)).sort();
+  // A link to the web, or to nowhere: a few projects' "homepage" is a sentence, which the tab reads as a file
+  // beside the credits, and a page may not open a file (electron/main/sessions/url-policy.ts).
+  const schemes = [...copy.matchAll(/\shref="([a-zA-Z][a-zA-Z0-9+.-]*):/g)]
+    .map((match) => match[1].toLowerCase())
+    .filter((scheme) => scheme !== 'https' && scheme !== 'http');
+  const found = [
+    ...strangers.map((element) => `<${element}>`),
+    ...new Set(schemes.map((scheme) => `a link to ${scheme}:`)),
+    ...(copy.includes('chrome://') ? ['chrome://'] : []),
+    ...(count(copy, '<style') !== 1 ? ['a <style> of its own'] : []),
+  ];
+  if (found.length) {
+    fail(`the copy of ${CREDITS_SOURCE} would hold more than text and links: ${found.join(', ')}.`);
+  }
+  return { html: copy, projects };
+}
+
+/**
+ * Everything the tool writes, collected from the workspace at `root`. `notices` and `engineBuild` are for tests
+ * that use a workspace of their own.
+ */
+export async function collectLicences({
+  root = '.',
+  notices = NOTICES,
+  engineBuild = ENGINE_BUILD,
+} = {}) {
+  const book = noticeBook(root, notices);
+  const groups = {
+    oriel: orielPart(root),
+    platform: platformParts(root),
+    ui: uiParts(root, book).sort(byName),
+    design: designParts(root, book),
+    engine: engineParts(root, book, engineBuild),
+    model: await modelParts(root, book),
+  };
+  const unused = book.unused();
+  if (unused.length) {
+    fail(
+      `NOTICES (tools/licences.mjs) has notices for parts that are not there: ` +
+        `${unused.map((row) => row.name).join(', ')}. Take them out.`,
+    );
+  }
+  const finished = finishList(groups);
+  const binary = path.join(root, 'node_modules/electron/dist');
+  let credits = null;
+  if (fs.existsSync(binary)) {
+    if (!fs.existsSync(path.join(root, CREDITS_SOURCE))) {
+      fail(`${CREDITS_SOURCE} is not there, and Electron's binary is.`);
+    }
+    credits = creditsCopy(fs.readFileSync(path.join(root, CREDITS_SOURCE), 'utf8'));
+  }
+  return { ...finished, credits };
+}
+
+/** Writes what `collectLicences` gathered into `<root>/dist/licences/`, in place of what was there. */
+export function writeLicences(root, { json, credits }) {
+  const folder = path.join(root, OUT);
+  // Tried again when the folder will not go: Finder may put a file of its own into a folder that is being emptied.
+  fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, LIST_FILE), json);
+  if (credits) {
+    fs.writeFileSync(path.join(folder, CREDITS_FILE), credits.html);
+  }
+}
+
+/** The one line the tool ends with. */
+export function summary({ groups, parts, credits }) {
+  const listed = `Licences: ${parts} parts in ${groups.length} groups`;
+  return credits
+    ? `${listed}, and Chromium's credits (${credits.projects} projects).`
+    : `${listed}, without Chromium's credits: Electron's binary is not installed (npx install-electron).`;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const root = process.cwd();
+  try {
+    // Nothing is left of an earlier run when this one fails: the app then has no list rather than an old one.
+    fs.rmSync(path.join(root, OUT), {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 100,
+    });
+    const result = await collectLicences({ root });
+    writeLicences(root, result);
+    console.log(summary(result));
+  } catch (error) {
+    console.error(`licences: ${error.message}`);
+    process.exitCode = 1;
+  }
+}

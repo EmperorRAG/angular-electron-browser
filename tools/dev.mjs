@@ -4,7 +4,11 @@
 // preload and the AI host (esbuild, into dist/electron). The app starts once all of them have built. It loads the
 // UI from oriel://chrome/ exactly as a packaged app does (never from a dev server), reloads the UI when
 // dist/browser changes, and restarts when the main process, the preload or the AI host changes.
-import { spawn } from 'node:child_process';
+//
+// Before the app first starts, tools/licences.mjs writes the list of licences that the licences page shows, as
+// `npm run build` does. The UI's watch build lists its packages for it (--extract-licenses), which the
+// development configuration does not do by itself.
+import { spawn, spawnSync } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { targets, watch } from './electron-build.mjs';
@@ -12,7 +16,8 @@ import { targets, watch } from './electron-build.mjs';
 const require = createRequire(import.meta.url);
 const electronBinary = require('electron');
 const startedAt = Date.now();
-const UI_ENTRY = 'dist/browser/index.html';
+/** What the UI's build writes before the app may start: the UI, and the list of the packages it holds. */
+const UI_FILES = ['dist/browser/index.html', 'dist/browser/3rdpartylicenses.txt'];
 
 const ng = spawn(
   process.execPath,
@@ -22,6 +27,7 @@ const ng = spawn(
     'browser',
     '--configuration',
     'development',
+    '--extract-licenses',
     '--watch',
   ],
   { stdio: 'inherit' },
@@ -35,9 +41,18 @@ const bundles = Object.keys(targets(true)).length;
 
 function uiIsBuilt() {
   try {
-    return statSync(UI_ENTRY).mtimeMs >= startedAt; // not a build left over from an earlier run
+    // Not a build left over from an earlier run.
+    return UI_FILES.every((file) => statSync(file).mtimeMs >= startedAt);
   } catch {
     return false;
+  }
+}
+
+/** The list the licences page shows. Without it the page says that this build has none, and the app runs on. */
+function writeLicences() {
+  const run = spawnSync(process.execPath, ['tools/licences.mjs'], { stdio: 'inherit' });
+  if (run.status !== 0) {
+    console.warn('dev: the licences page has no list in this run.');
   }
 }
 
@@ -55,6 +70,7 @@ function launch() {
 
 function startWhenReady() {
   if (!app && !stopping && built.size === bundles && uiIsBuilt()) {
+    writeLicences();
     launch();
   }
 }

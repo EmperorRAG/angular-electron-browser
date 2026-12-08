@@ -1,0 +1,111 @@
+:host {
+  display: block;
+}
+
+// Nothing to say once the list is there: the empty line takes no room, and stays for what comes next.
+.licences__message:not(.page-empty) {
+  margin: 0;
+}
+
+.licences__again {
+  display: flex;
+  justify-content: center;
+  margin-block-end: 32px;
+}
+
+.licences__entry + .licences__entry {
+  border-top: 1px solid var(--mat-sys-outline-variant);
+}
+
+// The heading holds the part's button and adds nothing of its own: the button carries the type.
+.licences__heading {
+  margin: 0;
+  font: inherit;
+}
+
+// The whole row is the button, at least 56px tall like every page row, and it shows hover and focus.
+.licences__trigger {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  min-height: 56px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px 12px 8px 16px;
+  border: 0;
+  background: none;
+  color: var(--mat-sys-on-surface);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+
+  &:hover {
+    background: color-mix(
+      in srgb,
+      var(--mat-sys-on-surface) calc(var(--mat-sys-hover-state-layer-opacity) * 100%),
+      transparent
+    );
+  }
+
+  // Drawn inside the row: the list clips what reaches past its rounded corners.
+  &:focus-visible {
+    outline: 3px solid var(--mat-sys-primary);
+    outline-offset: -3px;
+  }
+}
+
+.licences__part {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+// A name is never cut short: a long one wraps, in a narrow window too.
+.licences__name {
+  font: var(--mat-sys-body-large);
+  overflow-wrap: anywhere;
+}
+
+.licences__detail {
+  font: var(--mat-sys-body-medium);
+  color: var(--mat-sys-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+
+.licences__arrow {
+  flex: none;
+  color: var(--mat-sys-on-surface-variant);
+}
+
+// Empty and inert until its part opens, so it adds no space of its own.
+.licences__panel:not([inert]) {
+  padding: 0 16px 16px;
+}
+
+.licences__status {
+  margin: 0 0 8px;
+  font: var(--mat-sys-body-medium);
+  color: var(--mat-sys-on-surface-variant);
+
+  &:empty {
+    margin: 0;
+  }
+}
+
+// The licence as its makers wrote it: their line breaks stay, and a line too long for the window wraps, so
+// nothing scrolls sideways. The page scrolls; the text has no scrolling box of its own.
+.licences__text {
+  margin: 0;
+  font: var(--mat-sys-body-medium);
+  color: var(--mat-sys-on-surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.licences__credits {
+  margin: 16px 0 12px;
+  font: var(--mat-sys-body-medium);
+  color: var(--mat-sys-on-surface-variant);
+}

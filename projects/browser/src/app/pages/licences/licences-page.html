@@ -1,0 +1,80 @@
+<h1 #title class="page-title" [oriPageHeading]="tab()">Licences</h1>
+<p class="page-lead">
+  Oriel is built on the work of many people. Each part below comes under a licence of its own: open
+  a part to read its licence in full.
+</p>
+
+<!-- Always here, so that a screen reader hears it change: the list on its way, or why there is none. -->
+<p class="licences__message" [class.page-empty]="message()" role="status">{{ message() }}</p>
+@if (list.error()) {
+  <div class="licences__again">
+    <button matButton="outlined" type="button" (click)="readListAgain()">Try again</button>
+  </div>
+}
+
+@for (group of groups(); track group.id) {
+  <section class="page-section">
+    <h2 class="page-section__title">{{ group.title }}</h2>
+    <!--
+      Angular Aria's accordion: each part is a heading with a button, and the region the button opens. The arrow
+      keys move between the parts of a group; several parts can be open at once. A part's text is made only
+      when the part opens.
+    -->
+    <div class="page-list" ngAccordionGroup>
+      @for (entry of group.entries; track entry.id) {
+        <div class="licences__entry">
+          <h3 class="licences__heading">
+            <button
+              class="licences__trigger"
+              type="button"
+              ngAccordionTrigger
+              #trigger="ngAccordionTrigger"
+              [panel]="panel"
+              (expandedChange)="toggled(entry.id, $event)"
+            >
+              <span class="licences__part">
+                <span class="licences__name">{{ entry.name }}</span>
+                <span class="licences__detail">{{ detail(entry) }}</span>
+              </span>
+              <mat-icon
+                class="licences__arrow"
+                aria-hidden="true"
+                [svgIcon]="trigger.expanded() ? 'ori:keyboard_arrow_up' : 'ori:keyboard_arrow_down'"
+              />
+            </button>
+          </h3>
+          <div class="licences__panel" ngAccordionPanel #panel="ngAccordionPanel">
+            <ng-template ngAccordionContent>
+              @let text = texts().get(entry.id);
+              <!-- Always here while the part is open, so that a screen reader hears how the text came. -->
+              <p class="licences__status" role="status">
+                {{ textStatus[text?.kind ?? 'loading'] }}
+              </p>
+              @if (text?.kind === 'failed') {
+                <button
+                  matButton="outlined"
+                  type="button"
+                  (click)="readTextAgain(entry.id, trigger)"
+                >
+                  Try again
+                </button>
+              }
+              @if (text?.kind === 'shown') {
+                <div class="licences__text">{{ text.text }}</div>
+              }
+            </ng-template>
+          </div>
+        </div>
+      }
+    </div>
+    @if (group.id === 'platform' && credits()) {
+      <p class="licences__credits">
+        Electron is built from Chromium, Node.js and hundreds of other projects, each under its own
+        licence. Chromium’s credits name them all, and open in a new tab.
+      </p>
+      <button matButton="outlined" type="button" (click)="openCredits()">
+        Open Chromium’s credits
+      </button>
+    }
+  </section>
+}

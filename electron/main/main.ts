@@ -131,6 +131,52 @@ async function smokeEngine(ai: Services['ai']): Promise<void> {
   }
 }
 
+/** How long the credits' tab may take to load: a file of 5.6 MB from inside the archive. */
+const CREDITS_TIMEOUT_MS = 15_000;
+
+/**
+ * The licences' part of the smoke start: how many parts the list that came with the package holds
+ * (`oriel:smoke:licences 123`), then the credits opened in a tab as the window UI's request opens them, and
+ * `oriel:smoke:credits-ok` once that tab's document has loaded with Chromium's title for it, "Credits":
+ * Chromium's credits load from inside the archive. `oriel:smoke:credits-failed` otherwise, with the reason on
+ * stderr (`oriel:smoke:credits -6 ERR_FILE_NOT_FOUND`: a tab's error code and Chromium's words for it).
+ */
+async function smokeLicences(services: Services, windows: WindowManager): Promise<void> {
+  const list = services.licences.list();
+  console.log(
+    `oriel:smoke:licences ${list.groups.reduce((parts, group) => parts + group.entries.length, 0)}`,
+  );
+  const url = services.licences.creditsUrl();
+  const tabs = windows.current()?.tabs;
+  if (url === null || tabs === undefined) {
+    console.error(`oriel:smoke:credits ${url === null ? 'not there' : 'no window'}`);
+    console.log('oriel:smoke:credits-failed');
+    return;
+  }
+  const id = tabs.open(url, { afterId: tabs.activeId() ?? undefined });
+  const started = Date.now();
+  for (;;) {
+    const tab = tabs.state().tabs.find((each) => each.id === id);
+    const { kind } = tab?.content ?? { kind: 'gone' };
+    if (tab && kind === 'web' && !tab.loading && tab.title === 'Credits') {
+      console.log('oriel:smoke:credits-ok');
+      return;
+    }
+    if (!tab || kind !== 'web' || Date.now() - started > CREDITS_TIMEOUT_MS) {
+      // What the tab came to, for whoever reads why: an error's code and Chromium's words for it.
+      const content = tab?.content;
+      const reason =
+        content?.kind === 'error'
+          ? `${content.code} ${content.description}`
+          : `${kind}, ${tab?.loading ? 'loading' : 'loaded'}, title ${JSON.stringify(tab?.title)}`;
+      console.error(`oriel:smoke:credits ${reason}`);
+      console.log('oriel:smoke:credits-failed');
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
 /**
  * The icon this run shows itself, as a picture: the system has Oriel's icon wherever a package can carry it,
  * and a run fills in the rest (`windows/app-icon.ts`). A file that is missing or is no picture gives an empty
@@ -175,7 +221,9 @@ async function start(): Promise<void> {
           const { width, height } = icon.image.getSize();
           console.log(`oriel:smoke:icon ${icon.where} ${width}x${height}`);
         }
-        void smokeEngine(services.ai).then(() => app.quit());
+        void smokeEngine(services.ai)
+          .then(() => smokeLicences(services, windows))
+          .then(() => app.quit());
       }
     },
   });
