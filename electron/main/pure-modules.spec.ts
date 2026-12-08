@@ -14,12 +14,13 @@ function sources(folder: string): string[] {
 
 /**
  * The modules a source asks for, as written: `from '…'`, a bare `import '…'`, `import('…')` and `require('…')`,
- * in either kind of quotation mark. A type-only import counts: it is an import all the same.
+ * in any of the three kinds of quotation mark (`import()` and `require()` take a name in backticks). A type-only
+ * import counts: it is an import all the same.
  */
 function modulesAskedFor(text: string): string[] {
   return [
     ...text.matchAll(
-      /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)(['"])([^'"\n]+)\1/g,
+      /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)(['"`])([^'"`\n]+)\1/g,
     ),
   ].map((match) => match[2] ?? '');
 }
@@ -48,6 +49,8 @@ describe('module boundaries', () => {
       "const main = require( 'electron/main' );",
       "const electron = await import('electron');",
       "let parts: typeof import('electron/main');",
+      'const electron = await import(`electron`);',
+      'const { app } = require(`electron/main`);',
     ]) {
       expect(asksForElectron(source), source).toBe(true);
     }
@@ -61,6 +64,8 @@ describe('module boundaries', () => {
       "const runtime: 'electron' | 'node' = 'electron';",
       "import path from 'node:path';",
       "import { isCommandId } from '@oriel/contract';",
+      'const parts = await import(`./electron`);',
+      'const note = `import from electron`;',
     ]) {
       expect(asksForElectron(source), source).toBe(false);
     }

@@ -145,7 +145,7 @@ Every page is a complete document with one `h1`, fictional content and no outsid
 | `/redirect?to=<path>`, `/hop?to=<path>`, `/slow?ms=<n>`, `/status/404`, `/status/500`, `/auth` | Redirects, a page that moves on by itself once it has loaded (a step back passes over it), slow loads, error statuses and HTTP sign-in (`oriel` / `lighthouse`). |
 | `/auth-embed`, `/auth-embed?from=own` | A page with a frame behind HTTP sign-in: on the site's other name (another server, which may not ask the person), or on the page's own. The page writes `answered` once the frame has its answer, whichever it is. |
 | `/unsteady?id=<id>`, `/unsteady/mend?id=<id>` | A page that fails to load (the connection is cut) until it has been mended for that id, and loads from then on. |
-| `/permission`, `/beforeunload`, `/fullscreen`, `/keys`, `/drag`, `/audio`, `/icon` | What a page may ask of a browser: permissions, a question before it is left, full screen, every key, a drag region, sound and an icon. |
+| `/permission`, `/beforeunload`, `/fullscreen`, `/keys`, `/drag`, `/audio`, `/tone`, `/icon` | What a page may ask of a browser: permissions, a question before it is left, full screen, every key, a drag region, sound (three seconds of it, or a quiet tone until it is stopped) and an icon. |
 | `/cookies/set`, `/cookies/show`, `/third-party`, `/echo/headers` | Cookies as the first party and as a third party, and the request's headers as JSON. |
 | `/tracked-icon?id=<id>`, `/tracked-icon/cookie?id=<id>` | A page whose icon comes from the site's other name and sets a cookie, and the `Cookie` header the request for that icon carried: the browser fetches icons itself, and must send none. |
 | `/ai`, `/ai-embed` | The language model through the Prompt API (`LanguageModel`), by buttons: check the model, start a conversation, ask (the answer arrives in chunks, which the page counts), stop, and end the conversation. A field takes a JSON Schema for the answer, and another a number of chunks after which the page stops the answer itself. `/ai-embed` frames `/ai` from the site's other name with `allow="language-model"`: another site inside the page. |
@@ -153,6 +153,8 @@ Every page is a complete document with one `h1`, fictional content and no outsid
 | `/bridge`, `/__ready` | The bridge check (a web page must not get `window.oriel`) and Playwright's check that the server is up. |
 
 `/permission` writes `granted`, `denied` or the error's name. Its camera button needs a camera: start the app with `--use-fake-device-for-media-stream`, or it writes an error's name such as `NotFoundError`.
+
+The end-to-end tests start the app with `--disable-audio-output` (`launchApp` in `e2e/support/app.ts`): Chromium then plays into a stream of its own making and still says which tab is audible. A run is silent, and the test of a tab's sound needs no sound device.
 
 ### The language model in the tests
 

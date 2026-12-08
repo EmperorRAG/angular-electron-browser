@@ -278,8 +278,8 @@ const AUDIO_SCRIPT = `
   });
 `;
 
-// A sine at this gain (about -53 dBFS) is quiet enough not to disturb a person at the computer while the tests
-// run, and loud enough for Chromium to call the tab audible.
+// A sine at this gain (about -53 dBFS) is quiet enough not to disturb a person who tries the page by hand, and
+// loud enough for Chromium to call the tab audible. The end-to-end tests play it into nothing (`launchApp`).
 const TONE_SCRIPT = `
   let audio = null;
   document.getElementById('play').addEventListener('click', () => {

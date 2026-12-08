@@ -81,11 +81,13 @@ function readAll(state: BrowserState) {
  */
 function handBridge() {
   const asked: InvokeChannel[] = [];
+  const heardWhenAsked: number[] = [];
   const listeners = new Set<(event: StateEvent) => void>();
   const answers: ((snapshot: Snapshot) => void)[] = [];
   const bridge = {
     invoke(channel: InvokeChannel): Promise<unknown> {
       asked.push(channel);
+      heardWhenAsked.push(listeners.size);
       if (channel !== 'state:get') {
         return Promise.reject(new Error(`${channel}: not answered in this spec`));
       }
@@ -104,6 +106,8 @@ function handBridge() {
   return {
     bridge,
     asked: asked as readonly InvokeChannel[],
+    /** How many were listening for events at the moment of each request, in the order of `asked`. */
+    heardWhenAsked: heardWhenAsked as readonly number[],
     listening: (): number => listeners.size,
     /** Sends an event to whoever listens now, as the main process does. */
     emit(event: StateEvent): void {
@@ -280,6 +284,8 @@ describe('BrowserState', () => {
       const { hand, base, done } = await loading();
 
       expect(hand.asked).toEqual(['state:get']);
+      // Already listening when the request left: no event can fall between the two.
+      expect(hand.heardWhenAsked).toEqual([1]);
       expect(hand.listening()).toBe(1);
 
       hand.answer(base);

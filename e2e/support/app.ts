@@ -76,7 +76,10 @@ export function launchApp(
   env: Readonly<Record<string, string>> = {},
 ): Promise<ElectronApplication> {
   return _electron.launch({
-    args: [ROOT],
+    // Sound goes nowhere: Chromium plays into a stream of its own making, and still says which tab is audible.
+    // So a run makes no noise where people work, and a test of sound passes on a computer that has nothing to
+    // play it with.
+    args: ['--disable-audio-output', ROOT],
     cwd: ROOT,
     // The app follows the operating system; Playwright must not force a colour scheme on it.
     colorScheme: null,

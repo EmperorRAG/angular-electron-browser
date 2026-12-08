@@ -214,11 +214,25 @@ test.describe('the order of the tabs', () => {
     await moveFromKeyboard(app, 'PageUp');
     await settled(ui);
     expect(await order()).toEqual([`pinned ${icon}`, `pinned ${second}`, hello]);
-    // A move that was refused takes the focus nowhere, now or when the strip next changes.
+    // A move that was refused takes the focus nowhere. Not now:
     await expect(helloTab).toBeFocused();
     await expect
       .poll(() => stripNames(ui))
       .toEqual(['Icon check, pinned', 'Second page, pinned', 'Hello fixture']);
+    // and not later, when the person has gone on to another tab and a tab that opens moves this one along.
+    const iconTab = ui.getByRole('tab', { name: 'Icon check, pinned', exact: true });
+    await iconTab.focus();
+    await invoke(ui, 'tab:new', { background: true, afterId: second });
+    await expect
+      .poll(() => stripNames(ui))
+      .toEqual(['Icon check, pinned', 'Second page, pinned', 'New tab', 'Hello fixture']);
+    await expect(iconTab).toBeFocused();
+    const opened = (await tabsOf(ui)).find((tab) => tab.url === NEW_TAB_URL)?.id ?? '';
+    await invoke(ui, 'tab:close', { id: opened });
+    await expect
+      .poll(() => stripNames(ui))
+      .toEqual(['Icon check, pinned', 'Second page, pinned', 'Hello fixture']);
+    await expect(iconTab).toBeFocused();
 
     // Within its block a pinned tab moves as any tab does.
     await chooseInTabMenu(ui, 'Second page, pinned', 'Move tab left');
@@ -308,7 +322,8 @@ test.describe('sound', () => {
     expect(await mutedAt(app, SECOND)).toEqual([false]);
   });
 
-  // The tone is quiet (the fixture's /tone): the tests run on computers where people work.
+  // Nothing is heard, and no sound device is needed: the tests start the browser with Chromium's sound output
+  // turned off (`launchApp`), which leaves the tab audible to Chromium all the same.
   test('a tab is audible while its page plays a tone, is muted and unmuted from its menu, and is silent after', async ({
     app,
     ui,
