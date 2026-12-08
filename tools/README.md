@@ -12,9 +12,10 @@ Every script runs from the workspace root, most of them through `npm run`. All o
 | `npm run check:a11y` | `bundle.mjs`, `a11y.mjs` | The accessibility gate (below). Exits 1 on any problem. |
 | `npm run check:a11y:browser` | `a11y-browser.mjs`, `a11y-states/*.mjs` | The accessibility gate of the browser's window UI (below). Exits 1 on any problem. |
 | `npm run check:rules` | `check-rules.mjs` | The static rules gate (below). Exits 1 on any violation. |
-| `npm start` | `dev.mjs` | The browser in development: watch builds of the window UI (`ng build --watch`), the main process and the preload (`electron-build.mjs --dev`). The app loads the UI from `oriel://chrome/` as a packaged app does, reloads it when it is rebuilt, and restarts when the main process or the preload changes. |
-| `npm run build:electron` | `electron-build.mjs` | Bundles the main process into `dist/electron/main.js` (Node 24) and the preload into `dist/electron/preload.js`, each one CommonJS file with `electron` left out. The preload is built for the browser platform, so an import from Node fails the build: a sandboxed preload may require only `electron`. |
+| `npm start` | `dev.mjs` | The browser in development: watch builds of the window UI (`ng build --watch`), and of the main process, the preload and the AI host (`electron-build.mjs --dev`). The app loads the UI from `oriel://chrome/` as a packaged app does, reloads it when it is rebuilt, and restarts when the main process, the preload or the AI host changes. |
+| `npm run build:electron` | `electron-build.mjs` | Bundles the main process into `dist/electron/main.js` (Node 24), the preload into `dist/electron/preload.js` and the AI host into `dist/electron/ai-host.js` (Node 24), each one CommonJS file with `electron` left out. The preload is built for the browser platform, so an import from Node fails the build: a sandboxed preload may require only `electron`. The AI host's bundle also leaves out `node-llama-cpp`: that library is an ES module with native files beside it, and the host loads it from `node_modules` when it runs. |
 | `npm run package` | `package.mjs` | Packages the production build as a desktop app in `release/`, hardens its Electron fuses, checks the result and starts it once (below). Run `npm run build` first. Exits 1 on any failure. |
+| `npm run check:package` | `package.mjs` | The same with `--models e2e/fixtures/models`: the package carries the tests' small language model, and its start must say that the model was found and checked (below). CI runs this one. |
 
 ## Theme pipeline
 
@@ -105,7 +106,7 @@ Run one table with `node tools/a11y-browser.mjs tab-menu`, or with `npm run chec
 | Rule | What it reports |
 | --- | --- |
 | `no-constructor` | A class with a constructor. Field initialisers and `inject()` do that work. |
-| `no-class` | A class under `electron/` or `contract/`. They hold functions and plain data. |
+| `no-class` | A class under `electron/` or `contract/`. They hold functions and plain data. One file is let off, `electron/ai-host/page-model.ts`: Electron's hook for a language model is a class to extend. `no-constructor` holds there as everywhere. |
 | `no-legacy-decorator` | `@Input`, `@Output`, `@ViewChild`, `@ViewChildren`, `@ContentChild`, `@ContentChildren`, `@HostBinding`, `@HostListener`. |
 | `no-standalone`, `no-change-detection` | `standalone:` or `changeDetection:` in `@Component`, `@Directive` or `@Pipe` metadata. Both are the defaults. |
 | `no-provided-in-root` | In `projects/browser`: `@Injectable({ providedIn: 'root' })`, where `@Service()` belongs. |
@@ -134,18 +135,59 @@ Every page is a complete document with one `h1`, fictional content and no outsid
 | `/permission`, `/beforeunload`, `/fullscreen`, `/keys`, `/drag`, `/audio`, `/icon` | What a page may ask of a browser: permissions, a question before it is left, full screen, every key, a drag region, sound and an icon. |
 | `/cookies/set`, `/cookies/show`, `/third-party`, `/echo/headers` | Cookies as the first party and as a third party, and the request's headers as JSON. |
 | `/tracked-icon?id=<id>`, `/tracked-icon/cookie?id=<id>` | A page whose icon comes from the site's other name and sets a cookie, and the `Cookie` header the request for that icon carried: the browser fetches icons itself, and must send none. |
+| `/ai`, `/ai-embed` | The language model through the Prompt API (`LanguageModel`), by buttons: check the model, start a conversation, ask (the answer arrives in chunks, which the page counts), stop, and end the conversation. A field takes a JSON Schema for the answer, and another a number of chunks after which the page stops the answer itself. `/ai-embed` frames `/ai` from the site's other name with `allow="language-model"`: another site inside the page. |
+| `/models/info`, `/models/<run>/pinned/<name>`, `/models/<run>/signed/<name>`, `/models/<run>/requests` | A model's download, as Hugging Face serves one: the pinned address answers 302 to a signed address that takes `Range` and expires. The names decide what comes: `model.gguf` (3 MiB of made bytes, which `/models/info` gives the size and hash of), `drop.gguf` (the connection is cut a third of the way through, once), `slow.gguf` (640 KiB a second), `other.gguf` (other bytes: only the hash tells), `tiny.gguf` (the real model of `e2e/fixtures/models/`) and `missing.gguf` (404). `<run>` is an id a test picks, and `/requests` lists that run's requests. |
 | `/bridge`, `/__ready` | The bridge check (a web page must not get `window.oriel`) and Playwright's check that the server is up. |
 
 `/permission` writes `granted`, `denied` or the error's name. Its camera button needs a camera: start the app with `--use-fake-device-for-media-stream`, or it writes an error's name such as `NotFoundError`.
+
+### The language model in the tests
+
+No test fetches a model from anywhere but the fixture site. Two environment variables, which only an unpackaged Oriel reads, set that up (`e2e/support/model.ts`, `e2e/support/ai.ts`):
+
+- `ORIEL_AI_CATALOGUE` names a file with the catalogue of models to offer, in place of the pinned Gemma 4 files: one model, at a `/models/` address of the fixture site.
+- `ORIEL_AI_ENGINE=scripted` starts the AI host with an engine that answers by rule (`electron/ai-host/engine-scripted.ts`), so that the tests of who may use the model, and of what a page is told, need no model at all. A host that runs from a package ignores it.
+
+`e2e/specs/ai.spec.ts` uses the scripted engine, `ai-download.spec.ts` the made bytes, and `ai-engine.spec.ts` the real engine with the model of 1.2 MB in `e2e/fixtures/models/` (`NOTICE.txt` there says where it comes from): it is fetched, checked, loaded and asked, and what it writes reaches the page.
 
 ## Packaging
 
 `npm run build && npm run package` writes `release/Oriel-<platform>-<arch>/` for the platform and architecture it runs on: `Oriel.app` on macOS, `Oriel.exe` on Windows, `Oriel` on Linux. The app is not signed with an identity and not notarised: it is for testing, not for release. On macOS it carries an ad hoc signature.
 
-1. It stages `dist/app/`: `dist/electron/main.js` and `preload.js`, `dist/browser/` and a generated `package.json`. Nothing else ships; the app has no `node_modules`. The run stops if a staged file contains zone.js or the mock bridge (`__orielMock`), or is or links a source map.
-2. `@electron/packager` packs `dist/app/` into `app.asar` with the Electron zip that `npx install-electron` cached. The script checks that the archive holds the staged files, byte for byte, and nothing else.
-3. `@electron/fuses` flips the fuses. Off: `RunAsNode`, `NODE_OPTIONS`, Node's `--inspect` arguments and the extra privileges of `file:`. On: loading the app only from `app.asar`, and validation of the archive's integrity (macOS and Windows; Electron has none on Linux). Cookie encryption stays off until there is a signing identity. The script reads the fuses back and, on macOS, runs `codesign --verify --deep --strict`.
-4. It starts the packaged app with `ORIEL_SMOKE=1` on a throwaway profile and waits for `oriel:smoke:ok`. `npm run package -- --no-smoke` skips the start. On Linux the start needs a display: `xvfb-run -a npm run package`.
+1. It stages `dist/app/`: `dist/electron/main.js`, `preload.js` and `ai-host.js`, `dist/browser/` and a generated `package.json`. The AI host loads one library, `node-llama-cpp`, so the packages that library needs to run are staged under `node_modules`, as `package-lock.json` names them, with the native build for this system only: Metal on Apple silicon, the processor everywhere else. Left out of them: source maps, type declarations, lock files, compiled objects, llama.cpp's sources and the builds for other systems and graphics cards. `tools/notices/llama.cpp.txt` goes in as `licences/llama.cpp.txt`.
+2. The run stops if a staged file contains zone.js or the mock bridge (`__orielMock`), is a source map, or is native code that is not the engine's, and if one of Oriel's own files links a source map.
+3. `@electron/packager` packs `dist/app/` into `app.asar` with the Electron zip that `npx install-electron` cached. Nothing native can be loaded from inside an archive, so the engine's native files (`node_modules/@node-llama-cpp/*/bins/**`) are kept beside it, in `app.asar.unpacked`, and a list of them with their SHA-256s is written into the archive (`electron/ai-native.json`). The script checks that the archive holds the staged files, byte for byte, and nothing else; that exactly the listed files lie outside it; and that nothing native lies inside it.
+4. `@electron/fuses` flips the fuses. Off: `RunAsNode`, `NODE_OPTIONS`, Node's `--inspect` arguments and the extra privileges of `file:`. On: loading the app only from `app.asar`, and validation of the archive's integrity (macOS and Windows; Electron has none on Linux). Cookie encryption stays off until there is a signing identity. The script reads the fuses back, on macOS runs `codesign --verify --deep --strict`, and hashes the native files once more: signing must not have changed them.
+5. It starts the packaged app with `ORIEL_SMOKE=1` on a throwaway profile and waits for three lines: `oriel:smoke:ok` once the window UI has rendered, `oriel:smoke:ai-ok <device>` once the AI host has loaded the engine's native files (`metal` or `cpu`; `oriel:smoke:ai-failed` otherwise), and `oriel:smoke:models <count>` for the models that came with the package. `npm run package -- --no-smoke` skips the start. On Linux the start needs a display: `xvfb-run -a npm run package`.
+
+Electron's check of the archive does not reach what lies beside it. So a packaged AI host hashes every native file against the list inside the archive before it loads one, and refuses to start the engine when a file is changed, missing, added or a link (`electron/ai-host/native-check.ts`). On Linux, where Electron checks no archive, that list is only as good as the archive itself.
+
+**One line of `node-llama-cpp` is patched while staging, on Linux.** Before the library loads its native file there, it tries the file out in a child process, and a child process cannot start once the `RunAsNode` fuse is off: a packaged Oriel would find no engine. The patch skips that trial inside a utility process. `ENGINE_PATCH` at the top of the script pins the file's SHA-256 before and after; the hash before is checked on every system, so an upgrade of the library stops the packaging until someone has looked at the patch again.
+
+### Models that come with the package
+
+`npm run package -- --models <folder>` makes a package whose language model is ready without a download. The folder holds the `.gguf` files and a `models.json` that lists them:
+
+```json
+[
+  {
+    "id": "stories-260k",
+    "name": "Stories 260K",
+    "publisher": "Andrej Karpathy",
+    "licence": "MIT License",
+    "file": "stories260K.gguf",
+    "minMemoryBytes": 1,
+    "format": "plain",
+    "contextTokens": 2048
+  }
+]
+```
+
+- Every field is needed and no other is taken. `format` says how the model's conversations are written out: `gemma4` for a Gemma 4 model, `plain` for a model that was taught no turns of its own. `minMemoryBytes` is the memory a computer must report to be offered the model.
+- The script measures each file's size and SHA-256 and writes the list into the archive (`electron/ai-models.json`). The files go beside the archive, in `<resources>/models/`, with any `LICENSE`, `NOTICE` or `COPYING` file of the folder.
+- Only a packaged Oriel reads that list. It offers a computer the first listed model it has the memory for, before any model it would have to fetch, and hashes the file before the engine may read it. A file that is missing or not the listed one is never loaded: Settings says the model stopped working, and nothing is fetched in its place.
+- With models, the start in step 5 must also say that the app took every listed model and, where the computer has the memory for one, that its file was found and is the listed one: `oriel:smoke:models 1 stories-260k ready`. That proves the file's way into the app, not that the engine can run the model: `e2e/specs/ai-engine.spec.ts` runs one.
+- Shipping a model is distributing it. Its licence says what has to go with it.
 
 The bundle id (`dev.oriel.browser`) and the Windows company name are placeholders at the top of the script.
 

@@ -11,6 +11,7 @@ Oriel is a desktop web browser built with Electron (Chromium) and Angular, and t
   - `brew install node` installs Node 26.
   - `brew install node@24` installs Node 24. It is keg-only, so add `/opt/homebrew/opt/node@24/bin` to your `PATH`.
 - **Electron's binary and Chromium for the checks**, once: `npm run setup`. Electron 45 is not downloaded by `npm ci`, and the accessibility gates drive Playwright's Chromium.
+- **Nothing to build for the language model.** `npm ci` brings `node-llama-cpp` with llama.cpp already compiled for the system it runs on. The library's install script is switched off (`config.nodeLlamaCppPostinstall` in `package.json`), so nothing is compiled or fetched afterwards.
 
 ## Start
 
@@ -37,8 +38,11 @@ npm run build && npm run package   # an unsigned app in release/, for testing
 - Questions a site may ask: permissions (remembered per site and shown in the site information popup), HTTP sign-in, opening another app, and leaving a page with unsaved changes.
 - Warnings and blocks: certificate errors, pop-ups a page opens by itself, third-party cookies, and a question before a downloaded program is opened.
 - "Continue where you left off", clearing browsing data, settings, and light, dark and high-contrast themes that follow the system.
+- A language model on the computer, for the sites the person allows. A page uses it through the Prompt API (`LanguageModel`), as it does in Chrome, and Gemma 4 answers, run by llama.cpp. It is off until it is switched on in Settings, where the model is downloaded (5.2 GB, or 3.3 GB on a computer with less memory). Each site asks first. What a page sends and what the model writes stay on the computer, in memory only.
 
 Not there yet: signing, notarisation, automatic updates and installers; extensions, sync, profiles, a password manager and autofill. `npm run package` makes an app for testing, not for release.
+
+The language model's limits: text in and text out, through the Prompt API only (Electron answers "unavailable" for the Summarizer, Writer, Rewriter and Proofreader APIs and has no Translator or Language Detector), a conversation of 8,192 tokens, and a computer with at least 8 GB of memory. On a Mac it computes on the graphics processor; on Linux and Windows on the processor, for now.
 
 ## How it is built
 
@@ -56,7 +60,9 @@ BaseWindow                         one per browser window
 - **The window UI makes no markup from text and fetches nothing.** Its content security policy allows the app's own scripts, styles by nonce and no network, with Trusted Types limited to Angular's own policies. The main process fetches site icons, without cookies.
 - **Raise and dock.** The UI view is raised above the page while a menu, popup, question or dialog is open. The find bar and the notices dock in a band, and the page shrinks to make room.
 - **Oriel's own pages** (new tab, history, bookmarks, downloads, settings, and the error, crashed and certificate states) are drawn by the window UI in the page area. Such a tab still has a hidden native view, so Back and Forward use Chromium's own history across Oriel pages and web pages.
-- **On disk**, under the app's data folder in `oriel/`: JSON documents written atomically with a backup, and `history.sqlite` through Node's own SQLite. A private window writes nothing.
+- **The language model has a process of its own, the AI host** (`electron/ai-host/`). It is the utility process that Electron's hook for the Prompt API takes, and the only process that touches a model. A page reaches it through Chromium's own pipe, so a page still gets no bridge. The host asks the main process before it answers, and the main process decides for every call: the feature is on, the model's file is the checked one, the caller is the tab's own site, and the person has allowed that site.
+- **llama.cpp runs there outside Chromium's sandbox, over text that pages send** (through `node-llama-cpp`, the only native code and the only `node_modules` in a package). So the host holds every size to a limit before the model sees it, hands page text to the model as plain text that cannot write a turn marker, logs nothing, and starts with a few named environment variables. The main process treats what the host says as hostile. Only a model whose SHA-256 is pinned in the app, or listed inside the package, is loaded.
+- **On disk**, under the app's data folder in `oriel/`: JSON documents written atomically with a backup, and `history.sqlite` through Node's own SQLite. `models/` holds the language model's file, and `ai.json` says what was checked of it. Conversations with the model are never written. A private window writes nothing.
 
 `CLAUDE.md` holds the rules this code keeps and where each kind of change goes.
 
@@ -64,12 +70,13 @@ BaseWindow                         one per browser window
 
 | Path | What it is |
 | --- | --- |
-| `electron/main/` | The main process: windows and views, tabs, sessions and the address policy, commands and menus, downloads, permissions, history, bookmarks, settings, session restore. |
+| `electron/main/` | The main process: windows and views, tabs, sessions and the address policy, commands and menus, downloads, permissions, history, bookmarks, settings, session restore, and its side of the language model (`ai/`): who may use it, its download and its host. |
+| `electron/ai-host/` | The AI host: the utility process that runs the language model. |
 | `electron/preload/` | The window UI's preload: one file that exposes the bridge. |
 | `contract/` | What both sides share: channels, state, commands, guards and pure logic. No Electron, Angular or Node in it. |
 | `projects/browser/` | The window UI: an Angular app made of `oriel-ui` components. Its `tsconfig.json` is for editors only: it gives every file a project, so the Angular and TypeScript language services work in a file opened first. No build, test or gate reads it. |
 | `projects/oriel-ui/` | The design-system library: components, standalone directives, pipes, `provideOriel()` and the Sass theme. |
-| `e2e/` | End-to-end tests: Playwright drives the real app against a local fixture site. |
+| `e2e/` | End-to-end tests: Playwright drives the real app against a local fixture site. `e2e/fixtures/models/` holds a model of 1.2 MB, so that the real engine is tested without a download. |
 | `src/` | The preview runtime the design-system page loads (`window.Oriel.mount()`). `npm run start:preview` serves it, but it renders nothing by itself; use `npm run gallery`. |
 | `design-system/` | The docs (`README.md`, `angular.md`, `accessibility.md`, one README per component), `tokens.json`, fonts and icons, copied from the design-system page. |
 | `tools/` | Build, development, packaging, theme, icon, gallery and accessibility scripts, and the fixture site. See `tools/README.md`. |
@@ -80,16 +87,17 @@ BaseWindow                         one per browser window
 
 | Command | What it does |
 | --- | --- |
-| `npm start` | The browser in development: watch builds of the UI, the main process and the preload. |
+| `npm start` | The browser in development: watch builds of the UI, the main process, the preload and the AI host. |
 | `npm run start:ui` | The window UI alone at http://localhost:4200, against the mock bridge. |
-| `npm run build` | The production build: the UI into `dist/browser`, the main process and the preload into `dist/electron`. |
-| `npm run package` | Packages that build as an unsigned app in `release/`, hardens its Electron fuses and starts it once. |
+| `npm run build` | The production build: the UI into `dist/browser`; the main process, the preload and the AI host into `dist/electron`. |
+| `npm run package` | Packages that build as an unsigned app in `release/` with the model engine's library, hardens its Electron fuses and starts it once. `npm run package -- --models <folder>` ships language models inside it. |
+| `npm run check:package` | The same, with the tests' small model shipped inside: the packaged engine must start, and the model must be found and checked. CI runs this one. |
 | `npm run check` | Every gate below, in order. |
 | `npm run format:check` | Prettier on the browser's code. |
 | `npm run build:lib` | Builds `oriel-ui` into `dist/oriel-ui` (full AOT, strict templates). |
 | `npm run check:contrast` | Checks every colour pair of the four themes against its WCAG target. |
 | `npm run check:a11y` | axe-core on every design-system preview in four themes, again with overlays open, plus keyboard contracts. |
-| `npm run typecheck` | TypeScript on the contract, the main process, the preload and the Node-side specs. |
+| `npm run typecheck` | TypeScript on the contract, the main process, the preload, the AI host and the Node-side specs. |
 | `npm run check:rules` | Fails on what the project rules out: constructors, legacy decorators and directives, `any`, zone.js. |
 | `npm test` | Unit tests: the contract and the main process (Vitest), the window UI and the library (`ng test`). |
 | `npm run check:a11y:browser` | axe-core on the window UI in four themes: the shell, every open state and every Oriel page, plus keyboard contracts. |
@@ -116,3 +124,6 @@ This repo is the source. The page is the published view, and it doesn't update f
 
 - Google Sans Flex and Google Sans Code: SIL Open Font License 1.1, in `design-system/fonts/`.
 - Material Symbols: Apache License 2.0, in `design-system/assets/Icons/LICENSE-MaterialSymbols.txt`.
+- `node-llama-cpp` and llama.cpp, which run the language model: MIT. The library's compiled files carry no licence text of llama.cpp, so `tools/notices/llama.cpp.txt` holds it, with those of the code llama.cpp compiles in, and every package carries that file.
+- Gemma 4: Apache License 2.0, by Google. The person downloads it from Google's repository on Hugging Face. It is not in this repository, and not in a package unless one is made with `--models`.
+- The tests' model, `e2e/fixtures/models/stories260K.gguf`: its weights are published under the MIT licence. `NOTICE.txt` beside it says where each part comes from.
