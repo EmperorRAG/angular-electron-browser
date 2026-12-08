@@ -16,6 +16,7 @@ import {
   killHost,
   load,
   onlyPrompt,
+  pressAllow,
   promptOf,
   prompts,
   replaced,
@@ -23,6 +24,7 @@ import {
   startAndAnswer,
   state,
   switchOn,
+  talkItThrough,
   type Surface,
 } from '../support/ai';
 import {
@@ -97,6 +99,59 @@ test.describe('the language model', () => {
 
     // The file is removed: there is no model again.
     await invoke(ui, 'ai:remove');
+    await expect.poll(() => availability(page)).toBe('unavailable');
+  });
+
+  test('in Settings the person switches it on and fetches the model, allows a site that asks, and removes the model', async ({
+    app,
+    ui,
+  }) => {
+    const settings = await invoke(ui, 'tab:new', { url: 'oriel://settings/' });
+    const section = ui.getByRole('group', { name: 'On-device AI', exact: true });
+    const model = section.getByRole('group', { name: 'Fixture Small' });
+    // Off, and nothing on the disk: no model is offered yet.
+    await expect(section).toBeVisible();
+    await expect(model).toHaveCount(0);
+
+    await section
+      .getByRole('switch', { name: 'Let sites use an AI model on this computer' })
+      .click();
+    await expect(model).toContainText('Not downloaded. The file comes from 127.0.0.1');
+    await expect.poll(async () => (await slice(ui, 'settings')).onDeviceAi).toBe(true);
+
+    await model.getByRole('button', { name: 'Download Fixture Small' }).click();
+    await expect(model.getByRole('button', { name: 'Remove Fixture Small' })).toBeVisible(DOWNLOAD);
+    await expect(model).toContainText('Ready');
+    expect(await modelStatus(ui)).toEqual({ kind: 'ready' });
+
+    // A site asks: the question is the window's own, and so are its buttons.
+    const tab = await invoke(ui, 'tab:new', { url: AI });
+    const page = await pageByUrl(app, AI);
+    await available(page);
+    await start(page);
+    const question = ui.locator('ori-permission-prompt');
+    await expect(question).toContainText('127.0.0.1');
+    await expect(question).toContainText('Use the AI model on this computer');
+    await question.getByRole('checkbox', { name: 'Remember this decision' }).check();
+    await pressAllow(ui);
+    await expect(conversation(page)).toHaveText('open');
+    await ask(page, 'Is the tide in?');
+    await expect(page.locator('#answer')).toHaveText('Echo: Is the tide in?');
+
+    // The answer was kept, and Settings shows it with the site.
+    await invoke(ui, 'tab:activate', { id: settings });
+    await expect(ui.getByRole('combobox', { name: /^On-device AI 127\.0\.0\.1/ })).toHaveText(
+      'Allow',
+    );
+
+    // Removing the file asks first, and then the site has no model.
+    await model.getByRole('button', { name: 'Remove Fixture Small' }).click();
+    const sure = ui.getByRole('alertdialog', { name: 'Remove Fixture Small?' });
+    await expect(sure).toContainText('Sites cannot use on-device AI until it is downloaded again.');
+    await sure.getByRole('button', { name: 'Remove' }).click();
+    await expect(model).toContainText('Not downloaded.');
+    expect(await modelStatus(ui)).toEqual({ kind: 'absent' });
+    await invoke(ui, 'tab:activate', { id: tab });
     await expect.poll(() => availability(page)).toBe('unavailable');
   });
 
@@ -225,6 +280,44 @@ test.describe('the language model', () => {
     await start(page);
     await expect(conversation(page)).toHaveText('open');
     expect(await prompts(ui)).toEqual([]);
+  });
+
+  test('a conversation is measured, added to and copied, and the copy goes its own way', async ({
+    app,
+    ui,
+  }) => {
+    await switchOn(ui);
+    const page = await load(app, ui, AI);
+    await available(page);
+    await startAndAnswer(ui, page, { allow: true, remember: false });
+    await expect(conversation(page)).toHaveText('open');
+    const [pid] = await hostPids(app);
+
+    // The engine that answers by rule counts a word as a token, two more for a turn and one more for a
+    // conversation, and answers `/turns` with the number of turns it was given.
+    expect(await talkItThrough(page, 'Answer in one line.')).toEqual({
+      // What the catalogue says of the model.
+      window: 2048,
+      // A message by itself is counted as a conversation of one turn: one more than it adds to another.
+      measured: 7,
+      // The system prompt; then the message; then the question for the turns and its answer.
+      usage: [7, 13, 19],
+      // The system prompt, the message that was added, and the question.
+      turns: '3',
+      // The copy holds what the conversation held, the system prompt too, and is asked by itself.
+      copy: { usage: 19, turns: '5', system: 'Answer in one line.' },
+      // What the copy was asked and answered is no part of the conversation it was made from.
+      turnsBesideCopy: '5',
+      copyEnded: 'InvalidStateError',
+      // The end of the copy is not the end of the conversation it came from: that one holds its six turns,
+      // the two that were added, and this question.
+      turnsAfterTwo: '9',
+      // The page is given the words that follow its own; the conversation holds both, as one turn.
+      goesOn: { answer: 'word 1 word 2 word 3', added: 13 },
+      ended: 'InvalidStateError',
+    });
+    // None of it was more than the host could take.
+    expect(await hostPids(app)).toEqual([pid]);
   });
 
   test('an answer stops when the page stops it, and ends with its conversation', async ({

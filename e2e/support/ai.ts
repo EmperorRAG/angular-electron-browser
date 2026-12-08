@@ -139,6 +139,102 @@ export function askAndTakeBack(page: Page, count: number): Promise<number> {
   }, count);
 }
 
+/** What the page's own script was given at each step of `talkItThrough`. */
+export interface TalkedThrough {
+  /** The most tokens a conversation may hold. */
+  readonly window: number;
+  /** What a message was said to take, before it was added. */
+  readonly measured: number;
+  /** The tokens the conversation held: as it began, with the message added, and after its first answer. */
+  readonly usage: readonly number[];
+  /** The answer to `/turns`, asked of the conversation with the message added. */
+  readonly turns: string;
+  /** The copy: what it held as it was made, and its answers to `/turns` and `/system`. */
+  readonly copy: { readonly usage: number; readonly turns: string; readonly system: string };
+  /** The answer to `/turns` from the conversation that was copied, after the copy had been asked twice. */
+  readonly turnsBesideCopy: string;
+  /** What asking the copy gave once it had been ended: an error's name. */
+  readonly copyEnded: string;
+  /** The answer to `/turns` after two more messages were added, one of the page's and one of the model's. */
+  readonly turnsAfterTwo: string;
+  /** An answer that goes on from words the page gave, and the tokens that asking for it added. */
+  readonly goesOn: { readonly answer: string; readonly added: number };
+  /** What asking gave once the conversation itself had been ended: an error's name. */
+  readonly ended: string;
+}
+
+/**
+ * Holds a conversation from the page's own script, through the calls that the page's buttons do not make: it
+ * measures a message and adds it without asking, copies the conversation and ends the copy, adds messages of
+ * both sides, and asks for an answer that goes on from given words. `system` is the conversation's system
+ * prompt.
+ */
+export function talkItThrough(page: Page, system: string): Promise<TalkedThrough> {
+  return page.evaluate(async (systemPrompt) => {
+    interface Conversation {
+      readonly contextUsage: number;
+      readonly contextWindow: number;
+      append(input: unknown): Promise<void>;
+      clone(): Promise<Conversation>;
+      prompt(input: unknown): Promise<string>;
+      measureContextUsage(input: unknown): Promise<number>;
+      destroy(): void;
+    }
+    const { LanguageModel } = globalThis as unknown as {
+      LanguageModel: { create(options: object): Promise<Conversation> };
+    };
+    const nameOf = (error: unknown): string => (error instanceof Error ? error.name : 'refused');
+
+    const conversation = await LanguageModel.create({
+      initialPrompts: [{ role: 'system', content: systemPrompt }],
+    });
+    const window = conversation.contextWindow;
+    const began = conversation.contextUsage;
+    const measured = await conversation.measureContextUsage('The tide is in.');
+    await conversation.append('The tide is in.');
+    const added = conversation.contextUsage;
+    const turns = await conversation.prompt('/turns');
+    const answered = conversation.contextUsage;
+
+    const copy = await conversation.clone();
+    const copied = {
+      usage: copy.contextUsage,
+      turns: await copy.prompt('/turns'),
+      system: await copy.prompt('/system'),
+    };
+    const turnsBesideCopy = await conversation.prompt('/turns');
+    copy.destroy();
+    const copyEnded = await copy.prompt('/turns').catch(nameOf);
+
+    await conversation.append([
+      { role: 'user', content: 'Is it high?' },
+      { role: 'assistant', content: 'It is.' },
+    ]);
+    const turnsAfterTwo = await conversation.prompt('/turns');
+    const before = conversation.contextUsage;
+    const answer = await conversation.prompt([
+      { role: 'user', content: '/words 3' },
+      { role: 'assistant', content: 'So: ', prefix: true },
+    ]);
+    const goesOn = { answer, added: conversation.contextUsage - before };
+    conversation.destroy();
+    const ended = await conversation.prompt('/turns').catch(nameOf);
+
+    return {
+      window,
+      measured,
+      usage: [began, added, answered],
+      turns,
+      copy: copied,
+      turnsBesideCopy,
+      copyEnded,
+      turnsAfterTwo,
+      goesOn,
+      ended,
+    };
+  }, system);
+}
+
 export const prompts = async (ui: Page): Promise<readonly Prompt[]> =>
   (await slice(ui, 'prompts')).prompts;
 
@@ -164,6 +260,23 @@ export async function onlyPrompt(ui: Page): Promise<Prompt> {
     throw new Error('The question went away.');
   }
   return prompt;
+}
+
+/**
+ * Presses Allow in the window's own question about a site, as a person does, and waits until the question has
+ * gone. A yes counts only once the question has been on show for half a second (sooner, nobody can have read
+ * it), so a press that came too soon is made again.
+ */
+export async function pressAllow(ui: Page): Promise<void> {
+  const question = ui.locator('ori-permission-prompt');
+  const allow = question.getByRole('button', { name: 'Allow' });
+  await expect(async () => {
+    if (await allow.count()) {
+      // The question may go between the look and the press: the look after it says which.
+      await allow.click({ timeout: 1_000 }).catch(() => undefined);
+    }
+    await expect(question).toHaveCount(0, { timeout: 250 });
+  }).toPass();
 }
 
 /** Starts a conversation and answers the question it brings. */
