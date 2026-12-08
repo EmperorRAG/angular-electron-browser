@@ -60,9 +60,25 @@ describe('OriPermissionPrompt', () => {
     expect(named('aria-describedby')).toBe('Use your camera');
   });
 
+  it('names the site that asks exactly: `www.` is part of who asks, and so is a port', async () => {
+    const { fixture, named } = await render((host) => host.origin.set('https://www.meet.example'));
+    expect(named('aria-labelledby')).toBe('www.meet.example wants to');
+
+    fixture.componentInstance.origin.set('https://www.meet.example:8443');
+    await fixture.whenStable();
+    expect(named('aria-labelledby')).toBe('www.meet.example:8443 wants to');
+  });
+
   it('shows an asker that is no web address as it is: a page opened from a file has no host', async () => {
-    const { named } = await render((host) => host.origin.set('This file'));
+    const { fixture, named } = await render((host) => host.origin.set('This file'));
     expect(named('aria-labelledby')).toBe('This file wants to');
+
+    // Nor is a name that only parses as an address of another kind.
+    for (const text of ['file://', 'localhost:4200', 'mailto:crew@meet.example']) {
+      fixture.componentInstance.origin.set(text);
+      await fixture.whenStable();
+      expect(named('aria-labelledby')).toBe(`${text} wants to`);
+    }
   });
 
   it('follows the origin and the permission it is given', async () => {

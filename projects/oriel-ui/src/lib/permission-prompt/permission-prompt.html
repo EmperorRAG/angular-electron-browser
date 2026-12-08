@@ -1,5 +1,5 @@
 <header class="ori-permission-prompt__header">
-  <h2 class="ori-permission-prompt__title" [id]="titleId">{{ origin() | oriDisplayUrl: 'host' }} wants to</h2>
+  <h2 class="ori-permission-prompt__title" [id]="titleId">{{ asker() }} wants to</h2>
   <button matIconButton type="button" aria-label="Dismiss" (click)="dismissed.emit()">
     <mat-icon svgIcon="ori:close" aria-hidden="true" />
   </button>

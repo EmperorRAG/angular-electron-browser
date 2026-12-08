@@ -225,6 +225,14 @@ describe('PromptLayer', () => {
       expect(sent('prompt:permission')).toEqual([{ id: 'seed-p1', allow: true, remember: false }]);
     });
 
+    it('names the site that asks by its host exactly, as Settings lists the answer it keeps', async () => {
+      const fixture = await render({ ...permission, origin: 'https://www.maps.example:8443' });
+
+      expect(need(fixture, 'ori-permission-prompt').querySelector('h2')?.textContent?.trim()).toBe(
+        'www.maps.example:8443 wants to',
+      );
+    });
+
     it('calls a page opened from a file "This file", and offers nothing to remember for it', async () => {
       // As the main process asks for such a page: under the origin every local file shares, never to be kept.
       const fixture = await render({ ...permission, origin: 'file://', rememberable: false });
