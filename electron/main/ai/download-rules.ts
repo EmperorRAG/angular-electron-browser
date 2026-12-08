@@ -56,15 +56,17 @@ const LOCAL_ENDINGS: readonly string[] = [
 
 /**
  * Whether a host is named the way a server out on the internet is: by a name of more than one part. A number,
- * a name of one part and a name of the local network are not. The pinned address has such a name, and so has
- * every address it is known to send a request on to; an answer that sends one to this computer or into the
- * network behind it is not followed. (A name out on the internet may still stand for an address in there: that
- * is not looked up.)
+ * a name of one part, a name with a part that is empty (`nas.lan..` would hide its ending behind one) and a
+ * name of the local network are not. The pinned address has such a name, and so has every address it is known
+ * to send a request on to; an answer that sends one to this computer or into the network behind it is not
+ * followed. (A name out on the internet may still stand for an address in there: that is not looked up.)
  */
 export function isPublicHost(hostname: string): boolean {
   const name = hostname.toLowerCase().replace(/\.$/, '');
+  const parts = name.split('.');
   return (
-    name.includes('.') &&
+    parts.length > 1 &&
+    !parts.includes('') &&
     !NUMBERED_HOST.test(name) &&
     !LOCAL_ENDINGS.some((ending) => name.endsWith(ending))
   );

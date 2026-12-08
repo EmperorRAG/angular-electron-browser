@@ -178,6 +178,12 @@ describe('isPublicHost', () => {
       'Files.LAN.',
       'wiki.corp',
       'app.test',
+      // A part with nothing in it is no part of a server's name, wherever it stands.
+      'nas.lan..',
+      'printer.local..',
+      'models.example..',
+      '.models.example',
+      'models..example',
       '127.0.0.1',
       '10.1.2.3',
       '[::1]',
