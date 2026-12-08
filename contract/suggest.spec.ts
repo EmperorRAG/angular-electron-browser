@@ -1,10 +1,20 @@
 import { describe, expect, it } from 'vitest';
 
-import type { OriBookmark, OriSuggestion } from '../projects/oriel-ui/src/lib/models';
+import type {
+  OriBookmark,
+  OriSuggestion,
+  OriTabSuggestion,
+} from '../projects/oriel-ui/src/lib/models';
 import { MAX_URL_LENGTH } from './guards';
 import { resolveNavigation, searchUrl } from './navigation';
 import type { HistoryIndexEntry } from './history';
-import { MAX_SUGGESTIONS, suggest, type SuggestSources } from './suggest';
+import {
+  MAX_SUGGESTIONS,
+  MAX_TAB_SUGGESTIONS,
+  suggest,
+  type SuggestSources,
+  type SuggestTab,
+} from './suggest';
 
 const TEMPLATE = 'https://search.example/?q=%s';
 const DOCS = 'https://docs.example/guide/signals';
@@ -16,10 +26,13 @@ const folder = (title: string, children: readonly OriBookmark[]): OriBookmark =>
   title,
   children,
 });
+const tab = (id: string, url: string, title = ''): SuggestTab => ({ id, title, url });
 const sources = (
   history: readonly HistoryIndexEntry[] = [],
   bookmarks: readonly OriBookmark[] = [],
-): SuggestSources => ({ history, bookmarks, searchTemplate: TEMPLATE });
+  tabs: readonly SuggestTab[] = [],
+  activeTabId: string | null = null,
+): SuggestSources => ({ history, bookmarks, searchTemplate: TEMPLATE, tabs, activeTabId });
 
 const isPage = (entry: OriSuggestion): boolean =>
   entry.kind === 'history' || entry.kind === 'bookmark';
@@ -110,10 +123,10 @@ describe('suggest: what Enter does comes first', () => {
   });
 
   it('uses the search engine it is given, and the default one when that cannot carry a search', () => {
-    const engine = { history: [], bookmarks: [], searchTemplate: 'https://find.example/s/%s' };
+    const engine = { ...sources(), searchTemplate: 'https://find.example/s/%s' };
     expect(suggest('tide times', engine)[0]?.url).toBe('https://find.example/s/tide%20times');
     expect(suggest('example.com', engine)[1]?.url).toBe('https://find.example/s/example.com');
-    const broken = { history: [], bookmarks: [], searchTemplate: 'javascript:alert("%s")' };
+    const broken = { ...sources(), searchTemplate: 'javascript:alert("%s")' };
     expect(suggest('tide times', broken)[0]?.url).toBe(searchUrl('tide times'));
     expect(suggest('example.com', broken)[1]?.url).toBe(searchUrl('example.com'));
   });
@@ -531,6 +544,199 @@ describe('suggest: what is never listed', () => {
   });
 });
 
+describe('suggest: open tabs', () => {
+  const TIDES = 'https://tides.example/za/hout-bay';
+  const tabs = (text: string, from: SuggestSources): readonly OriTabSuggestion[] =>
+    suggest(text, from).filter((entry): entry is OriTabSuggestion => entry.kind === 'tab');
+
+  it('offers a tab that matches, by its own title, to switch to', () => {
+    const from = sources(
+      [],
+      [],
+      [tab('t1', 'https://news.example/'), tab('t2', TIDES, 'Tide times')],
+    );
+    expect(suggest('tide', from)).toEqual([
+      searchEntry('tide'),
+      {
+        id: expect.stringMatching(/^ori-suggest-[a-z0-9]+$/),
+        kind: 'tab',
+        title: 'Tide times',
+        url: TIDES,
+        tabId: 't2',
+      },
+    ]);
+  });
+
+  it('matches a tab by its address and by the titles its address is known by', () => {
+    const from = sources(
+      [visit(TIDES, 'Harbour almanac')],
+      [bookmark(TIDES, 'Surf check')],
+      [tab('t2', TIDES, 'Tide times')],
+    );
+    for (const text of ['tides.example', 'hout bay', 'almanac', 'surf check', 'tide times']) {
+      expect(tabs(text, from).map((entry) => entry.tabId)).toEqual(['t2']);
+    }
+    expect(tabs('ferry', from)).toEqual([]);
+  });
+
+  it('shows the address of a tab that has no title', () => {
+    const from = sources([], [], [tab('t2', TIDES, '  ')]);
+    expect(tabs('tides', from)[0]?.title).toBe(TIDES);
+  });
+
+  it('never offers the active tab', () => {
+    const from = sources([], [], [tab('t1', TIDES, 'Tide times')], 't1');
+    expect(tabs('tide', from)).toEqual([]);
+  });
+
+  it.each([
+    ['a sign-in', 'https://user:pw@tides.example/'],
+    ['an Oriel page', 'oriel://history'],
+    ['a blank page', 'about:blank'],
+    ['data', 'data:text/html,tide'],
+    ['a script', 'javascript:tide()'],
+    ['no address', ''],
+  ])('never offers a tab with %s', (_, url) => {
+    const from = sources([], [], [tab('t2', url, 'Tide times')]);
+    expect(tabs('tide', from)).toEqual([]);
+  });
+
+  it('offers a tab with a file in it', () => {
+    const from = sources([], [], [tab('t2', 'file:///Users/a/tide table.html', 'Tide table')]);
+    expect(tabs('tide', from).map((entry) => entry.url)).toEqual([
+      'file:///Users/a/tide%20table.html',
+    ]);
+  });
+
+  it('offers no tab to text that asks for a search', () => {
+    const from = sources([], [], [tab('t2', TIDES, 'Tide times')]);
+    expect(suggest('?tide', from)).toEqual([searchEntry('tide')]);
+  });
+
+  it('lists two tabs on one address once, as the first in the strip', () => {
+    const from = sources(
+      [],
+      [],
+      [tab('t2', `${TIDES}/`, 'Tide times'), tab('t3', TIDES, 'Tide times again')],
+    );
+    expect(tabs('tide', from).map((entry) => entry.tabId)).toEqual(['t2']);
+    // The first is the active tab: the other one is offered.
+    const fromActive = { ...from, activeTabId: 't2' };
+    expect(tabs('tide', fromActive).map((entry) => entry.tabId)).toEqual(['t3']);
+  });
+
+  it('takes the place of the bookmark and the history entry of its address', () => {
+    const OTHER = 'https://tides.example/za/kalk-bay';
+    const from = sources(
+      [visit(TIDES, 'Tide times, Hout Bay'), visit(OTHER, 'Tide times, Kalk Bay')],
+      [bookmark(`${TIDES}/`, 'Hout Bay tides')],
+      [tab('t2', TIDES, 'Tide times, Hout Bay')],
+    );
+    expect(
+      suggest('tide', from)
+        .slice(1)
+        .map((entry) => [entry.kind, entry.url]),
+    ).toEqual([
+      ['tab', TIDES],
+      ['history', OTHER],
+    ]);
+  });
+
+  it('is worth one recent visit more than its address', () => {
+    const OTHER = 'https://tides.example/za/kalk';
+    const history = [visit(TIDES, 'Tide times', 100), visit(OTHER, 'Tide times', 100)];
+    // The shorter address comes first while neither is open.
+    expect(addresses('tide', sources(history))).toEqual([OTHER, TIDES]);
+    const from = sources(history, [], [tab('t2', TIDES, 'Tide times')]);
+    expect(
+      suggest('tide', from)
+        .slice(1)
+        .map((entry) => entry.url),
+    ).toEqual([TIDES, OTHER]);
+    // Being open is worth as much as being a bookmark, and a bookmark that is open is worth both.
+    const level = sources(history, [bookmark(OTHER, 'Tide times')], [tab('t2', TIDES)]);
+    expect(
+      suggest('tide', level)
+        .slice(1)
+        .map((entry) => entry.kind),
+    ).toEqual(['bookmark', 'tab']);
+    const both = sources(
+      history,
+      [bookmark(OTHER, 'Tide times'), bookmark(TIDES, 'Tide times')],
+      [tab('t2', TIDES)],
+    );
+    expect(
+      suggest('tide', both)
+        .slice(1)
+        .map((entry) => entry.kind),
+    ).toEqual(['tab', 'bookmark']);
+  });
+
+  it(`lists at most ${MAX_TAB_SUGGESTIONS} tabs, the best, and the history of the others`, () => {
+    const history = Array.from({ length: 5 }, (_, index) =>
+      visit(`https://tides.example/${index}`, 'Tide', 10 ** index),
+    );
+    const open = history.map((entry, index) => tab(`t${index}`, entry.url, 'Tide'));
+    const list = suggest('tide', sources(history, [], open));
+    expect(list.map((entry) => [entry.kind, entry.url])).toEqual([
+      ['search', searchUrl('tide', TEMPLATE)],
+      ['tab', 'https://tides.example/4'],
+      ['tab', 'https://tides.example/3'],
+      ['tab', 'https://tides.example/2'],
+      ['history', 'https://tides.example/1'],
+      ['history', 'https://tides.example/0'],
+    ]);
+  });
+
+  it('lists the tab on the typed address after the address, and Enter still loads the address here', () => {
+    const from = sources(
+      [visit(TIDES, 'Tide times, Hout Bay')],
+      [],
+      [tab('t2', TIDES, 'Hout Bay (open)')],
+    );
+    const list = suggest('tides.example/za/hout-bay', from);
+    expect(list.map((entry) => [entry.kind, entry.title, entry.url])).toEqual([
+      ['url', 'Tide times, Hout Bay', TIDES],
+      ['tab', 'Hout Bay (open)', TIDES],
+      [
+        'search',
+        'tides.example/za/hout-bay — search',
+        searchUrl('tides.example/za/hout-bay', TEMPLATE),
+      ],
+    ]);
+    expect(list[1]).toMatchObject({ tabId: 't2' });
+  });
+
+  it('counts the tab on the typed address among the tabs', () => {
+    const open = ['', '/a', '/b', '/c', '/d'].map((path, index) =>
+      tab(`t${index}`, `https://tides.example/0${path}`, 'Tide'),
+    );
+    const list = suggest('tides.example/0', sources([], [], open));
+    expect(list.map((entry) => [entry.kind, entry.url])).toEqual([
+      ['url', 'https://tides.example/0'],
+      ['tab', 'https://tides.example/0'],
+      ['search', searchUrl('tides.example/0', TEMPLATE)],
+      ['tab', 'https://tides.example/0/a'],
+      ['tab', 'https://tides.example/0/b'],
+    ]);
+  });
+
+  it('gives a tab an id of its own, the same every time, with nothing of its address in it', () => {
+    const from = sources([], [], [tab('t2', TIDES, 'Tide times')]);
+    const [address, open] = suggest('tides.example/za/hout-bay', from);
+    expect(open?.id).toMatch(/^ori-suggest-[a-z0-9]+$/);
+    expect(open?.id).not.toBe(address?.id);
+    expect(tabs('tide', from)[0]?.id).toBe(open?.id);
+    expect(tabs('hout', { ...from, tabs: [tab('t9', `${TIDES}/`, 'Tide times')] })[0]?.id).toBe(
+      open?.id,
+    );
+    // The page's own id, were it listed, is not the tab's.
+    const page = suggest('hout', sources([visit(TIDES, 'Tide times')])).find(isPage);
+    expect(page?.id).toMatch(/^ori-suggest-[a-z0-9]+$/);
+    expect(page?.id).not.toBe(open?.id);
+  });
+});
+
 describe('suggest: ids', () => {
   const world = sources(
     [
@@ -596,6 +802,17 @@ describe('suggest: every list', () => {
         bookmark('HTTPS://EXAMPLE.COM', 'Example, typed by hand'),
       ]),
     ],
+    [
+      tab('t1', 'https://example.com/', 'Example (this tab)'),
+      tab('t2', 'https://tides.example/za/hout-bay', 'Tide times, Hout Bay'),
+      tab('t3', `${DOCS}/`, 'Signals guide'),
+      tab('t4', 'https://notes.example/', ''),
+      tab('t5', 'file:///Users/a/notes file.html', 'Notes'),
+      tab('t6', 'https://user:pw@secret.example/', 'a e example tide docs'),
+      tab('t7', 'oriel://settings', 'a e example tide docs'),
+      tab('t8', 'about:blank', 'a e example tide docs'),
+    ],
+    't1',
   );
   const typed = [
     'e',
@@ -632,8 +849,12 @@ describe('suggest: every list', () => {
     expect(list.length).toBeGreaterThan(0);
     expect(list.length).toBeLessThanOrEqual(MAX_SUGGESTIONS);
     expect(new Set(list.map((entry) => entry.id)).size).toBe(list.length);
-    // The address is the value of an option: choosing one of two equal values could not be told apart.
-    expect(new Set(list.map((entry) => entry.url)).size).toBe(list.length);
+    // An address is listed once, and once more as the tab it is open in.
+    const pagesListed = list.filter((entry) => entry.kind !== 'tab');
+    const tabsListed = list.filter((entry) => entry.kind === 'tab');
+    expect(new Set(pagesListed.map((entry) => entry.url)).size).toBe(pagesListed.length);
+    expect(new Set(tabsListed.map((entry) => entry.url)).size).toBe(tabsListed.length);
+    expect(tabsListed.length).toBeLessThanOrEqual(MAX_TAB_SUGGESTIONS);
     expect(list[0]?.url).toBe(resolveNavigation(text, TEMPLATE)?.url);
     expect(list.filter((entry) => entry.kind === 'search')).toHaveLength(1);
     for (const entry of list) {
@@ -641,7 +862,11 @@ describe('suggest: every list', () => {
       expect(entry.title.trim()).not.toBe('');
       // The window sends what is chosen through `resolveNavigation`: it must go exactly there.
       expect(resolveNavigation(entry.url, TEMPLATE)).toEqual({ kind: 'url', url: entry.url });
-      if (isPage(entry)) {
+      if (entry.kind === 'tab') {
+        expect(entry.tabId).not.toBe('t1');
+        expect(['t2', 't3', 't4', 't5']).toContain(entry.tabId);
+      }
+      if (isPage(entry) || entry.kind === 'tab') {
         expect(entry.url).toMatch(/^(?:https?|file):\/\//);
         expect(new URL(entry.url).href).toBe(entry.url);
         expect(new URL(entry.url).username).toBe('');
@@ -747,11 +972,14 @@ describe('suggest: speed', () => {
       ),
     ),
   );
-  const world = sources(history, bookmarks);
+  const open = Array.from({ length: 100 }, (_, index) =>
+    tab(`t${index}`, history[index * 7]?.url ?? '', `${pick(WORDS)} ${index}`),
+  );
+  const world = sources(history, bookmarks, open, 't0');
 
   // The real cost is a few milliseconds. The bound is loose, so that a busy machine does not fail the run.
   it.each(['s', 'signals', 'signals guide', 'docs.example/gui', 'cafe', 'zzzz', 'a b c d e f'])(
-    'answers %j from 5,000 history entries and 500 bookmarks in under 100 ms',
+    'answers %j from 5,000 history entries, 500 bookmarks and 100 tabs in under 100 ms',
     (text) => {
       suggest(text, world);
       const start = performance.now();

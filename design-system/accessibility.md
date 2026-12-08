@@ -30,7 +30,7 @@ Oriel targets **WCAG 2.2 Level AA as a hard floor** and meets **Level AAA by def
 | --- | --- | --- |
 | Tab strip | `tablist` / `tab` (Angular Aria `ngTabs`, `ngTabList`, `ngTab`), roving `tabindex`, explicit activation (Enter/Space) | ARIA 1.2: `tab` has **presentational children** and a `tablist` may own only tabs, so close buttons are **siblings outside the tablist**, placed over their tab with CSS anchor positioning. Tab state that is only visual (pinned, loading, playing audio, crashed) is part of the tab's accessible name, which starts with the visible title (2.5.3). `aria-keyshortcuts` lists Delete and Control+Shift+PageUp/PageDown. |
 | Navigation and action bars | `toolbar` (Angular Aria `ngToolbar`), one Tab stop, arrow keys inside | Disabled items stay focusable with `aria-disabled="true"` (`MAT_BUTTON_CONFIG.disabledInteractive`). Text fields are never inside a horizontal toolbar: the omnibox sits beside it. |
-| Omnibox | editable `combobox` with a `listbox` popup (ARIA 1.2: `role="combobox"` on the `<input>`) | `aria-expanded`, `aria-controls`, `aria-autocomplete="list"`, `aria-activedescendant`; focus never leaves the input. Each option's name is its visible text plus a visually hidden kind (“Bookmark:”). |
+| Omnibox | editable `combobox` with a `listbox` popup (ARIA 1.2: `role="combobox"` on the `<input>`) | `aria-expanded`, `aria-controls`, `aria-autocomplete="list"`, `aria-activedescendant`; focus never leaves the input. Each option's name is its visible text plus a visually hidden kind (“Bookmark:”). An open tab's option starts “Switch to tab:”; its visible tag with the same words is `aria-hidden`. |
 | Bookmark bar | `toolbar`; folders are menu buttons (`aria-haspopup="menu"`) | |
 | Menus (app, tab context) | Material `menu` / `menuitem` | Shortcut hints are `aria-hidden`; the item carries `aria-keyshortcuts` through `oriShortcut` (`oriShortcutScope="none"`). |
 | Find bar | `search` landmark; the count is said through the CDK `LiveAnnouncer` | The count is said once it has held still, not at every letter. Enter / Shift+Enter / Escape are announced with `aria-keyshortcuts`. |
@@ -46,7 +46,7 @@ Oriel targets **WCAG 2.2 Level AA as a hard floor** and meets **Level AAA by def
 | Anywhere | Mod+T new tab · Mod+W close tab · Mod+L or Alt+D focus the omnibox · Mod+F find (Mod = ⌘ on macOS, Ctrl elsewhere) |
 | Tab strip | ← → Home End move · Enter/Space activate · Delete close · Ctrl+Shift+PageUp/PageDown move tab · Shift+F10 / context-menu key: tab menu |
 | Toolbars | Tab enters and leaves; ← → Home End move between actions |
-| Omnibox | type to search · ↓ ↑ through suggestions · Enter go · Escape restore the page address |
+| Omnibox | type to search · ↓ ↑ through suggestions · Enter go, or switch to the open tab · Escape restore the page address |
 | Find bar | Enter next · Shift+Enter previous · Escape close |
 
 ## Rules for anything new

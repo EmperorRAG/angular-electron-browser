@@ -72,14 +72,19 @@
           <div
             ngOption
             class="ori-omnibox__option"
-            [value]="option.suggestion.url"
+            [class.ori-omnibox__option--tab]="option.suggestion.kind === 'tab'"
+            [value]="option.suggestion.id"
             [label]="option.suggestion.url"
-            (click)="pick(option.suggestion.url)"
+            (click)="choose(option.suggestion)"
           >
             <span class="ori-omnibox__visually-hidden">{{ option.kind }}: </span>
             <mat-icon [svgIcon]="option.icon" aria-hidden="true" />
             <span class="ori-omnibox__option-title">{{ option.suggestion.title }}</span>
             <span class="ori-omnibox__option-url">{{ option.suggestion.url | oriDisplayUrl }}</span>
+            @if (option.suggestion.kind === 'tab') {
+              <!-- Said already: the option's name starts with it. -->
+              <span class="ori-omnibox__option-tag" aria-hidden="true">{{ option.kind }}</span>
+            }
           </div>
         }
       </div>

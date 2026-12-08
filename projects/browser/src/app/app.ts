@@ -128,14 +128,28 @@ export class App {
     }
   });
 
-  protected activate(id: string | undefined): void {
+  /** Resolves whether the tab was made the active one. */
+  protected activate(id: string | undefined): Promise<boolean> {
     if (!id || id === this.state.activeId()) {
-      return;
+      return Promise.resolve(false);
     }
     this.selectedId.set(id);
-    void this.bridge.invoke('tab:activate', { id }).then((found) => {
+    return this.bridge.invoke('tab:activate', { id }).then((found) => {
       if (!found) {
         this.selectedId.set(this.state.activeId() ?? undefined);
+      }
+      return found;
+    });
+  }
+
+  /**
+   * An open tab chosen in the address bar: it is shown, and the keyboard goes into its page. The main process
+   * publishes the new active tab before it answers, so the page area is the new tab's by then.
+   */
+  protected switchToTab(id: string): void {
+    void this.activate(id).then((found) => {
+      if (found && this.state.activeId() === id) {
+        this.landing.enter();
       }
     });
   }

@@ -49,7 +49,8 @@ interface TextSource {
  *
  * A custom Signal Forms control: it implements `FormValueControl<string>`, so it binds with `[formField]`. Its
  * `value` is the edit buffer, what the person typed: empty when they are not editing. Feed it to your suggestion
- * source and pass the results back through `suggestions`.
+ * source and pass the results back through `suggestions`. A suggestion of kind `tab` is an open tab: choosing it
+ * emits `switchTab` with the tab's id, never `navigate`.
  *
  * Shows the readable URL until focused, then the full URL, all selected (`oriAutoSelect`). `shortcut` (Mod+L
  * and Alt+D by default) focuses it from anywhere, unless `shortcuts` is off.
@@ -100,6 +101,8 @@ export class OriOmnibox implements FormValueControl<string> {
 
   /** A URL or search text the user committed (Enter, or a chosen suggestion). */
   readonly navigate = output<string>();
+  /** The id of the open tab the person chose to switch to (a suggestion of kind `tab`). Nothing is loaded. */
+  readonly switchTab = output<string>();
   readonly siteInfo = output<void>();
   /** Marks the field touched when focus leaves it (the Signal Forms contract). */
   readonly touch = output<void>();
@@ -127,6 +130,7 @@ export class OriOmnibox implements FormValueControl<string> {
   });
   /** The list of suggestions is open. A new page closes it. */
   protected readonly expanded = linkedSignal({ source: this.url, computation: () => false });
+  /** The id of the highlighted suggestion. */
   protected readonly chosen = signal<string[]>([]);
 
   protected readonly shown = computed(() => (this.editing() ? this.text() : toDisplayUrl(this.text())));
@@ -159,12 +163,27 @@ export class OriOmnibox implements FormValueControl<string> {
    */
   protected commit(event: Event): void {
     event.preventDefault();
-    const choice = this.popupOpen() ? this.chosen()[0] : undefined;
-    this.go(choice ?? this.text().trim());
+    const id = this.popupOpen() ? this.chosen()[0] : undefined;
+    const choice = id === undefined ? undefined : this.suggestions().find((each) => each.id === id);
+    if (choice) {
+      this.choose(choice);
+    } else {
+      this.go(this.text().trim());
+    }
   }
 
-  protected pick(url: string): void {
-    this.go(url);
+  /** A suggestion chosen with Enter or a click: a page to load, or an open tab to switch to. */
+  protected choose(suggestion: OriSuggestion): void {
+    if (suggestion.kind !== 'tab') {
+      this.go(suggestion.url);
+      return;
+    }
+    // This tab stays on its own page: the field shows its address again.
+    this.expanded.set(false);
+    this.chosen.set([]);
+    this.value.set('');
+    this.text.set(this.url());
+    this.switchTab.emit(suggestion.tabId);
   }
 
   private go(target: string): void {

@@ -22,6 +22,7 @@ const RADIO = 'http://radio.example/live';
       [shortcut]="shortcut()"
       (valueChange)="typed.push($event)"
       (navigate)="navigated.push($event)"
+      (switchTab)="switched.push($event)"
     />
     <input id="other" aria-label="Another field" />
   `,
@@ -37,7 +38,20 @@ class Host {
   readonly shortcut = signal('Mod+L Alt+D');
   readonly typed: string[] = [];
   readonly navigated: string[] = [];
+  readonly switched: string[] = [];
 }
+
+/** What a shell offers for "radio.example/live" when that page is open in another tab. */
+const RADIO_SUGGESTIONS: readonly OriSuggestion[] = [
+  { id: 'ori-suggest-url', kind: 'url', title: 'Harbour Radio', url: RADIO },
+  { id: 'ori-suggest-tab1', kind: 'tab', title: 'Harbour Radio', url: RADIO, tabId: 'tab-7' },
+  {
+    id: 'ori-suggest-search',
+    kind: 'search',
+    title: 'radio.example/live — search',
+    url: 'https://search.example/?q=radio.example%2Flive',
+  },
+];
 
 describe('OriOmnibox', () => {
   let fixture: ComponentFixture<Host>;
@@ -162,6 +176,96 @@ describe('OriOmnibox', () => {
       await stable();
 
       expect(host.navigated).toEqual(['tides.example']);
+    });
+  });
+
+  describe('an open tab among the suggestions', () => {
+    const options = () => [...element.querySelectorAll<HTMLElement>('[role="option"]')];
+    const offer = async () => {
+      host.suggestions.set(RADIO_SUGGESTIONS);
+      field().focus();
+      await type('radio.example/live');
+    };
+    const down = async () => {
+      press(field(), { key: 'ArrowDown' });
+      await stable();
+    };
+
+    it('says "Switch to tab" once in the option’s name, and shows it as a tag after the address', async () => {
+      await offer();
+
+      const [page, tab] = options();
+      expect(tab?.classList).toContain('ori-omnibox__option--tab');
+      expect(page?.classList).not.toContain('ori-omnibox__option--tab');
+      const tag = tab?.querySelector('.ori-omnibox__option-tag');
+      expect(tag?.textContent?.trim()).toBe('Switch to tab');
+      expect(tag?.getAttribute('aria-hidden')).toBe('true');
+      expect(tag?.previousElementSibling?.classList).toContain('ori-omnibox__option-url');
+      expect(tab?.querySelector('.ori-omnibox__visually-hidden')?.textContent).toBe(
+        'Switch to tab: ',
+      );
+      expect(page?.querySelector('.ori-omnibox__option-tag')).toBeNull();
+    });
+
+    it('switches to the tab chosen with Enter, loads nothing, and shows this tab’s address again', async () => {
+      await offer();
+      // The first suggestion is highlighted as the list opens.
+      expect(options()[0]?.getAttribute('aria-selected')).toBe('true');
+      await down();
+      expect(options()[1]?.getAttribute('aria-selected')).toBe('true');
+
+      press(field(), { key: 'Enter' });
+      await stable();
+
+      expect(host.switched).toEqual(['tab-7']);
+      expect(host.navigated).toEqual([]);
+      expect(options()).toEqual([]);
+      expect(host.query()).toBe('');
+      expect(field().value).toBe(TIDES);
+    });
+
+    it('switches to the tab chosen with a click', async () => {
+      await offer();
+
+      options()[1]?.click();
+      await stable();
+
+      expect(host.switched).toEqual(['tab-7']);
+      expect(host.navigated).toEqual([]);
+      expect(options()).toEqual([]);
+    });
+
+    it('loads the address chosen beside the tab on the same address', async () => {
+      await offer();
+      await down();
+      press(field(), { key: 'ArrowUp' });
+      await stable();
+      // One of two options with the same address is highlighted, not both.
+      expect(options().map((option) => option.getAttribute('aria-selected'))).toEqual([
+        'true',
+        'false',
+        'false',
+      ]);
+
+      press(field(), { key: 'Enter' });
+      await stable();
+
+      expect(host.navigated).toEqual([RADIO]);
+      expect(host.switched).toEqual([]);
+    });
+
+    it('never switches to a tab that has gone from the list', async () => {
+      await offer();
+      await down();
+      host.suggestions.set([RADIO_SUGGESTIONS[0], RADIO_SUGGESTIONS[2]].filter((each) => !!each));
+      await stable();
+
+      press(field(), { key: 'Enter' });
+      await stable();
+
+      // The list highlights its first suggestion again.
+      expect(host.switched).toEqual([]);
+      expect(host.navigated).toEqual([RADIO]);
     });
   });
 

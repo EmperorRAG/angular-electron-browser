@@ -92,6 +92,36 @@ describe('App', () => {
     expect(options()).toEqual([]);
   });
 
+  it('switches to an open tab chosen in the address bar, loads nothing, and sends the keyboard into its page', async () => {
+    const fixture = await render();
+    const bridge = mockBridge();
+    const radio = await bridge.invoke('tab:new', {
+      url: 'https://harbour-radio.example/schedule',
+      background: true,
+    });
+    await fixture.whenStable();
+    const input = fixture.nativeElement.querySelector('input[role="combobox"]') as HTMLInputElement;
+    input.focus();
+    input.value = 'harbour';
+    input.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    const option = [...fixture.nativeElement.querySelectorAll('[role="option"]')].find(
+      (each: HTMLElement) => each.textContent?.includes('Switch to tab'),
+    ) as HTMLElement;
+    expect(option.textContent).toContain('harbour-radio.example');
+
+    option.click();
+    const channels = (): string[] => bridge.calls.map((call) => call.channel);
+    // Once main has answered, so for the page of the tab switched to: the new tab page it came from has none.
+    await vi.waitFor(() => expect(channels()).toContain('focus:page'));
+    await fixture.whenStable();
+
+    expect(bridge.slice('tabs').activeId).toBe(radio);
+    expect(channels()).not.toContain('nav:go');
+    expect(document.activeElement).not.toBe(input);
+    expect(input.value).toBe('harbour-radio.example/schedule');
+  });
+
   it('says on the site-information button whether its dialog is open', async () => {
     const fixture = await render();
     await mockBridge().invoke('tab:new', { url: 'https://example.com/' });

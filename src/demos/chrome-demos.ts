@@ -16,6 +16,7 @@ import {
   OriPermissionPrompt,
   OriSecurityState,
   OriShortcut,
+  OriSuggestion,
   OriTabData,
   OriTabMove,
   OriTabStrip,
@@ -90,6 +91,7 @@ export class TabStripDemo {
         [suggestions]="suggestions()"
         [formField]="addressForm"
         (navigate)="go($event)"
+        (switchTab)="switchTo($event)"
       />
       <ori-omnibox url="http://radio.example/live" security="insecure" />
       <p class="caption" role="status">{{ status() }}</p>
@@ -106,17 +108,37 @@ export class OmniboxDemo {
   protected readonly query = linkedSignal({ source: this.url, computation: () => '' });
   protected readonly addressForm = form(this.query);
   protected readonly status = signal('Type “sig” or “tide”, then use ↓ and Enter.');
-  /** Suggestions derive from the query — no subscriptions, no manual change detection. */
-  protected readonly suggestions = computed(() => {
+  /**
+   * Suggestions derive from the query — no subscriptions, no manual change detection. The other open tabs come
+   * first, as "Switch to tab", and take the place of their pages in the history.
+   */
+  protected readonly suggestions = computed<readonly OriSuggestion[]>(() => {
     const q = this.query().trim().toLowerCase();
     if (!q) return [];
-    const matches = HISTORY.filter((item) => `${item.title} ${item.url}`.toLowerCase().includes(q));
-    return [searchSuggestion(this.query().trim()), ...matches].slice(0, 6);
+    const matching = (item: { title: string; url: string }) => `${item.title} ${item.url}`.toLowerCase().includes(q);
+    const tabs: OriSuggestion[] = TABS.filter((tab) => tab.url !== this.url() && matching(tab)).map((tab) => ({
+      id: `tab-${tab.id}`,
+      kind: 'tab',
+      title: tab.title,
+      url: tab.url,
+      tabId: tab.id,
+    }));
+    const open = new Set(tabs.map((tab) => tab.url));
+    const pages = HISTORY.filter((item) => matching(item) && !open.has(item.url));
+    return [searchSuggestion(this.query().trim()), ...tabs, ...pages].slice(0, 6);
   });
 
   protected go(target: string): void {
     this.status.set(`Navigate to: ${target}`);
     this.url.set(target.includes('://') ? target : `https://search.example/?q=${encodeURIComponent(target)}`);
+  }
+
+  protected switchTo(id: string): void {
+    const tab = TABS.find((each) => each.id === id);
+    if (tab) {
+      this.status.set(`Switch to tab: ${tab.title}`);
+      this.url.set(tab.url);
+    }
   }
 }
 

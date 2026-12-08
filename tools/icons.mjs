@@ -6,7 +6,7 @@ const ICONS = {
   arrow_back: 'Back', arrow_forward: 'Forward', refresh: 'Reload', close: 'Close / stop loading', home: 'Home', add: 'New tab',
   more_vert: 'App and overflow menus', search: 'Search suggestion', history: 'History suggestion', star: 'Bookmark (not saved)', 'star-fill': 'Bookmark (saved)',
   bookmark: 'Bookmark suggestion', folder: 'Bookmark folder', folder_open: 'Open bookmark folder', extension: 'Extensions', account_circle: 'Profile',
-  download: 'Downloads', tab: 'Tab', open_in_new: 'Open in new tab', content_copy: 'Duplicate', keep: 'Pin tab', keep_off: 'Unpin tab',
+  download: 'Downloads', tab: 'Tab / Switch to tab suggestion', open_in_new: 'Open in new tab', content_copy: 'Duplicate', keep: 'Pin tab', keep_off: 'Unpin tab',
   volume_up: 'Tab playing audio', volume_off: 'Tab muted', keyboard_arrow_up: 'Previous match', keyboard_arrow_down: 'Next match',
   // site security & permissions
   lock: 'Secure connection', warning: 'Not secure / warning', info: 'Site information', tune: 'Site settings',

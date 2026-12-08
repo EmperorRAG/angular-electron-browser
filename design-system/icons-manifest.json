@@ -69,7 +69,7 @@
  },
  {
   "name": "tab",
-  "use": "Tab"
+  "use": "Tab / Switch to tab suggestion"
  },
  {
   "name": "open_in_new",
