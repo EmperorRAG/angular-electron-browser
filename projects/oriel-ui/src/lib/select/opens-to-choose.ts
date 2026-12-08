@@ -23,9 +23,13 @@ const STEPS: ReadonlySet<string> = new Set([
  * the arrow keys and letters only move the mark; Enter, Space, Tab or a click chooses.
  *
  * Material hears the key on the same element, so this listens in the capture phase, which comes first.
+ *
+ * ```html
+ * <mat-select oriOpensToChoose [formField]="form.range">…</mat-select>
+ * ```
  */
 @Directive({ selector: 'mat-select[oriOpensToChoose]' })
-export class OpensToChoose {
+export class OriOpensToChoose {
   private readonly select = inject(MatSelect, { self: true });
   private readonly stopListening = inject(Renderer2).listen(
     inject<ElementRef<HTMLElement>>(ElementRef).nativeElement,

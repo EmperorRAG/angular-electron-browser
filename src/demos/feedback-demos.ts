@@ -107,7 +107,7 @@ export class ClearDataDialogDemo {
 
   protected open(): void {
     this.dialog
-      .open<OriClearDataDialog, void, OriClearDataRequest>(OriClearDataDialog)
+      .open<OriClearDataDialog, void, OriClearDataRequest>(OriClearDataDialog, { maxHeight: 'calc(100vh - 32px)' })
       .afterClosed()
       .subscribe((request) =>
         this.status.set(request ? `Clearing: ${describe(request)}` : 'Cancelled — nothing was cleared.'),

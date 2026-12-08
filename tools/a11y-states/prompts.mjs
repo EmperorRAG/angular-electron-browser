@@ -168,6 +168,28 @@ export const STATES = [
     proof: 'mat-dialog-container ori-clear-data-dialog',
   },
   {
+    // Only the content scrolls: the title and the buttons stay in Material's column, in sight.
+    name: 'clear browsing data in the smallest window, with its buttons in sight',
+    viewport: SMALL,
+    steps: async (page, mock) => {
+      await clearData(page, mock);
+      // Measured once the dialog has grown to its full size.
+      await page.waitForSelector('mat-dialog-container.mdc-dialog--open:not(.mdc-dialog--opening)');
+      await page
+        .locator('mat-dialog-container .mat-mdc-dialog-surface')
+        .evaluate((surface) =>
+          Promise.all(surface.getAnimations().map(({ finished }) => finished)),
+        );
+      const { top, bottom } = await page
+        .locator('mat-dialog-container mat-dialog-actions')
+        .evaluate((actions) => actions.getBoundingClientRect().toJSON());
+      if (top < 0 || bottom > SMALL.height) {
+        throw new Error(`the dialog's buttons are out of sight, from ${top} to ${bottom}`);
+      }
+    },
+    proof: 'mat-dialog-container mat-dialog-actions button[type=submit]',
+  },
+  {
     name: 'clear browsing data over a web page',
     skip: WEB_PAGE,
     steps: async (page, mock) => {

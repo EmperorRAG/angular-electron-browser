@@ -25,7 +25,7 @@ import { MatSelect } from '@angular/material/select';
 import { findBookmark, isWebAddress, MAX_TEXT_LENGTH, type OriBookmark } from '@oriel/contract';
 import { OriAutoSelect } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
-import { OpensToChoose } from '../../shared/opens-to-choose';
+import { OriOpensToChoose } from 'oriel-ui';
 import { BrowserState } from '../../state/browser-state';
 import { destinations, folderLabel } from './bookmark-view';
 
@@ -99,7 +99,7 @@ const BAR = '';
     MatError,
     MatInput,
     MatSelect,
-    OpensToChoose,
+    OriOpensToChoose,
     MatOption,
     MatIcon,
     OriAutoSelect,

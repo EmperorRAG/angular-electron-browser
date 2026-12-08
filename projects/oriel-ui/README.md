@@ -1,6 +1,6 @@
 # oriel-ui
 
-The Oriel design system's Angular library: browser-chrome components (tab strip, navigation toolbar, omnibox, bookmark bar, find bar, permission prompt, download item, theme picker, clear-data dialog), standalone directives (`oriShortcut`, `oriToolbarAction`, `oriFavicon`, `oriAutoSelect`), pipes (`oriKeys`, `oriDisplayUrl`, `oriBytes`), `provideOriel()` and the Sass theme (`styles/`).
+The Oriel design system's Angular library: browser-chrome components (tab strip, navigation toolbar, omnibox, bookmark bar, find bar, permission prompt, download item, theme picker, clear-data dialog), standalone directives (`oriShortcut`, `oriToolbarAction`, `oriFavicon`, `oriAutoSelect`, `oriOpensToChoose`), pipes (`oriKeys`, `oriDisplayUrl`, `oriBytes`), `provideOriel()` and the Sass theme (`styles/`).
 
 - Build: `npm run build:lib` (from the workspace root). Output: `dist/oriel-ui`, with the Sass theme in `dist/oriel-ui/styles`.
 - Usage, code rules and accessibility rules: `design-system/angular.md`, `design-system/accessibility.md` and the per-component READMEs in `design-system/components/`.

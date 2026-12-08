@@ -4,7 +4,8 @@
   <mat-dialog-content class="ori-clear-data__content">
     <mat-form-field>
       <mat-label>Time range</mat-label>
-      <mat-select [formField]="requestForm.range">
+      <!-- An arrow key on the closed list opens it, instead of choosing the next range at once. -->
+      <mat-select oriOpensToChoose [formField]="requestForm.range">
         @for (range of ranges; track range.value) {
           <mat-option [value]="range.value">{{ range.label }}</mat-option>
         }

@@ -29,6 +29,7 @@ protected readonly settingsForm = form(this.settings, settingsSchema, {
 - Use `<form [formRoot]>` with `submission.action`. Never write a `(submit)` handler that reads values by hand.
 - Errors go in `<mat-error>{{ field().errors()[0]?.message }}</mat-error>`. Material shows it when the field is touched and invalid, and links it with `aria-describedby`.
 - Hidden fields are wrapped in `@if (!field().hidden())` and drop out of validation.
+- Give a `mat-select` the `oriOpensToChoose` directive. Left to itself, a closed `mat-select` takes each arrow key, Home, End and letter as a choice. With it, those keys open the list with the current value marked, and only Enter, Space, Tab or a click chooses (the WAI-ARIA select-only combobox).
 - On an invalid submit, say so in a `role="status"` line and move focus to the first invalid field.
 - Reset with `form().reset(defaults)`, which restores the value and the touched and dirty state together.
 - Fields use the outline appearance (`provideOriel()` default). The filled container would put text on `surface-variant`.
