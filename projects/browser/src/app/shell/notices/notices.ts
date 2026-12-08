@@ -18,13 +18,13 @@ import {
   ViewEncapsulation,
 } from '@angular/core';
 import { MatSnackBar } from '@angular/material/snack-bar';
+import { OriNotice, type OriNoticeData } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
 import { PageLanding } from '../../focus/page-landing';
 import { BrowserState } from '../../state/browser-state';
 import { DownloadsOnShow } from '../../state/downloads-on-show';
 import { type Notice, Notifier } from '../../state/notifier';
-import { NoticeBar, type NoticeBarData } from './notice-bar';
 
 /** Has the snack bar's overlay live in the band itself, not in the layer the CDK keeps on top of the window. */
 @Service({ autoProvided: false })
@@ -47,14 +47,14 @@ function withoutFragment(url: string): string {
  * shows, so the page's native view shrinks and the snack bar is never behind it; with nothing to say it takes
  * no room at all.
  *
- * The snack bar is Angular Material's own, which announces the notice politely without taking focus. It has a
- * `MatSnackBar` of its own here whose overlay is a box in the band: not a popover and not in the layer over
- * the window, where the page would cover it.
+ * The snack bar is Angular Material's own, which announces the notice politely without taking focus, and what
+ * is in it is the library's `OriNotice`. It has a `MatSnackBar` of its own here whose overlay is a box in the
+ * band: not a popover and not in the layer over the window, where the page would cover it.
  *
  * No notice leaves because time has passed (WCAG 2.2.1 and 2.2.3; the design system's rule for snack bars):
  * however long the person takes to find it, read it and reach its action, it is still there. It leaves when
  * - its action is taken;
- * - the person sends it off, with its "Dismiss" button or with Escape while focus is in it;
+ * - the person sends it off, with its "Dismiss" button or with Escape while focus is in it (`OriNotice`);
  * - a newer notice takes its place;
  * - the moment has passed: the person has gone on to another tab, or the tab to another page.
  * Focus gets into it with F6 or Tab.
@@ -80,7 +80,6 @@ function withoutFragment(url: string): string {
     '[attr.role]': 'notifier.current() ? "region" : null',
     '[attr.aria-label]': 'notifier.current()?.message',
     '(focusin)': 'focusCameIn($event)',
-    '(keydown.escape)': 'dismissFromKeyboard()',
   },
 })
 export class Notices {
@@ -131,14 +130,22 @@ export class Notices {
     if (!notice) {
       return;
     }
-    const data: NoticeBarData = { notice, dismiss: () => this.leave(notice) };
+    const data: OriNoticeData = { message: notice.message, action: notice.action?.label };
     // The design system's default says the same: no time is set, so the snack bar stays.
     const snackBar = untracked(() =>
-      this.snackBar.openFromComponent(NoticeBar, { data, duration: 0 }),
+      this.snackBar.openFromComponent<OriNotice, OriNoticeData>(OriNotice, { data, duration: 0 }),
     );
+    // What the person does with it. The action is heard of at once; that they sent it off, once it has gone.
     const acted = snackBar.onAction().subscribe(() => this.act(notice));
+    const sentOff = snackBar.afterDismissed().subscribe(({ dismissedByAction }) => {
+      if (!dismissedByAction) {
+        this.leave(notice);
+      }
+    });
     onCleanup(() => {
+      // Before the band dismisses it for reasons of its own, which are not the person's.
       acted.unsubscribe();
+      sentOff.unsubscribe();
       // The notice may be taken away from elsewhere (a newer one, `Notifier.dismiss`) while focus is in it:
       // focus must not fall to the document with the snack bar.
       this.releaseFocus();
@@ -164,25 +171,28 @@ export class Notices {
     }
   }
 
-  /** Escape reaches the band only while focus is in the notice. */
-  protected dismissFromKeyboard(): void {
-    const notice = this.notifier.current();
-    if (notice) {
-      this.leave(notice);
-    }
-  }
-
   private act(notice: Notice): void {
-    // Focus goes back first, so that whatever the action itself focuses keeps it.
-    this.releaseFocus();
+    // Focus is back first, so that whatever the action itself focuses keeps it.
+    this.landIfLetGo();
     notice.action?.run();
     this.notifier.dismiss(notice);
   }
 
   /** The person has sent the notice off. */
   private leave(notice: Notice): void {
-    this.releaseFocus();
+    this.landIfLetGo();
     this.notifier.dismiss(notice);
+  }
+
+  /**
+   * The person has dealt with the notice. `OriNotice` has given focus back to where it came from, or, with
+   * nowhere to give it, let it go: then it was the page's, and the keyboard goes back into the page.
+   */
+  private landIfLetGo(): void {
+    const focused = this.document.activeElement;
+    if (!focused || focused === this.document.body) {
+      this.landing.enter();
+    }
   }
 
   /** Takes focus out of a notice that is about to leave: back to where it came from, or else into the page. */

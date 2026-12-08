@@ -19,5 +19,7 @@ export * from './lib/bookmark-bar/bookmark-bar';
 export * from './lib/find-bar/find-bar';
 export * from './lib/permission-prompt/permission-prompt';
 export * from './lib/download-item/download-item';
+export * from './lib/notice/notice';
 export * from './lib/theme-picker/theme-picker';
 export * from './lib/clear-data-dialog/clear-data-dialog';
+export * from './lib/select/opens-to-choose';

@@ -159,9 +159,14 @@ export class NavToolbarDemo {
   imports: [OriBookmarkBar],
   template: `
     <ori-bookmark-bar [bookmarks]="bookmarks" (openBookmark)="opened.set($event.title)" />
+    <p class="caption">In a narrow window, what does not fit is in “All bookmarks”:</p>
+    <ori-bookmark-bar class="narrow" label="Bookmarks in a narrow window" [bookmarks]="bookmarks" (openBookmark)="opened.set($event.title)" />
     <p class="caption" role="status">{{ opened() ? 'Opened: ' + opened() : 'Arrow keys move between bookmarks.' }}</p>
   `,
-  styles: `.caption { margin: 8px 16px; font: var(--mat-sys-body-medium); color: var(--mat-sys-on-surface-variant); }`,
+  styles: `
+    .caption { margin: 8px 16px; font: var(--mat-sys-body-medium); color: var(--mat-sys-on-surface-variant); }
+    .narrow { max-width: 480px; }
+  `,
 })
 export class BookmarkBarDemo {
   protected readonly bookmarks: readonly OriBookmark[] = BOOKMARKS;

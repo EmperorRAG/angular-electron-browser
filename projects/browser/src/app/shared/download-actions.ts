@@ -4,11 +4,11 @@ import { ORIEL_BRIDGE } from '../bridge/bridge';
 import { Confirm } from './confirm';
 
 /**
- * The first of the buttons the library's download item draws for the state its download is in: "Pause",
- * "Resume", "Show in folder" or "Retry". The item draws other buttons when the state changes, and this is the
- * one that takes focus when the one that had it has gone. It is never the file's name, which opens the file.
+ * The library's download item's primary button: "Pause", "Resume", "Show in folder" or "Retry", one element in
+ * every state. It is what takes focus in an entry whose button with focus has gone with an entry that left the
+ * list. It is never the file's name, which opens the file.
  */
-export const DOWNLOAD_ITEM_ACTION = '.ori-download-item__actions button';
+export const DOWNLOAD_ITEM_ACTION = '.ori-download-item__primary';
 
 /**
  * What a person can do with a download, wherever it is listed (the toolbar's popup, the Downloads page).

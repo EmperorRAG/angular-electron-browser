@@ -13,10 +13,9 @@ import { MatFormField } from '@angular/material/form-field';
 import { MatIcon } from '@angular/material/icon';
 import { MatOption, MatSelect, type MatSelectChange } from '@angular/material/select';
 import { PERMISSION_KINDS, type PermissionSetting } from '@oriel/contract';
-import type { OriPermissionKind } from 'oriel-ui';
+import { OriOpensToChoose, type OriPermissionKind } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { Confirm } from '../../shared/confirm';
-import { OpensToChoose } from '../../shared/opens-to-choose';
 import { PERMISSION_CHOICES } from '../../shared/permission-choices';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
@@ -102,7 +101,7 @@ let nextId = 0;
  */
 @Component({
   selector: 'ori-site-permissions',
-  imports: [MatButton, MatFormField, MatIcon, MatOption, MatSelect, OpensToChoose],
+  imports: [MatButton, MatFormField, MatIcon, MatOption, MatSelect, OriOpensToChoose],
   templateUrl: './site-permissions.html',
   styleUrl: './site-permissions.scss',
 })

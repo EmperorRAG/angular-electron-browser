@@ -56,6 +56,14 @@ export interface OriDownload {
   readonly error?: string;
 }
 
+/** What a notice (`OriNotice`, in Material's snack bar) says, and the words of its one action, if it has one. */
+export interface OriNoticeData {
+  /** One short sentence, with no full stop. */
+  readonly message: string;
+  /** A verb for the one thing to do about it: “Undo”, “Show in folder”. */
+  readonly action?: string;
+}
+
 export type OriPermissionKind =
   | 'camera'
   | 'microphone'

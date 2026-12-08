@@ -24,11 +24,10 @@ import {
   type Settings,
   type TabState,
 } from '@oriel/contract';
-import { OriKeys, OriShortcut, OriThemePicker } from 'oriel-ui';
+import { OriKeys, OriOpensToChoose, OriShortcut, OriThemePicker } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
 import { Confirm } from '../../shared/confirm';
-import { OpensToChoose } from '../../shared/opens-to-choose';
 import { PageHeading } from '../../shared/page-heading';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
@@ -82,8 +81,8 @@ let nextId = 0;
     MatOption,
     MatSelect,
     OnDeviceAi,
-    OpensToChoose,
     OriKeys,
+    OriOpensToChoose,
     OriShortcut,
     OriThemePicker,
     SettingsSwitch,

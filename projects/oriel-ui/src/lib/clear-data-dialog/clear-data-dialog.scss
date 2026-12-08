@@ -1,5 +1,10 @@
-:host {
-  display: block;
+// Material lays a dialog out as a column: the title and the actions stay put and the content scrolls between
+// them. A box for the host or the form would take all three out of that column, and in a short window the whole
+// dialog would scroll, buttons and all. With no boxes of their own, the three are in Material's column. The
+// form still submits: `display` changes its box, not what it is.
+:host,
+.ori-clear-data {
+  display: contents;
 }
 
 .ori-clear-data__content {

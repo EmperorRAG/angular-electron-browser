@@ -86,4 +86,11 @@ $mono-family: ('Google Sans Code', ui-monospace, monospace);
       height: 48px,
     )
   );
+
+  // Snack bars are drawn in the inverse colours, where the primary focus ring all but disappears (1.1 to 1.4
+  // to 1 against the inverse surface). Their buttons' ring is the inverse primary: at least 7:1 on the inverse
+  // surface in all four themes (SC 2.4.13; tools/contrast.mjs checks the pair).
+  .mat-mdc-snack-bar-container {
+    --mat-focus-indicator-border-color: var(--mat-sys-inverse-primary);
+  }
 }

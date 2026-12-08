@@ -22,9 +22,9 @@ interface Kept {
 }
 
 /**
- * Keeps focus in a list whose entries change under the person. A download that finishes draws other buttons, and
- * an entry that is removed in another window leaves this one: the control that had focus is gone, and focus with
- * it. A screen reader is then back at the top of the window, and the keyboard is nowhere.
+ * Keeps focus in a list whose entries change under the person. An entry whose state changes may draw other
+ * buttons, and an entry that is removed in another window leaves this one: the control that had focus is gone,
+ * and focus with it. A screen reader is then back at the top of the window, and the keyboard is nowhere.
  *
  * After every drawing of the window this looks for the control that had focus. When it has gone and nothing
  * else has focus, focus goes to its entry's control of the same kind, or to the first control of that entry
