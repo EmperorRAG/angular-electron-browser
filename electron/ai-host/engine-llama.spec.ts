@@ -6,6 +6,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CHAT_FORMATS } from '../main/ai/catalogue';
 import type { Engine, GenerateOptions, Turn } from './engine';
 import {
+  CHECKPOINTS,
   LLAMA_FORMATS,
   SPARE_TOKENS,
   createLlamaEngine,
@@ -541,6 +542,86 @@ describe('the llama engine, with a small model', { timeout: 120_000 }, () => {
     expect(fewer.stop).toBe('length');
     expect(fewer.text).not.toBe('');
     expect(asked).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets the library keep only a few marks of where a conversation stood', async () => {
+    const sequences = vi.spyOn(library.LlamaContext.prototype, 'getSequence');
+    await created().load(MODEL);
+    expect(sequences).toHaveBeenCalledTimes(1);
+    expect(sequences).toHaveBeenCalledWith({ checkpoints: { max: CHECKPOINTS } });
+    // Left to itself the library keeps 32, each as large as the model's memory of a whole conversation.
+    expect(CHECKPOINTS).toBeLessThanOrEqual(8);
+  });
+
+  it('is done with an answer only once the library has marked where the sequence stands', async () => {
+    const { engine } = await opened();
+    const turns = [user('Once upon a time')];
+    let marked = (): void => undefined;
+    const marks = vi
+      .spyOn(library.LlamaContextSequence.prototype, 'takeCheckpoint')
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            marked = resolve;
+          }),
+      );
+    let done = false;
+    const answering = engine.generate(turns, options({ maxTokens: 4 })).finally(() => {
+      done = true;
+    });
+    await vi.waitFor(() => expect(marks).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The words are written, and the engine is still at work: the host does not say yet that it rests.
+    expect(done).toBe(false);
+    marked();
+    await expect(answering).resolves.toMatchObject({ stop: 'length' });
+
+    // A mark that cannot be made costs the answer nothing.
+    marks.mockRejectedValueOnce(new Error('no room for a mark'));
+    const next = await engine.generate(turns, options({ maxTokens: 4 }));
+    expect(next.stop).toBe('length');
+    expect(next.text).not.toBe('');
+    expect(marks).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops an answer that the library sets about writing from fewer turns than it was given', async () => {
+    const model = { ...MODEL, contextTokens: 256 };
+    const { engine } = await opened(model);
+    const said = [
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined),
+      vi.spyOn(console, 'error').mockImplementation(() => undefined),
+    ];
+    const cleared = vi.spyOn(library.LlamaContextSequence.prototype, 'clearHistory');
+    const answerOf = library.LlamaChat.prototype.generateResponse;
+    vi.spyOn(library.LlamaChat.prototype, 'generateResponse').mockImplementationOnce(function (
+      this: LlamaChat,
+      ...[history, given]: Parameters<LlamaChat['generateResponse']>
+    ) {
+      // As if the host had counted wrong: the library is told of far more room than the context has, so it
+      // reaches the end and makes room by itself.
+      return answerOf.call(this, history, { ...given, maxTokens: 4000 });
+    } as LlamaChat['generateResponse']);
+
+    const turns = [user('Once upon a time there was a little dog who liked to play in the park.')];
+    const given = options({ conversation: 3, maxTokens: 4000 });
+    const failed = await engine.generate(turns, given).then(
+      () => 'answered',
+      (error: unknown) => String(error),
+    );
+    expect(failed).toBe('Error: ai-host: the engine could not answer');
+    // It was stopped where the context ended, not thousands of words later.
+    expect(given.heard.length).toBeGreaterThan(100);
+    expect(given.heard.length).toBeLessThan(model.contextTokens + 16);
+    // Whatever the library had to say about it holds none of the page's words.
+    const printed = JSON.stringify(said.flatMap((each) => each.mock.calls));
+    expect(printed).not.toContain('little dog');
+
+    // What the sequence holds is no longer what the host gave it: the same conversation starts from nothing.
+    expect(cleared).toHaveBeenCalledTimes(1);
+    const again = await engine.generate(turns, options({ conversation: 3, maxTokens: 6 }));
+    expect(again.stop).toBe('length');
+    expect(again.text).not.toBe('');
+    expect(cleared).toHaveBeenCalledTimes(2);
   });
 
   it('keeps what it worked out for a conversation’s next turn, and lets it go before another’s', async () => {

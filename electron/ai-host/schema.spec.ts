@@ -237,6 +237,48 @@ describe('readSchema', () => {
     }
   });
 
+  it('refuses a count of properties or items that the grammar could not keep', () => {
+    const two = { a: { type: 'string' }, b: { type: 'string' } };
+    const first = [{ type: 'string' }, { type: 'number' }];
+    const cannot: unknown[] = [
+      // Both named properties are always written: at most one of them cannot be kept to.
+      { type: 'object', properties: two, maxProperties: 1 },
+      { type: 'object', properties: two, maxProperties: 0 },
+      { type: 'object', properties: two, additionalProperties: true, maxProperties: 1 },
+      // No property but the named ones is written: at least three cannot be kept to.
+      { type: 'object', properties: two, minProperties: 3 },
+      { type: 'object', properties: two, additionalProperties: false, minProperties: 3 },
+      { type: 'object', minProperties: 1 },
+      // Every item listed first is written.
+      { type: 'array', prefixItems: first, maxItems: 1 },
+      { type: 'array', prefixItems: first, items: { type: 'string' }, maxItems: 0 },
+    ];
+    for (const schema of cannot) {
+      expect(readSchema(schema), JSON.stringify(schema)).toEqual(refused('unsupported'));
+    }
+    const can: unknown[] = [
+      { type: 'object', properties: two, maxProperties: 2 },
+      { type: 'object', properties: two, minProperties: 2 },
+      { type: 'object', properties: two, minProperties: 1, maxProperties: 5 },
+      // Others are allowed, so there can be more than the named ones.
+      { type: 'object', properties: two, additionalProperties: true, minProperties: 3 },
+      {
+        type: 'object',
+        properties: two,
+        additionalProperties: { type: 'number' },
+        minProperties: 3,
+      },
+      { type: 'object', additionalProperties: true, minProperties: 1 },
+      { type: 'object', maxProperties: 0 },
+      { type: 'array', prefixItems: first, maxItems: 2 },
+      { type: 'array', prefixItems: first, minItems: 5 },
+      { type: 'array', maxItems: 0 },
+    ];
+    for (const schema of can) {
+      expect(readSchema(schema).ok, JSON.stringify(schema)).toBe(true);
+    }
+  });
+
   it('refuses a regular expression and everything else that is no schema', () => {
     const wrong: unknown[] = [
       /^[a-z]+$/,

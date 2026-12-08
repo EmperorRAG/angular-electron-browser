@@ -3,11 +3,17 @@
  *
  * What this file holds to:
  * - Page text reaches the model as plain strings in the library's own turns, never as text the library reads
- *   markers in: a page cannot write a turn marker of the model's.
+ *   markers in: a page cannot write one of the model's control tokens. (A model of the `plain` kind has none.
+ *   Its turns are headed by words, which a page can write as well as anybody; that gives a page nothing, since
+ *   it may write every turn of its own conversation anyway.)
  * - One context with one sequence. It holds the turns of one conversation at a time, and is emptied before
  *   another conversation is answered: how long an answer takes says nothing about what another page sent.
  * - The library shortens a conversation by itself when the context runs full, without a word. The host has
- *   counted the turns before it asks, so the answer is cut off (`length`) before that can happen.
+ *   counted the turns before it asks, so the answer is cut off (`length`) before that can happen. Should the
+ *   library set about it all the same, the answer is stopped and is nobody's: no answer is written from fewer
+ *   turns than the host gave.
+ * - No work of the library's is left under way when an answer is done: what it starts and does not wait for is
+ *   waited for here, so that the engine rests when the host says that it does.
  * - Each answer is drawn by a number of its own. Left to itself the library draws by the clock's second, and
  *   two answers of one second would be drawn alike.
  * - Nothing is logged: llama.cpp's own log is off, and no error from here carries text of a page or the model.
@@ -52,6 +58,14 @@ export interface LlamaEngineDeps {
  * left; an answer stops this far short of that.
  */
 export const SPARE_TOKENS = 16;
+
+/**
+ * How many of the library's marks one conversation keeps. A model whose attention slides (Gemma's does) cannot
+ * go back over what it has read, so the library marks where it stood, and reads on from the last mark when a
+ * conversation is taken up again. A conversation grows at its end only, so the last few marks are the ones
+ * ever used. Each holds memory, and left to itself the library keeps 32.
+ */
+export const CHECKPOINTS = 4;
 
 /**
  * How the model picks each word: as Chrome's own model does by default, from the three likeliest, by their
@@ -291,7 +305,7 @@ export function createLlamaEngine(deps: LlamaEngineDeps): Engine {
           // The host counts against the length it was told: a shorter context would drop turns behind its back.
           throw new Error('ai-host: the context is shorter than asked for');
         }
-        const sequence = context.getSequence();
+        const sequence = context.getSequence({ checkpoints: { max: CHECKPOINTS } });
         const writer = write(library);
         const chat = new library.LlamaChat({ contextSequence: sequence, chatWrapper: writer });
         loaded = { named, model, context, sequence, writer, chat, conversation: null };
@@ -332,6 +346,9 @@ export function createLlamaEngine(deps: LlamaEngineDeps): Engine {
       };
       /** Whether the piece to come is the first of an answer that goes on from a prefix. */
       let continuing = options.prefix !== '';
+      /** The library set about dropping turns to make room, which stops the answer. */
+      let shortened = false;
+      const giveUp = new AbortController();
       if (options.signal.aborted) {
         return { text: '', stop: 'abort' };
       }
@@ -353,9 +370,18 @@ export function createLlamaEngine(deps: LlamaEngineDeps): Engine {
           ...SAMPLING,
           seed: deps.seed(),
           maxTokens,
-          signal: options.signal,
+          signal: AbortSignal.any([options.signal, giveUp.signal]),
           // Stopped, the answer is what was written until then.
           stopOnAbortSignal: true,
+          // The library asks this how to shorten the conversation when it finds the context full. It is never
+          // to find it so; when it does, it is told nothing it can use, and the answer ends here.
+          contextShift: {
+            strategy: ({ chatHistory }) => {
+              shortened = true;
+              giveUp.abort();
+              return { chatHistory: [...chatHistory] };
+            },
+          },
           // No thinking aloud: its words would count against the answer and never reach the page.
           budgets: { thoughtTokens: 0 },
           onResponseChunk: (chunk) => {
@@ -372,9 +398,19 @@ export function createLlamaEngine(deps: LlamaEngineDeps): Engine {
           },
           ...(grammar ? { grammar } : {}),
         });
+        // The library marks where the sequence stands once an answer is done, and does not wait for that. It
+        // is waited for here: the mark is there already or is made now, and nothing is left under way.
+        await using.sequence.takeCheckpoint().catch(() => undefined);
+        if (shortened) {
+          throw new Error('ai-host: the library shortened the conversation');
+        }
         return { text, stop: STOPS[result.metadata.stopReason] ?? 'done' };
       } catch {
-        if (options.signal.aborted) {
+        if (shortened) {
+          // What the sequence holds now is not the conversation the host gave. It is let go before the next
+          // answer, this conversation's included.
+          using.conversation = null;
+        } else if (options.signal.aborted) {
           // Stopped before the first word: the library throws for that.
           return { text, stop: 'abort' };
         }

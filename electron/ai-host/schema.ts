@@ -8,6 +8,13 @@
  * checked. The limits keep a schema from costing more than a moment: an enum of 50,000 values takes seconds to
  * compile, and a repetition of a million never ends well.
  *
+ * The grammar writes every property an object names and every item an array lists first, and no property that
+ * is not named unless the schema allows others. A count of properties or items that cannot be kept that way is
+ * refused as well: the library would write the answer all the same and put the count right by itself.
+ *
+ * One thing is taken more loosely than the schema says it: `oneOf` is written as `anyOf`, as a choice. An
+ * answer follows one of the choices; when two of them overlap it may follow both.
+ *
  * Two things are understood that the grammar itself does not write:
  * - a range of whole numbers that is short is written as the list of those numbers, which the grammar does hold;
  * - any other range of numbers is kept beside the schema and checked against the answer once it is written
@@ -394,6 +401,15 @@ function createReader(): Reader {
       schema['maxProperties'],
       MAX_REPEATED_ITEMS,
     );
+    // Every named property is written, and others only where the schema allows them: fewer than the named
+    // ones cannot be kept to, and neither can more where no others are allowed.
+    const open = additionalProperties !== undefined && additionalProperties !== false;
+    if (
+      (high !== undefined && high < names.length) ||
+      (low !== undefined && low > names.length && !open)
+    ) {
+      return refuse('unsupported');
+    }
     return {
       type: 'object',
       ...given('properties', properties),
@@ -409,6 +425,10 @@ function createReader(): Reader {
     const prefixItems =
       schema['prefixItems'] === undefined ? undefined : list(schema['prefixItems'], depth + 1);
     const { low, high } = rangeOf(schema['minItems'], schema['maxItems'], MAX_REPEATED_ITEMS);
+    // Every item listed first is written: fewer than those cannot be kept to.
+    if (high !== undefined && prefixItems !== undefined && high < prefixItems.length) {
+      return refuse('unsupported');
+    }
     return {
       type: 'array',
       ...given('items', items),
