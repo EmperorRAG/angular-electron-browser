@@ -6,11 +6,24 @@
  * count when it does: it is started again after a wait that grows, left alone once it has died too often, and
  * the site it was working for is remembered, so that a page that kills the host cannot do so for ever.
  *
+ * The host says whose text its engine is about to read and waits for this module's word before it reads any:
+ * when it then dies of the text, the site is known. A host that goes silent while it works for a site is taken
+ * for hung, stopped, and counted as one that died for that site: native code that never returns would
+ * otherwise keep every other site waiting for good.
+ *
  * Pure: the process is a plain shape that Electron's `UtilityProcess` fits, and the clock is handed in.
  */
 import { isFromHost, type FromHost, type FromMain } from '../../ai-host/protocol';
 import { createStore, type Store } from '../store';
 import { MAX_STRIKES, RESTART_WINDOW_MS, restartDelay } from './ai-policy';
+
+/** How often a host that works for a site is asked whether it is there. */
+export const PING_EVERY_MS = 10_000;
+/**
+ * How many times in a row it may leave that unanswered before it is taken for hung. More than one, so that a
+ * computer that slept through a question, or was slow for a moment, loses no host for it.
+ */
+export const MAX_SILENT_PINGS = 3;
 
 /** The host process, as far as the supervisor uses it. */
 export interface HostProcess {
@@ -33,7 +46,7 @@ export type HostState =
   | { readonly kind: 'ready'; readonly device: string };
 
 /** What the host says that is for others than the supervisor. */
-export type HostRequest = Extract<FromHost, { readonly type: 'ask' | 'cancel' }>;
+export type HostRequest = Extract<FromHost, { readonly type: 'ask' | 'cancel' | 'load' }>;
 
 /** `P`: the process as whoever starts it knows it (Electron's `UtilityProcess`). */
 export interface SupervisorDeps<P extends HostProcess = HostProcess> {
@@ -46,7 +59,7 @@ export interface SupervisorDeps<P extends HostProcess = HostProcess> {
   readonly up: (process: P) => void;
   /** That host is gone, or about to be stopped: no page may be sent to it, and what it had asked is void. */
   readonly down: () => void;
-  /** A question of the host's, or the taking back of one. */
+  /** A question of the host's that is not this module's to answer, or the taking back of one. */
   readonly heard: (message: HostRequest) => void;
 }
 
@@ -84,6 +97,19 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
   /** How often the host died while it worked for a site. */
   const strikes = new Map<string, number>();
   let callOffStart = (): void => undefined;
+  /** The host was asked whether it is there, and has not answered yet. */
+  let pinged = false;
+  /** How many such questions in a row it has left unanswered. */
+  let silent = 0;
+  let callOffPing = (): void => undefined;
+
+  /** The host works for nobody, or is gone: nobody asks whether it is there. */
+  function unwatch(): void {
+    callOffPing();
+    callOffPing = (): void => undefined;
+    pinged = false;
+    silent = 0;
+  }
 
   /** Lets go of the host that runs, if one does. Nothing it says or does after this is looked at. */
   function release(): P | null {
@@ -92,6 +118,7 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
     running = null;
     listening = false;
     workingFor = null;
+    unwatch();
     if (process && wasListening) {
       deps.down();
     }
@@ -135,6 +162,45 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
     callOffStart = deps.after(delay, start);
   }
 
+  /** Says a word to a host, whether or not it still takes one. */
+  function tell(process: P, message: FromMain): void {
+    try {
+      process.postMessage(message);
+    } catch {
+      // It died between its last word and this one.
+    }
+  }
+
+  /**
+   * Asks the host that works for a site whether it is there, again and again until it rests. One that has left
+   * too many of these in a row unanswered does not read its messages any more: it is stopped, and counted as
+   * a host that died for the site.
+   */
+  function watch(process: P): void {
+    unwatch();
+    const round = (): void => {
+      if (running !== process) {
+        return;
+      }
+      if (pinged) {
+        silent += 1;
+        if (silent >= MAX_SILENT_PINGS) {
+          died();
+          try {
+            process.kill();
+          } catch {
+            // It was gone already.
+          }
+          return;
+        }
+      }
+      pinged = true;
+      tell(process, { type: 'ping' });
+      callOffPing = deps.after(PING_EVERY_MS, round);
+    };
+    callOffPing = deps.after(PING_EVERY_MS, round);
+  }
+
   function heard(process: P, message: unknown): void {
     if (!isFromHost(message)) {
       return;
@@ -156,12 +222,21 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
         break;
       case 'busy':
         workingFor = message.origin;
+        watch(process);
+        // The host waits for this before its engine reads the site's text.
+        tell(process, { type: 'answer', id: message.id, allowed: true });
         break;
       case 'idle':
         workingFor = null;
+        unwatch();
+        break;
+      case 'pong':
+        pinged = false;
+        silent = 0;
         break;
       case 'ask':
       case 'cancel':
+      case 'load':
         if (listening) {
           deps.heard(message);
         }

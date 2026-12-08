@@ -3,10 +3,11 @@
  * the main process. `main.ts` hands in Electron's parts; nothing here imports them, so the tests run all of
  * this with plain ones.
  *
- * Main owns every decision: the host asks it before a page is told that the model is there and before a
- * conversation starts, and takes from it which model to load and whose conversations are over. The host tells
- * main how the engine fares and whose text it is about to read. Each side checks what the other sends
- * (`protocol.ts`), and a message that is not the right shape is dropped without a word.
+ * Main owns every decision: the host asks it before a page is told that the model is there, before a
+ * conversation starts and before the engine reads the model's file, and takes from it which model to load and
+ * whose conversations are over. The host tells main how the engine fares and whose text it is about to read,
+ * and waits until main has heard that. Each side checks what the other sends (`protocol.ts`), and a message
+ * that is not the right shape is dropped without a word.
  *
  * Pure: Electron's base class, the engine, the port and the clock are handed in.
  */
@@ -15,6 +16,7 @@ import { createPageModel, type ModelBase, type PageModelClass } from './page-mod
 import {
   isCaller,
   isFromMain,
+  MAX_ASKS,
   type AskOp,
   type Caller,
   type FromHost,
@@ -22,8 +24,12 @@ import {
 } from './protocol';
 import { createSessions } from './sessions';
 
-/** How many questions may be with main at a time. A page that would make it more is told no. */
-export const MAX_ASKS = 1024;
+/**
+ * How many questions of one site's pages may be with main at a time: what eight of its documents can ask at
+ * once. A site that would make it more is told no, and so is any page once `MAX_ASKS` wait in all. A question
+ * waits for as long as the person takes to answer, so without this one site's pages could take every place.
+ */
+export const MAX_SITE_ASKS = 64;
 /** The longest name of what the engine computes on that main is told. */
 const MAX_DEVICE_LENGTH = 64;
 
@@ -71,42 +77,83 @@ export function createHost(deps: HostDeps): Host {
   const { engine } = deps;
   /** The questions that are with main, by id: what to do with the answer. */
   const asks = new Map<number, (allowed: boolean) => void>();
+  /** How many of them each site's pages have put. */
+  const asksOf = new Map<string, number>();
   let lastAsk = 0;
   /** The model main wants answers from. It is used once the engine's own code has loaded. */
   let wanted: HostModel | null = null;
   let started = false;
 
-  function ask(op: AskOp, caller: Caller, signal?: AbortSignal): Promise<boolean> {
+  /**
+   * Puts a question to main and resolves with the answer. `site`: the origin of the page that asks, which
+   * counts against what one site and all pages may have waiting; `null` for a question of the host's own,
+   * which is never turned away. Rejects when the signal fires first, and then main is told that no answer is
+   * wanted.
+   */
+  function put(
+    question: (id: number) => FromHost,
+    site: string | null,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
     return new Promise<boolean>((resolve, reject) => {
       if (signal?.aborted) {
         reject(signal.reason);
         return;
       }
-      if (asks.size >= MAX_ASKS) {
+      const ofSite = site === null ? 0 : (asksOf.get(site) ?? 0);
+      if (site !== null && (asks.size >= MAX_ASKS || ofSite >= MAX_SITE_ASKS)) {
         resolve(false);
         return;
       }
       lastAsk += 1;
       const id = lastAsk;
+      /** Takes the question off the books. `false`: it was answered or taken back already. */
+      const settled = (): boolean => {
+        if (!asks.delete(id)) {
+          return false;
+        }
+        signal?.removeEventListener('abort', takenBack);
+        if (site !== null) {
+          const left = (asksOf.get(site) ?? 1) - 1;
+          if (left > 0) {
+            asksOf.set(site, left);
+          } else {
+            asksOf.delete(site);
+          }
+        }
+        return true;
+      };
       const takenBack = (): void => {
-        if (asks.delete(id)) {
+        if (settled()) {
           deps.post({ type: 'cancel', id });
           reject(signal?.reason);
         }
       };
       asks.set(id, (allowed) => {
-        signal?.removeEventListener('abort', takenBack);
-        resolve(allowed);
+        if (settled()) {
+          resolve(allowed);
+        }
       });
+      if (site !== null) {
+        asksOf.set(site, ofSite + 1);
+      }
       signal?.addEventListener('abort', takenBack, { once: true });
-      deps.post({ type: 'ask', id, op, caller });
+      deps.post(question(id));
     });
   }
+
+  const ask = (op: AskOp, caller: Caller, signal?: AbortSignal): Promise<boolean> =>
+    put((id) => ({ type: 'ask', id, op, caller }), caller.origin, signal);
 
   const sessions = createSessions({
     engine,
     ask,
-    working: (origin) => deps.post(origin === null ? { type: 'idle' } : { type: 'busy', origin }),
+    mayLoad: () => put((id) => ({ type: 'load', id }), null),
+    async working(origin) {
+      // Whatever main answers, it has heard: the answer is its word that it knows whose text comes next.
+      await put((id) => ({ type: 'busy', id, origin }), null);
+    },
+    rested: () => deps.post({ type: 'idle' }),
     modelFailed: () => deps.post({ type: 'engine', state: 'failed', problem: 'model' }),
     after: deps.after,
   });
@@ -126,17 +173,17 @@ export function createHost(deps: HostDeps): Host {
           wanted = data.model;
           sessions.configure(started ? wanted : null);
           break;
-        case 'answer': {
-          const answer = asks.get(data.id);
-          asks.delete(data.id);
-          answer?.(data.allowed);
+        case 'answer':
+          asks.get(data.id)?.(data.allowed);
           break;
-        }
         case 'revoke':
           sessions.revoke(data.origin, data.webContentsIds);
           break;
         case 'unload':
           void sessions.unload().catch(() => undefined);
+          break;
+        case 'ping':
+          deps.post({ type: 'pong' });
           break;
       }
     },

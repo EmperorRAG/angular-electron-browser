@@ -83,8 +83,18 @@ export interface SessionsDeps {
    * main is told that no answer is wanted.
    */
   readonly ask: (op: AskOp, caller: Caller, signal?: AbortSignal) => Promise<boolean>;
-  /** Tells main which site the engine is about to work for, and `null` once it has finished. */
-  readonly working: (origin: string | null) => void;
+  /**
+   * Asks main whether the engine may read the model's file now. Main looks at the file before it answers: the
+   * model is let go of when nobody asks for a while, and the file may be another by the time it is read again.
+   */
+  readonly mayLoad: () => Promise<boolean>;
+  /**
+   * Tells main which site the engine is about to work for. Resolves once main has heard: until then the engine
+   * reads none of the site's text.
+   */
+  readonly working: (origin: string) => Promise<void>;
+  /** Tells main that the engine has finished the work it said it was about to do. */
+  readonly rested: () => void;
   /** The engine could not put the model in memory. From then on nobody is answered, until main names a model. */
   readonly modelFailed: () => void;
   /** Calls `then` once, `ms` from now. Returns a function that calls it off. */
@@ -151,8 +161,9 @@ interface Page {
   readonly caller: Caller;
   readonly conversations: Set<State>;
   /**
-   * Conversations that are being made, each with what stops its making. They count towards the limits from the
-   * moment they are asked for.
+   * Conversations that are being made, each with what stops its making. They count towards what the page may
+   * hold from the moment they are asked for, and towards what its site and the host may hold only once main
+   * has let the page in: one that waits for the person's answer takes no place from a page that has it.
    */
   readonly making: Set<AbortController>;
 }
@@ -161,7 +172,12 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const keyOf = (caller: Caller): string => `${caller.renderProcessId}:${caller.frameToken}`;
+/**
+ * What tells one document from another. The origin is part of it, so that a frame which came to hold a
+ * document of another site is another page here, with nothing of the first one's.
+ */
+const keyOf = (caller: Caller): string =>
+  `${caller.renderProcessId}:${caller.frameToken}:${caller.origin}`;
 
 const sameModel = (a: HostModel | null, b: HostModel | null): boolean =>
   a === b ||
@@ -236,14 +252,16 @@ function keepsToRanges(schema: Schema, generated: Generated): boolean {
 export function createSessions(deps: SessionsDeps): Sessions {
   const { engine } = deps;
   const queue = createFairQueue(QUEUE_LIMITS);
-  /** Pages that hold or are making a conversation, by renderer process and frame. */
+  /** Pages that hold or are making a conversation, by renderer process, frame and origin. */
   const pages = new Map<string, Page>();
-  /** How many conversations each site holds, those being made included. */
+  /** How many conversations each site holds, with those main has let it start making. */
   const held = new Map<string, number>();
   let all = 0;
   /** The question "may this page know?" that is with main, by page: a page that asks again waits for the same answer. */
   const asking = new Map<string, Promise<boolean>>();
   let model: HostModel | null = null;
+  /** The model the engine has in memory, as far as anybody here knows. `null`: none, or it was let go of. */
+  let inMemory: HostModel | null = null;
   let callOffUnload = (): void => undefined;
   /** Counts the conversations there have been: each is told from every other by its number. */
   let lastConversation = 0;
@@ -264,16 +282,22 @@ export function createSessions(deps: SessionsDeps): Sessions {
     }
   }
 
-  /** Takes a place for one more conversation of a page, or refuses: a page, a site and the host each hold so many. */
+  /** Refuses when a page holds, with those it is making, as many conversations as it may. */
+  function roomOn(page: Page): void {
+    if (page.conversations.size + page.making.size >= MAX_CONVERSATIONS) {
+      forget(page);
+      throw refusal('too-many');
+    }
+  }
+
+  /**
+   * Takes a place for one more conversation of a page that main has let in, or refuses: a site and the host
+   * each hold so many.
+   */
   function takePlace(page: Page): void {
     const { origin } = page.caller;
     const ofSite = held.get(origin) ?? 0;
-    if (
-      page.conversations.size + page.making.size >= MAX_CONVERSATIONS ||
-      ofSite >= MAX_SITE_CONVERSATIONS ||
-      all >= MAX_ALL_CONVERSATIONS
-    ) {
-      forget(page);
+    if (ofSite >= MAX_SITE_CONVERSATIONS || all >= MAX_ALL_CONVERSATIONS) {
       throw refusal('too-many');
     }
     held.set(origin, ofSite + 1);
@@ -326,7 +350,10 @@ export function createSessions(deps: SessionsDeps): Sessions {
 
   function letGo(): Promise<void> {
     callOffUnload();
-    return queue.run('', () => engine.unload());
+    return queue.run('', () => {
+      inMemory = null;
+      return engine.unload();
+    });
   }
 
   /** The model is let go once nothing has been asked of it for a while. Every piece of work starts the wait anew. */
@@ -337,10 +364,25 @@ export function createSessions(deps: SessionsDeps): Sessions {
     });
   }
 
-  /** The model in memory, or the refusal: a file the engine cannot read answers nobody from then on. */
+  /**
+   * The model in memory, or the refusal: a file the engine cannot read answers nobody from then on.
+   *
+   * The engine reads the file only after main has said that it may. Main looked at the file when it named it,
+   * but the model is let go of when nobody asks for a while, and whoever asks next has it read again: by then
+   * the file may be another one.
+   */
   async function loaded(): Promise<HostModel> {
     const using = model;
     if (!using) {
+      throw refusal('unavailable');
+    }
+    if (inMemory === using) {
+      return using;
+    }
+    const allowed = await deps.mayLoad().catch(() => false);
+    if (!allowed || model !== using) {
+      // Not the checked file any more, or main named another model, or none, in the meantime. Main says what
+      // follows from that: the model it names next is the one to answer with.
       throw refusal('unavailable');
     }
     try {
@@ -353,6 +395,7 @@ export function createSessions(deps: SessionsDeps): Sessions {
       }
       throw refusal('unavailable');
     }
+    inMemory = using;
     if (model !== using) {
       // Main named another model, or none, while this one loaded.
       throw refusal('unavailable');
@@ -362,8 +405,8 @@ export function createSessions(deps: SessionsDeps): Sessions {
 
   /**
    * Does a piece of the engine's work for a site when its turn comes, with the model in memory. Main is told
-   * whose text the engine is about to read, so that it knows whom the host died for should it die. Loading the
-   * model reads no page's text, so it is nobody's.
+   * whose text the engine is about to read, and has heard it before the engine reads a word: it knows whom the
+   * host died for should it die. Loading the model reads no page's text, so it is nobody's.
    */
   function work<T>(
     origin: string,
@@ -376,11 +419,13 @@ export function createSessions(deps: SessionsDeps): Sessions {
         signal.throwIfAborted();
         const using = await loaded();
         signal.throwIfAborted();
-        deps.working(origin);
+        await deps.working(origin);
         try {
+          // The page may have gone while main was told.
+          signal.throwIfAborted();
           return await task(using);
         } finally {
-          deps.working(null);
+          deps.rested();
           restAfterWork();
         }
       },
@@ -489,7 +534,9 @@ export function createSessions(deps: SessionsDeps): Sessions {
           throw refusal('constraint');
         }
         return during(options.signal, async (using, signal) => {
-          const { kept, costs, total } = await makeRoom(state, added, using);
+          // Room is made for all the page sent, the words the answer goes on from included: they are in the
+          // context like every other turn.
+          const { kept, costs, total } = await makeRoom(state, read.turns, using);
           signal.throwIfAborted();
           const generated = await engine.generate(withSystem(state.system, [...kept, ...added]), {
             conversation: state.id,
@@ -543,6 +590,7 @@ export function createSessions(deps: SessionsDeps): Sessions {
           throw refusal('stopped');
         }
         const { page } = state;
+        roomOn(page);
         takePlace(page);
         lastConversation += 1;
         const copy: State = {
@@ -607,14 +655,19 @@ export function createSessions(deps: SessionsDeps): Sessions {
       const turns = system ? opening.turns.slice(1) : opening.turns;
 
       const page = pageOf(caller);
-      takePlace(page);
+      roomOn(page);
       const stop = new AbortController();
       const signal = eitherOf(pageSignal, stop);
       page.making.add(stop);
+      let placed = false;
       try {
         if (!(await deps.ask('create', caller, signal))) {
           throw refusal('refused');
         }
+        // Main may have waited for the person. Only a page that was let in takes a place of its site's and of
+        // the host's: one that nobody has answered yet keeps none from the pages that were.
+        takePlace(page);
+        placed = true;
         lastConversation += 1;
         const state: State = {
           id: lastConversation,
@@ -643,7 +696,9 @@ export function createSessions(deps: SessionsDeps): Sessions {
         page.conversations.add(state);
         return conversationOf(state);
       } catch (error) {
-        givePlace(page);
+        if (placed) {
+          givePlace(page);
+        }
         throw reasonOf(error, signal);
       } finally {
         page.making.delete(stop);

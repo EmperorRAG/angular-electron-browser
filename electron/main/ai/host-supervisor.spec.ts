@@ -3,6 +3,8 @@ import type { FromMain } from '../../ai-host/protocol';
 import { MAX_STRIKES, RESTART_DELAYS_MS, RESTART_WINDOW_MS } from './ai-policy';
 import {
   createHostSupervisor,
+  MAX_SILENT_PINGS,
+  PING_EVERY_MS,
   type HostProcess,
   type HostRequest,
   type HostState,
@@ -67,6 +69,8 @@ function setup(): {
   readonly clock: { now: number };
   /** Starts the next host when its wait is over. */
   readonly wait: () => number | undefined;
+  /** The time between two questions to a host at work passes. `false`: no such question was due. */
+  readonly tick: () => boolean;
   readonly failFork: { on: boolean };
 } {
   const hosts: FakeProcess[] = [];
@@ -108,12 +112,22 @@ function setup(): {
     clock,
     failFork,
     wait: () => {
-      const timer = timers.findLast((each) => !each.off);
+      const timer = timers.findLast((each) => !each.off && each.ms !== PING_EVERY_MS);
       if (timer) {
         timer.off = true;
         timer.then();
       }
       return timer?.ms;
+    },
+    tick: () => {
+      const due = timers.filter((each) => !each.off && each.ms === PING_EVERY_MS);
+      // Never two at a time: each question is the only one under way.
+      expect(due.length).toBeLessThanOrEqual(1);
+      for (const timer of due) {
+        timer.off = true;
+        timer.then();
+      }
+      return due.length > 0;
     },
   };
 }
@@ -186,6 +200,41 @@ describe('the host’s supervisor', () => {
     expect(heard).toEqual([ask, { type: 'cancel', id: 1 }]);
   });
 
+  it('hands on the question whether the model’s file may be read, once the host listens', () => {
+    const { supervisor, hosts, heard } = setup();
+    supervisor.want(true);
+    hosts[0]?.say({ type: 'load', id: 2 });
+    expect(heard).toEqual([]);
+    hosts[0]?.say({ type: 'ready' });
+    hosts[0]?.say({ type: 'load', id: 2 });
+    expect(heard).toEqual([{ type: 'load', id: 2 }]);
+    // The answer is not this module's to give.
+    expect(hosts[0]?.posted).toEqual([]);
+  });
+
+  it('answers the host that it has heard whose text comes next', () => {
+    const { hosts } = running();
+    hosts[0]?.say({ type: 'busy', id: 5, origin: TIDES });
+    expect(hosts[0]?.posted).toEqual([{ type: 'answer', id: 5, allowed: true }]);
+    hosts[0]?.say({ type: 'idle' });
+    hosts[0]?.say({ type: 'busy', id: 6, origin: 'https://harbour.example' });
+    expect(hosts[0]?.posted.at(-1)).toEqual({ type: 'answer', id: 6, allowed: true });
+  });
+
+  it('is none the worse when that answer cannot be sent to a host that just died', () => {
+    const made = running();
+    const [host] = made.hosts;
+    if (host) {
+      host.postMessage = () => {
+        throw new Error('the pipe is closed');
+      };
+    }
+    expect(() => host?.say({ type: 'busy', id: 5, origin: TIDES })).not.toThrow();
+    expect(() => made.tick()).not.toThrow();
+    host?.exit();
+    expect(made.supervisor.get()).toEqual({ kind: 'starting' });
+  });
+
   it('drops what is no message of a host’s', () => {
     const { supervisor, hosts, heard, calls } = running();
     const wrong: unknown[] = [
@@ -196,7 +245,10 @@ describe('the host’s supervisor', () => {
       { type: 'ask', id: 1, op: 'delete', caller },
       { type: 'engine', state: 'ready' },
       { type: 'engine', state: 'failed', problem: 'bored' },
-      { type: 'busy', origin: '' },
+      { type: 'busy', id: 1, origin: '' },
+      { type: 'busy', origin: TIDES },
+      { type: 'load' },
+      { type: 'pong', extra: 1 },
       { type: 'ready', extra: 1 },
       { type: 'answer', id: 1, allowed: true },
     ];
@@ -206,6 +258,10 @@ describe('the host’s supervisor', () => {
     expect(heard).toEqual([]);
     expect(calls).toEqual(['up 0']);
     expect(supervisor.get()).toEqual({ kind: 'ready', device: 'metal' });
+    // None of it was answered, and none of it made the host one that works for a site.
+    expect(hosts[0]?.posted).toEqual([]);
+    hosts[0]?.exit();
+    expect(supervisor.struck(TIDES)).toBe(false);
   });
 
   it('starts a host that died again, after a wait that grows', () => {
@@ -300,7 +356,7 @@ describe('the host’s supervisor', () => {
       expect(supervisor.struck(TIDES)).toBe(false);
       const host = hosts.at(-1);
       host?.say({ type: 'ready' });
-      host?.say({ type: 'busy', origin: TIDES });
+      host?.say({ type: 'busy', id: death, origin: TIDES });
       host?.exit();
       made.wait();
     }
@@ -313,7 +369,7 @@ describe('the host’s supervisor', () => {
 
   it('blames no site for a death while the engine rested', () => {
     const made = running();
-    made.hosts[0]?.say({ type: 'busy', origin: TIDES });
+    made.hosts[0]?.say({ type: 'busy', id: 1, origin: TIDES });
     made.hosts[0]?.say({ type: 'idle' });
     made.hosts[0]?.exit();
     made.wait();
@@ -324,15 +380,125 @@ describe('the host’s supervisor', () => {
 
   it('blames no site when the host was stopped on purpose', () => {
     const made = running();
-    made.hosts[0]?.say({ type: 'busy', origin: TIDES });
+    made.hosts[0]?.say({ type: 'busy', id: 1, origin: TIDES });
     made.supervisor.want(false);
     made.hosts[0]?.exit();
     made.supervisor.want(true);
     made.hosts[1]?.say({ type: 'ready' });
-    made.hosts[1]?.say({ type: 'busy', origin: TIDES });
+    made.hosts[1]?.say({ type: 'busy', id: 1, origin: TIDES });
     made.supervisor.restart();
     made.hosts[1]?.exit();
     expect(made.supervisor.struck(TIDES)).toBe(false);
+  });
+
+  /** The questions the host was put whether it is there. */
+  const pings = (host: FakeProcess | undefined): number =>
+    host?.posted.filter((message) => message.type === 'ping').length ?? 0;
+
+  it('asks a host whether it is there only while it works for a site', () => {
+    const made = running();
+    const [host] = made.hosts;
+    // It rests: nobody asks.
+    expect(made.tick()).toBe(false);
+    host?.say({ type: 'busy', id: 1, origin: TIDES });
+    expect(pings(host)).toBe(0);
+    expect(made.tick()).toBe(true);
+    expect(pings(host)).toBe(1);
+    host?.say({ type: 'pong' });
+    expect(made.tick()).toBe(true);
+    expect(pings(host)).toBe(2);
+    host?.say({ type: 'pong' });
+    host?.say({ type: 'idle' });
+    expect(made.tick()).toBe(false);
+    expect(pings(host)).toBe(2);
+    expect(host?.killed).toBe(false);
+  });
+
+  it('takes a host for hung that works for a site and leaves so many questions unanswered, and stops it', () => {
+    const made = running();
+    const [host] = made.hosts;
+    host?.say({ type: 'busy', id: 1, origin: TIDES });
+    // The first question, and then as many rounds as it may stay silent, less one.
+    made.tick();
+    for (let round = 1; round < MAX_SILENT_PINGS; round += 1) {
+      made.tick();
+      expect(host?.killed, `after ${round} silent rounds`).toBe(false);
+    }
+    expect(pings(host)).toBe(MAX_SILENT_PINGS);
+    made.tick();
+    expect(host?.killed).toBe(true);
+    expect(made.calls).toEqual(['up 0', 'down']);
+    expect(made.supervisor.get()).toEqual({ kind: 'starting' });
+    // Nobody asks a host that is gone.
+    expect(made.tick()).toBe(false);
+
+    // It counts as one death, though the process ends only now, and the next host is started as after any.
+    host?.exit();
+    expect(made.wait()).toBe(RESTART_DELAYS_MS[0]);
+    expect(made.hosts).toHaveLength(2);
+    made.hosts[1]?.exit();
+    expect(made.wait()).toBe(RESTART_DELAYS_MS[1]);
+  });
+
+  it('holds the site to account that a host hung for', () => {
+    const made = running();
+    for (let hung = 0; hung < MAX_STRIKES; hung += 1) {
+      expect(made.supervisor.struck(TIDES)).toBe(false);
+      const host = made.hosts.at(-1);
+      host?.say({ type: 'ready' });
+      host?.say({ type: 'busy', id: 1, origin: TIDES });
+      for (let round = 0; round <= MAX_SILENT_PINGS; round += 1) {
+        made.tick();
+      }
+      expect(host?.killed).toBe(true);
+      made.wait();
+    }
+    expect(made.supervisor.struck(TIDES)).toBe(true);
+    expect(made.supervisor.struck('https://harbour.example')).toBe(false);
+  });
+
+  it('counts the silence anew after an answer, and after the host says again whose text it reads', () => {
+    const made = running();
+    const [host] = made.hosts;
+    host?.say({ type: 'busy', id: 1, origin: TIDES });
+    // One round short of too many, again and again, with an answer in between.
+    for (let time = 0; time < 5; time += 1) {
+      for (let round = 0; round < MAX_SILENT_PINGS; round += 1) {
+        made.tick();
+      }
+      host?.say({ type: 'pong' });
+    }
+    expect(host?.killed).toBe(false);
+    // One round short of too many, and then the next piece of work: a host that says so reads its messages.
+    for (let time = 0; time < 5; time += 1) {
+      for (let round = 0; round < MAX_SILENT_PINGS; round += 1) {
+        made.tick();
+      }
+      // With a word that it rested in between, and without one.
+      if (time % 2 === 0) {
+        host?.say({ type: 'idle' });
+      }
+      host?.say({ type: 'busy', id: 2 + time, origin: TIDES });
+    }
+    expect(host?.killed).toBe(false);
+    for (let round = 0; round <= MAX_SILENT_PINGS; round += 1) {
+      made.tick();
+    }
+    expect(host?.killed).toBe(true);
+  });
+
+  it('asks no host whether it is there that was stopped on purpose', () => {
+    const made = running();
+    made.hosts[0]?.say({ type: 'busy', id: 1, origin: TIDES });
+    made.supervisor.want(false);
+    expect(made.tick()).toBe(false);
+    made.supervisor.want(true);
+    made.hosts[1]?.say({ type: 'ready' });
+    made.hosts[1]?.say({ type: 'busy', id: 1, origin: TIDES });
+    made.supervisor.restart();
+    expect(made.tick()).toBe(false);
+    // And the host that came after it is not asked for the one before.
+    expect(pings(made.hosts[2])).toBe(0);
   });
 
   it('listens to no host that it has let go of', () => {

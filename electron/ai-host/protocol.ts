@@ -21,6 +21,11 @@ export const MAX_ORIGIN_LENGTH = 2048;
 export const MAX_PATH_LENGTH = 4096;
 /** How many tabs one `revoke` may name. */
 export const MAX_REVOKED = 4096;
+/**
+ * How many questions of pages may be with main at a time. The host tells a page no by itself once that many
+ * wait, and main tells the host no, so that neither is filled up by the other.
+ */
+export const MAX_ASKS = 1024;
 
 /**
  * Which page is calling, as Electron described it to the host when the page first reached for the model. Main
@@ -68,16 +73,24 @@ export type FromHost =
   /** The page that an `ask` was for has gone, or took its request back: no answer is wanted any more. */
   | { readonly type: 'cancel'; readonly id: number }
   /**
-   * The engine is about to work on text of this site. Should the host die before it says `idle`, this is the
-   * site it died for.
+   * The engine is about to read the model's file, which it does again whenever the model was not in memory.
+   * Main looks at the file first and answers whether it is still the checked one: the engine waits for that.
    */
-  | { readonly type: 'busy'; readonly origin: string }
-  | { readonly type: 'idle' };
+  | { readonly type: 'load'; readonly id: number }
+  /**
+   * The engine is about to work on text of this site. Should the host die before it says `idle`, this is the
+   * site it died for. Main answers that it has heard, and the engine reads no word of the site's before that:
+   * a host that dies of the text can then not have died before main knew whose text it was.
+   */
+  | { readonly type: 'busy'; readonly id: number; readonly origin: string }
+  | { readonly type: 'idle' }
+  /** The answer to a `ping`: the host still reads its messages. */
+  | { readonly type: 'pong' };
 
 export type FromMain =
   /** The model to answer with, or `null`: answer nobody, and let go of what is in memory. */
   | { readonly type: 'config'; readonly model: HostModel | null }
-  /** The answer to an `ask`. */
+  /** The answer to an `ask`, a `load` or a `busy`, by the id the host gave it. */
   | { readonly type: 'answer'; readonly id: number; readonly allowed: boolean }
   /** These tabs' conversations for this site are over: the person took the site's permission away. */
   | {
@@ -86,7 +99,9 @@ export type FromMain =
       readonly webContentsIds: readonly number[];
     }
   /** Let go of the model in memory. Conversations stay: they are plain data. */
-  | { readonly type: 'unload' };
+  | { readonly type: 'unload' }
+  /** Are you there? A host that works for a site and says nothing to this for a while is taken for hung. */
+  | { readonly type: 'ping' };
 
 const FRAME_TOKEN = /^[0-9A-Fa-f]{32}$/;
 
@@ -141,6 +156,7 @@ export function isFromHost(value: unknown): value is FromHost {
   switch (value['type']) {
     case 'ready':
     case 'idle':
+    case 'pong':
       return hasOnly(value, ['type']);
     case 'engine':
       if (value['state'] === 'ready') {
@@ -159,9 +175,14 @@ export function isFromHost(value: unknown): value is FromHost {
         isCaller(value['caller'])
       );
     case 'cancel':
+    case 'load':
       return hasOnly(value, ['type', 'id']) && isCount(value['id']);
     case 'busy':
-      return hasOnly(value, ['type', 'origin']) && isText(value['origin'], MAX_ORIGIN_LENGTH);
+      return (
+        hasOnly(value, ['type', 'id', 'origin']) &&
+        isCount(value['id']) &&
+        isText(value['origin'], MAX_ORIGIN_LENGTH)
+      );
     default:
       return false;
   }
@@ -195,6 +216,7 @@ export function isFromMain(value: unknown): value is FromMain {
       );
     }
     case 'unload':
+    case 'ping':
       return hasOnly(value, ['type']);
     default:
       return false;

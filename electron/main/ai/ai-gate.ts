@@ -14,7 +14,13 @@
  * another (its session), which nothing in here looks into.
  */
 import type { OriPermissionKind, PermissionSetting, SitePermissionsState } from '@oriel/contract';
-import { MAX_REVOKED, type Caller, type FromHost, type FromMain } from '../../ai-host/protocol';
+import {
+  MAX_ASKS,
+  MAX_REVOKED,
+  type Caller,
+  type FromHost,
+  type FromMain,
+} from '../../ai-host/protocol';
 import { permissionOrigin } from '../permissions/origin';
 import { settingOf } from '../permissions/site-permissions';
 import { AI_PERMISSION, planAi, revokedSites } from './ai-policy';
@@ -108,6 +114,11 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
   const once = new Map<string, Once<K>>();
   /** The host's questions that wait for the person, by the host's id for them. */
   const waiting = new Set<number>();
+  /**
+   * How many questions are with the person and have no answer yet, whoever still waits for it: one that the
+   * host took back, or that a host asked which is gone, is with the person all the same.
+   */
+  let unanswered = 0;
   /** Counts the hosts there have been: the ids of one host's questions mean nothing to the next. */
   let host = 0;
 
@@ -186,8 +197,17 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
         return;
       }
       const { origin, tabId, profile, document } = verdict;
+      // The host lets no more than this wait. One that does is not the host Oriel started any more, and what
+      // it asks is not put to the person: every question that is takes memory here for as long as the person
+      // likes, and taking it back gives none of that memory back.
+      if (unanswered >= MAX_ASKS) {
+        deps.send({ type: 'answer', id: message.id, allowed: false });
+        return;
+      }
+      unanswered += 1;
       waiting.add(message.id);
       const answered = (setting: PermissionSetting | null): void => {
+        unanswered -= 1;
         // The person's word stands for this document, whether or not anybody still waits for it.
         if (setting !== null && profiles.get(profile.key)?.profile === profile) {
           keep(document, { profile: profile.key, origin, setting });

@@ -40,6 +40,10 @@ const real = (): ReturnType<typeof createLlamaEngine> =>
     platform: process.platform,
   });
 
+// The library leaves a promise or two unwaited-for. One of them failing must not end this process: whichever
+// site is being answered at that moment would be held to account for it. Nor is it written anywhere.
+process.on('unhandledRejection', () => undefined);
+
 const port = process.parentPort;
 const host = createHost({
   engine: scripted ? createScriptedEngine() : real(),

@@ -503,6 +503,165 @@ describe('a page that asks', () => {
   });
 });
 
+describe('an engine about to read the file', () => {
+  /** Looks at the file that the test ends when it likes, oldest first. */
+  function slowLooks(files: ReturnType<typeof fakeFiles>): ((ok: boolean) => void)[] {
+    const looks: ((ok: boolean) => void)[] = [];
+    files.disk.confirm = () => new Promise((resolve) => looks.push(resolve));
+    return looks;
+  }
+
+  it('is told yes, and not before the file has been looked at again', async () => {
+    const { files, up } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    host.posted.length = 0;
+    files.asked.length = 0;
+    const looks = slowLooks(files);
+
+    host.say({ type: 'load', id: 5 });
+    await settle();
+    expect(files.asked).toEqual(['confirm']);
+    expect(host.posted).toEqual([]);
+    looks[0]?.(true);
+    await settle();
+    // The answer and nothing else: the host knows of the model already.
+    expect(host.posted).toEqual([{ type: 'answer', id: 5, allowed: true }]);
+    expect(files.asked).toEqual(['confirm']);
+  });
+
+  it('is told no when the file is not the checked one any more, and then to answer nobody', async () => {
+    const { files, up } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    host.posted.length = 0;
+    files.disk.confirm = () => Promise.resolve(false);
+
+    host.say({ type: 'load', id: 5 });
+    await settle();
+    expect(host.posted).toEqual([
+      { type: 'answer', id: 5, allowed: false },
+      { type: 'config', model: null },
+    ]);
+  });
+
+  it('is told no when the file cannot be looked at, and yes again once it has been', async () => {
+    const { files, up } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    host.posted.length = 0;
+    files.disk.confirm = () => Promise.reject(new Error('the disk is gone'));
+
+    host.say({ type: 'load', id: 5 });
+    await settle();
+    expect(host.posted).toEqual([{ type: 'answer', id: 5, allowed: false }]);
+
+    // Nothing says by itself that the file can be read again: the next question is what has it looked at. That
+    // question is still answered with no, because the host was not told of this file since.
+    files.disk.confirm = () => Promise.resolve(true);
+    host.say({ type: 'load', id: 6 });
+    await settle();
+    host.say({ type: 'load', id: 7 });
+    await settle();
+    expect(host.posted.slice(1)).toEqual([
+      { type: 'answer', id: 6, allowed: false },
+      { type: 'config', model: named },
+      { type: 'answer', id: 7, allowed: true },
+    ]);
+  });
+
+  it('is told no when the host was told of no model while the file was looked at, whatever the look finds', async () => {
+    for (const found of [true, false]) {
+      const { files, up } = setup({ file: { kind: 'ready' } });
+      const host = await up();
+      host.posted.length = 0;
+      const looks = slowLooks(files);
+
+      host.say({ type: 'load', id: 5 });
+      // The person removes the model meanwhile.
+      files.state.set({ kind: 'absent' });
+      await settle();
+      expect(host.posted).toEqual([{ type: 'config', model: null }]);
+      looks[0]?.(found);
+      await settle();
+      // The host has its news already: it is not told a second time.
+      expect(host.posted, String(found)).toEqual([
+        { type: 'config', model: null },
+        { type: 'answer', id: 5, allowed: false },
+      ]);
+    }
+  });
+
+  it('is told no when the file was checked anew while it was looked at, though the model is the same', async () => {
+    const { files, up } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    host.posted.length = 0;
+    const looks = slowLooks(files);
+
+    host.say({ type: 'load', id: 5 });
+    files.state.set({ kind: 'checking' });
+    files.state.set({ kind: 'ready' });
+    await settle();
+    // The look that the new telling started ends first.
+    looks[1]?.(true);
+    await settle();
+    expect(host.posted).toEqual([
+      { type: 'config', model: null },
+      { type: 'config', model: named },
+    ]);
+    looks[0]?.(true);
+    await settle();
+    // What the host asked about was the file as it was told of it before.
+    expect(host.posted.at(-1)).toEqual({ type: 'answer', id: 5, allowed: false });
+    expect(host.posted).toHaveLength(3);
+  });
+
+  it('is told no while it has been told of no model, without a look at a file', async () => {
+    const { files, up } = setup();
+    const host = await up();
+    host.posted.length = 0;
+    files.asked.length = 0;
+
+    host.say({ type: 'load', id: 3 });
+    await settle();
+    expect(host.posted).toEqual([
+      { type: 'answer', id: 3, allowed: false },
+      { type: 'config', model: null },
+    ]);
+    expect(files.asked).toEqual([]);
+  });
+
+  it('is told no on a computer that is offered no model', async () => {
+    const { ai, hosts } = setup({ memory: 1000 });
+    void ai.probe();
+    hosts[0]?.say({ type: 'ready' });
+    hosts[0]?.say({ type: 'load', id: 2 });
+    await settle();
+    expect(hosts[0]?.posted).toEqual([{ type: 'answer', id: 2, allowed: false }]);
+  });
+
+  it('gets no answer once it is gone, and neither does the host that listens then', async () => {
+    for (const found of [true, false]) {
+      const { files, up, enabled } = setup({ file: { kind: 'ready' } });
+      const first = await up();
+      first.posted.length = 0;
+      const looks = slowLooks(files);
+
+      first.say({ type: 'load', id: 1 });
+      // The feature is switched off and on again while the file is looked at.
+      enabled.set(false);
+      enabled.set(true);
+      const second = await up();
+      looks[1]?.(true);
+      await settle();
+      expect(second.posted).toEqual([{ type: 'config', model: named }]);
+
+      // The new host numbers its questions from one as well: an answer to the old one's would be taken for its own.
+      looks[0]?.(found);
+      await settle();
+      expect(first.posted, String(found)).toEqual([]);
+      expect(second.posted, String(found)).toEqual([{ type: 'config', model: named }]);
+    }
+  });
+});
+
 describe('an engine in trouble', () => {
   it('is said to be unusable when its own code cannot run here, and is not started again', () => {
     const { ai, hosts, enabled, told } = setup({ file: { kind: 'ready' } });

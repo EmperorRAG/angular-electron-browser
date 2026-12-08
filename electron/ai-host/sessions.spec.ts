@@ -70,8 +70,13 @@ interface Setup {
   readonly engine: Engine;
   /** Every question put to main, in order. */
   readonly asked: { op: AskOp; caller: Caller }[];
-  /** What main was told about whose text the engine reads, in order. */
+  /**
+   * What main was told about whose text the engine reads, in order: a site when the engine is about to read
+   * its text, `null` when it has finished.
+   */
   readonly working: (string | null)[];
+  /** How often main was asked whether the engine may read the model's file. */
+  readonly loads: () => number;
   readonly timers: Timer[];
   readonly failures: () => number;
 }
@@ -82,6 +87,10 @@ function setup(
     readonly model?: HostModel | null;
     /** Main's answer. */
     readonly answer?: (op: AskOp, caller: Caller) => boolean | Promise<boolean>;
+    /** Main's answer to whether the engine may read the model's file. */
+    readonly mayLoad?: () => boolean | Promise<boolean>;
+    /** Resolves once main has heard whose text the engine is about to read. */
+    readonly heard?: (origin: string) => Promise<void>;
   } = {},
 ): Setup {
   const engine = options.engine ?? createScriptedEngine({ wait: () => Promise.resolve() });
@@ -89,13 +98,24 @@ function setup(
   const working: (string | null)[] = [];
   const timers: Timer[] = [];
   let failures = 0;
+  let loads = 0;
   const sessions = createSessions({
     engine,
     ask: async (op, caller) => {
       asked.push({ op, caller });
       return options.answer ? options.answer(op, caller) : true;
     },
-    working: (origin) => working.push(origin),
+    mayLoad: async () => {
+      loads += 1;
+      return options.mayLoad ? options.mayLoad() : true;
+    },
+    working: async (origin) => {
+      working.push(origin);
+      await options.heard?.(origin);
+    },
+    rested: () => {
+      working.push(null);
+    },
     modelFailed: () => {
       failures += 1;
     },
@@ -110,7 +130,41 @@ function setup(
   if (options.model !== null) {
     sessions.configure(options.model ?? MODEL);
   }
-  return { sessions, engine, asked, working, timers, failures: () => failures };
+  return {
+    sessions,
+    engine,
+    asked,
+    working,
+    loads: () => loads,
+    timers,
+    failures: () => failures,
+  };
+}
+
+/** Main's word that it has heard whose text comes next, held back until the test gives it. */
+function heldWord(): {
+  readonly heard: () => Promise<void>;
+  /** From now on main's word waits to be given. */
+  readonly hold: () => void;
+  /** Gives the word that has waited longest. */
+  readonly give: () => void;
+} {
+  const waiting: Deferred<void>[] = [];
+  let held = false;
+  return {
+    heard() {
+      if (!held) {
+        return Promise.resolve();
+      }
+      const word = deferred<void>();
+      waiting.push(word);
+      return word.promise;
+    },
+    hold() {
+      held = true;
+    },
+    give: () => waiting.shift()?.resolve(),
+  };
 }
 
 /** A scripted engine whose answers wait at their first word until `release` is called. */
@@ -169,6 +223,17 @@ describe('availability', () => {
     // The answer is not kept: the next call asks again.
     await sessions.availability(page(1), {});
     expect(asked).toHaveLength(3);
+  });
+
+  it('asks main anew for a frame that has come to hold another site’s document', async () => {
+    const answer = deferred<boolean>();
+    const { sessions, asked } = setup({ answer: () => answer.promise });
+    const first = sessions.availability(page(1, TIDES), {});
+    const second = sessions.availability(page(1, HARBOUR), {});
+    await settle();
+    expect(asked.map((each) => each.caller.origin)).toEqual([TIDES, HARBOUR]);
+    answer.resolve(true);
+    await Promise.all([first, second]);
   });
 
   it('is unavailable when main does not answer, and when the model went meanwhile', async () => {
@@ -316,6 +381,136 @@ describe('the limits on conversations', () => {
     await expect(Promise.all(making)).resolves.toHaveLength(MAX_CONVERSATIONS);
   });
 
+  /**
+   * Conversations asked for by pages whose answer main has not given yet (the person is still thinking), and a
+   * way to give those answers one after the other: each conversation is made, or turned down, before the next
+   * page is answered.
+   */
+  function waitingForMain(
+    sessions: () => Sessions,
+    answers: Map<string, Deferred<boolean>[]>,
+  ): {
+    readonly ask: (caller: Caller) => void;
+    readonly answerAll: () => Promise<PromiseSettledResult<Conversation>[]>;
+  } {
+    const asked: { readonly caller: Caller; readonly making: Promise<Conversation> }[] = [];
+    return {
+      ask(caller) {
+        asked.push({ caller, making: sessions().create(caller, {}) });
+      },
+      async answerAll() {
+        const made: PromiseSettledResult<Conversation>[] = [];
+        for (const { caller, making } of asked) {
+          answers.get(caller.frameToken)?.shift()?.resolve(true);
+          made.push(...(await Promise.allSettled([making])));
+        }
+        return made;
+      },
+    };
+  }
+
+  /** Main's answer to a page: one that waits to be given, kept by the page's frame. */
+  function laterAnswer(
+    answers: Map<string, Deferred<boolean>[]>,
+    caller: Caller,
+  ): Promise<boolean> {
+    const answer = deferred<boolean>();
+    answers.set(caller.frameToken, [...(answers.get(caller.frameToken) ?? []), answer]);
+    return answer.promise;
+  }
+
+  it('keeps no place of a site’s from the pages main has let in while others wait for an answer', async () => {
+    const answers = new Map<string, Deferred<boolean>[]>();
+    const pages = MAX_SITE_CONVERSATIONS / MAX_CONVERSATIONS;
+    const allowed = page(pages + 1);
+    // The first pages of the site wait for the person. The one after them was allowed already.
+    const { sessions } = setup({
+      answer: (_, caller) =>
+        caller.frameToken === allowed.frameToken ? true : laterAnswer(answers, caller),
+    });
+    const waiting = waitingForMain(() => sessions, answers);
+    for (let frame = 1; frame <= pages; frame += 1) {
+      for (let made = 0; made < MAX_CONVERSATIONS; made += 1) {
+        waiting.ask(page(frame));
+      }
+    }
+    await settle();
+    // As many as the site may hold are waiting for their answer, and the page that has its answer gets in.
+    const letIn = await sessions.create(allowed, {});
+    await expect(letIn.prompt(user('Hello'))).resolves.toBe('Echo: Hello');
+
+    // Once the person answers, the site holds as many as it may and no more: the last of those that waited
+    // is turned down.
+    const made = await waiting.answerAll();
+    expect(made.map((each) => each.status)).toEqual([
+      ...Array<string>(MAX_SITE_CONVERSATIONS - 1).fill('fulfilled'),
+      'rejected',
+    ]);
+    expect(String((made.at(-1) as PromiseRejectedResult).reason)).toMatch(/ai-host: too-many$/);
+  });
+
+  it('keeps no place of the host’s from the pages main has let in while others wait for an answer', async () => {
+    const answers = new Map<string, Deferred<boolean>[]>();
+    const { sessions } = setup({
+      answer: (_, caller) => (caller.origin === HARBOUR ? true : laterAnswer(answers, caller)),
+    });
+    const waiting = waitingForMain(() => sessions, answers);
+    const sites = MAX_ALL_CONVERSATIONS / MAX_SITE_CONVERSATIONS;
+    const pages = MAX_SITE_CONVERSATIONS / MAX_CONVERSATIONS;
+    let frame = 0;
+    for (let site = 0; site < sites; site += 1) {
+      for (let each = 0; each < pages; each += 1) {
+        frame += 1;
+        for (let made = 0; made < MAX_CONVERSATIONS; made += 1) {
+          waiting.ask(page(frame, `https://site${site}.example`));
+        }
+      }
+    }
+    await settle();
+    // As many as the host may hold are waiting for their answer, and a site that has its answer gets in.
+    await sessions.create(page(frame + 1, HARBOUR), {});
+    const made = await waiting.answerAll();
+    expect(made.map((each) => each.status)).toEqual([
+      ...Array<string>(MAX_ALL_CONVERSATIONS - 1).fill('fulfilled'),
+      'rejected',
+    ]);
+    expect(String((made.at(-1) as PromiseRejectedResult).reason)).toMatch(/ai-host: too-many$/);
+  });
+
+  it('gives a place back when the conversation it was taken for is not made after all', async () => {
+    const { sessions } = setup({ model: { ...MODEL, contextTokens: ANSWER_RESERVE + 20 } });
+    const long = Array.from({ length: 30 }, (_, at) => `word${at}`).join(' ');
+    const pages = MAX_SITE_CONVERSATIONS / MAX_CONVERSATIONS;
+    // Each of these is let in by main and then turns out too long: more of them than a site may hold.
+    for (let made = 0; made < MAX_SITE_CONVERSATIONS + 1; made += 1) {
+      await expect(
+        sessions.create(page(1 + (made % pages)), { initialPrompts: [message('user', long)] }),
+      ).rejects.toThrow(why('too-large'));
+    }
+    for (let frame = 1; frame <= pages; frame += 1) {
+      for (let made = 0; made < MAX_CONVERSATIONS; made += 1) {
+        await sessions.create(page(frame), {});
+      }
+    }
+  });
+
+  it('gives no place back for a conversation that never had one', async () => {
+    let allowed = true;
+    const { sessions } = setup({ answer: () => allowed });
+    const pages = MAX_SITE_CONVERSATIONS / MAX_CONVERSATIONS;
+    for (let frame = 1; frame <= pages; frame += 1) {
+      for (let made = 0; made < MAX_CONVERSATIONS; made += 1) {
+        await sessions.create(page(frame), {});
+      }
+    }
+    // Main turns the site's next page down. Nothing was taken for it, so the site has no room afterwards
+    // that it had not before.
+    allowed = false;
+    await expect(sessions.create(page(pages + 1), {})).rejects.toThrow(why('refused'));
+    allowed = true;
+    await expect(sessions.create(page(pages + 1), {})).rejects.toThrow(why('too-many'));
+  });
+
   it('counts a copy as one more', async () => {
     const { sessions } = setup();
     const copies: Conversation[] = [];
@@ -339,6 +534,38 @@ describe('the limits on conversations', () => {
     await expect(sessions.create(page(pages + 1), {})).rejects.toThrow(why('too-many'));
     // Another site is not held back by it.
     await sessions.create(page(pages + 1, HARBOUR), {});
+  });
+
+  it('counts a copy against what its site may hold', async () => {
+    const { sessions } = setup();
+    const pages = MAX_SITE_CONVERSATIONS / MAX_CONVERSATIONS;
+    let last: Conversation | undefined;
+    for (let frame = 1; frame <= pages; frame += 1) {
+      // The last page holds one fewer than it may: it has room for a copy, and its site has room for one more.
+      const few = frame === pages ? MAX_CONVERSATIONS - 2 : MAX_CONVERSATIONS;
+      for (let made = 0; made < few; made += 1) {
+        last = await sessions.create(page(frame), {});
+      }
+    }
+    const one = await sessions.create(page(pages + 1), {});
+    one.clone();
+    // The site holds as many as it may now, though the last page holds fewer than a page may.
+    expect(() => last?.clone()).toThrow(why('too-many'));
+  });
+
+  it('tells two sites’ documents in one frame apart', async () => {
+    const { sessions } = setup();
+    // The same frame of the same process, first with one site's document and then with another's.
+    const tides = await sessions.create(page(1, TIDES), {});
+    for (let made = 0; made < MAX_CONVERSATIONS; made += 1) {
+      await sessions.create(page(1, HARBOUR), {});
+    }
+    // The first site's page still has its own room, and losing the second site's permission ends nothing of
+    // the first's.
+    await sessions.create(page(1, TIDES), {});
+    sessions.revoke(HARBOUR, [7]);
+    await expect(tides.prompt(user('Hello'))).resolves.toBe('Echo: Hello');
+    await expect(sessions.create(page(1, HARBOUR), {})).resolves.toBeDefined();
   });
 
   it('holds so many in all', async () => {
@@ -720,6 +947,35 @@ describe('the context', () => {
     // 1 for the conversation and 5 for the question are taken.
     expect(generate.mock.calls[0]?.[1].maxTokens).toBe(SMALL.contextTokens - 6);
   });
+
+  it('counts the words an answer is to go on from like every other turn', async () => {
+    const { sessions, engine } = setup({ model: SMALL });
+    const generate = vi.spyOn(engine, 'generate');
+    const conversation = await sessions.create(page(), {});
+    await conversation.prompt([
+      message('user', 'one two three'),
+      { ...message('assistant', 'four five six seven'), prefix: true },
+    ]);
+    // 1 for the conversation, 5 for the question and 6 for the words the answer goes on from.
+    expect(generate.mock.calls[0]?.[1].maxTokens).toBe(SMALL.contextTokens - 12);
+  });
+
+  it('refuses a question that fits only without the words its answer is to go on from', async () => {
+    const { sessions, engine } = setup({ model: SMALL });
+    const generate = vi.spyOn(engine, 'generate');
+    const conversation = await sessions.create(page(), {});
+    const words = (count: number): string =>
+      Array.from({ length: count }, (_, at) => `word${at}`).join(' ');
+    // 1 for the conversation and 32 for the question fit in forty. Twelve more for the answer's start do not.
+    await expect(
+      conversation.prompt([
+        message('user', words(30)),
+        { ...message('assistant', words(10)), prefix: true },
+      ]),
+    ).rejects.toThrow(why('too-large'));
+    expect(generate).not.toHaveBeenCalled();
+    await expect(conversation.prompt(user(words(30)))).resolves.toBeDefined();
+  });
 });
 
 describe('the line for the engine', () => {
@@ -738,6 +994,45 @@ describe('the line for the engine', () => {
     release();
     await Promise.all(asked);
     expect(working).toEqual([TIDES, null, HARBOUR, null, TIDES, null, TIDES, null]);
+  });
+
+  it('reads nothing of a site’s text until main has heard whose it is', async () => {
+    const word = heldWord();
+    const { sessions, engine, working } = setup({ heard: word.heard });
+    const conversation = await sessions.create(page(), {});
+    const count = vi.spyOn(engine, 'count');
+    const generate = vi.spyOn(engine, 'generate');
+    word.hold();
+    working.length = 0;
+    const asking = conversation.prompt(user('Is the tide in?'));
+    await settle();
+    // Main was told, and has not said that it heard: the engine has been given nothing.
+    expect(working).toEqual([TIDES]);
+    expect(count).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+    word.give();
+    await expect(asking).resolves.toBe('Echo: Is the tide in?');
+    expect(working).toEqual([TIDES, null]);
+  });
+
+  it('reads nothing for a page that went while main was told, and still says that it has finished', async () => {
+    const word = heldWord();
+    const { sessions, engine, working } = setup({ heard: word.heard });
+    const conversation = await sessions.create(page(), {});
+    const count = vi.spyOn(engine, 'count');
+    const generate = vi.spyOn(engine, 'generate');
+    word.hold();
+    working.length = 0;
+    const stop = new AbortController();
+    const asking = conversation.prompt(user('Is the tide in?'), { signal: stop.signal });
+    await settle();
+    stop.abort();
+    word.give();
+    await expect(asking).rejects.toThrow(why('stopped'));
+    expect(count).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+    // Main was told that the engine works for the site, so it is told that it no longer does.
+    expect(working).toEqual([TIDES, null]);
   });
 
   it('tells main that the engine has finished when it fails too', async () => {
@@ -863,6 +1158,92 @@ describe('the model in memory', () => {
     expect(load).toHaveBeenCalledWith(MODEL);
   });
 
+  it('is read only once main has said that it may be, and not again while it is in memory', async () => {
+    const { sessions, engine, loads } = setup();
+    const load = vi.spyOn(engine, 'load');
+    const conversation = await sessions.create(page(), {});
+    await conversation.prompt(user('Is the tide in?'));
+    await sessions.create(page(2, HARBOUR), {});
+    expect(loads()).toBe(1);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('is read again only once main has said so again, after it was let go of', async () => {
+    const { sessions, engine, loads, timers } = setup();
+    const load = vi.spyOn(engine, 'load');
+    const conversation = await sessions.create(page(), {});
+    // Nobody asked for a while.
+    timers.findLast((timer) => !timer.off)?.then();
+    await settle();
+    await conversation.prompt(user('Hello'));
+    expect(loads()).toBe(2);
+    expect(load).toHaveBeenCalledTimes(2);
+    // Main had it let go.
+    await sessions.unload();
+    await conversation.prompt(user('Hello'));
+    expect(loads()).toBe(3);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it('is not read when main says no, and main is asked again for the next piece of work', async () => {
+    let allowed = false;
+    const { sessions, engine, loads, working, failures } = setup({ mayLoad: () => allowed });
+    const load = vi.spyOn(engine, 'load');
+    await expect(sessions.create(page(), {})).rejects.toThrow(why('unavailable'));
+    expect(load).not.toHaveBeenCalled();
+    // Main knows what is wrong with the file. It is not told that the engine failed, and no site is named.
+    expect(failures()).toBe(0);
+    expect(working).toEqual([]);
+    allowed = true;
+    const conversation = await sessions.create(page(), {});
+    await expect(conversation.prompt(user('Hello'))).resolves.toBe('Echo: Hello');
+    expect(loads()).toBe(2);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not read when main says no after it was let go of, and the conversations stay for main to end', async () => {
+    let allowed = true;
+    const { sessions, engine, failures } = setup({ mayLoad: () => allowed });
+    const conversation = await sessions.create(page(), {});
+    await conversation.prompt(user('Is the tide in?'));
+    await sessions.unload();
+    const load = vi.spyOn(engine, 'load');
+    allowed = false;
+    await expect(conversation.prompt(user('Hello'))).rejects.toThrow(why('unavailable'));
+    expect(load).not.toHaveBeenCalled();
+    expect(failures()).toBe(0);
+    // What the conversation held is as it was: main may name the same file again once it is the checked one.
+    allowed = true;
+    await expect(conversation.prompt(user('/turns'))).resolves.toBe('3');
+  });
+
+  it('is not read when main does not answer', async () => {
+    const { sessions, engine } = setup({
+      mayLoad: () => Promise.reject(new Error('the line is down')),
+    });
+    const load = vi.spyOn(engine, 'load');
+    await expect(sessions.create(page(), {})).rejects.toThrow(why('unavailable'));
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('is not read when main named another model while it thought', async () => {
+    const first = deferred<boolean>();
+    const answers: Promise<boolean>[] = [first.promise];
+    const { sessions, engine } = setup({ mayLoad: () => answers.shift() ?? true });
+    const load = vi.spyOn(engine, 'load');
+    const making = sessions.create(page(), {});
+    await settle();
+    const other: HostModel = { ...MODEL, path: '/models/other.gguf' };
+    sessions.configure(other);
+    // Main's yes was for the file it named first.
+    first.resolve(true);
+    await expect(making).rejects.toThrow(why('unavailable'));
+    expect(load).not.toHaveBeenCalled();
+    await sessions.create(page(), {});
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledWith(other);
+  });
+
   it('is let go when main says so, and conversations stay', async () => {
     const { sessions, engine } = setup();
     const unload = vi.spyOn(engine, 'unload');
@@ -892,6 +1273,8 @@ describe('the model in memory', () => {
     const { sessions, engine, failures } = setup();
     const conversation = await sessions.create(page(), {});
     const other = await sessions.create(page(2, HARBOUR), {});
+    // The model was let go of, and its file cannot be read again.
+    await sessions.unload();
     vi.spyOn(engine, 'load').mockRejectedValueOnce(new Error('no model'));
     await expect(conversation.prompt(user('Hello'))).rejects.toThrow(why('unavailable'));
     expect(failures()).toBe(1);

@@ -5,8 +5,9 @@
  *
  * The host runs while the person has the feature switched on, so that a computer the engine cannot run on is
  * known before anybody fetches gigabytes for it. It is told which file to load only once that file is checked,
- * and told to let go of it as soon as it is not. Switching the feature off ends the process, and with it every
- * conversation.
+ * and told to let go of it as soon as it is not. It asks again each time its engine is about to read the file,
+ * and the file is looked at again before the answer. Switching the feature off ends the process, and with it
+ * every conversation.
  *
  * Pure: Electron's parts are handed in (`host-parts.ts`). `S` is a session and `P` the host process, and
  * nothing in here looks into either.
@@ -140,6 +141,34 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
   /** `tell`, whatever happens: a file that cannot be looked at is one nobody is answered from. */
   const retell = (): void => void tell().catch(() => undefined);
 
+  /**
+   * Answers the host's question whether its engine may read the model's file now. The engine reads the file
+   * anew whenever the model was not in memory, which is long after the file was checked for the host's sake:
+   * so it is looked at again here, and hashed again when it is not as it was. A no is followed by what the
+   * host is to do instead.
+   */
+  async function mayLoad(id: number): Promise<void> {
+    const asker = listening;
+    const mine = telling;
+    let allowed = false;
+    try {
+      allowed = configured && files !== null && (await files.confirm());
+    } catch {
+      // A file that cannot be looked at is not the checked one.
+    }
+    if (listening !== asker) {
+      // The host that asked is gone. The one that listens now never asked this, and may have a question of
+      // its own under the same number.
+      return;
+    }
+    // What the host was told may have changed while the file was looked at: then it has other news already.
+    const stands = mine === telling;
+    supervisor.send({ type: 'answer', id, allowed: allowed && stands });
+    if (!allowed && stands) {
+      retell();
+    }
+  }
+
   /** Whether a page may be answered now: the engine runs, and the model it was told of is still the checked file. */
   function ready(): boolean {
     if (!configured || !files || supervisor.get().kind !== 'ready') {
@@ -174,10 +203,16 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
       }
     },
     heard(message) {
-      if (message.type === 'ask') {
-        gate.ask(message);
-      } else {
-        gate.cancel(message.id);
+      switch (message.type) {
+        case 'ask':
+          gate.ask(message);
+          break;
+        case 'cancel':
+          gate.cancel(message.id);
+          break;
+        case 'load':
+          void mayLoad(message.id);
+          break;
       }
     },
   });

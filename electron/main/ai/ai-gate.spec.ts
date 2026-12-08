@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { PermissionSetting, SitePermissionsState } from '@oriel/contract';
-import { MAX_REVOKED, type AskOp, type Caller, type FromMain } from '../../ai-host/protocol';
+import {
+  MAX_ASKS,
+  MAX_REVOKED,
+  type AskOp,
+  type Caller,
+  type FromMain,
+} from '../../ai-host/protocol';
 import { createStore } from '../store';
 import {
   createAiGate,
@@ -509,11 +515,71 @@ describe('the gate', () => {
     expect(made.sent).toEqual([{ type: 'revoke', origin: TIDES, webContentsIds: [7, 8] }]);
   });
 
+  it('puts so many questions to the person at a time, and answers the host no for any more', async () => {
+    const made = setup();
+    for (let frame = 1; frame <= MAX_ASKS; frame++) {
+      made.ask(frame, 'create', caller(frame));
+    }
+    expect(made.normal.questions).toHaveLength(MAX_ASKS);
+    expect(made.answers()).toEqual([]);
+    // One more is not put to the person. What needs no question is still answered as ever.
+    made.ask(5000, 'create', caller(MAX_ASKS + 1));
+    made.ask(5001, 'availability', caller(MAX_ASKS + 2));
+    expect(made.normal.questions).toHaveLength(MAX_ASKS);
+    expect(made.answers()).toEqual([
+      [5000, false],
+      [5001, true],
+    ]);
+
+    // An answer of the person's makes room for one question, and for one only.
+    made.normal.questions[0]?.answer('allow');
+    await settle();
+    made.ask(5002, 'create', caller(MAX_ASKS + 1));
+    made.ask(5003, 'create', caller(MAX_ASKS + 3));
+    expect(made.normal.questions).toHaveLength(MAX_ASKS + 1);
+    expect(made.answers().slice(2)).toEqual([
+      [1, true],
+      [5003, false],
+    ]);
+  });
+
+  it('counts a question the host took back, and one of a host that is gone, until the person answers it', async () => {
+    const made = setup();
+    for (let frame = 1; frame <= MAX_ASKS; frame++) {
+      made.ask(frame, 'create', caller(frame));
+      // Taken back at once, or asked by a host that is gone: the question is with the person all the same.
+      if (frame % 2 === 0) {
+        made.gate.cancel(frame);
+      }
+    }
+    made.gate.reset();
+    expect(made.normal.questions).toHaveLength(MAX_ASKS);
+    made.ask(5000, 'create', caller(MAX_ASKS + 1));
+    expect(made.normal.questions).toHaveLength(MAX_ASKS);
+    expect(made.answers()).toEqual([[5000, false]]);
+
+    made.normal.questions[1]?.answer(null);
+    made.normal.questions[2]?.fail();
+    await settle();
+    made.ask(5001, 'create', caller(MAX_ASKS + 1));
+    made.ask(5002, 'create', caller(MAX_ASKS + 2));
+    made.ask(5003, 'create', caller(MAX_ASKS + 3));
+    expect(made.normal.questions).toHaveLength(MAX_ASKS + 2);
+    expect(made.answers()).toEqual([
+      [5000, false],
+      [5003, false],
+    ]);
+  });
+
   it('keeps so many answers given once, and lets the oldest go first', async () => {
     const made = setup();
     for (let frame = 1; frame <= MAX_ONCE + 1; frame++) {
       made.ask(frame, 'create', caller(frame));
       made.normal.questions[frame - 1]?.answer('allow');
+      // The person's answers arrive as they are given: no more than a few questions are open at a time.
+      if (frame % 64 === 0) {
+        await settle();
+      }
     }
     await settle();
     const before = made.normal.questions.length;

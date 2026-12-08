@@ -25,7 +25,9 @@ function sessionsOf(allowed = true): Sessions {
   const sessions = createSessions({
     engine: createScriptedEngine({ wait: () => Promise.resolve() }),
     ask: () => Promise.resolve(allowed),
-    working: () => undefined,
+    mayLoad: () => Promise.resolve(true),
+    working: () => Promise.resolve(),
+    rested: () => undefined,
     modelFailed: () => undefined,
     after: () => () => undefined,
   });

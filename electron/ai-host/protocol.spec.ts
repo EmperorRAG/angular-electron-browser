@@ -24,8 +24,10 @@ const FROM_HOST: readonly FromHost[] = [
   { type: 'ask', id: 0, op: 'availability', caller: CALLER },
   { type: 'ask', id: 41, op: 'create', caller: CALLER },
   { type: 'cancel', id: 41 },
-  { type: 'busy', origin: 'https://notes.example' },
+  { type: 'load', id: 42 },
+  { type: 'busy', id: 43, origin: 'https://notes.example' },
   { type: 'idle' },
+  { type: 'pong' },
 ];
 
 const MODEL = { path: '/data/oriel/models/small.gguf', format: 'gemma4', contextTokens: 8192 };
@@ -38,6 +40,7 @@ const FROM_MAIN: readonly FromMain[] = [
   { type: 'revoke', origin: 'https://notes.example', webContentsIds: [] },
   { type: 'revoke', origin: 'https://notes.example', webContentsIds: [7, 9] },
   { type: 'unload' },
+  { type: 'ping' },
 ];
 
 /** Things that are no message at all, whoever sends them. */
@@ -110,9 +113,17 @@ describe('isFromHost', () => {
       },
       { type: 'cancel' },
       { type: 'cancel', id: null },
+      { type: 'load' },
+      { type: 'load', id: '42' },
+      { type: 'load', id: -1 },
       { type: 'busy' },
-      { type: 'busy', origin: 7 },
-      { type: 'busy', origin: 'x'.repeat(MAX_ORIGIN_LENGTH + 1) },
+      // Without an id main could not say that it has heard.
+      { type: 'busy', origin: 'https://notes.example' },
+      { type: 'busy', id: 1.5, origin: 'https://notes.example' },
+      { type: 'busy', id: 1 },
+      { type: 'busy', id: 1, origin: 7 },
+      { type: 'busy', id: 1, origin: '' },
+      { type: 'busy', id: 1, origin: 'x'.repeat(MAX_ORIGIN_LENGTH + 1) },
     ];
     for (const value of refused) {
       expect(isFromHost(value), JSON.stringify(value)).toBe(false);

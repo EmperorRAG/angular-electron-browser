@@ -13,6 +13,7 @@ import {
   type WebContents,
   webFrameMain,
 } from 'electron';
+import path from 'node:path';
 import { type Caller, SCRIPTED_ENGINE_ARGUMENT } from '../../ai-host/protocol';
 import { AI_HOST_PATH } from '../paths';
 import type { TabOwner } from '../services';
@@ -79,8 +80,13 @@ export function createHostParts(deps: HostPartsDeps): AiHostParts<Session, Utili
       utilityProcess.fork(AI_HOST_PATH, deps.scripted ? [SCRIPTED_ENGINE_ARGUMENT] : [], {
         serviceName: 'Oriel AI',
         env: hostEnvironment(),
-        // The host prints nothing of its own. What its runtime says when it fails is worth reading; the rest is not.
-        stdio: ['ignore', 'ignore', 'inherit'],
+        // Beside Oriel's own program, wherever Oriel was started from. Windows looks for a library that native
+        // code names without a folder in the working folder too, and that folder may be a download's.
+        cwd: path.dirname(process.execPath),
+        // The host has nowhere to print. It prints nothing of its own, but the engine's library and the runtime
+        // do when something fails, and what they print may quote a page. (To read it while working on the
+        // host, let the last of these be 'inherit' for the time.)
+        stdio: ['ignore', 'ignore', 'ignore'],
       }),
 
     register: (session, process) => session.registerLocalAIHandler(process),
