@@ -29,6 +29,34 @@ export const STATES = [
     proof: 'ori-omnibox [role="option"]',
   },
   {
+    // Another tab is open on what is typed: "Switch to tab", highlighted.
+    name: 'address bar tab suggestion',
+    skip: WEB_PAGE,
+    steps: async (page, mock) => {
+      await mock.invoke('tab:activate', { id: 'mock-2' });
+      const field = page.getByRole('combobox', { name: 'Address and search bar' });
+      await field.fill('radio');
+      // The history arrives a moment after the field takes focus, and the list grows with it.
+      const row = page.locator('ori-omnibox .ori-omnibox__option--tab');
+      await row.waitFor();
+      await page.waitForTimeout(300);
+      // Down the list to the tab's row: the search and the seed's bookmark come first.
+      for (let step = 0; step < 8 && (await row.getAttribute('data-active')) !== 'true'; step++) {
+        const before = await field.getAttribute('aria-activedescendant');
+        await page.keyboard.press('ArrowDown');
+        await page.waitForFunction(
+          (id) =>
+            document
+              .querySelector('ori-omnibox [role=combobox]')
+              ?.getAttribute('aria-activedescendant') !== id,
+          before,
+          { timeout: 1000 },
+        );
+      }
+    },
+    proof: 'ori-omnibox .ori-omnibox__option--tab[data-active="true"]',
+  },
+  {
     name: 'new tab page',
     proof: 'main:not([hidden]) ori-new-tab-page h1',
   },

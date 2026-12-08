@@ -7,22 +7,24 @@
     autocomplete="off"
     spellcheck="false"
     aria-keyshortcuts="Enter Shift+Enter Escape"
-    [value]="query()"
-    (input)="query.set(field.value)"
+    [value]="value()"
+    (input)="onInput(field.value)"
+    (blur)="touch.emit()"
     (keydown.enter)="step($event, 'next')"
     (keydown.shift.enter)="step($event, 'previous')"
     (keydown.escape)="closed.emit()"
   />
-  <span matTextSuffix class="ori-find-bar__count" role="status">{{ status() }}</span>
+  <!-- For the eye. The live announcer says the count once it has settled (see find-bar.ts). -->
+  <span matTextSuffix class="ori-find-bar__count">{{ count() }}</span>
 </mat-form-field>
 
 <button
   matIconButton
   type="button"
   aria-label="Previous match"
-  matTooltip="Previous match (Shift+Enter)"
+  matTooltip="Previous match"
   [disabled]="!hasMatches()"
-  (click)="hasMatches() && previous.emit()"
+  (click)="go('previous')"
 >
   <mat-icon svgIcon="ori:keyboard_arrow_up" aria-hidden="true" />
 </button>
@@ -30,12 +32,18 @@
   matIconButton
   type="button"
   aria-label="Next match"
-  matTooltip="Next match (Enter)"
+  matTooltip="Next match"
   [disabled]="!hasMatches()"
-  (click)="hasMatches() && next.emit()"
+  (click)="go('next')"
 >
   <mat-icon svgIcon="ori:keyboard_arrow_down" aria-hidden="true" />
 </button>
-<button matIconButton type="button" aria-label="Close find bar" matTooltip="Close (Esc)" (click)="closed.emit()">
+<button
+  matIconButton
+  type="button"
+  aria-label="Close find bar"
+  matTooltip="Close find bar"
+  (click)="closed.emit()"
+>
   <mat-icon svgIcon="ori:close" aria-hidden="true" />
 </button>

@@ -1,5 +1,5 @@
-import { DestroyRef, inject, Service, signal } from '@angular/core';
-import { type HistoryIndexEntry, suggest } from '@oriel/contract';
+import { computed, DestroyRef, inject, Service, signal } from '@angular/core';
+import { type HistoryIndexEntry, suggest, type SuggestTab } from '@oriel/contract';
 import type { OriSuggestion } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../bridge/bridge';
 import { BrowserState } from '../state/browser-state';
@@ -7,8 +7,8 @@ import { BrowserState } from '../state/browser-state';
 /**
  * What the address bar offers while someone types.
  *
- * The list is worked out here, in the window UI, from the bookmarks and from an index of the history that the
- * main process hands over when the address bar gains focus. Nothing is asked of the main process per key press,
+ * The list is worked out here, in the window UI, from this window's tabs, the bookmarks and an index of the
+ * history that the main process hands over when the address bar gains focus. Nothing is asked of the main process per key press,
  * and nothing is fetched from the network: what is typed stays on this computer until Enter.
  */
 @Service()
@@ -48,12 +48,37 @@ export class AddressSuggestions {
     );
   }
 
+  /**
+   * The window's tabs that show a web page, as the address bar offers them. A tab's state changes often while it
+   * loads: the list changes only when one of these does.
+   */
+  private readonly tabs = computed<readonly SuggestTab[]>(
+    () =>
+      this.state
+        .tabs()
+        .filter((tab) => tab.content.kind === 'web')
+        .map(({ id, title, url }) => ({ id, title, url })),
+    { equal: sameTabs },
+  );
+
   /** The suggestions for what has been typed. It reads signals: call it from a `computed`. */
   matching(text: string): readonly OriSuggestion[] {
     return suggest(text, {
       history: this.history(),
       bookmarks: this.state.bookmarks(),
       searchTemplate: this.state.searchTemplate(),
+      tabs: this.tabs(),
+      activeTabId: this.state.activeId(),
     });
   }
+}
+
+function sameTabs(a: readonly SuggestTab[], b: readonly SuggestTab[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((tab, index) => {
+      const other = b[index];
+      return other?.id === tab.id && other.title === tab.title && other.url === tab.url;
+    })
+  );
 }

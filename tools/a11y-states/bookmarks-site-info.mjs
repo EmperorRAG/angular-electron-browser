@@ -18,9 +18,13 @@ const SMALL = { width: 480, height: 360 };
 const onBar = (name) => `ori-bookmarks-band >> role=button[name="${name}"]`;
 const dialog = (name) => `role=dialog[name="${name}"]`;
 
-/** Opens the popup with the button at the start of the address bar, as a person does. */
+/**
+ * Opens the popup with the button at the start of the address bar, as a person does. The button then says that
+ * the dialog it opens is open: a state is not reached without that.
+ */
 async function openSiteInfo(page) {
   await page.locator('ori-omnibox button').first().click();
+  await page.waitForSelector('ori-omnibox button[aria-haspopup="dialog"][aria-expanded="true"]');
 }
 
 export const STATES = [

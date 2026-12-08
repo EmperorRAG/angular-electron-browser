@@ -20,7 +20,7 @@ Oriel targets **WCAG 2.2 Level AA as a hard floor** and meets **Level AAA by def
 | 2.3.3 Animation from Interactions | AAA | `prefers-reduced-motion: reduce` stops Oriel's motion; Material follows the same preference. |
 | 3.3.1 / 3.3.3 Error Identification and Suggestion | A / AA | Signal Forms errors appear as text in `mat-error`, wired by `aria-describedby`; messages say how to fix the error; on a failed submit, focus moves to the first invalid field. |
 | 3.3.4 / 3.3.6 Error Prevention | AA / AAA | Destructive actions (clearing data) go through a reviewable, cancellable confirmation. |
-| 4.1.3 Status Messages | AA | Find counts, download completion and form status use `role="status"`, so they are announced without moving focus. Notices are announced politely by the snack bar's live region and never take focus. |
+| 4.1.3 Status Messages | AA | Download completion and form status use `role="status"`, so they are announced without moving focus. The find count is said once it has settled, through the CDK `LiveAnnouncer`. Notices are announced politely by the snack bar's live region and never take focus. |
 
 **Not claimed as AAA:** 1.4.8 Visual Presentation (Oriel does not offer user-chosen text colours in the chrome) and 3.1.5 Reading Level (content of web pages is outside the shell). Disabled controls are exempt from contrast rules and are drawn at Material's reduced emphasis.
 
@@ -30,10 +30,10 @@ Oriel targets **WCAG 2.2 Level AA as a hard floor** and meets **Level AAA by def
 | --- | --- | --- |
 | Tab strip | `tablist` / `tab` (Angular Aria `ngTabs`, `ngTabList`, `ngTab`), roving `tabindex`, explicit activation (Enter/Space) | ARIA 1.2: `tab` has **presentational children** and a `tablist` may own only tabs, so close buttons are **siblings outside the tablist**, placed over their tab with CSS anchor positioning. Tab state that is only visual (pinned, loading, playing audio, crashed) is part of the tab's accessible name, which starts with the visible title (2.5.3). `aria-keyshortcuts` lists Delete and Control+Shift+PageUp/PageDown. |
 | Navigation and action bars | `toolbar` (Angular Aria `ngToolbar`), one Tab stop, arrow keys inside | Disabled items stay focusable with `aria-disabled="true"` (`MAT_BUTTON_CONFIG.disabledInteractive`). Text fields are never inside a horizontal toolbar: the omnibox sits beside it. |
-| Omnibox | editable `combobox` with a `listbox` popup (ARIA 1.2: `role="combobox"` on the `<input>`) | `aria-expanded`, `aria-controls`, `aria-autocomplete="list"`, `aria-activedescendant`; focus never leaves the input. Each option's name is its visible text plus a visually hidden kind (“Bookmark:”). |
+| Omnibox | editable `combobox` with a `listbox` popup (ARIA 1.2: `role="combobox"` on the `<input>`) | `aria-expanded`, `aria-controls`, `aria-autocomplete="list"`, `aria-activedescendant`; focus never leaves the input. Each option's name is its visible text plus a visually hidden kind (“Bookmark:”). An open tab's option starts “Switch to tab:”; its visible tag with the same words is `aria-hidden`. |
 | Bookmark bar | `toolbar`; folders are menu buttons (`aria-haspopup="menu"`) | Only whole bookmarks are shown; the rest are in the menu of “All bookmarks”. The one Tab stop follows its item there, so the bar always has one. |
 | Menus (app, tab context) | Material `menu` / `menuitem` | Shortcut hints are `aria-hidden`; the item carries `aria-keyshortcuts` through `oriShortcut` (`oriShortcutScope="none"`). |
-| Find bar | `search` landmark; count is `role="status"` | Enter / Shift+Enter / Escape are announced with `aria-keyshortcuts`. |
+| Find bar | `search` landmark; the count is said through the CDK `LiveAnnouncer` | The count is said once it has held still, not at every letter. Enter / Shift+Enter / Escape are announced with `aria-keyshortcuts`. |
 | Permission prompt | non-modal `dialog`, `aria-labelledby` + `aria-describedby` | Does not steal focus; Escape dismisses. |
 | Clear browsing data | modal `dialog` (MatDialog: `aria-modal`, focus trap, focus restore) | Checkboxes grouped in `<fieldset>` + `<legend>`; the cross-field error uses `role="alert"`. |
 | Downloads | `list` / `listitem`; `progressbar` with `aria-label` and `aria-valuetext` | Completion and failure are announced once through `role="status"`, and only by a row that sees the change; progress ticks are not. One primary button per row keeps focus when the state changes. |
@@ -47,7 +47,7 @@ Oriel targets **WCAG 2.2 Level AA as a hard floor** and meets **Level AAA by def
 | Anywhere | Mod+T new tab · Mod+W close tab · Mod+L or Alt+D focus the omnibox · Mod+F find (Mod = ⌘ on macOS, Ctrl elsewhere) |
 | Tab strip | ← → Home End move · Enter/Space activate · Delete close · Ctrl+Shift+PageUp/PageDown move tab · Shift+F10 / context-menu key: tab menu |
 | Toolbars | Tab enters and leaves; ← → Home End move between actions |
-| Omnibox | type to search · ↓ ↑ through suggestions · Enter go · Escape restore the page address |
+| Omnibox | type to search · ↓ ↑ through suggestions · Enter go, or switch to the open tab · Escape restore the page address |
 | Find bar | Enter next · Shift+Enter previous · Escape close |
 
 ## Rules for anything new

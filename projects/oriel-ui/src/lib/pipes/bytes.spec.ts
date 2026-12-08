@@ -8,10 +8,11 @@ function pipe(locale = 'en-US'): OriBytes {
 }
 
 describe('OriBytes', () => {
-  it('formats whole bytes without a fraction', () => {
+  it('spells out whole bytes, in the singular or the plural, without a fraction', () => {
     const bytes = pipe();
-    expect(bytes.transform(0)).toBe('0 byte');
-    expect(bytes.transform(999)).toBe('999 byte');
+    expect(bytes.transform(0)).toBe('0 bytes');
+    expect(bytes.transform(1)).toBe('1 byte');
+    expect(bytes.transform(999)).toBe('999 bytes');
   });
 
   it('steps up a unit at each power of 1000 and keeps one decimal place', () => {

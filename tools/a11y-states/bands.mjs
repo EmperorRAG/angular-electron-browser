@@ -44,7 +44,7 @@ export const STATES = [
       await openFind(page, mock);
       await page.keyboard.type('tide');
     },
-    proof: 'ori-find-bar [role=status]:text-is("1 of 3")',
+    proof: 'ori-find-bar .ori-find-bar__count:text-is("1 of 3")',
   },
   {
     name: 'find bar with no matches',
@@ -52,12 +52,12 @@ export const STATES = [
     steps: async (page, mock) => {
       await openFind(page, mock);
       await page.keyboard.type('zebra');
-      await page.waitForSelector('ori-find-bar [role=status]:text-is("1 of 3")');
+      await page.waitForSelector('ori-find-bar .ori-find-bar__count:text-is("1 of 3")');
       await mock.patchTab('mock-2', {
         find: { query: 'zebra', activeMatch: 0, totalMatches: 0, searching: false },
       });
     },
-    proof: 'ori-find-bar [role=status]:text-is("No matches")',
+    proof: 'ori-find-bar .ori-find-bar__count:text-is("No matches")',
   },
   {
     // The tooltip of a button in the bar, shown for keyboard focus. It opens upwards, over the toolbar.
@@ -71,7 +71,7 @@ export const STATES = [
         await page.keyboard.press('Tab');
       }
     },
-    proof: '.mat-mdc-tooltip-surface:text-is("Close (Esc)")',
+    proof: '.mat-mdc-tooltip-surface:text-is("Close find bar")',
   },
   {
     name: 'find bar at the smallest window',
@@ -81,7 +81,7 @@ export const STATES = [
       await openFind(page, mock);
       await page.keyboard.type('tide');
     },
-    proof: 'ori-find-bar [role=status]:text-is("1 of 3")',
+    proof: 'ori-find-bar .ori-find-bar__count:text-is("1 of 3")',
   },
   {
     name: 'notice under a web page',

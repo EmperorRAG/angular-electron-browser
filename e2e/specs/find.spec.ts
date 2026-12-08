@@ -37,7 +37,7 @@ async function openFind(app: ElectronApplication, ui: Page, url: string) {
   await chooseMenuItem(app, 'find.open', true);
   const field = ui.getByRole('searchbox', { name: 'Find in page' });
   await expect(field).toBeFocused();
-  return { field, count: ui.locator('ori-find-bar [role="status"]') };
+  return { field, count: ui.locator('ori-find-bar .ori-find-bar__count') };
 }
 
 test.describe('find in page', () => {
@@ -103,7 +103,7 @@ test.describe('find in page', () => {
 
     // The new page has arrived and is still loading: nothing is known about it yet, and nothing is claimed.
     await expect.poll(async () => (await slice(ui, 'tabs')).tabs[0]?.find?.searching).toBe('page');
-    await expect(count).toBeHidden();
+    await expect(count).toHaveText('');
     await expect(field).toHaveValue('lighthouse');
     // Loaded: it has the word once.
     await expect(count).toHaveText('1 of 1');

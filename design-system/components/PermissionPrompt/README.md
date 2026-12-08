@@ -1,6 +1,6 @@
 # PermissionPrompt
 
-A site asking for a capability (camera, microphone, location, notifications, clipboard). It is a non-modal dialog with Block and Allow at equal weight and an optional “Remember this decision”.
+A site asking for a capability (camera, microphone, location, notifications, clipboard, the AI model on this computer). It is a non-modal dialog with Block and Allow at equal weight and an optional “Remember this decision”.
 
 ## You provide
 

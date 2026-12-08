@@ -103,7 +103,7 @@
     @if (item.tab.audible) {
       <button mat-menu-item type="button" (click)="toggleMuted.emit(item.tab.id)">
         <mat-icon [svgIcon]="item.tab.muted ? 'ori:volume_up' : 'ori:volume_off'" aria-hidden="true" />
-        <span>{{ item.tab.muted ? 'Unmute site' : 'Mute site' }}</span>
+        <span>{{ item.tab.muted ? 'Unmute tab' : 'Mute tab' }}</span>
       </button>
     }
     <button mat-menu-item type="button" (click)="duplicateTab.emit(item.tab.id)">

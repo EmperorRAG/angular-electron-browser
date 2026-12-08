@@ -336,12 +336,12 @@ test.describe('sound', () => {
     await expect.poll(async () => (await tabOf(ui, id))?.audible).toBe(true);
     await expect(selectedTab(ui)).toHaveAccessibleName('Tone check, playing audio');
 
-    await chooseInTabMenu(ui, 'Tone check, playing audio', 'Mute site');
+    await chooseInTabMenu(ui, 'Tone check, playing audio', 'Mute tab');
     await expect.poll(async () => (await tabOf(ui, id))?.muted).toBe(true);
     expect(await mutedAt(app, TONE)).toEqual([true]);
     await expect(selectedTab(ui)).toHaveAccessibleName('Tone check, muted');
 
-    await chooseInTabMenu(ui, 'Tone check, muted', 'Unmute site');
+    await chooseInTabMenu(ui, 'Tone check, muted', 'Unmute tab');
     await expect.poll(async () => (await tabOf(ui, id))?.muted).toBe(false);
     expect(await mutedAt(app, TONE)).toEqual([false]);
     await expect(selectedTab(ui)).toHaveAccessibleName('Tone check, playing audio');

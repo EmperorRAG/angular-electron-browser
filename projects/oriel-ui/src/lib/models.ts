@@ -20,15 +20,35 @@ export interface OriTabMove {
   readonly toIndex: number;
 }
 
-export type OriSuggestionKind = 'search' | 'history' | 'bookmark' | 'url';
+export type OriSuggestionKind = 'search' | 'history' | 'bookmark' | 'url' | 'tab';
 
-export interface OriSuggestion {
+/** A page to go to, or a search. */
+export interface OriPageSuggestion {
   readonly id: string;
-  readonly kind: OriSuggestionKind;
+  readonly kind: Exclude<OriSuggestionKind, 'tab'>;
   readonly title: string;
   /** Where choosing the suggestion navigates. For `search`, the search results URL. */
   readonly url: string;
 }
+
+/** A tab that is open already. Choosing it switches to that tab and loads nothing. */
+export interface OriTabSuggestion {
+  readonly id: string;
+  readonly kind: 'tab';
+  readonly title: string;
+  /** The tab's address, shown under its title. */
+  readonly url: string;
+  readonly tabId: string;
+}
+
+export type OriSuggestion = OriPageSuggestion | OriTabSuggestion;
+
+/**
+ * Why the find bar's counts are not the answer yet, or `false` once they are:
+ * - `query`: the page is being searched for words that have just changed;
+ * - `page`: the tab went to another page, which is searched once it has loaded.
+ */
+export type OriFindSearching = false | 'query' | 'page';
 
 /** Connection state shown at the start of the omnibox. Never conveyed by colour alone. */
 export type OriSecurityState = 'secure' | 'insecure' | 'local' | 'internal';

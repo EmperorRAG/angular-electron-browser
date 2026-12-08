@@ -35,11 +35,15 @@
     <ori-omnibox
       [url]="address()"
       [security]="active()?.security ?? 'internal'"
-      [(query)]="query"
+      [formField]="addressForm"
       [suggestions]="suggestions()"
+      [siteInfoExpanded]="siteInfoOpen()"
+      [shortcuts]="false"
+      [shortcut]="addressKeys()"
       (focusin)="refreshSuggestions()"
-      (input)="refreshSuggestions()"
+      (valueChange)="refreshSuggestions()"
       (navigate)="go($event)"
+      (switchTab)="switchToTab($event)"
       (siteInfo)="toggleSiteInfo()"
     />
     <ori-toolbar-actions oriToolbarEnd />
@@ -47,7 +51,7 @@
   @if (settings().showBookmarksBar) {
     <ori-bookmarks-band />
   }
-  <ori-site-info [(open)]="siteInfoOpen" [anchor]="omniboxElement()?.nativeElement ?? null" />
+  <ori-site-info [(open)]="siteInfoOpen" [anchor]="omnibox().siteInfoButton() ?? null" />
 </header>
 
 <ori-find-band />

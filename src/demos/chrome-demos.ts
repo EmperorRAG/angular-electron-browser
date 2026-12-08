@@ -1,5 +1,6 @@
-import { Component, computed, signal } from '@angular/core';
+import { Component, computed, linkedSignal, signal } from '@angular/core';
 import { Toolbar } from '@angular/aria/toolbar';
+import { form, FormField } from '@angular/forms/signals';
 import { MatIconButton } from '@angular/material/button';
 import { MatIcon } from '@angular/material/icon';
 import { MatMenu, MatMenuItem, MatMenuTrigger } from '@angular/material/menu';
@@ -15,6 +16,7 @@ import {
   OriPermissionPrompt,
   OriSecurityState,
   OriShortcut,
+  OriSuggestion,
   OriTabData,
   OriTabMove,
   OriTabStrip,
@@ -81,14 +83,15 @@ export class TabStripDemo {
 
 @Component({
   selector: 'ori-demo-omnibox',
-  imports: [OriOmnibox],
+  imports: [OriOmnibox, FormField],
   template: `
     <div class="stack">
       <ori-omnibox
         [url]="url()"
         [suggestions]="suggestions()"
-        [(query)]="query"
+        [formField]="addressForm"
         (navigate)="go($event)"
+        (switchTab)="switchTo($event)"
       />
       <ori-omnibox url="http://radio.example/live" security="insecure" />
       <p class="caption" role="status">{{ status() }}</p>
@@ -101,19 +104,41 @@ export class TabStripDemo {
 })
 export class OmniboxDemo {
   protected readonly url = signal('https://docs.example/guide/signals');
-  protected readonly query = signal('');
+  /** What is typed: a Signal Forms model, emptied when the page changes. */
+  protected readonly query = linkedSignal({ source: this.url, computation: () => '' });
+  protected readonly addressForm = form(this.query);
   protected readonly status = signal('Type “sig” or “tide”, then use ↓ and Enter.');
-  /** Suggestions derive from the query — no subscriptions, no manual change detection. */
-  protected readonly suggestions = computed(() => {
+  /**
+   * Suggestions derive from the query — no subscriptions, no manual change detection. The other open tabs come
+   * first, as "Switch to tab", and take the place of their pages in the history.
+   */
+  protected readonly suggestions = computed<readonly OriSuggestion[]>(() => {
     const q = this.query().trim().toLowerCase();
     if (!q) return [];
-    const matches = HISTORY.filter((item) => `${item.title} ${item.url}`.toLowerCase().includes(q));
-    return [searchSuggestion(this.query().trim()), ...matches].slice(0, 6);
+    const matching = (item: { title: string; url: string }) => `${item.title} ${item.url}`.toLowerCase().includes(q);
+    const tabs: OriSuggestion[] = TABS.filter((tab) => tab.url !== this.url() && matching(tab)).map((tab) => ({
+      id: `tab-${tab.id}`,
+      kind: 'tab',
+      title: tab.title,
+      url: tab.url,
+      tabId: tab.id,
+    }));
+    const open = new Set(tabs.map((tab) => tab.url));
+    const pages = HISTORY.filter((item) => matching(item) && !open.has(item.url));
+    return [searchSuggestion(this.query().trim()), ...tabs, ...pages].slice(0, 6);
   });
 
   protected go(target: string): void {
     this.status.set(`Navigate to: ${target}`);
     this.url.set(target.includes('://') ? target : `https://search.example/?q=${encodeURIComponent(target)}`);
+  }
+
+  protected switchTo(id: string): void {
+    const tab = TABS.find((each) => each.id === id);
+    if (tab) {
+      this.status.set(`Switch to tab: ${tab.title}`);
+      this.url.set(tab.url);
+    }
   }
 }
 
@@ -179,11 +204,11 @@ const PAGE_TEXT =
 
 @Component({
   selector: 'ori-demo-find-bar',
-  imports: [OriFindBar],
+  imports: [OriFindBar, FormField],
   template: `
     <div class="frame">
       <ori-find-bar
-        [(query)]="query"
+        [formField]="findForm"
         [activeMatch]="active()"
         [totalMatches]="total()"
         [autoFocus]="false"
@@ -197,6 +222,8 @@ const PAGE_TEXT =
 })
 export class FindBarDemo {
   protected readonly query = signal('tide');
+  /** The bar is a Signal Forms control: the form owns its text. */
+  protected readonly findForm = form(this.query);
   private readonly index = signal(0);
   protected readonly total = computed(() => {
     const q = this.query().trim().toLowerCase();
@@ -249,6 +276,7 @@ export class PermissionPromptDemo {
     OriToolbarAction,
     OriShortcut,
     OriKeys,
+    FormField,
     Toolbar,
     MatIconButton,
     MatIcon,
@@ -271,7 +299,7 @@ export class PermissionPromptDemo {
           [url]="active()?.url ?? ''"
           [security]="security()"
           [suggestions]="suggestions()"
-          [(query)]="query"
+          [formField]="addressForm"
         />
         <div oriToolbarEnd ngToolbar aria-label="Browser actions">
           <button matIconButton type="button" oriToolbarAction="Find in page" actionShortcut="Mod+F" (click)="findOpen.set(!findOpen())">
@@ -289,7 +317,7 @@ export class PermissionPromptDemo {
       <div class="page" role="region" aria-label="Page content">
         <div class="page__placeholder">{{ active()?.title }}</div>
         @if (findOpen()) {
-          <ori-find-bar class="page__find" [totalMatches]="3" [activeMatch]="1" query="tide" [autoFocus]="false" (closed)="findOpen.set(false)" />
+          <ori-find-bar class="page__find" [totalMatches]="3" [activeMatch]="1" value="tide" [autoFocus]="false" (closed)="findOpen.set(false)" />
         }
         <ori-permission-prompt class="page__prompt" origin="https://tides.example" permission="location" />
       </div>
@@ -323,6 +351,7 @@ export class BrowserChromeDemo {
   protected readonly selected = signal<string | undefined>('tides');
   protected readonly bookmarks = BOOKMARKS;
   protected readonly query = signal('');
+  protected readonly addressForm = form(this.query);
   protected readonly findOpen = signal(false);
   protected readonly move = moveItem;
   protected readonly active = computed(() => this.tabs().find((tab) => tab.id === this.selected()));

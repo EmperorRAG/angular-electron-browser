@@ -53,6 +53,12 @@ const STATES = [
     await p.waitForTimeout(300);
     await p.keyboard.press('ArrowDown');
   }, '[role=listbox]'],
+  ['Omnibox', 'tab suggestion active', async (p) => {
+    await p.locator('ori-omnibox input').first().click();
+    await p.keyboard.type('tide');
+    await p.waitForTimeout(300);
+    await p.keyboard.press('ArrowDown');
+  }, '.ori-omnibox__option--tab[data-active=true]'],
   ['AppMenu', 'menu open', async (p) => p.getByRole('button', { name: 'Oriel menu' }).click(), '[role=menu]'],
   ['TabStrip', 'context menu open', async (p) => {
     await p.getByRole('tab', { name: 'Weekend plans' }).click();

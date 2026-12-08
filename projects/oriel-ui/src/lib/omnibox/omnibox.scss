@@ -114,10 +114,25 @@
     box-shadow: inset 4px 0 0 var(--mat-sys-primary);
 
     mat-icon,
-    .ori-omnibox__option-url {
+    .ori-omnibox__option-url,
+    .ori-omnibox__option-tag {
       color: var(--mat-sys-on-secondary-container);
     }
   }
+}
+
+// An open tab: "Switch to tab" after the address, in a column of its own.
+.ori-omnibox__option--tab {
+  grid-template-columns: 24px minmax(0, max-content) minmax(0, 1fr) max-content;
+}
+
+.ori-omnibox__option-tag {
+  padding: 2px 8px;
+  border: 1px solid var(--mat-sys-outline);
+  border-radius: var(--mat-sys-corner-small);
+  color: var(--mat-sys-on-surface-variant);
+  font: var(--mat-sys-label-medium);
+  white-space: nowrap;
 }
 
 .ori-omnibox__visually-hidden {
