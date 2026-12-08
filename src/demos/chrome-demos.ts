@@ -1,4 +1,4 @@
-import { Component, computed, signal } from '@angular/core';
+import { Component, computed, linkedSignal, signal } from '@angular/core';
 import { Toolbar } from '@angular/aria/toolbar';
 import { form, FormField } from '@angular/forms/signals';
 import { MatIconButton } from '@angular/material/button';
@@ -82,13 +82,13 @@ export class TabStripDemo {
 
 @Component({
   selector: 'ori-demo-omnibox',
-  imports: [OriOmnibox],
+  imports: [OriOmnibox, FormField],
   template: `
     <div class="stack">
       <ori-omnibox
         [url]="url()"
         [suggestions]="suggestions()"
-        [(query)]="query"
+        [formField]="addressForm"
         (navigate)="go($event)"
       />
       <ori-omnibox url="http://radio.example/live" security="insecure" />
@@ -102,7 +102,9 @@ export class TabStripDemo {
 })
 export class OmniboxDemo {
   protected readonly url = signal('https://docs.example/guide/signals');
-  protected readonly query = signal('');
+  /** What is typed: a Signal Forms model, emptied when the page changes. */
+  protected readonly query = linkedSignal({ source: this.url, computation: () => '' });
+  protected readonly addressForm = form(this.query);
   protected readonly status = signal('Type “sig” or “tide”, then use ↓ and Enter.');
   /** Suggestions derive from the query — no subscriptions, no manual change detection. */
   protected readonly suggestions = computed(() => {
@@ -247,6 +249,7 @@ export class PermissionPromptDemo {
     OriToolbarAction,
     OriShortcut,
     OriKeys,
+    FormField,
     Toolbar,
     MatIconButton,
     MatIcon,
@@ -269,7 +272,7 @@ export class PermissionPromptDemo {
           [url]="active()?.url ?? ''"
           [security]="security()"
           [suggestions]="suggestions()"
-          [(query)]="query"
+          [formField]="addressForm"
         />
         <div oriToolbarEnd ngToolbar aria-label="Browser actions">
           <button matIconButton type="button" oriToolbarAction="Find in page" actionShortcut="Mod+F" (click)="findOpen.set(!findOpen())">
@@ -321,6 +324,7 @@ export class BrowserChromeDemo {
   protected readonly selected = signal<string | undefined>('tides');
   protected readonly bookmarks = BOOKMARKS;
   protected readonly query = signal('');
+  protected readonly addressForm = form(this.query);
   protected readonly findOpen = signal(false);
   protected readonly move = moveItem;
   protected readonly active = computed(() => this.tabs().find((tab) => tab.id === this.selected()));

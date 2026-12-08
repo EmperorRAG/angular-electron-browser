@@ -75,7 +75,7 @@ export class OriDownloadItem {
 
 ## Signals
 
-- Use `input()`, `input.required()`, `output()` and `model()` for component APIs. Use `model()` for two-way bindings (`[(selected)]`, `[(query)]`). Never pair an input with a `…Change` output by hand.
+- Use `input()`, `input.required()`, `output()` and `model()` for component APIs. Use `model()` for two-way bindings (`[(selected)]`, `[(remember)]`). Never pair an input with a `…Change` output by hand.
 - Use `computed()` for derived state. Use `linkedSignal()` for state that resets when a source changes. The omnibox's text follows the page URL; a favicon's broken state resets when its URL changes.
 - Use `viewChild()`, `viewChildren()`, `contentChild()` and `contentChildren()` for queries.
 - Use `effect()` only to reach outside Angular. Use `afterRenderEffect()` or `afterNextRender()` for DOM work after render (focus hand-off, auto-focus).
@@ -127,7 +127,8 @@ protected readonly settingsForm = form(this.settings, settingsSchema, {
 - Bind with **`[formField]`** (the `FormField` directive) and submit with **`[formRoot]`** (`FormRoot` sets `novalidate`, prevents the native submit and calls the form's `submission.action`).
 - Put rules in a reusable **`schema()`**. Conditional rules use **`{ when: … }`**. Passing a function straight to `disabled()`, `hidden()` or `readonly()` is deprecated in v22.
 - Angular Material 22.3 controls understand Signal Forms. `matInput`, `mat-select`, `mat-checkbox` and `mat-slide-toggle` read the bound field's state, so `mat-error` appears when the field is touched and invalid and `required` adds the marker.
-- Write custom controls by implementing **`FormValueControl<T>`** (a `value = model<T>()`; optionally `disabled`, `touch`, …) or **`FormCheckboxControl`** (`checked = model<boolean>()`). `OriThemePicker` is the reference. Use ControlValueAccessor only for legacy interop.
+- Write custom controls by implementing **`FormValueControl<T>`** (a `value = model<T>()`; optionally `disabled`, `touch`, `focus()`, …) or **`FormCheckboxControl`** (`checked = model<boolean>()`). `OriThemePicker`, `OriFindBar` and `OriOmnibox` are the references: each holds no form of its own, emits `touch` when focus leaves it, and leaves the model to its parent. Use ControlValueAccessor only for legacy interop.
+- A plain `(valueChange)` listener may sit beside `[formField]` on a custom control. It hears only the person's edits: a value the form writes is not emitted. Read the new value from `$event`, never from the form's model, which may not have it yet.
 - Guard hidden fields with `@if (!field().hidden())`. Reset with `form().reset(value)`. Show pending submission with `form().submitting()`.
 - Every error has a human `message` that says how to fix it.
 

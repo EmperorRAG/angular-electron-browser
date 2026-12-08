@@ -19,12 +19,12 @@ const TIDES_GRANTS: SitePermissions = {
 @Component({
   imports: [SiteInfo],
   template: `
-    <div #bar>
-      <button type="button" id="chip" aria-label="View site information">i</button>
+    <div>
+      <button #chip type="button" id="chip" aria-label="View site information">i</button>
       <input id="address" aria-label="Address" />
     </div>
     <button type="button" id="reload">Reload</button>
-    <ori-site-info [(open)]="open" [anchor]="bar" />
+    <ori-site-info [(open)]="open" [anchor]="chip" />
   `,
 })
 class Shell {

@@ -68,6 +68,60 @@ describe('App', () => {
     expect(go?.arg).toEqual({ id: 'mock-1', url: 'https://example.com/page', typed: true });
   });
 
+  it('offers suggestions for what the address bar’s form holds, and none once the address changes', async () => {
+    const fixture = await render();
+    const input = fixture.nativeElement.querySelector('input[role="combobox"]') as HTMLInputElement;
+    const options = (): string[] =>
+      [...fixture.nativeElement.querySelectorAll('[role="option"]')].map(
+        (option) => (option as HTMLElement).textContent?.trim() ?? '',
+      );
+    input.focus();
+    input.value = 'tide';
+    input.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(options()[0]).toContain('tide — search');
+
+    await mockBridge().invoke('nav:go', { id: 'mock-1', url: 'https://example.com/' });
+    await fixture.whenStable();
+    expect(options()).toEqual([]);
+    expect(input.value).toBe('https://example.com/');
+
+    // The form's model was emptied with the new address: the list has nothing of "tide" left to open with.
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await fixture.whenStable();
+    expect(options()).toEqual([]);
+  });
+
+  it('says on the site-information button whether its dialog is open', async () => {
+    const fixture = await render();
+    await mockBridge().invoke('tab:new', { url: 'https://example.com/' });
+    await fixture.whenStable();
+    const button = fixture.nativeElement.querySelector('ori-omnibox button') as HTMLButtonElement;
+    expect(button.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+
+    button.click();
+    await fixture.whenStable();
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('announces the keys of the address bar on this platform, and leaves listening to the main process', async () => {
+    const fixture = await render();
+    const input = fixture.nativeElement.querySelector('input[role="combobox"]') as HTMLInputElement;
+    // The mock is a Linux window.
+    expect(input.getAttribute('aria-keyshortcuts')).toBe('Control+L Alt+D');
+    const other = document.body.appendChild(document.createElement('input'));
+    other.focus();
+
+    other.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'd', altKey: true, bubbles: true, cancelable: true }),
+    );
+    await fixture.whenStable();
+
+    expect(document.activeElement).toBe(other);
+    other.remove();
+  });
+
   it('opens the site information from the address bar, and closes it from there again', async () => {
     const fixture = await render();
     await mockBridge().invoke('tab:new', { url: 'https://example.com/' });

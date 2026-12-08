@@ -1,9 +1,12 @@
 <!-- ori-omnibox template (Angular 22 control flow) -->
 @if (security() === 'insecure') {
   <button
+    #siteInfoTrigger
     matButton
     type="button"
     class="ori-omnibox__chip ori-omnibox__chip--warning"
+    aria-haspopup="dialog"
+    [attr.aria-expanded]="siteInfoExpanded()"
     [attr.aria-label]="securityInfo().label"
     (click)="siteInfo.emit()"
   >
@@ -12,9 +15,12 @@
   </button>
 } @else {
   <button
+    #siteInfoTrigger
     matIconButton
     type="button"
     class="ori-omnibox__chip"
+    aria-haspopup="dialog"
+    [attr.aria-expanded]="siteInfoExpanded()"
     [attr.aria-label]="securityInfo().label"
     [matTooltip]="securityInfo().label"
     (click)="siteInfo.emit()"
@@ -38,7 +44,8 @@
   (valueChange)="onText($event)"
   [(expanded)]="expanded"
   oriAutoSelect
-  [oriShortcut]="'Mod+L Alt+D'"
+  [oriShortcut]="shortcut()"
+  [oriShortcutScope]="shortcutScope()"
   (oriShortcutTriggered)="focus()"
   (focus)="editing.set(true)"
   (blur)="stopEditing()"
