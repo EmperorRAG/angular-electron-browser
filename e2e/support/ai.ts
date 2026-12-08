@@ -104,8 +104,53 @@ export function keepConversations(page: Page, count: number): Promise<string[]> 
   }, count);
 }
 
+/**
+ * Asks for a conversation and takes the request back, `count` times over, from the page's own script. Each
+ * request is with the main process before it is taken back: the page asks whether the model is there right
+ * after it, a question that goes the same way behind it, and waits for that answer first. Returns how many of
+ * the requests ended as taken back, which is all of them when none was answered before.
+ */
+export function askAndTakeBack(page: Page, count: number): Promise<number> {
+  return page.evaluate(async (wanted) => {
+    const { LanguageModel } = globalThis as unknown as {
+      LanguageModel: {
+        create(options: { readonly signal: AbortSignal }): Promise<unknown>;
+        availability(): Promise<string>;
+      };
+    };
+    let takenBack = 0;
+    for (let each = 0; each < wanted; each++) {
+      const stop = new AbortController();
+      const made = LanguageModel.create({ signal: stop.signal }).then(
+        () => 'open',
+        (error: unknown) => (error instanceof Error ? error.name : 'refused'),
+      );
+      await LanguageModel.availability();
+      stop.abort();
+      if ((await made) === 'AbortError') {
+        takenBack += 1;
+      }
+    }
+    return takenBack;
+  }, count);
+}
+
 export const prompts = async (ui: Page): Promise<readonly Prompt[]> =>
   (await slice(ui, 'prompts')).prompts;
+
+/** Waits for the one question there is about a site, among those of every tab, and returns it. */
+export async function promptOf(ui: Page, origin: string): Promise<Prompt> {
+  const about = async (): Promise<readonly Prompt[]> =>
+    (await prompts(ui)).filter(
+      (prompt) => prompt.kind === 'permission' && prompt.origin === origin,
+    );
+  await expect.poll(async () => (await about()).length).toBe(1);
+  const [prompt] = await about();
+  if (!prompt) {
+    throw new Error('The question went away.');
+  }
+  return prompt;
+}
 
 /** Waits for the one question there is, and returns it. */
 export async function onlyPrompt(ui: Page): Promise<Prompt> {
@@ -137,6 +182,15 @@ export function hostPids(app: ElectronApplication): Promise<number[]> {
       .filter((metric) => metric.type === 'Utility' && metric.name === 'Oriel AI')
       .map((metric) => metric.pid),
   );
+}
+
+/** Whether the host with process id `old` is gone and one other host runs in its place. */
+export async function replaced(
+  app: ElectronApplication,
+  old: number | undefined,
+): Promise<boolean> {
+  const pids = await hostPids(app);
+  return pids.length === 1 && pids[0] !== old;
 }
 
 /** Ends the AI host as a crash would: at once, with nothing said. */

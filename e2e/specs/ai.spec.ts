@@ -2,9 +2,11 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Page } from '@playwright/test';
+import { MAX_ASKS } from '../../electron/ai-host/protocol';
 import {
   AI,
   ask,
+  askAndTakeBack,
   availability,
   available,
   chunks,
@@ -14,7 +16,9 @@ import {
   killHost,
   load,
   onlyPrompt,
+  promptOf,
   prompts,
+  replaced,
   start,
   startAndAnswer,
   state,
@@ -46,11 +50,17 @@ const OTHER_SITE = SITE.replace('127.0.0.1', 'localhost');
 /** An answer of about ten seconds: long enough to be stopped in the middle of. */
 const LONG = '/words 2000';
 
-const test = base.extend({
-  app: async ({ profile }, use) => {
+const test = base.extend<{ watchEveryMs: number | null }>({
+  /**
+   * The time between two of the main process's questions to a host at work, whether it is there
+   * (ORIEL_AI_PING_MS, which only an unpackaged Oriel takes). `null`: the usual ten seconds.
+   */
+  watchEveryMs: [null, { option: true }],
+  app: async ({ profile, watchEveryMs }, use) => {
     const app = await launchApp(profile, {
       ...(await catalogueFor(profile, newRun(), 'model.gguf')),
       ORIEL_AI_ENGINE: 'scripted',
+      ...(watchEveryMs === null ? {} : { ORIEL_AI_PING_MS: String(watchEveryMs) }),
     });
     await use(app);
     await app.close();
@@ -178,6 +188,43 @@ test.describe('the language model', () => {
     expect(await onlyPrompt(ui)).toMatchObject({ origin: SITE, permission: 'language-model' });
   });
 
+  test('a site that asks and takes back, over and over, keeps no other site from being asked', async ({
+    app,
+    ui,
+  }) => {
+    test.setTimeout(120_000);
+    await switchOn(ui);
+    const page = await load(app, ui, AI);
+    const { activeId: first } = await slice(ui, 'tabs');
+    await available(page);
+
+    // More requests than the main process lets wait at a time, each taken back before the person has answered.
+    const requests = MAX_ASKS + 64;
+    expect(await askAndTakeBack(page, requests)).toBe(requests);
+    // The person has one question from all of them.
+    const asked = await onlyPrompt(ui);
+    expect(asked).toMatchObject({ tabId: first, origin: SITE, permission: 'language-model' });
+
+    // Another site in another tab is asked about as any site is, and gets its conversation.
+    await invoke(ui, 'tab:new', { url: `${OTHER_SITE}/ai` });
+    const other = await pageByUrl(app, `${OTHER_SITE}/ai`);
+    await available(other);
+    await start(other);
+    const question = await promptOf(ui, OTHER_SITE);
+    await invoke(ui, 'prompt:permission', { id: question.id, allow: true, remember: false });
+    await expect(conversation(other)).toHaveText('open');
+    await ask(other, 'Is the tide in?');
+    await expect(other.locator('#answer')).toHaveText('Echo: Is the tide in?');
+
+    // The first site's question is still the one it was, and the person's yes holds for the page that asked.
+    expect(await promptOf(ui, SITE)).toEqual(asked);
+    await invoke(ui, 'prompt:permission', { id: asked.id, allow: true, remember: false });
+    await invoke(ui, 'tab:activate', { id: first ?? '' });
+    await start(page);
+    await expect(conversation(page)).toHaveText('open');
+    expect(await prompts(ui)).toEqual([]);
+  });
+
   test('an answer stops when the page stops it, and ends with its conversation', async ({
     app,
     ui,
@@ -287,6 +334,80 @@ test.describe('the language model', () => {
     await available(other);
     const back = await load(app, ui, AI);
     expect(await availability(back)).toBe('unavailable');
+  });
+
+  test.describe('a host that hangs', () => {
+    // The main process gives a host at work half a minute of silence, and its engine ten minutes without
+    // getting further. It asks far more often here, and counts as ever, so that these tests take seconds.
+    test.use({ watchEveryMs: 150 });
+
+    test('one that hears nothing more is ended and replaced; a site it hangs for twice is refused', async ({
+      app,
+      ui,
+    }) => {
+      test.setTimeout(120_000);
+      await switchOn(ui);
+      const page = await load(app, ui, AI);
+      await available(page);
+      await startAndAnswer(ui, page, { allow: true, remember: true });
+      await expect(conversation(page)).toHaveText('open');
+      const [first] = await hostPids(app);
+
+      // The engine takes the one thread of its process and never gives it back.
+      await ask(page, '/hang');
+      await expect(state(page)).toHaveText(/^failed: /, { timeout: 30_000 });
+      // That process is ended, not left to spin beside the one that takes its place.
+      await expect.poll(() => replaced(app, first), { timeout: 30_000 }).toBe(true);
+      expect(await modelStatus(ui)).toEqual({ kind: 'ready' });
+
+      // Once is no reason to refuse the site: its next conversation works.
+      await available(page);
+      await start(page);
+      await expect(conversation(page)).toHaveText('open');
+      await ask(page, 'Is the tide in?');
+      await expect(page.locator('#answer')).toHaveText('Echo: Is the tide in?');
+      const [second] = await hostPids(app);
+
+      // It hangs for the same site once more: from then on that site is told that there is no model.
+      await ask(page, '/hang');
+      await expect(state(page)).toHaveText(/^failed: /, { timeout: 30_000 });
+      await expect.poll(() => replaced(app, second), { timeout: 30_000 }).toBe(true);
+      const other = await load(app, ui, `${OTHER_SITE}/ai`);
+      await available(other);
+      const back = await load(app, ui, AI);
+      expect(await availability(back)).toBe('unavailable');
+    });
+
+    test('one whose engine gets no further is ended, though it still answers', async ({
+      app,
+      ui,
+    }) => {
+      test.setTimeout(120_000);
+      await switchOn(ui);
+      const page = await load(app, ui, AI);
+      await available(page);
+      await startAndAnswer(ui, page, { allow: true, remember: true });
+      await expect(conversation(page)).toHaveText('open');
+      const [first] = await hostPids(app);
+
+      await ask(page, '/stall');
+      await expect(state(page)).toHaveText('answering');
+      // The host hears and answers all the while. For seconds, which is far longer than a silent host is
+      // given here, the same process tells the page that the model is there.
+      for (let second = 0; second < 3; second += 1) {
+        expect(await availability(page)).toBe('available');
+        expect(await hostPids(app)).toEqual([first]);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+      // Not a word has come, and none would: the host is ended for it, and another takes its place.
+      await expect(state(page)).toHaveText(/^failed: /, { timeout: 60_000 });
+      await expect.poll(() => replaced(app, first), { timeout: 30_000 }).toBe(true);
+      expect(await chunks(page)).toBe(0);
+      // The site goes on with the host that came after.
+      await available(page);
+      await start(page);
+      await expect(conversation(page)).toHaveText('open');
+    });
   });
 
   test('switching the feature off in the middle of an answer ends it, and the process', async ({

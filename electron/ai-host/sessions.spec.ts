@@ -1217,13 +1217,29 @@ describe('the model in memory', () => {
     await expect(conversation.prompt(user('/turns'))).resolves.toBe('3');
   });
 
-  it('is not read when main does not answer', async () => {
+  it('is not read when the question cannot be put to main', async () => {
     const { sessions, engine } = setup({
       mayLoad: () => Promise.reject(new Error('the line is down')),
     });
     const load = vi.spyOn(engine, 'load');
     await expect(sessions.create(page(), {})).rejects.toThrow(why('unavailable'));
     expect(load).not.toHaveBeenCalled();
+  });
+
+  it('is not read while main has not answered: the work waits for it, and so does the work behind it', async () => {
+    const answer = deferred<boolean>();
+    const { sessions, engine, working } = setup({ mayLoad: () => answer.promise });
+    const load = vi.spyOn(engine, 'load');
+    const making = sessions.create(page(), {});
+    const behind = sessions.create(page(2, HARBOUR), {});
+    await settle();
+    expect(load).not.toHaveBeenCalled();
+    expect(working).toEqual([]);
+    answer.resolve(true);
+    await making;
+    await behind;
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(working).toEqual([TIDES, null, HARBOUR, null]);
   });
 
   it('is not read when main named another model while it thought', async () => {
