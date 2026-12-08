@@ -8,6 +8,10 @@
  * asks once and not before every conversation. A private profile keeps no answer at all, so there the answer
  * given once is all there is.
  *
+ * A site in a tab has one question with the person at a time. However often its pages ask while it is open,
+ * and whether or not they take the asking back, they wait for that one answer: a page cannot heap up
+ * questions, here or with the person.
+ *
  * When an answer the person had kept changes, the conversations it allowed are ended (`revoke`).
  *
  * Pure: the pages, the profiles and the line to the host are handed in. `K` is whatever tells one profile from
@@ -27,6 +31,12 @@ import { AI_PERMISSION, planAi, revokedSites } from './ai-policy';
 
 /** How many answers that were given once are kept. The oldest goes first: its page is asked again. */
 export const MAX_ONCE = 1024;
+/**
+ * How many documents one question to the person knows to have asked it, beside those that still wait for the
+ * answer. The answer is kept for each of them. A page can make documents without end (frames), and each may
+ * ask and stop waiting; the ones past this number ask again.
+ */
+export const MAX_ASKING_DOCUMENTS = 64;
 
 export type HostAsk = Extract<FromHost, { readonly type: 'ask' }>;
 
@@ -108,19 +118,33 @@ interface Question<K> {
   readonly document: string;
 }
 
+/** One of the host's questions that waits for the person. */
+interface Waiting {
+  readonly message: HostAsk;
+  readonly document: string;
+}
+
+/** A question that is with the person: one for a site in a tab, whichever of its documents ask, and however often. */
+interface Open {
+  /** The documents that have asked it, `MAX_ASKING_DOCUMENTS` at most. */
+  readonly documents: Set<string>;
+  /** The host's questions that wait for the answer, by the host's id for them. */
+  readonly asks: Map<number, Waiting>;
+}
+
 export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
   const profiles = new Map<K, { readonly profile: GateProfile<K>; readonly stop: () => void }>();
   /** The answers given once, by document, oldest first. */
   const once = new Map<string, Once<K>>();
-  /** The host's questions that wait for the person, by the host's id for them. */
-  const waiting = new Set<number>();
+  /** The questions that are with the person: for each profile, by tab and site. */
+  const open = new Map<GateProfile<K>, Map<string, Open>>();
+  /** The question each of the host's waiting questions waits in, by the host's id for it. */
+  const waiting = new Map<number, Open>();
   /**
    * How many questions are with the person and have no answer yet, whoever still waits for it: one that the
    * host took back, or that a host asked which is gone, is with the person all the same.
    */
   let unanswered = 0;
-  /** Counts the hosts there have been: the ids of one host's questions mean nothing to the next. */
-  let host = 0;
 
   function keep(document: string, answer: Once<K>): void {
     // Set anew, so that the answer given last is the last to go.
@@ -188,52 +212,82 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
     forget((answer) => answer.profile === key);
   }
 
+  /** The host's question waits no longer. The question to the person it waited in stays with the person. */
+  function cancel(id: number): void {
+    waiting.get(id)?.asks.delete(id);
+    waiting.delete(id);
+  }
+
+  /** Puts a question to the person, and answers whoever waits in it once the person has. */
+  function put({ origin, tabId, profile }: Question<K>, key: string): Open {
+    const question: Open = { documents: new Set(), asks: new Map() };
+    const ofProfile = open.get(profile) ?? new Map<string, Open>();
+    open.set(profile, ofProfile);
+    ofProfile.set(key, question);
+    unanswered += 1;
+    const answered = (setting: PermissionSetting | null): void => {
+      unanswered -= 1;
+      ofProfile.delete(key);
+      if (ofProfile.size === 0) {
+        open.delete(profile);
+      }
+      // The person's word stands for every document that asked, whether or not it still waits for it.
+      if (setting !== null && profiles.get(profile.key)?.profile === profile) {
+        const answer: Once<K> = { profile: profile.key, origin, setting };
+        for (const document of question.documents) {
+          keep(document, answer);
+        }
+        for (const { document } of question.asks.values()) {
+          keep(document, answer);
+        }
+      }
+      for (const [id, { message }] of question.asks) {
+        waiting.delete(id);
+        // The person took their time. The page, the model and the feature are looked at again: only a yes that
+        // still holds for the page as it is now is a yes.
+        const allowed = setting === 'allow' && judged(message) === true;
+        deps.send({ type: 'answer', id, allowed });
+      }
+    };
+    // A question that cannot be put, or fails, is one that went away unanswered.
+    let request: Promise<PermissionSetting | null>;
+    try {
+      request = profile.permissions.request(tabId, origin, AI_PERMISSION);
+    } catch {
+      request = Promise.resolve(null);
+    }
+    void request.then(answered, () => answered(null));
+    return question;
+  }
+
   return {
     ask(message) {
-      const asked = host;
       const verdict = judged(message);
       if (typeof verdict === 'boolean') {
         deps.send({ type: 'answer', id: message.id, allowed: verdict });
         return;
       }
-      const { origin, tabId, profile, document } = verdict;
-      // The host lets no more than this wait. One that does is not the host Oriel started any more, and what
-      // it asks is not put to the person: every question that is takes memory here for as long as the person
-      // likes, and taking it back gives none of that memory back.
-      if (unanswered >= MAX_ASKS) {
+      // An id the host has used for a question that still waits: the later question is the one it means.
+      cancel(message.id);
+      const key = JSON.stringify([verdict.tabId, verdict.origin]);
+      const asked = open.get(verdict.profile)?.get(key);
+      // The host lets no more than `MAX_ASKS` of its questions wait, and a site in a tab has one question with
+      // the person, so neither number is reached by a page, whatever it does. A host that reaches one is not
+      // the host Oriel started any more: it is told no, and nothing more of it is kept here or put to the
+      // person.
+      if (waiting.size >= MAX_ASKS || (!asked && unanswered >= MAX_ASKS)) {
         deps.send({ type: 'answer', id: message.id, allowed: false });
         return;
       }
-      unanswered += 1;
-      waiting.add(message.id);
-      const answered = (setting: PermissionSetting | null): void => {
-        unanswered -= 1;
-        // The person's word stands for this document, whether or not anybody still waits for it.
-        if (setting !== null && profiles.get(profile.key)?.profile === profile) {
-          keep(document, { profile: profile.key, origin, setting });
-        }
-        // Taken back by the page, or asked by a host that is gone: nobody waits for this answer.
-        if (asked !== host || !waiting.delete(message.id)) {
-          return;
-        }
-        // The person took their time. The page, the model and the feature are looked at again: only a yes that
-        // still holds for the page as it is now is a yes.
-        const allowed = setting === 'allow' && judged(message) === true;
-        deps.send({ type: 'answer', id: message.id, allowed });
-      };
-      // A question that cannot be put, or fails, is one that went away unanswered.
-      let request: Promise<PermissionSetting | null>;
-      try {
-        request = profile.permissions.request(tabId, origin, AI_PERMISSION);
-      } catch {
-        request = Promise.resolve(null);
+      const question = asked ?? put(verdict, key);
+      question.asks.set(message.id, { message, document: verdict.document });
+      waiting.set(message.id, question);
+      if (question.documents.size < MAX_ASKING_DOCUMENTS) {
+        question.documents.add(verdict.document);
       }
-      void request.then(answered, () => answered(null));
     },
 
-    cancel(id) {
-      waiting.delete(id);
-    },
+    cancel,
 
     attach(profile) {
       detach(profile.key);
@@ -259,7 +313,11 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
     detach,
 
     reset() {
-      host += 1;
+      // The ids of one host's questions mean nothing to the next. The questions that are with the person stay
+      // there, and whatever a page of the next host asks of the same site in the same tab waits in them.
+      for (const [id, question] of waiting) {
+        question.asks.delete(id);
+      }
       waiting.clear();
     },
   };
