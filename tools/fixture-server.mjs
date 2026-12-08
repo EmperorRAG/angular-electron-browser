@@ -37,6 +37,8 @@
 //                             that icon sets the cookie `icon=1`, and /tracked-icon/cookie?id=<id> prints the
 //                             Cookie header the request for it carried (404 until the icon has been asked for)
 //   /audio                    a button that plays a 3-second tone with Web Audio
+//   /tone                     the button "Play a quiet tone", which plays a tone with Web Audio until the button
+//                             "Stop the tone" is pressed: barely to be heard, and loud enough to make the tab audible
 //   /cookies/set              sets the cookie `fixture=1; Path=/; SameSite=None; Secure`
 //   /cookies/show             prints the request's Cookie header
 //   /third-party              frames /cookies/show from the other loopback name (127.0.0.1 and localhost)
@@ -276,6 +278,26 @@ const AUDIO_SCRIPT = `
   });
 `;
 
+// A sine at this gain (about -53 dBFS) is quiet enough not to disturb a person at the computer while the tests
+// run, and loud enough for Chromium to call the tab audible.
+const TONE_SCRIPT = `
+  let audio = null;
+  document.getElementById('play').addEventListener('click', () => {
+    if (audio) return;
+    audio = new AudioContext();
+    const tone = audio.createOscillator();
+    const volume = audio.createGain();
+    volume.gain.value = 0.003;
+    tone.frequency.value = 440;
+    tone.connect(volume).connect(audio.destination);
+    tone.start();
+  });
+  document.getElementById('stop').addEventListener('click', () => {
+    if (audio) audio.close();
+    audio = null;
+  });
+`;
+
 const EXTERNAL_SCRIPT = `
   const state = document.getElementById('state');
   document.getElementById('later').addEventListener('click', () => {
@@ -361,6 +383,11 @@ const PAGES = {
   '/audio': page(
     'Audio check',
     `<p><button type="button" id="play">Play a tone</button></p><p>The tone lasts three seconds.</p><script>${AUDIO_SCRIPT}</script>`,
+  ),
+  '/tone': page(
+    'Tone check',
+    '<p><button type="button" id="play">Play a quiet tone</button> <button type="button" id="stop">Stop the tone</button></p>' +
+      `<p>The tone plays until it is stopped.</p><script>${TONE_SCRIPT}</script>`,
   ),
   '/context': page(
     'Context check',
