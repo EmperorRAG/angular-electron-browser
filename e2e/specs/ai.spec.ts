@@ -1,3 +1,6 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { Page } from '@playwright/test';
 import {
   AI,
@@ -7,6 +10,7 @@ import {
   chunks,
   conversation,
   hostPids,
+  keepConversations,
   killHost,
   load,
   onlyPrompt,
@@ -17,7 +21,16 @@ import {
   switchOn,
   type Surface,
 } from '../support/ai';
-import { expect, invoke, launchApp, SITE, slice, test as base, UI } from '../support/app';
+import {
+  expect,
+  invoke,
+  launchApp,
+  pageByUrl,
+  SITE,
+  slice,
+  test as base,
+  UI,
+} from '../support/app';
 import { catalogueFor, DOWNLOAD, modelStatus, newRun } from '../support/model';
 
 /**
@@ -318,5 +331,56 @@ test.describe('the language model', () => {
     await start(frame);
     await expect(conversation(frame)).toHaveText(/^refused: /);
     expect(await prompts(ui)).toEqual([]);
+  });
+
+  test('a file on this computer is told that there is no model, and nobody is asked', async ({
+    app,
+    ui,
+  }, testInfo) => {
+    await switchOn(ui);
+    // The site's page has the model.
+    const site = await load(app, ui, AI);
+    await available(site);
+
+    // The same page, saved. Every file on the computer is one origin to Chromium, so an answer for one of them
+    // would be an answer for all of them: none is given, and none is asked for.
+    const saved = testInfo.outputPath('saved-ai.html');
+    await mkdir(path.dirname(saved), { recursive: true });
+    await writeFile(saved, await (await fetch(AI)).text());
+    const { activeId } = await slice(ui, 'tabs');
+    await invoke(ui, 'nav:go', { id: activeId ?? '', url: pathToFileURL(saved).href });
+    const page = await pageByUrl(app, /^file:.*\/saved-ai\.html$/);
+    expect(await availability(page)).toBe('unavailable');
+    await start(page);
+    await expect(conversation(page)).toHaveText(/^refused: /);
+    expect(await prompts(ui)).toEqual([]);
+  });
+
+  test('a page that is left gives back the conversations it never ended', async ({ app, ui }) => {
+    test.setTimeout(120_000);
+    await switchOn(ui);
+    await invoke(ui, 'permissions:set', {
+      origin: SITE,
+      permission: 'language-model',
+      setting: 'allow',
+    });
+    const page = await load(app, ui, AI);
+    const { activeId } = await slice(ui, 'tabs');
+    await available(page);
+
+    // A page may have 8 conversations and a site 64. Nine pages of the site, one after the other in one tab,
+    // start 72 between them and end none: each page's places come back when the page goes.
+    const full = Array.from({ length: 8 }, () => 'open');
+    for (let round = 1; round <= 9; round++) {
+      const told = await keepConversations(page, 9);
+      expect(told.slice(0, 8), `page ${round}`).toEqual(full);
+      // The page holds them all: a ninth is one too many.
+      expect(told[8], `page ${round}`).not.toBe('open');
+      await invoke(ui, 'nav:reload', { id: activeId ?? '' });
+      await expect(conversation(page)).toHaveText('none');
+    }
+    // And the page after them has room as well.
+    await start(page);
+    await expect(conversation(page)).toHaveText('open');
   });
 });

@@ -75,6 +75,35 @@ export async function ask(
   await page.getByRole('button', { name: 'Ask', exact: true }).click();
 }
 
+/**
+ * Starts `count` conversations from the page's own script, one after the other, and keeps every one of them
+ * where the page's script keeps things: none ends because the page let go of it. Returns what became of each,
+ * `open` or the name of the error, and writes `kept` where the page says how its conversation stands.
+ */
+export function keepConversations(page: Page, count: number): Promise<string[]> {
+  return page.evaluate(async (wanted) => {
+    const scope = globalThis as unknown as {
+      LanguageModel: { create(): Promise<unknown> };
+      kept?: unknown[];
+    };
+    scope.kept ??= [];
+    const told: string[] = [];
+    for (let each = 0; each < wanted; each++) {
+      try {
+        scope.kept.push(await scope.LanguageModel.create());
+        told.push('open');
+      } catch (error) {
+        told.push(error instanceof Error ? error.name : 'refused');
+      }
+    }
+    const output = document.getElementById('conversation');
+    if (output) {
+      output.textContent = 'kept';
+    }
+    return told;
+  }, count);
+}
+
 export const prompts = async (ui: Page): Promise<readonly Prompt[]> =>
   (await slice(ui, 'prompts')).prompts;
 
