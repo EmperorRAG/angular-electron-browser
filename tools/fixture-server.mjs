@@ -51,8 +51,11 @@
 //                             "refused: <error name>" into <output id="conversation">; "Ask" sends the text of the
 //                             field "Prompt" with promptStreaming(), adds each chunk to <output id="answer">,
 //                             counts them in <output id="chunks"> and writes "answering", then "answered" or
-//                             "failed: <error name>" into <output id="state">; "Stop" aborts whichever of the two
-//                             is under way; "End the conversation" calls destroy()
+//                             "failed: <error name>" into <output id="state">; with JSON in the field "Schema",
+//                             the answer is asked to follow it (responseConstraint); with a number in the field
+//                             "Stop after", the page aborts the answer itself once that many chunks have come;
+//                             "Stop" aborts whichever of the two is under way; "End the conversation" calls
+//                             destroy()
 //   /ai-embed                 frames /ai from the other loopback name with allow="language-model": another site
 //                             inside this page
 //   /models/info              {"sizeBytes", "sha256"} of the fixture's model: 3 MiB made from a fixed seed
@@ -66,6 +69,8 @@
 //                                             the way through, the next ones send what is asked
 //                               slow.gguf     the model at 640 KiB a second, slow enough to stop in the middle
 //                               other.gguf    3 MiB of other bytes, without linked headers: only the hash tells
+//                               tiny.gguf     a real model of 1.2 MB that writes children's stories
+//                                             (e2e/fixtures/models/NOTICE.txt), with its own linked headers
 //                               anything else 404 from the pinned address
 //   /models/<run>/signed/<name>?expires=<ms>&signature=<hex>
 //                             the bytes, with `Range` (206, or 416 past the end); 403 when the signature is
@@ -74,6 +79,7 @@
 //                             "range": "bytes=100-" or null}]
 //   anything else             404, "Not found"
 import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 
@@ -183,11 +189,17 @@ const AI_SCRIPT = `
     stop = new AbortController();
     let chunks = 0;
     try {
-      const stream = conversation.promptStreaming(element('prompt').value, { signal: stop.signal });
+      const schema = element('schema').value.trim();
+      const limit = Number(element('limit').value);
+      const stream = conversation.promptStreaming(element('prompt').value, {
+        signal: stop.signal,
+        ...(schema ? { responseConstraint: JSON.parse(schema) } : {}),
+      });
       for await (const chunk of stream) {
         element('answer').textContent += chunk;
         chunks += 1;
         show('chunks', String(chunks));
+        if (chunks === limit) stop.abort();
       }
       show('state', 'answered');
     } catch (error) {
@@ -309,6 +321,8 @@ const PAGES = {
       '<button type="button" id="end">End the conversation</button></p>' +
       '<p><label for="prompt">Prompt</label> <input id="prompt" type="text" value="Is the tide in?" size="40"> ' +
       '<button type="button" id="ask">Ask</button> <button type="button" id="stop">Stop</button></p>' +
+      '<p><label for="schema">Schema</label> <input id="schema" type="text" size="40"> ' +
+      '<label for="limit">Stop after</label> <input id="limit" type="number" min="0" size="4"></p>' +
       '<p>Model: <output id="model">not checked</output></p>' +
       '<p>Conversation: <output id="conversation">none</output></p>' +
       '<p>State: <output id="state">idle</output>, after <output id="chunks">0</output> chunks</p>' +
@@ -652,19 +666,27 @@ function seededBytes(seed, length) {
   return bytes;
 }
 
+/** The real model of the tests: e2e/fixtures/models/NOTICE.txt says what it is and where it is from. */
+const TINY_MODEL = new URL('../e2e/fixtures/models/stories260K.gguf', import.meta.url);
+
 let modelBytes;
 let otherBytes;
-/** The bytes a name serves, made the first time they are asked for. */
+let tinyBytes;
+/** The bytes a name serves, made or read the first time they are asked for. */
 function bytesFor(name) {
   if (name === 'other.gguf') {
     otherBytes ??= seededBytes(0x0b5e55ed, MODEL_LENGTH);
     return otherBytes;
   }
+  if (name === 'tiny.gguf') {
+    tinyBytes ??= readFileSync(TINY_MODEL);
+    return tinyBytes;
+  }
   modelBytes ??= seededBytes(0x4f52494c, MODEL_LENGTH);
   return modelBytes;
 }
 
-const MODEL_NAMES = new Set(['model.gguf', 'drop.gguf', 'slow.gguf', 'other.gguf']);
+const MODEL_NAMES = new Set(['model.gguf', 'drop.gguf', 'slow.gguf', 'other.gguf', 'tiny.gguf']);
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const signatureOf = (run, name, expires) => sha256(`${SIGNING_KEY}/${run}/${name}/${expires}`);
 
@@ -755,7 +777,8 @@ function modelRoute({ request, response, url }) {
   if (kind === 'pinned') {
     const expires = Date.now() + SIGNED_FOR_MS;
     const signature = signatureOf(run, name, expires);
-    const model = bytesFor('model.gguf');
+    // drop.gguf and slow.gguf are the made model, served badly.
+    const model = bytesFor(name === 'tiny.gguf' ? name : 'model.gguf');
     response
       .writeHead(302, {
         location: `/models/${run}/signed/${name}?expires=${expires}&signature=${signature}`,

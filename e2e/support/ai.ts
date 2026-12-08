@@ -1,0 +1,120 @@
+import type { ElectronApplication, FrameLocator, Page } from '@playwright/test';
+import type { Prompt } from '@oriel/contract';
+import { expect, invoke, pageByUrl, SITE, slice } from './app';
+import { DOWNLOAD, modelStatus } from './model';
+
+/**
+ * The fixture site's page that uses the language model (`/ai`), as the tests work it: by its buttons, as a
+ * person would, and by the main process's slices for what the person is asked.
+ */
+
+/** The fixture site's page that uses the model. */
+export const AI = `${SITE}/ai`;
+
+/** Loads a page in the tab on show of a window and returns it. */
+export async function load(app: ElectronApplication, ui: Page, url: string): Promise<Page> {
+  const { activeId } = await slice(ui, 'tabs');
+  await invoke(ui, 'nav:go', { id: activeId ?? '', url });
+  return pageByUrl(app, url);
+}
+
+/** Fetches the model's file and switches the feature on, as the person does in Settings. */
+export async function switchOn(ui: Page): Promise<void> {
+  await invoke(ui, 'ai:download');
+  await expect.poll(() => modelStatus(ui), DOWNLOAD).toEqual({ kind: 'ready' });
+  await invoke(ui, 'settings:set', { onDeviceAi: true });
+}
+
+/** A page, or a frame in one. */
+export type Surface = Page | FrameLocator;
+
+/** Asks the page whether the model is there, and returns what it was told. */
+export async function availability(page: Surface): Promise<string> {
+  const told = page.locator('#model');
+  await told.evaluate((output) => {
+    output.textContent = '';
+  });
+  await page.getByRole('button', { name: 'Check the model' }).click();
+  await expect(told).not.toHaveText(/^(checking)?$/);
+  return (await told.textContent()) ?? '';
+}
+
+/**
+ * Waits until the page is told that the model is there. The host takes a moment to start, and the engine's
+ * native files a quarter of a minute where the system looks them over first.
+ */
+export async function available(page: Surface, timeout = 20_000): Promise<void> {
+  await expect.poll(() => availability(page), { timeout }).toBe('available');
+}
+
+export const conversation = (page: Surface) => page.locator('#conversation');
+export const state = (page: Surface) => page.locator('#state');
+export const answer = (page: Surface) => page.locator('#answer');
+export const chunks = async (page: Surface): Promise<number> =>
+  Number(await page.locator('#chunks').textContent());
+
+export async function start(page: Surface): Promise<void> {
+  await conversation(page).evaluate((output) => {
+    output.textContent = '';
+  });
+  await page.getByRole('button', { name: 'Start a conversation' }).click();
+}
+
+/**
+ * Asks `text`. With a `schema`, the answer is to be JSON that follows it. With `stopAfter`, the page stops the
+ * answer itself once that many pieces of it have come.
+ */
+export async function ask(
+  page: Surface,
+  text: string,
+  how: { readonly schema?: object; readonly stopAfter?: number } = {},
+): Promise<void> {
+  await page.getByLabel('Prompt').fill(text);
+  await page.getByLabel('Schema').fill(how.schema ? JSON.stringify(how.schema) : '');
+  await page.getByLabel('Stop after').fill(how.stopAfter ? String(how.stopAfter) : '');
+  await page.getByRole('button', { name: 'Ask', exact: true }).click();
+}
+
+export const prompts = async (ui: Page): Promise<readonly Prompt[]> =>
+  (await slice(ui, 'prompts')).prompts;
+
+/** Waits for the one question there is, and returns it. */
+export async function onlyPrompt(ui: Page): Promise<Prompt> {
+  await expect.poll(async () => (await prompts(ui)).length).toBe(1);
+  const [prompt] = await prompts(ui);
+  if (!prompt) {
+    throw new Error('The question went away.');
+  }
+  return prompt;
+}
+
+/** Starts a conversation and answers the question it brings. */
+export async function startAndAnswer(
+  ui: Page,
+  page: Surface,
+  answer: { readonly allow: boolean; readonly remember: boolean },
+): Promise<Prompt> {
+  await start(page);
+  const prompt = await onlyPrompt(ui);
+  await invoke(ui, 'prompt:permission', { id: prompt.id, ...answer });
+  return prompt;
+}
+
+/** The process ids of the AI host: one while it runs. */
+export function hostPids(app: ElectronApplication): Promise<number[]> {
+  return app.evaluate(({ app: electron }) =>
+    electron
+      .getAppMetrics()
+      .filter((metric) => metric.type === 'Utility' && metric.name === 'Oriel AI')
+      .map((metric) => metric.pid),
+  );
+}
+
+/** Ends the AI host as a crash would: at once, with nothing said. */
+export async function killHost(app: ElectronApplication): Promise<void> {
+  const [pid] = await hostPids(app);
+  expect(pid, 'the AI host runs').toBeDefined();
+  await app.evaluate((_electron, id) => {
+    process.kill(id, 'SIGKILL');
+  }, pid ?? 0);
+}

@@ -6,7 +6,9 @@ import { launchApp, SITE, slice, uiOf } from './app';
 
 /**
  * A small model for the tests, offered through a catalogue that an unpackaged Oriel reads from the file named in
- * ORIEL_AI_CATALOGUE and fetched from the fixture site's `/models/` routes. No test fetches a real model.
+ * ORIEL_AI_CATALOGUE and fetched from the fixture site's `/models/` routes. No test fetches a model from
+ * anywhere else. Most tests use 3 MiB of made bytes, which no engine could run; `tinyCatalogueFor` offers the
+ * real one of `e2e/fixtures/models/`.
  */
 
 export const MODEL_ID = 'fixture-small';
@@ -28,9 +30,23 @@ export async function modelInfo(): Promise<ModelInfo> {
 export const newRun = (): string =>
   `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
+/** Writes a catalogue of one model into the profile and returns the environment that names it. */
+function writeCatalogue(
+  profile: string,
+  entry: Readonly<Record<string, string | number>>,
+): Record<string, string> {
+  const file = path.join(profile, 'catalogue.json');
+  writeFileSync(
+    file,
+    JSON.stringify([{ id: MODEL_ID, file: MODEL_FILE, minMemoryBytes: 1, ...entry }]),
+  );
+  return { ORIEL_AI_CATALOGUE: file };
+}
+
 /**
- * Writes a catalogue of one small model, pinned to the fixture's model and fetched from `name` (model.gguf,
- * drop.gguf, slow.gguf, other.gguf or missing.gguf) in run `run`, and returns the environment that names it.
+ * Writes a catalogue of one small model, pinned to the fixture's made model and fetched from `name`
+ * (model.gguf, drop.gguf, slow.gguf, other.gguf or missing.gguf) in run `run`, and returns the environment
+ * that names it.
  */
 export async function catalogueFor(
   profile: string,
@@ -38,26 +54,39 @@ export async function catalogueFor(
   name: string,
 ): Promise<Record<string, string>> {
   const info = await modelInfo();
-  const file = path.join(profile, 'catalogue.json');
-  writeFileSync(
-    file,
-    JSON.stringify([
-      {
-        id: MODEL_ID,
-        name: 'Fixture Small',
-        publisher: 'Fieldwork',
-        licence: 'Apache License 2.0',
-        file: MODEL_FILE,
-        sizeBytes: info.sizeBytes,
-        sha256: info.sha256,
-        url: `${SITE}/models/${run}/pinned/${name}`,
-        minMemoryBytes: 1,
-        format: 'gemma4',
-        contextTokens: 2048,
-      },
-    ]),
-  );
-  return { ORIEL_AI_CATALOGUE: file };
+  return writeCatalogue(profile, {
+    name: 'Fixture Small',
+    publisher: 'Fieldwork',
+    licence: 'Apache License 2.0',
+    sizeBytes: info.sizeBytes,
+    sha256: info.sha256,
+    url: `${SITE}/models/${run}/pinned/${name}`,
+    format: 'gemma4',
+    contextTokens: 2048,
+  });
+}
+
+/**
+ * The real model of the tests, pinned as a catalogue pins any model: by its size and its SHA-256
+ * (`e2e/fixtures/models/NOTICE.txt`). It was taught no turns of its own, so its conversations are written out
+ * plainly, and it never ends an answer by itself.
+ */
+export const TINY_MODEL: ModelInfo = {
+  sizeBytes: 1_185_376,
+  sha256: '270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d',
+};
+
+/** Writes a catalogue of the real small model, fetched from tiny.gguf in run `run`. */
+export function tinyCatalogueFor(profile: string, run: string): Record<string, string> {
+  return writeCatalogue(profile, {
+    name: 'Stories 260K',
+    publisher: 'Andrej Karpathy',
+    licence: 'MIT License',
+    ...TINY_MODEL,
+    url: `${SITE}/models/${run}/pinned/tiny.gguf`,
+    format: 'plain',
+    contextTokens: 2048,
+  });
 }
 
 /** Where the model stands, as the main process says it now. */
