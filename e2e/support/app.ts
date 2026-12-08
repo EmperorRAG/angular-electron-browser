@@ -259,6 +259,44 @@ export function chooseMenuItem(
   );
 }
 
+/**
+ * Chooses items of the application menu one right after the other, in one turn of the main process: nothing the
+ * browser does later (a write that waits its turn, an answer from a page) comes between them.
+ */
+export function chooseMenuItemsAtOnce(
+  app: ElectronApplication,
+  ids: readonly string[],
+): Promise<void> {
+  return app.evaluate(
+    ({ BaseWindow, Menu }, itemIds) => {
+      const items = itemIds.map((itemId) => {
+        const item = Menu.getApplicationMenu()?.getMenuItemById(itemId);
+        if (!item) {
+          throw new Error(`The application menu has no item "${itemId}".`);
+        }
+        return item;
+      });
+      for (const item of items) {
+        (item.click as (event: object, window: unknown) => void)(
+          { triggeredByAccelerator: false },
+          BaseWindow.getAllWindows()[0],
+        );
+      }
+    },
+    [...ids],
+  );
+}
+
+/**
+ * For a step the browser may not live to answer, because the step is what ends it: the test waits for the end
+ * next. That the step found nothing to act on is still a failure.
+ */
+export const unlessGone = (error: unknown): void => {
+  if (/No page at|has no item/.test(String(error))) {
+    throw error;
+  }
+};
+
 /** Whether the window UI's own view has the keyboard. Ask for the `focus` fixture in a test that asserts it. */
 export function uiHasFocus(app: ElectronApplication): Promise<boolean> {
   return app.evaluate(

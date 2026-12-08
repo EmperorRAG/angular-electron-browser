@@ -7,6 +7,7 @@ import { app, nativeTheme, protocol, screen } from 'electron';
 import { mkdirSync, watch } from 'node:fs';
 import path from 'node:path';
 import { type AiState, ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
+import { createQuitHold } from './app/quit-hold';
 import { createServices, shippedModels } from './app/services';
 import { installAppMenu } from './commands/app-menu';
 import { createCommandRunner } from './commands/run-command';
@@ -214,20 +215,20 @@ async function start(): Promise<void> {
     window.base.focus();
   });
 
-  // Quitting waits for whatever is still to be written; the second time round it goes through.
-  let saved = false;
+  // Quitting waits for whatever is still to be written, however often it is asked for meanwhile.
+  const holdsQuit = createQuitHold({
+    save: () => {
+      // The windows are still open: as they are now is how the next run finds them.
+      session.quitting();
+      return storage.flush();
+    },
+    quit,
+    failed: (error) => console.error('Oriel: the last changes were not saved.', error),
+  });
   app.on('before-quit', (event) => {
-    if (saved) {
-      return;
+    if (holdsQuit()) {
+      event.preventDefault();
     }
-    event.preventDefault();
-    saved = true;
-    // The windows are still open: as they are now is how the next run finds them.
-    session.quitting();
-    void storage
-      .flush()
-      .catch((error: unknown) => console.error('Oriel: the last changes were not saved.', error))
-      .finally(() => app.quit());
   });
   // Every window has closed by now, so nothing is left to record a visit.
   app.on('will-quit', () => services.close());

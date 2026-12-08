@@ -1,8 +1,20 @@
 import type { ElectronApplication, Page } from '@playwright/test';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_SETTINGS, type OriClearDataRequest } from '@oriel/contract';
-import { expect, invoke, launchApp, pageByUrl, SITE, slice, test, UI, uiOf } from '../support/app';
+import { DEFAULT_SETTINGS, NEW_TAB_URL, type OriClearDataRequest } from '@oriel/contract';
+import {
+  chooseMenuItemsAtOnce,
+  expect,
+  invoke,
+  launchApp,
+  pageByUrl,
+  SITE,
+  slice,
+  test,
+  UI,
+  uiOf,
+  unlessGone,
+} from '../support/app';
 
 const HELLO = `${SITE}/hello`;
 const SECOND = `${SITE}/second`;
@@ -212,6 +224,32 @@ test.describe('the last session', () => {
       // Coming back, stepping back and being shown again are no visits. Going somewhere new is one.
       await visit(app, ui, LINKS);
       await expect.poll(() => urlsIn(ui)).toEqual([LINKS, ICON, SECOND, HELLO]);
+    });
+  });
+
+  test('leaving writes what the last moment changed, however often the way out is taken meanwhile', async ({
+    profile,
+  }) => {
+    const app = await launchApp(profile);
+    const ui = await uiOf(app);
+    await visit(app, ui, HELLO);
+    const running = app.process();
+    const left = app.waitForEvent('close', { timeout: 20_000 });
+    // In one turn of the main process, so that no write that was waiting anyway can have put it on disk: a new
+    // tab, and then the way out twice over, as a key that is held down takes it. The second time arrives while
+    // the files are being written, and must wait for them like the first.
+    await chooseMenuItemsAtOnce(app, ['tab.new', 'app.quit', 'app.quit']).catch(unlessGone);
+    await left;
+    // It ended by itself, and not by falling over.
+    expect(running.exitCode).toBe(0);
+    expect(savedSession(profile)).toMatchObject({
+      windows: [{ tabs: [{ active: false }, { active: true }] }],
+    });
+
+    await run(profile, async (_again, restored) => {
+      await expect
+        .poll(() => tabsIn(restored))
+        .toEqual([`Hello fixture ${HELLO}`, `> New tab ${NEW_TAB_URL}`]);
     });
   });
 

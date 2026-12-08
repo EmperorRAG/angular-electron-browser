@@ -90,6 +90,7 @@ describe('module boundaries', () => {
       'electron/main/windows/page-area.ts',
       'electron/main/ipc/publisher.ts',
       'electron/main/store.ts',
+      'electron/main/app/quit-hold.ts',
       'electron/main/settings/settings-store.ts',
       'electron/main/bookmarks/bookmarks-store.ts',
       'electron/main/history/history-store.ts',

@@ -15,6 +15,7 @@ import {
   test,
   UI,
   uiOf,
+  unlessGone,
   writeAddress,
 } from '../support/app';
 
@@ -36,15 +37,6 @@ const tabCount = async (ui: Page): Promise<number> => (await slice(ui, 'tabs')).
 const activeUrl = async (ui: Page): Promise<string | undefined> => {
   const { tabs, activeId } = await slice(ui, 'tabs');
   return tabs.find((tab) => tab.id === activeId)?.url;
-};
-/**
- * For a step the browser may not live to answer, because the step is what ends it: the test waits for the end
- * next. That the step found nothing to act on is still a failure.
- */
-const unlessGone = (error: unknown): void => {
-  if (/No page at|has no item/.test(String(error))) {
-    throw error;
-  }
 };
 /** The pane of the window UI that holds keyboard focus. */
 const focusedPane = (ui: Page): Promise<string | null> =>
@@ -240,7 +232,8 @@ test.describe('shortcuts', () => {
     // It ended by itself, and not by falling over.
     expect(running.exitCode).toBe(0);
 
-    // It left as a person leaves it, with what is to be kept written first: the next start has the page again.
+    // It left as a person leaves it: the next start has the page again. That leaving writes what no earlier write
+    // could have put on disk is a test of the last session's: "leaving writes what the last moment changed".
     const again = await launchApp(profile);
     try {
       const restored = await uiOf(again);
