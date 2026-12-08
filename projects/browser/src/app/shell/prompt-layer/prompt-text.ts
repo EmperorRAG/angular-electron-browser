@@ -22,6 +22,19 @@ export function siteName(origin: string): string {
     : '';
 }
 
+/** The origin every local file shares, as the main process writes it. */
+const FILE_ORIGIN = 'file://';
+
+/**
+ * Who asks for a permission, as the question names them. A website is named by its origin, which the question
+ * shows as a host. A page opened from a file has no host, and its origin stands for every file on the computer:
+ * it is "This file", the name the site-information popup gives it. The library's prompt shows words that are no
+ * web address as they are, so the heading reads "This file wants to".
+ */
+export function askerName(origin: string): string {
+  return origin === FILE_ORIGIN ? 'This file' : origin;
+}
+
 /** The elements that start a line of their own: a break between two of them is a pause when read out. */
 const PARAGRAPH = 'p, div, li, section, header, h1, h2, h3, h4, h5, h6';
 

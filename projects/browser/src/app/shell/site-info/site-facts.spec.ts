@@ -61,7 +61,6 @@ describe('siteFacts', () => {
       warning: false,
     });
     expect(facts.noPermissions).toBe('This site has no saved permissions');
-    expect(facts.permissionsNote).toBeNull();
   });
 
   it('names a site as a permission prompt does: the host as stored, with a port that is not the usual one', () => {
@@ -82,7 +81,7 @@ describe('siteFacts', () => {
     expect(facts.connection.warning).toBe(true);
   });
 
-  it('calls a local file "This file", and says its answers are those of every local file', () => {
+  it('calls a local file "This file", and says that it is asked each time, and why', () => {
     const facts = siteFacts(tab({ url: 'file:///Users/sam/notes.html', security: 'local' }));
     expect(facts.name).toBe('This file');
     expect(facts.origin).toBe('file://');
@@ -92,8 +91,9 @@ describe('siteFacts', () => {
       'Oriel opened this file from your computer, not from a website.',
     );
     expect(facts.connection.warning).toBe(false);
-    expect(facts.noPermissions).toBe('Local files have no saved permissions');
-    expect(facts.permissionsNote).toBe('These answers apply to every file on this computer.');
+    expect(facts.noPermissions).toBe(
+      'Oriel asks each time a file wants a permission. It keeps no answer for files: the answer would count for every file on this computer.',
+    );
     expect(facts.clearing).toBe('This deletes what local files have saved on this computer.');
   });
 

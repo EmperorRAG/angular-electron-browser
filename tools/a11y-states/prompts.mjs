@@ -43,7 +43,7 @@ export const STATES = [
     proof: 'ori-permission-prompt mat-checkbox',
   },
   {
-    // A permission the main process does not store: there is no "Remember this decision".
+    // An answer the main process will not keep, as in a private window: there is no "Remember this decision".
     name: 'permission question that cannot be remembered',
     skip: WEB_PAGE,
     steps: ask(({ permission }) => ({
@@ -52,6 +52,19 @@ export const STATES = [
       rememberable: false,
     })),
     proof: 'ori-permission-prompt:not(:has(mat-checkbox))',
+  },
+  {
+    // A page opened from a file has no host to name, and no answer is kept for it: it is asked each time.
+    name: 'permission question from a page opened from a file',
+    skip: WEB_PAGE,
+    steps: async (page, mock) => {
+      await mock.invoke('nav:go', { id: TAB, url: 'file:///Users/sam/tide-notes.html' });
+      await ask(({ permission }) => ({ ...permission, origin: 'file://', rememberable: false }))(
+        page,
+        mock,
+      );
+    },
+    proof: 'ori-permission-prompt:has-text("This file wants to"):not(:has(mat-checkbox))',
   },
   {
     // The one kind that no page of Chromium's asks for: Oriel asks it for the model on this computer.

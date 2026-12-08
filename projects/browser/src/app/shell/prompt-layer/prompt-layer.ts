@@ -27,7 +27,7 @@ import { Raise, RaiseWhile } from '../../overlay/raise';
 import { BrowserState } from '../../state/browser-state';
 import { PromptView } from '../../state/prompt-view';
 import { ExternalPrompt } from './external-prompt';
-import { spokenText } from './prompt-text';
+import { askerName, spokenText } from './prompt-text';
 import { type SignInDetails, SignInPrompt } from './sign-in-prompt';
 
 /** A menu, a panel or a dialog of the window UI. Focus inside one stays there. */
@@ -79,6 +79,7 @@ export class PromptLayer {
 
   /** A question waits for the person: the window UI has to be above the page to show it. */
   protected readonly asking = computed(() => this.view.showing() !== null);
+  protected readonly askerName = askerName;
 
   /**
    * The question on show, as a list of at most one: `@for` gives every question a card of its own, so nothing

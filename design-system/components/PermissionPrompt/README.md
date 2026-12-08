@@ -6,7 +6,7 @@ A site asking for a capability (camera, microphone, location, notifications, cli
 
 | Input / output | Type | Notes |
 | --- | --- | --- |
-| `origin` (required) | `string` | shown as its host: “meet.example wants to” |
+| `origin` (required) | `string` | shown as its host: “meet.example wants to”. Text that is no web address is shown as it is, for an asker without a host: “This file wants to” |
 | `permission` (required) | `OriPermissionKind` | sets the icon and the sentence |
 | `rememberable` | `boolean` | show the checkbox (default `true`) |
 | `[(remember)]` | `boolean` | |

@@ -66,19 +66,16 @@ interface Leaving {
   readonly next: string | null;
 }
 
-const FILE_ORIGIN = 'file://';
 const WEB_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:']);
 
 /**
  * A site as people read it, and as the permission prompt named it: its host, with its port when it has one, and
  * never its scheme. An answer is remembered for an origin (a scheme, a host and a port), so two origins must
  * never read as one: `www.` stays, because `https://www.radio.example` has answers of its own, and a site
- * reached over plain `http:` is marked `insecure`. `file://` stands for every file on this computer.
+ * reached over plain `http:` is marked `insecure`. No local file is listed: the main process keeps no answer
+ * for a page opened from one.
  */
 function siteOf(origin: string): Pick<Site, 'name' | 'insecure'> {
-  if (origin === FILE_ORIGIN) {
-    return { name: 'Local files', insecure: false };
-  }
   const url = URL.canParse(origin) ? new URL(origin) : null;
   return url && WEB_PROTOCOLS.has(url.protocol)
     ? { name: url.host, insecure: url.protocol === 'http:' }

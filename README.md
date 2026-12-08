@@ -35,7 +35,7 @@ npm run build && npm run package   # an unsigned app in release/, for testing
 - An address bar that tells an address from a search, with suggestions from history and bookmarks, and a choice of search engines.
 - History, bookmarks (a bar, a page and an editor), downloads, and a new tab page of the sites visited most.
 - Find in page, zoom, print, full screen, developer tools and a page context menu.
-- Questions a site may ask: permissions (remembered per site and shown in the site information popup), HTTP sign-in, opening another app, and leaving a page with unsaved changes.
+- Questions a site may ask: permissions (remembered per site and shown in the site information popup), HTTP sign-in, opening another app, and leaving a page with unsaved changes. A page opened from a file is asked each time and no answer is kept for it: to Chromium every file on the computer is one site.
 - Warnings and blocks: certificate errors, pop-ups a page opens by itself, third-party cookies, and a question before a downloaded program is opened.
 - "Continue where you left off", clearing browsing data, settings, and light, dark and high-contrast themes that follow the system.
 - A language model on the computer, for the sites the person allows. A page uses it through the Prompt API (`LanguageModel`), as it does in Chrome, and Gemma 4 answers, run by llama.cpp. It is off until it is switched on in Settings, where the model is downloaded (5.2 GB, or 3.3 GB on a computer with less memory). Each site asks first. What a page sends and what the model writes stay on the computer, in memory only.

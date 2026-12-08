@@ -107,6 +107,9 @@ export const MOCK_MODEL: AiModel = {
 /** How many matches the mock "finds" for any words. */
 const FOUND = 3;
 
+/** The origin every local file shares. The main process keeps no answer for it: such a page is asked each time. */
+const FILE_ORIGIN = 'file://';
+
 function titleOf(url: string): string {
   return URL.canParse(url) ? new URL(url).hostname || url : url;
 }
@@ -536,7 +539,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     'prompt:permission': ({ id, allow, remember }) => {
       const prompt = slices.prompts.prompts.find((each) => each.id === id);
       dropPrompt(id);
-      if (prompt?.kind === 'permission' && remember) {
+      if (prompt?.kind === 'permission' && prompt.rememberable && remember) {
         handlers['permissions:set']({
           origin: prompt.origin,
           permission: prompt.permission,
@@ -549,6 +552,9 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     'prompt:cancel': ({ id }) => dropPrompt(id),
 
     'permissions:set': ({ origin, permission, setting }) => {
+      if (origin === FILE_ORIGIN) {
+        return; // as the main process: no answer is kept for a page opened from a file
+      }
       const { sites } = slices.sitePermissions;
       const grants = { ...sites.find((site) => site.origin === origin)?.grants };
       if (setting === 'ask') {

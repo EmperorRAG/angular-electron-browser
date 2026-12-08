@@ -225,6 +225,21 @@ describe('PromptLayer', () => {
       expect(sent('prompt:permission')).toEqual([{ id: 'seed-p1', allow: true, remember: false }]);
     });
 
+    it('calls a page opened from a file "This file", and offers nothing to remember for it', async () => {
+      // As the main process asks for such a page: under the origin every local file shares, never to be kept.
+      const fixture = await render({ ...permission, origin: 'file://', rememberable: false });
+      const question = need(fixture, 'ori-permission-prompt');
+
+      expect(question.querySelector('h2')?.textContent?.trim()).toBe('This file wants to');
+      expect(question.textContent).toContain('Know your location');
+      expect(find(fixture, 'ori-permission-prompt mat-checkbox')).toBeNull();
+      button(fixture, 'Allow').click();
+      await settle(fixture);
+
+      expect(sent('prompt:permission')).toEqual([{ id: 'seed-p1', allow: true, remember: false }]);
+      expect(mockBridge().slice('sitePermissions').sites).toEqual([]);
+    });
+
     it('is put aside, unanswered, by Escape', async () => {
       const fixture = await render(permission);
 
@@ -606,6 +621,22 @@ describe('PromptLayer', () => {
       expect(announce).toHaveBeenCalledTimes(1);
       expect(announce).toHaveBeenCalledWith(
         'Open another app? mail.example wants to open this mailto link in another app: mailto:crew@radio.example. Press F6 to answer.',
+        'assertive',
+        10_000,
+      );
+    });
+
+    it('says "This file" for a page opened from a file, as the question shows it', async () => {
+      const fixture = await render();
+      const announce = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
+      (document.activeElement as HTMLElement | null)?.blur();
+      vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+
+      await ask(fixture, { ...permission, origin: 'file://', rememberable: false });
+
+      expect(announce).toHaveBeenCalledTimes(1);
+      expect(announce).toHaveBeenCalledWith(
+        'This file wants to: Know your location. Press F6 to answer.',
         'assertive',
         10_000,
       );

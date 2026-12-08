@@ -404,21 +404,16 @@ describe('SiteInfo', () => {
       expect(choices(popup)).toEqual(['Camera: Block']);
     });
 
-    it('keeps the answers of local files under "file://", and says they are for every file', async () => {
-      mockBridge().set('sitePermissions', {
-        sites: [{ origin: 'file://', grants: { clipboard: 'allow' } }],
-      });
+    it('says of a local file that it is asked each time, and has no answer to show or change', async () => {
+      mockBridge().set('sitePermissions', { sites: [TIDES_GRANTS] });
       const fixture = await render('file:///Users/sam/notes.html');
       const popup = await open(fixture);
       expect(named(popup, 'aria-labelledby')?.textContent).toBe('This file');
-      expect(choices(popup)).toEqual(['Clipboard: Allow']);
-      expect(popup.textContent).toContain('These answers apply to every file on this computer.');
-      choose(popup, 'Clipboard', 'Block');
-      await fixture.whenStable();
-      expect(sent('permissions:set')).toEqual([
-        { origin: 'file://', permission: 'clipboard', setting: 'block' },
-      ]);
-      await expect.poll(announced).toBe('Clipboard for local files set to Block');
+      expect(choices(popup)).toEqual([]);
+      expect(popup.textContent).toContain(
+        'Oriel asks each time a file wants a permission. It keeps no answer for files: the answer would count for every file on this computer.',
+      );
+      expect(popup.querySelector('ori-permission-choice')).toBeNull();
     });
 
     it.each([

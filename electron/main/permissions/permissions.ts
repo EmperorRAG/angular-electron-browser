@@ -5,6 +5,7 @@ import { createStore } from '../store';
 import { permissionOrigin } from './origin';
 import { isTrustworthyOrigin, planCheck, planRequest } from './policy';
 import {
+  keepsAnswersFor,
   NO_SITE_PERMISSIONS,
   readSitePermissions,
   settingOf,
@@ -74,8 +75,9 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
   }
 
   /**
-   * Asks the person about one kind, and keeps the answer when they ask for that. `null`: the question was
-   * cancelled, which is a no that nobody keeps.
+   * Asks the person about one kind, and keeps the answer when they ask for that. The question offers that only
+   * where an answer can be kept: not in a private profile, and not for a page opened from a file, which is
+   * asked each time. `null`: the question was cancelled, which is a no that nobody keeps.
    */
   function ask(
     tabId: string,
@@ -87,14 +89,15 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
     if (waiting) {
       return waiting;
     }
+    const keeps = remembers && keepsAnswersFor(origin);
     const asked = deps.prompts
-      .ask<'permission'>({ kind: 'permission', tabId, origin, permission, rememberable: remembers })
+      .ask<'permission'>({ kind: 'permission', tabId, origin, permission, rememberable: keeps })
       .then((answer) => {
         if (answer === null) {
           return null;
         }
         const setting: PermissionSetting = answer.allow ? 'allow' : 'block';
-        if (remembers && answer.remember) {
+        if (keeps && answer.remember) {
           replace(withSetting(store.get(), origin, permission, setting));
         }
         return setting;
@@ -169,8 +172,9 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
       });
 
       // A check is answered at once and never asks: yes only for what needs no question, and for a yes the
-      // person asked to keep. Chromium also checks on behalf of no page at all (a worker, a notification about
-      // to show); then the origin is all there is to go by.
+      // person asked to keep. So a check from a private window, or from a page opened from a file, never
+      // passes for what a person decides: no answer is kept for either. Chromium also checks on behalf of no
+      // page at all (a worker, a notification about to show); then the origin is all there is to go by.
       session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
         try {
           const plan = planCheck({

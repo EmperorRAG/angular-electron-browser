@@ -242,7 +242,6 @@ describe('SitePermissionList', () => {
 
   it('names every site by its host, never its scheme, so that no two can be mistaken for one', async () => {
     const fixture = await render([
-      { origin: 'file://', grants: { clipboard: 'allow' } },
       { origin: 'http://radio.example', grants: { notifications: 'block' } },
       { origin: 'https://radio.example', grants: { notifications: 'allow' } },
       { origin: 'https://radio.example:8443', grants: { notifications: 'allow' } },
@@ -250,7 +249,6 @@ describe('SitePermissionList', () => {
     ]);
 
     expect(shown(fixture).map(([name]) => name)).toEqual([
-      'Local files',
       'radio.example Not secure',
       'radio.example',
       'radio.example:8443',

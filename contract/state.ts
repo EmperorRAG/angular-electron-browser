@@ -144,10 +144,10 @@ export type Prompt =
       readonly kind: 'permission';
       readonly id: string;
       readonly tabId: string;
-      /** `https://example.com`: who is asking. */
+      /** `https://example.com`: who is asking. `file://` for a page opened from a file. */
       readonly origin: string;
       readonly permission: OriPermissionKind;
-      /** `false` in a private window: nothing is remembered there. */
+      /** `false` in a private window and for a page opened from a file: no answer is kept for either. */
       readonly rememberable: boolean;
     }
   | {
@@ -191,7 +191,7 @@ export type PermissionSetting = 'allow' | 'block';
 
 /** What one site has been allowed or refused. A permission that is absent is asked for each time. */
 export interface SitePermissions {
-  /** `https://example.com`, or `file://` for every local file. */
+  /** `https://example.com`. Never a local file: a page opened from one is asked each time. */
   readonly origin: string;
   readonly grants: { readonly [K in OriPermissionKind]?: PermissionSetting };
 }

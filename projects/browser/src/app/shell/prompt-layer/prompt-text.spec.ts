@@ -1,4 +1,4 @@
-import { serverName, siteName, spokenText } from './prompt-text';
+import { askerName, serverName, siteName, spokenText } from './prompt-text';
 
 describe('serverName', () => {
   it('drops the port every server of its kind uses, and www', () => {
@@ -30,6 +30,17 @@ describe('siteName', () => {
     expect(siteName('file://')).toBe('');
     expect(siteName('null')).toBe('');
     expect(siteName('')).toBe('');
+  });
+});
+
+describe('askerName', () => {
+  it('names a website by its origin, for the question to show as a host', () => {
+    expect(askerName('https://tides.example')).toBe('https://tides.example');
+    expect(askerName('http://localhost:4200')).toBe('http://localhost:4200');
+  });
+
+  it('calls a page opened from a file "This file": its origin is every file on the computer', () => {
+    expect(askerName('file://')).toBe('This file');
   });
 });
 

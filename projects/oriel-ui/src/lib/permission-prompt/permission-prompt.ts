@@ -36,7 +36,10 @@ let nextId = 0;
   },
 })
 export class OriPermissionPrompt {
-  /** Origin of the requesting site, e.g. `https://meet.example.com`. */
+  /**
+   * Who asks. The origin of the requesting site, e.g. `https://meet.example.com`, is shown as its host. Text that
+   * is no web address is shown as it is, for an asker that has no host: "This file".
+   */
   readonly origin = input.required<string>();
   readonly permission = input.required<OriPermissionKind>();
   /** Offer “Remember this decision”. */

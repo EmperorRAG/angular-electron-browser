@@ -122,14 +122,12 @@ export const STATES = [
   {
     name: 'site information for a local file',
     skip: WEB_PAGE,
+    // No answer is kept for a page opened from a file: the popup says that it is asked each time, and why.
     steps: async (page, mock) => {
-      await mock.set('sitePermissions', {
-        sites: [{ origin: 'file://', grants: { clipboard: 'allow' } }],
-      });
       await mock.invoke('nav:go', { id: 'mock-1', url: 'file:///Users/sam/tide-notes.html' });
       await openSiteInfo(page);
     },
-    proof: `${dialog('This file')} >> text="These answers apply to every file on this computer."`,
+    proof: `${dialog('This file')} >> text=/^Oriel asks each time a file wants a permission\\./`,
   },
   {
     name: 'site information for an Oriel page',
