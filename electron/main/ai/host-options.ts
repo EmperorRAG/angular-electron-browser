@@ -1,7 +1,8 @@
 /**
- * What the AI host is started with: its arguments, its environment, its working folder and where it prints.
+ * What the AI host is started with: its arguments, its environment, its working folder, where it prints and,
+ * on a Mac, whom the system holds it to be.
  *
- * The host runs native code over text that pages send, so each of the four is a safeguard, and they are decided
+ * The host runs native code over text that pages send, so each of the five is a safeguard, and they are decided
  * here, where a test reads them. Pure: it is told the system, the browser's environment and the browser's
  * program, and `host-parts.ts` hands the answer to Electron as it is.
  */
@@ -29,6 +30,8 @@ export interface HostStart {
     readonly env: Record<string, string>;
     readonly cwd: string;
     readonly stdio: ('ignore' | 'inherit')[];
+    /** A Mac only (Electron has it for no other system): the host answers to the system for itself. */
+    readonly disclaim?: true;
   };
 }
 
@@ -66,6 +69,10 @@ export function hostStart(facts: HostStartFacts): HostStart {
       // do when something fails, and what they print may quote a page. (To read it while working on the
       // host, let the last of these be 'inherit' for the time.)
       stdio: ['ignore', 'ignore', 'ignore'],
+      // To macOS a helper process is the app that started it: what the person allowed Oriel (the camera, the
+      // microphone, a folder) the system would let the host use as well. The host needs none of it, and its
+      // native code reads what pages send, so it is started as a program of its own, which was allowed nothing.
+      ...(facts.platform === 'darwin' ? { disclaim: true as const } : {}),
     },
   };
 }
