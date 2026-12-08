@@ -104,6 +104,14 @@ export interface TabsState {
   readonly canReopenClosed: boolean;
 }
 
+export interface FullscreenNotice {
+  /**
+   * Whose page has the screen, as an origin: the tab's own site (`https://example.com`), `file://` for a file on
+   * the computer, `null` for a page that has none (`about:blank`).
+   */
+  readonly origin: string | null;
+}
+
 export interface WindowState {
   readonly platform: OrielPlatform;
   readonly private: boolean;
@@ -111,6 +119,20 @@ export interface WindowState {
   readonly fullscreen: boolean;
   /** A page is in HTML fullscreen (a video, for example) and covers the whole window. */
   readonly pageFullscreen: boolean;
+  /**
+   * The person is being told that a page has the whole screen, and how to get it back: the notice is up from
+   * the moment the page takes the screen until the person's next key or pointer press. `null`: no notice.
+   *
+   * While it is up, the window UI's view is no larger than the notice and lies above the page, and the UI draws
+   * the notice and nothing else.
+   */
+  readonly fullscreenNotice: FullscreenNotice | null;
+  /**
+   * Counts the changes of the window UI's view between the window's size and the notice's. Main makes each
+   * change behind a page that covers the view, and brings the view into sight again when the UI has answered
+   * the count: it has drawn itself for it (`layout:drawn`).
+   */
+  readonly viewChange: number;
   /** Width the window controls take at each end of the title bar, in CSS pixels. Both are 0 in fullscreen. */
   readonly titleBar: { readonly start: number; readonly end: number };
   /**

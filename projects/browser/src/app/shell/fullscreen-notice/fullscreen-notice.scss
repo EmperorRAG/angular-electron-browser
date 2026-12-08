@@ -1,0 +1,70 @@
+@use './viewport';
+
+// Nothing of it shows while the UI is the window's own parts. As the notice it fills the UI's view, which the
+// main process has made exactly as large as the notice.
+:host {
+  display: none;
+}
+
+@media #{viewport.$as-notice} {
+  :host {
+    display: block;
+    position: fixed;
+    inset: 0;
+  }
+}
+
+.notice {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  box-sizing: border-box;
+  height: 100%;
+  padding: 0 20px;
+  // Forced colours drop the background; the border then draws the notice's edge. An outline would lie outside
+  // the view, which ends where the notice ends.
+  border: 1px solid transparent;
+  border-radius: var(--mat-sys-corner-large, 16px);
+  background: var(--mat-sys-inverse-surface);
+  color: var(--mat-sys-inverse-on-surface);
+  font: var(--mat-sys-body-medium);
+  text-align: center;
+  cursor: default;
+  user-select: none;
+}
+
+.notice p {
+  margin: 0;
+}
+
+// One line, whoever has the screen. A name too long for it loses its beginning, never its end: the end of a
+// host is the part that says whose it is.
+.notice__who {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+
+.notice__site {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  // Right to left only to put the ellipsis at the start. The name itself is isolated (`<bdi>`) and reads left
+  // to right, whatever marks it begins or ends with.
+  direction: rtl;
+}
+
+.notice__rest {
+  flex: none;
+  white-space: pre;
+}
+
+kbd {
+  padding: 0 4px;
+  border: 1px solid currentColor;
+  border-radius: var(--mat-sys-corner-extra-small, 4px);
+  font: inherit;
+}

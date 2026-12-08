@@ -21,7 +21,7 @@ export interface Throttled<A extends readonly unknown[]> {
 const MAX_DELAY_MS = 2 ** 31 - 1;
 
 /** The global clock and timers. The clock is the monotonic one: setting the system time does not move it. */
-const GLOBAL_TIMERS: Timers = {
+export const GLOBAL_TIMERS: Timers = {
   now: () => performance.now(),
   setTimeout: (run, ms) => setTimeout(run, ms),
   clearTimeout: (handle) => {

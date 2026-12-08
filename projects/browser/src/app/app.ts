@@ -21,6 +21,7 @@ import { PageHost } from './pages/page-host/page-host';
 import { BookmarksBand } from './shell/bookmarks-band/bookmarks-band';
 import { Dialogs } from './shell/dialogs/dialogs';
 import { FindBand } from './shell/find-band/find-band';
+import { FullscreenNotice } from './shell/fullscreen-notice/fullscreen-notice';
 import { Notices } from './shell/notices/notices';
 import { PageSlot } from './shell/page-slot';
 import { withPageIcons } from './shell/page-icons';
@@ -31,7 +32,8 @@ import { BrowserState } from './state/browser-state';
 
 /**
  * The window UI: the tab strip, the toolbar with the address bar, the bookmarks bar and the bands around the
- * page, laid out around the area where the active tab's page shows.
+ * page, laid out around the area where the active tab's page shows. That is the shell. Beside it stands the
+ * notice of a page that has the whole screen, which is all the UI draws while it shows.
  */
 @Component({
   selector: 'ori-root',
@@ -50,14 +52,10 @@ import { BrowserState } from './state/browser-state';
     Notices,
     SiteInfo,
     Dialogs,
+    FullscreenNotice,
   ],
   templateUrl: './app.html',
   styleUrl: './app.scss',
-  host: {
-    // A page that has the whole screen covers the window UI. Until it gives the screen back, nothing here can
-    // be reached, by the keyboard or by assistive technology: acting on what cannot be seen helps nobody.
-    '[attr.inert]': "pageFullscreen() ? '' : null",
-  },
 })
 export class App {
   private readonly bridge = inject(ORIEL_BRIDGE);

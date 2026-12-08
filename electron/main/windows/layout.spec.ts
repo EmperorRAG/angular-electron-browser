@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { pageBounds, scaleInsets } from './layout';
+import { MIN_WINDOW, NOTICE, noticeBounds, pageBounds, scaleInsets } from './layout';
 
 describe('scaleInsets', () => {
   it('turns CSS pixels into window coordinates', () => {
@@ -44,5 +46,72 @@ describe('pageBounds', () => {
       width: 0,
       height: 0,
     });
+  });
+});
+
+describe('noticeBounds', () => {
+  it('centres the notice under the top edge', () => {
+    expect(noticeBounds({ width: 1280, height: 840 })).toEqual({
+      x: 360,
+      y: 24,
+      width: 560,
+      height: 64,
+    });
+    expect(noticeBounds({ width: 1728, height: 1084 })).toEqual({
+      x: 584,
+      y: 24,
+      width: 560,
+      height: 64,
+    });
+  });
+
+  it('keeps to whole pixels in a window of an odd width', () => {
+    expect(noticeBounds({ width: 1281, height: 840 })).toEqual({
+      x: 360,
+      y: 24,
+      width: 560,
+      height: 64,
+    });
+  });
+
+  it('leaves room at each side in a window too narrow for it', () => {
+    expect(noticeBounds({ width: MIN_WINDOW.width, height: MIN_WINDOW.height })).toEqual({
+      x: 16,
+      y: 24,
+      width: 448,
+      height: 64,
+    });
+  });
+
+  it('never goes negative or outside the window', () => {
+    expect(noticeBounds({ width: 20, height: 50 })).toEqual({ x: 10, y: 24, width: 0, height: 26 });
+    expect(noticeBounds({ width: 0, height: 0 })).toEqual({ x: 0, y: 0, width: 0, height: 0 });
+  });
+});
+
+// The window UI reads from the height of its view which of the two it is to draw: the window's own parts, or
+// the notice of a page that has the whole screen and nothing else. That holds only while a view as low as the
+// notice cannot be a window.
+describe('the height that tells the window UI it is the notice', () => {
+  const ROOT = path.resolve(import.meta.dirname, '../../..');
+  const NOTICE_FOLDER = 'projects/browser/src/app/shell/fullscreen-notice';
+  const read = (file: string): string => readFileSync(path.join(ROOT, NOTICE_FOLDER, file), 'utf8');
+  /** The one `(max-height: …px)` a file states, in pixels. */
+  function maxHeight(source: string): number {
+    const found = [...source.matchAll(/^[^/\n]*'\(max-height: (\d+)px\)'/gm)];
+    expect(found).toHaveLength(1);
+    return Number(found[0]?.[1]);
+  }
+
+  it('is the same for the styles and for the script', () => {
+    expect(maxHeight(read('_viewport.scss'))).toBe(maxHeight(read('notice-viewport.ts')));
+  });
+
+  it('lies between the notice and the smallest window, with room on both sides', () => {
+    const limit = maxHeight(read('_viewport.scss'));
+    // Room on both sides: a view that comes out a few pixels higher than it was asked to be is still the
+    // notice, and a window is the window by a wide margin.
+    expect(limit).toBeGreaterThanOrEqual(NOTICE.height * 1.5);
+    expect(limit * 3).toBeLessThan(MIN_WINDOW.height);
   });
 });

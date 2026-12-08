@@ -4,7 +4,8 @@ import { ORIEL_BRIDGE } from '../bridge/bridge';
 
 /**
  * Marks the element that stands where the page goes and tells the main process where that is, so the tab's
- * native view can be laid exactly over it. Reports again whenever the element or the window changes size.
+ * native view can be laid exactly over it. Reports again whenever the element or the window changes size, and
+ * never while the element has no box.
  */
 @Directive({ selector: '[oriPageSlot]' })
 export class PageSlot {
@@ -19,6 +20,11 @@ export class PageSlot {
     }
     let last = '';
     const report = (): void => {
+      if (!this.element.checkVisibility()) {
+        // Without a box there is nothing to measure. The shell has none while the UI's view is the notice of a
+        // page that has the whole screen (`app.scss`), and the page keeps the place that was measured last.
+        return;
+      }
       const box = this.element.getBoundingClientRect();
       const insets: PageInsets = {
         top: Math.max(0, box.top),

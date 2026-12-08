@@ -44,6 +44,26 @@ describe('App', () => {
     expect(channels).toContain('layout:insets');
   });
 
+  it("takes the window's parts out of reach while a page has the whole screen, and not the notice of it", async () => {
+    const fixture = await render();
+    const bridge = mockBridge();
+    const shell = fixture.nativeElement.querySelector('.shell') as HTMLElement;
+    const notice = fixture.nativeElement.querySelector('ori-fullscreen-notice') as HTMLElement;
+    expect(shell.hasAttribute('inert')).toBe(false);
+    expect(shell.querySelector('[role="tab"]')).not.toBeNull();
+
+    bridge.set('window', { ...bridge.slice('window'), pageFullscreen: true });
+    await fixture.whenStable();
+    expect(shell.hasAttribute('inert')).toBe(true);
+    // The notice is a status message for a screen reader: it lies beside the shell, never inside what is inert.
+    expect(notice.closest('[inert]')).toBeNull();
+    expect((fixture.nativeElement as HTMLElement).hasAttribute('inert')).toBe(false);
+
+    bridge.set('window', { ...bridge.slice('window'), pageFullscreen: false });
+    await fixture.whenStable();
+    expect(shell.hasAttribute('inert')).toBe(false);
+  });
+
   it('follows the main process when the active tab changes there', async () => {
     const fixture = await render();
     const bridge = mockBridge();

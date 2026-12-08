@@ -1,7 +1,24 @@
+@use './shell/fullscreen-notice/viewport';
+
 :host {
+  display: block;
+  height: 100%;
+}
+
+.shell {
   display: flex;
   flex-direction: column;
   height: 100%;
+}
+
+// The UI's view is as small as the notice of a page that has the whole screen, and the UI is that notice: none
+// of the shell is drawn, in whatever order the view's new size and the news of the notice arrive. Not drawn
+// squeezed either: a shell without a box measures nothing, so the page area is not measured in a view of this
+// size (`shell/page-slot.ts`).
+@media #{viewport.$as-notice} {
+  .shell {
+    display: none;
+  }
 }
 
 .shell__chrome {

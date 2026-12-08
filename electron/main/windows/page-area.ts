@@ -1,4 +1,11 @@
-import { type EdgeInsets, NO_INSETS, pageBounds, type Rect, type Size } from './layout';
+import {
+  type EdgeInsets,
+  NO_INSETS,
+  noticeBounds,
+  pageBounds,
+  type Rect,
+  type Size,
+} from './layout';
 
 /** The part of Electron's `View` the page area uses. Tests pass plain objects. */
 export interface AreaView {
@@ -28,6 +35,29 @@ export interface PageArea {
    * raised or not, until it gives the screen back.
    */
   setFullPage(full: boolean): void;
+  /**
+   * The page that has the whole screen is shown with a notice of it, or (`false`) without one. For the notice
+   * the window UI's view shrinks to the notice's place (`noticeBounds`) and, once the UI has drawn the notice
+   * there (`setDrawn`), comes above the page: the page keeps every key, and every press beside the notice.
+   * A page that has not the whole screen gets no notice, whatever was asked for, and the notice goes when the
+   * page gives the screen back.
+   */
+  setNotice(notice: boolean): void;
+  /**
+   * Counts the changes of the window UI's view between the window's size and the notice's. The UI is told the
+   * count (`WindowState.viewChange`) and answers it when it has drawn itself for it.
+   */
+  readonly viewChange: number;
+  /** The window UI has drawn itself for this change of its view. Said for an earlier change, it changes nothing. */
+  setDrawn(change: number): void;
+  /** The window UI has yet to draw itself for the last change of its view. */
+  readonly owed: boolean;
+  /**
+   * The page has given the screen back and goes on covering the window, because the window UI has yet to draw
+   * the window's parts again. Whoever waits gives the UI its time, and then says `setDrawn` for it: the page
+   * must get its place back.
+   */
+  readonly held: boolean;
   /** Re-applies every bound. Call when the content area changes size. */
   layout(): void;
   /**
@@ -43,6 +73,25 @@ export interface PageArea {
  * The UI view fills the window and is transparent where the page shows. The page on show sits on top of it,
  * inside the page area, until the UI needs to draw over the page; then the UI is moved to the top. Views are
  * re-added, never removed, to change their order: that is what keeps the switch free of flicker.
+ *
+ * One thing makes the UI view smaller than the window: the notice of a page that has the whole screen
+ * (`setNotice`). The UI is then that notice and nothing else, above the page.
+ *
+ * A view goes on showing the picture it drew for its old size, in its top left corner, until it has drawn one
+ * for the new size. So the UI's view changes between the two sizes only where nobody sees it, behind a page
+ * that fills the window, and comes into sight again when the UI has said that it has drawn itself (`setDrawn`):
+ *
+ * - The notice comes: the view shrinks behind the page, and comes above it as the drawn notice. A UI that never
+ *   draws the notice never shows one: a picture of something else would be no notice either.
+ * - The notice goes and the page keeps the screen: the page comes above the view first, and the view gets the
+ *   window again behind it.
+ * - The page gives the screen back before the UI has drawn the window's parts again: the page goes on filling
+ *   the window, above the UI, until it has (`held`). It does so even when it is the page on show no longer,
+ *   because the UI itself has become the page (a new tab, one of Oriel's own pages). Another page that comes on
+ *   show covers the window in its stead.
+ *
+ * A tab that is closed, or whose page ends, while the UI owes that picture leaves nothing to cover the UI when
+ * no other page comes on show: the old picture then shows for the frames it takes.
  */
 export function createPageArea(container: AreaContainer, ui: AreaView): PageArea {
   let insets: EdgeInsets = NO_INSETS;
@@ -50,19 +99,42 @@ export function createPageArea(container: AreaContainer, ui: AreaView): PageArea
   let page: AreaView | null = null;
   let raised = false;
   let fullPage = false;
+  let notice = false;
+  let viewChange = 0;
+  /** The UI has drawn itself since its view last changed between the two sizes. */
+  let drawn = true;
+  /**
+   * A page that is on show no longer and covers the window all the same: it was held over a UI that owes its
+   * picture of the window when the UI itself became the page. It is put away when the hold ends.
+   */
+  let cover: AreaView | null = null;
   let top: AreaView | null = null;
 
+  /** The UI's view changes between the two sizes: a new count, and a picture the UI owes for it. */
+  function changeView(toNotice: boolean): void {
+    notice = toNotice;
+    viewChange += 1;
+    drawn = false;
+  }
+  /**
+   * The page has given the screen back, and the UI has yet to draw the window's parts: the page stays where it
+   * was, over the whole window and above the UI. (Without the screen there is no notice, so what the UI owes
+   * is the window's parts.)
+   */
+  const held = (): boolean => !fullPage && !drawn;
+  const filling = (): boolean => fullPage || held();
+  const whole = (size: Size): Rect => ({ x: 0, y: 0, width: size.width, height: size.height });
   const bounds = (): Rect => {
     const size = container.getBounds();
-    return fullPage
-      ? { x: 0, y: 0, width: size.width, height: size.height }
-      : pageBounds(size, insets);
+    return filling() ? whole(size) : pageBounds(size, insets);
   };
-  /** The UI covers the page: it was raised, and the page has not taken the whole screen. */
-  const covered = (): boolean => raised && !fullPage;
+  /** The UI covers the page: it was raised, and the page does not fill the window. */
+  const covered = (): boolean => raised && !filling();
+  /** The UI is above the page as the notice, which it has drawn. */
+  const noticing = (): boolean => notice && drawn;
 
   function restack(): void {
-    const wanted = covered() || !page || !measured ? ui : page;
+    const wanted = cover ?? (noticing() || covered() || !page || !measured ? ui : page);
     if (wanted !== top) {
       container.addChildView(wanted);
       top = wanted;
@@ -70,16 +142,47 @@ export function createPageArea(container: AreaContainer, ui: AreaView): PageArea
   }
 
   function layout(): void {
-    const { width, height } = container.getBounds();
-    ui.setBounds({ x: 0, y: 0, width, height });
+    const size = container.getBounds();
+    ui.setBounds(notice ? noticeBounds(size) : whole(size));
     if (page && measured) {
       page.setBounds(bounds());
+    }
+    cover?.setBounds(whole(size));
+  }
+
+  /**
+   * A page leaves the show. One that filled the window gets the place of a page first, as a page that gives the
+   * screen back does: that is where it is when it is next shown, and its new size is what tells it that it has
+   * the screen no longer.
+   */
+  function putAway(view: AreaView, filled: boolean): void {
+    if (filled && measured) {
+      view.setBounds(pageBounds(container.getBounds(), insets));
+    }
+    view.setVisible(false);
+  }
+
+  /** The hold has ended: a page that covered the window without being on show is put away. */
+  function uncover(): void {
+    if (cover) {
+      const view = cover;
+      cover = null;
+      putAway(view, true);
     }
   }
 
   return {
     get raised() {
       return raised;
+    },
+    get viewChange() {
+      return viewChange;
+    },
+    get owed() {
+      return !drawn;
+    },
+    get held() {
+      return held();
     },
     attach(view) {
       view.setVisible(false);
@@ -88,6 +191,9 @@ export function createPageArea(container: AreaContainer, ui: AreaView): PageArea
     detach(view) {
       if (page === view) {
         page = null;
+      }
+      if (cover === view) {
+        cover = null;
       }
       container.removeChildView(view);
       if (top === view) {
@@ -99,8 +205,12 @@ export function createPageArea(container: AreaContainer, ui: AreaView): PageArea
       if (view === page) {
         return;
       }
-      const previous = page;
+      // Whichever page covers the window, without the screen, for a UI that owes its picture: the one that leaves
+      // the show, when the UI itself is the page from here on. A page that comes on show covers it instead.
+      const leaving = page ?? cover;
+      const filled = filling();
       page = view;
+      cover = !view && held() ? leaving : null;
       if (view && measured) {
         view.setBounds(bounds());
         view.setVisible(true);
@@ -113,9 +223,16 @@ export function createPageArea(container: AreaContainer, ui: AreaView): PageArea
       } else {
         restack();
       }
-      previous?.setVisible(false);
+      if (leaving && leaving !== view && leaving !== cover) {
+        putAway(leaving, filled);
+      }
     },
     setInsets(next) {
+      if (notice) {
+        // The UI's view has the size of the notice, and nothing measured there says where the page goes. The UI
+        // sends no such measure (`shell/page-slot.ts`); one that came would put the page in the wrong place.
+        return;
+      }
       insets = next;
       const first = !measured;
       measured = true;
@@ -134,6 +251,35 @@ export function createPageArea(container: AreaContainer, ui: AreaView): PageArea
         return;
       }
       fullPage = next;
+      if (!next && notice) {
+        // The notice goes with the screen.
+        changeView(false);
+      }
+      if (next) {
+        // With the screen taken, no page is held any more.
+        uncover();
+      }
+      // The page comes above the UI before either changes size: taking the screen it covers the UI, and giving
+      // the screen back under a notice it covers the view that now gets the window again.
+      restack();
+      layout();
+    },
+    setNotice(next) {
+      if (next === notice || (next && (!fullPage || !page || !measured))) {
+        return;
+      }
+      changeView(next);
+      // Going, the notice leaves the page above the UI's view before that view grows. Coming, it changes no
+      // order yet: the view shrinks behind the page, and waits there until the UI has drawn the notice.
+      restack();
+      layout();
+    },
+    setDrawn(change) {
+      if (change !== viewChange || drawn) {
+        return;
+      }
+      drawn = true;
+      uncover();
       layout();
       restack();
     },

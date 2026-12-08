@@ -15,6 +15,8 @@ export interface WindowHandlerDeps {
   readonly runCommand: (id: CommandId) => void;
   /** Asks, on this window, whether a downloaded file that can run programs is to be opened. */
   readonly confirmOpen: ConfirmOpen;
+  /** The window UI has drawn itself for this change of its view's size (`WindowState.viewChange`). */
+  readonly onDrawn: (change: number) => void;
   /** The window UI draws over the page area, or has stopped. `modal`: what it shows has the keyboard. */
   readonly onOverlay: (open: boolean, modal: boolean) => void;
   readonly onUiReady: () => void;
@@ -47,6 +49,7 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
       deps.onOverlay(open, open && modal === true);
       return { backdrop: null };
     },
+    'layout:drawn': ({ change }) => deps.onDrawn(change),
     'focus:page': () => {
       tabs.focusPage();
     },

@@ -106,4 +106,22 @@ export const STATES = [
     },
     proof: 'main:not([hidden]) ori-crashed h1',
   },
+  {
+    // A page has the whole screen. The main process tells the UI whose page it is and makes the UI's view as
+    // small as the notice of it (`noticeBounds` in electron/main/windows/layout.ts): the notice is then all the
+    // UI draws, and the window's own parts are neither shown nor within reach.
+    name: 'notice that a page has the whole screen',
+    skip: WEB_PAGE,
+    steps: async (page, mock) => {
+      await mock.invoke('tab:activate', { id: 'mock-2' });
+      await mock.set('window', {
+        ...(await mock.slice('window')),
+        pageFullscreen: true,
+        fullscreenNotice: { origin: 'https://tides.example' },
+        viewChange: 1,
+      });
+      await page.setViewportSize({ width: 560, height: 64 });
+    },
+    proof: 'ori-fullscreen-notice [role="status"] p',
+  },
 ];

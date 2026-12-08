@@ -37,6 +37,8 @@ const WINDOW_WITH_EVERYTHING: MockOptions = {
       focused: false,
       fullscreen: true,
       pageFullscreen: false,
+      fullscreenNotice: null,
+      viewChange: 0,
       titleBar: { start: 72, end: 0 },
       backdrop: 'snapshot',
     },

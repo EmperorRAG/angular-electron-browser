@@ -38,7 +38,11 @@ import {
 import { LEAVE_BUTTON, leaveQuestion, STAY_BUTTON } from '../tabs/leave-question';
 import { keptOfTabs } from '../session-restore/kept-tabs';
 import { createTabController, type TabController, type TabRecord } from '../tabs/tab-controller';
+import { permissionOrigin } from '../permissions/origin';
+import { createFullscreenNotice, isEscapeDown, isPointerPress, isPress } from './fullscreen-notice';
+import { MIN_WINDOW } from './layout';
 import { createPageArea } from './page-area';
+import { createUiWait } from './ui-wait';
 import { createWindowHandlers } from './window-ipc';
 
 export interface OrielWindow {
@@ -143,8 +147,8 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     width: 1280,
     height: 840,
     ...place?.bounds,
-    minWidth: 480,
-    minHeight: 360,
+    minWidth: MIN_WINDOW.width,
+    minHeight: MIN_WINDOW.height,
     show: false,
     title: 'Oriel',
     ...(deps.icon ? { icon: deps.icon } : {}),
@@ -196,6 +200,20 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   // it. Only the first kind stays when a page gives the screen back.
   let pageFullscreen = false;
   let ownFullscreen = false;
+  // A page that takes the screen is given a notice of it, which names whose page it is and goes at the person's
+  // next press (`fullscreen-notice.ts`). The window UI draws it, in a view no larger than the notice.
+  const notice = createFullscreenNotice();
+  let noticeOrigin: string | null = null;
+  // For the notice the UI's view changes its size behind the page, and comes into sight when the UI has drawn
+  // itself for the new one (`layout:drawn`). This waits for that with the page area.
+  const uiWait = createUiWait({
+    area,
+    setThrottling: (allowed) => {
+      if (!ui.webContents.isDestroyed()) {
+        ui.webContents.setBackgroundThrottling(allowed);
+      }
+    },
+  });
   /**
    * The window was maximized when it last said so itself. Minimized or in full screen it says that it is not,
    * whatever it goes back to (`keptMaximized`).
@@ -210,6 +228,8 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       focused: base.isFocused(),
       fullscreen,
       pageFullscreen,
+      fullscreenNotice: notice.showing ? { origin: noticeOrigin } : null,
+      viewChange: area.viewChange,
       titleBar: fullscreen
         ? { start: 0, end: 0 }
         : mac
@@ -242,6 +262,15 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     (event) => emit('state', event),
   );
   const publishWindow = (): void => publisher.set('window', windowState());
+
+  /** The person pressed a key or a pointer, in the page that has the screen or on the notice of it. */
+  const pressed = (): void => {
+    if (notice.press(performance.now())) {
+      area.setNotice(false);
+      uiWait.sync();
+      publishWindow();
+    }
+  };
 
   let modal = false;
   /** The questions of the system's own that are open on this window. Each entry ends its question with a no. */
@@ -333,6 +362,11 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       }
       return takeKey(input, 'page');
     },
+    onInput: (tabId, input) => {
+      if (notice.showing && tabId === tabs.activeId() && isPress(input)) {
+        pressed();
+      }
+    },
     animatesFullscreen: mac,
     confirmLeave: (page) => {
       const { message, detail, buttons } = leaveQuestion(page);
@@ -348,9 +382,20 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       });
       return choice === LEAVE_BUTTON;
     },
-    onPageFullscreen: (full) => {
+    onPageFullscreen: (full, url) => {
       pageFullscreen = full;
       area.setFullPage(full);
+      if (full) {
+        // Whose page it is: the tab's own site, as a permission would name it. A frame of another site that
+        // was let take the screen is not named: the address bar would not name it either.
+        noticeOrigin = url === null ? null : permissionOrigin(url);
+        notice.enter(performance.now());
+        area.setNotice(true);
+      } else {
+        // The page area has taken the notice away with the screen.
+        notice.leave();
+      }
+      uiWait.sync();
       // Electron takes the window out of full screen when a page gives the screen back by itself. A page that
       // was closed while it had the screen leaves the window there: bring it back, unless the person had put
       // the window in full screen themselves.
@@ -477,6 +522,10 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       snapshot: () => publisher.snapshot(),
       runCommand: (id) => deps.runCommand(id, window, 'ui'),
       confirmOpen,
+      onDrawn(change) {
+        area.setDrawn(change);
+        uiWait.sync();
+      },
       onOverlay(open, hasKeyboard) {
         if (open) {
           // The window UI has something to show (a menu, a question from the page): a page that has the whole
@@ -548,8 +597,25 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     modal = false;
   });
   ui.webContents.on('before-input-event', (event, input) => {
+    // A page has the whole screen and the keyboard is here, in the window UI's view: it was in the window's own
+    // parts when the page took the screen. Escape gives the screen back all the same, as the notice says.
+    if (pageFullscreen && isEscapeDown(input)) {
+      event.preventDefault();
+      tabs.leaveFullscreen();
+      return;
+    }
     if (takeKey(input, 'ui')) {
       event.preventDefault();
+    }
+  });
+  ui.webContents.on('input-event', (_event, input) => {
+    // While the UI's view is the notice, a pointer press on it is a press like one in the page: after the first
+    // half second it takes the notice away. It has also taken the keyboard out of the page, which gets it back
+    // at once, so that the next key is the page's again. A key that comes here is no press of the page's
+    // (`fullscreen-notice.ts`): it takes no notice away, and hands the page no keyboard.
+    if (notice.showing && isPointerPress(input)) {
+      pressed();
+      tabs.focusPage();
     }
   });
   ui.webContents.loadURL(SHELL_URL).catch((error: unknown) => {
@@ -571,6 +637,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   base.on('closed', () => {
     nativeTheme.off('updated', followTheme);
     clearTimeout(showAnyway);
+    uiWait.stop();
     for (const dismiss of questions) {
       dismiss();
     }

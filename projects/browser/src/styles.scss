@@ -1,5 +1,6 @@
 // Global stylesheet of the window UI.
 @use 'oriel-ui/styles' as ori;
+@use 'app/shell/fullscreen-notice/viewport';
 
 // Self-hosted fonts: the files are copied from design-system/fonts and the list is tokens.json › type.fonts.
 // A browser shell never fetches fonts from the network.
@@ -66,6 +67,14 @@ html.ori-raising {
 .cdk-overlay-backdrop {
   -webkit-app-region: no-drag;
   app-region: no-drag;
+}
+
+// While the UI is the notice of a page that has the whole screen, it is nothing else (see app.scss): what was
+// open over the shell is not drawn in a view of the notice's size either.
+@media #{viewport.$as-notice} {
+  .cdk-overlay-container {
+    display: none;
+  }
 }
 
 // The vocabulary every Oriel page and state is built from (projects/browser/src/app/pages, …/states), so the

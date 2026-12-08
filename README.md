@@ -34,7 +34,7 @@ npm run build && npm run package   # an unsigned app in release/, for testing
 - Tabs: open, close, reorder, pin, mute, duplicate and reopen; several windows; private windows that keep nothing.
 - An address bar that tells an address from a search, with suggestions from history and bookmarks, and a choice of search engines.
 - History, bookmarks (a bar, a page and an editor), downloads, and a new tab page of the sites visited most.
-- Find in page, zoom, print, full screen, developer tools and a page context menu.
+- Find in page, zoom, print, full screen, developer tools and a page context menu. A page that takes the whole screen is shown with a notice that names its site and says how to leave, until the next key or pointer press.
 - Questions a site may ask: permissions (remembered per site and shown in the site information popup), HTTP sign-in, opening another app, and leaving a page with unsaved changes. A page opened from a file is asked each time and no answer is kept for it: to Chromium every file on the computer is one site.
 - Warnings and blocks: certificate errors, pop-ups a page opens by itself, third-party cookies, and a question before a downloaded program is opened.
 - "Continue where you left off", clearing browsing data, settings, and light, dark and high-contrast themes that follow the system.

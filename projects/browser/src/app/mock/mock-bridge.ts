@@ -91,6 +91,8 @@ const MOCK_WINDOW: WindowState = {
   focused: true,
   fullscreen: false,
   pageFullscreen: false,
+  fullscreenNotice: null,
+  viewChange: 0,
   titleBar: { start: 0, end: 0 },
   backdrop: 'transparent',
 };
@@ -370,6 +372,8 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
 
     'layout:insets': () => undefined,
     'layout:overlay': () => ({ backdrop: null }),
+    // No view changes size here: a tab of a browser is as large as it is.
+    'layout:drawn': () => undefined,
     'focus:page': () => {
       // As the main process does: the keyboard moves only when the active tab shows a web page, and the page
       // then says that it has it. There is no page view here, so this document keeps the browser's own focus.

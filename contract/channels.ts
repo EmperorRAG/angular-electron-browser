@@ -118,6 +118,12 @@ export interface Invokes {
   'layout:insets': [PageInsets, void];
   /** Raise the UI above the page, or lower it again. Resolves once main has re-stacked the views. */
   'layout:overlay': [OverlayRequest, OverlayAnswer];
+  /**
+   * The UI has drawn itself for this change of its view's size (`WindowState.viewChange`): as the notice of a
+   * page that has the whole screen, or as the window's own parts again. Main brings the view into sight only
+   * when it has heard this: a view goes on showing its old picture until it has drawn a new one.
+   */
+  'layout:drawn': [{ readonly change: number }, void];
   /** Move keyboard focus into the page. */
   'focus:page': [undefined, void];
 
@@ -322,6 +328,7 @@ export const INVOKE_CHANNELS = [
   'app:info',
   'layout:insets',
   'layout:overlay',
+  'layout:drawn',
   'focus:page',
   'tab:new',
   'tab:close',
