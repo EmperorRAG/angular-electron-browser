@@ -127,7 +127,8 @@ test.describe('the address bar', () => {
       await page.evaluate(() => document.documentElement.setAttribute('data-mark', 'kept'));
     }
 
-    await writeAddress(ui, 'fixture');
+    // The host of both pages.
+    await writeAddress(ui, '127.0.0.1');
     const offered = ui.getByRole('option', { name: /^Switch to tab: Hello fixture/ });
     await expect(offered).toBeVisible();
     // Never the tab the address bar belongs to.
