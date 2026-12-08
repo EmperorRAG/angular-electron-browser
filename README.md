@@ -116,7 +116,7 @@ The end-to-end tests need a display. The ones that depend on which window has th
 
 ## Merging
 
-CI runs for pull requests into `main` and for nothing else: a push to a branch starts no run. Test a branch with the scripts above. For CI to gate a merge, `main` needs a ruleset or branch protection that requires the checks "Build, checks and unit tests", "End to end (ubuntu-24.04)" and "End to end (macos-26)". The Windows job reports and does not gate.
+CI runs for pull requests into `main` and for nothing else: a push to a branch starts no run. Test a branch with the scripts above. For CI to gate a merge, `main` needs a ruleset or branch protection that requires the checks "Build, checks and unit tests", "End to end (ubuntu-24.04)", "End to end (macos-26)" and "End to end (windows-2025)". The workflow names each system by its version and never by `-latest`: a check is required by its name, and a version that moved would move the name with it.
 
 ## Using Oriel's design system in an app
 

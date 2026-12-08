@@ -74,12 +74,13 @@ export async function pageByUrl(app: ElectronApplication, url: RegExp | string):
 export function launchApp(
   profile: string,
   env: Readonly<Record<string, string>> = {},
+  switches: readonly string[] = [],
 ): Promise<ElectronApplication> {
   return _electron.launch({
     // Sound goes nowhere: Chromium plays into a stream of its own making, and still says which tab is audible.
     // So a run makes no noise where people work, and a test of sound passes on a computer that has nothing to
-    // play it with.
-    args: ['--disable-audio-output', ROOT],
+    // play it with. `switches` are more of Chromium's own for this start, like `--host-resolver-rules=…`.
+    args: ['--disable-audio-output', ...switches, ROOT],
     cwd: ROOT,
     // The app follows the operating system; Playwright must not force a colour scheme on it.
     colorScheme: null,

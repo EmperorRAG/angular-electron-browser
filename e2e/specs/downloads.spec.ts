@@ -87,6 +87,18 @@ async function quarantineOf(file: string): Promise<string> {
   }
 }
 
+/**
+ * The mark Windows keeps on a file from the internet, or `''` when the file has none. It is a stream of its own
+ * beside the file's content, named after the file with `:Zone.Identifier`.
+ */
+async function zoneOf(file: string): Promise<string> {
+  try {
+    return await readFile(`${file}:Zone.Identifier`, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
 const received = async (ui: Page, id: string): Promise<number> =>
   (await listed(ui)).find((each) => each.id === id)?.receivedBytes ?? 0;
 
@@ -439,6 +451,49 @@ test.describe('downloads', () => {
     const when = Number.parseInt((await quarantineOf(file)).split(';')[1] ?? '', 16);
     expect(when).toBeGreaterThanOrEqual(before - 1);
     expect(when).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+  });
+
+  test('on Windows, a finished download carries the system’s mark for a file from the internet', async ({
+    profile,
+  }) => {
+    test.skip(
+      process.platform !== 'win32',
+      'Only Windows keeps this mark, in a stream beside the file. Chromium writes it.',
+    );
+    // The fixture site under a name that is not this computer's: where the mark goes by where a file came
+    // from, a file from 127.0.0.1 is no file from the internet.
+    const elsewhere = `http://downloads.oriel-test.example:${new URL(SITE).port}`;
+    const app = await launchApp(profile, {}, [
+      '--host-resolver-rules=MAP downloads.oriel-test.example 127.0.0.1',
+    ]);
+    try {
+      const ui = await uiOf(app);
+      await go(ui, `${elsewhere}/download/report.txt`);
+      const first = await newest(ui, 1);
+      await inState(ui, first.id, 'complete');
+      // Zone 3 is the internet: with it the system checks a program before it first runs.
+      await expect
+        .poll(() => zoneOf(path.join(folderOf(profile), 'report.txt')))
+        .toMatch(/^\[ZoneTransfer\]\r?\nZoneId=3\r?\n/);
+
+      // A private window's file is as much a file from the internet, and its mark does not say from where:
+      // nothing of what a private window did is written down.
+      await invoke(ui, 'command:run', { id: 'window.newPrivate' });
+      await expect.poll(() => windowUis(app).length).toBe(2);
+      const privateUi = windowUis(app).find((page) => page !== ui);
+      if (!privateUi) {
+        throw new Error('The private window did not open.');
+      }
+      await privateUi.waitForSelector('ori-root [role="tab"]');
+      await go(privateUi, `${elsewhere}/download/report.txt`);
+      const second = await newest(privateUi, 1);
+      await inState(privateUi, second.id, 'complete');
+      const mark = (): Promise<string> => zoneOf(path.join(folderOf(profile), 'report (1).txt'));
+      await expect.poll(mark).toMatch(/^\[ZoneTransfer\]\r?\nZoneId=3\r?\n/);
+      expect(await mark()).not.toContain('oriel-test');
+    } finally {
+      await app.close();
+    }
   });
 
   test('news of a download is told in a window of its own profile, and in no other', async ({
