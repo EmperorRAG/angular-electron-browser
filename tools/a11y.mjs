@@ -59,7 +59,7 @@ const STATES = [
     await p.locator('[role=tab]').nth(1).dispatchEvent('contextmenu');
   }, '[role=menu]'],
   ['ClearDataDialog', 'dialog open', async (p) => p.getByRole('button', { name: 'Open as a dialog' }).click(), 'mat-dialog-container'],
-  ['Snackbar', 'snack bar shown', async (p) => p.getByRole('button', { name: 'Close a tab' }).click(), 'mat-snack-bar-container'],
+  ['Snackbar', 'snack bar shown', async (p) => p.getByRole('button', { name: 'Close a tab' }).click(), 'mat-snack-bar-container ori-notice .ori-notice__dismiss'],
   ['ToolbarAction', 'tooltip on focus', async (p) => p.keyboard.press('Tab'), '.mat-mdc-tooltip'],
   ['SettingsForm', 'errors shown', async (p) => {
     await p.getByLabel('Homepage').fill('notes');

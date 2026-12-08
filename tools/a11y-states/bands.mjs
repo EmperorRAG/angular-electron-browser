@@ -110,7 +110,7 @@ export const STATES = [
       await mock.emit('command', { id: 'pane.next', from: 'page' });
     },
     proof:
-      'ori-notices[role=region][data-ori-pane="notices"] button.notice-bar__dismiss:focus-visible',
+      'ori-notices[role=region][data-ori-pane="notices"] button.ori-notice__dismiss:focus-visible',
   },
   {
     // F6 from the page lands on the action, which comes before "Dismiss".
@@ -121,7 +121,7 @@ export const STATES = [
       await showNotice(page, mock, UNDO);
       await mock.emit('command', { id: 'pane.next', from: 'page' });
     },
-    proof: 'ori-notices[data-ori-pane="notices"] button.notice-bar__action:focus-visible',
+    proof: 'ori-notices[data-ori-pane="notices"] button.ori-notice__action:focus-visible',
   },
   {
     // Both bands at once in the smallest window, with a notice long enough to wrap.
@@ -136,8 +136,8 @@ export const STATES = [
           'Downloaded harbour-map-of-hout-bay-and-the-sentinel-2026.png to your Downloads folder',
         action: { label: 'Show in folder', command: 'open.downloads' },
       });
-      await page.focus('ori-notices button.notice-bar__dismiss');
+      await page.focus('ori-notices button.ori-notice__dismiss');
     },
-    proof: 'ori-notices[data-ori-pane="notices"] button.notice-bar__dismiss:focus',
+    proof: 'ori-notices[data-ori-pane="notices"] button.ori-notice__dismiss:focus',
   },
 ];

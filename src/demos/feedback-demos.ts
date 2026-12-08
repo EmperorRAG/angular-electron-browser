@@ -5,7 +5,16 @@ import { MatDivider } from '@angular/material/divider';
 import { MatIcon } from '@angular/material/icon';
 import { MatMenu, MatMenuItem, MatMenuTrigger } from '@angular/material/menu';
 import { MatSnackBar } from '@angular/material/snack-bar';
-import { OriClearDataDialog, OriClearDataRequest, OriDownload, OriDownloadItem, OriKeys, OriShortcut } from 'oriel-ui';
+import {
+  OriClearDataDialog,
+  OriClearDataRequest,
+  OriDownload,
+  OriDownloadItem,
+  OriKeys,
+  OriNotice,
+  OriNoticeData,
+  OriShortcut,
+} from 'oriel-ui';
 import { DOWNLOADS } from './fixtures';
 
 @Component({
@@ -68,15 +77,20 @@ export class SnackbarDemo {
   protected readonly status = signal('');
 
   protected closeTab(): void {
-    // Has an action ⇒ never times out (provideOriel sets duration 0) — WCAG 2.2.1 / 2.2.3.
-    this.snackBar
-      .open('Closed “Tide times, Hout Bay”', 'Undo')
-      .onAction()
-      .subscribe(() => this.status.set('Tab restored.'));
+    // Never times out (provideOriel sets duration 0) — WCAG 2.2.1 / 2.2.3. "Dismiss" or Escape sends it off.
+    const notice = this.notice({ message: 'Closed “Tide times, Hout Bay”', action: 'Undo' });
+    notice.onAction().subscribe(() => this.status.set('Tab restored.'));
+    notice.afterDismissed().subscribe(({ dismissedByAction }) => {
+      if (!dismissedByAction) this.status.set('Dismissed.');
+    });
   }
 
   protected download(): void {
-    this.snackBar.open('Downloaded harbour-map.png', 'Show in folder');
+    this.notice({ message: 'Downloaded harbour-map.png', action: 'Show in folder' });
+  }
+
+  private notice(data: OriNoticeData) {
+    return this.snackBar.openFromComponent<OriNotice, OriNoticeData>(OriNotice, { data });
   }
 }
 
