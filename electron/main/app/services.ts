@@ -21,7 +21,7 @@ import { existingFolder, fileExists, freeBytes, markAsDownloaded } from '../down
 import { createFavicons, type Favicons } from '../favicons/favicons';
 import { createNoHistory } from '../history/history-store';
 import { openHistory } from '../history/open-history';
-import { SHIPPED_MODELS_LIST, shippedModelsFolder } from '../paths';
+import { isPackaged, SHIPPED_MODELS_LIST, shippedModelsFolder } from '../paths';
 import { createPermissions } from '../permissions/permissions';
 import { createExternalOpener } from '../prompts/external';
 import { createPromptQueue } from '../prompts/prompt-queue';
@@ -66,7 +66,7 @@ const MAX_CATALOGUE_BYTES = 64 * 1024;
  * gigabytes.
  */
 function modelCatalogue(): { readonly models: readonly CatalogueModel[]; readonly test: boolean } {
-  const file = app.isPackaged ? undefined : process.env['ORIEL_AI_CATALOGUE'];
+  const file = isPackaged(app.isPackaged) ? undefined : process.env['ORIEL_AI_CATALOGUE'];
   if (!file) {
     return { models: CATALOGUE, test: false };
   }
@@ -92,7 +92,7 @@ function modelCatalogue(): { readonly models: readonly CatalogueModel[]; readonl
  * A list that cannot be read offers none of its models; the catalogue's are still there to fetch.
  */
 export function shippedModels(): readonly ShippedModel[] {
-  if (!app.isPackaged || !existsSync(SHIPPED_MODELS_LIST)) {
+  if (!isPackaged(app.isPackaged) || !existsSync(SHIPPED_MODELS_LIST)) {
     return [];
   }
   try {
@@ -158,7 +158,7 @@ export function createServices(deps: ServicesDeps): Services {
       ownerOf: deps.ownerOf,
       // The engine that answers by rule is for the end-to-end tests. A packaged Oriel never asks for it: whoever
       // can set a variable for the app could otherwise have every site answered by a script.
-      scripted: !app.isPackaged && process.env['ORIEL_AI_ENGINE'] === 'scripted',
+      scripted: !isPackaged(app.isPackaged) && process.env['ORIEL_AI_ENGINE'] === 'scripted',
     }),
   });
   let normal: Profile | undefined;

@@ -10,7 +10,7 @@ import { type AiState, ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract'
 import { createServices, shippedModels } from './app/services';
 import { installAppMenu } from './commands/app-menu';
 import { createCommandRunner } from './commands/run-command';
-import { UI_ROOT } from './paths';
+import { isPackaged, UI_ROOT } from './paths';
 import { openStorage } from './persistence/storage';
 import { watchSignIn } from './prompts/sign-in';
 import { guardClientCertificates } from './security/client-certificates';
@@ -57,7 +57,7 @@ for (const [name, variable] of [
 // Nobody drives a packaged browser from outside. Chromium's own debugging switches would hand any program that
 // can start Oriel its pages, cookies and all, and no fuse covers them (the fuses cover Node's `--inspect`), so
 // they are dropped before Chromium reads them. Unpackaged, the end-to-end tests start the app with them.
-if (app.isPackaged) {
+if (isPackaged(app.isPackaged)) {
   for (const name of [
     'remote-debugging-port',
     'remote-debugging-pipe',
