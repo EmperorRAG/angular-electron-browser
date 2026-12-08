@@ -14,6 +14,7 @@ const KIND: Readonly<Record<OriSuggestionKind, { icon: string; label: string }>>
   history: { icon: 'ori:history', label: 'History' },
   bookmark: { icon: 'ori:bookmark', label: 'Bookmark' },
   url: { icon: 'ori:public', label: 'Website' },
+  tab: { icon: 'ori:tab', label: 'Switch to tab' },
 };
 
 const SECURITY: Readonly<Record<OriSecurityState, { icon: string; label: string }>> = {
