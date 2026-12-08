@@ -147,7 +147,7 @@ No test fetches a model from anywhere but the fixture site, and none waits minut
 
 - `ORIEL_AI_CATALOGUE` names a file with the catalogue of models to offer, in place of the pinned Gemma 4 files: one model, at a `/models/` address of the fixture site.
 - `ORIEL_AI_ENGINE=scripted` starts the AI host with an engine that answers by rule (`electron/ai-host/engine-scripted.ts`), so that the tests of who may use the model, and of what a page is told, need no model at all. A host that runs from a package ignores it.
-- `ORIEL_AI_PING_MS` is the time between two of the main process's questions to a host at work, whether it is there: a whole number of milliseconds from 50 to the usual 10,000. The main process ends a host after half a minute of silence, and one whose engine gets no further for ten minutes. The tests of that ask for 150 ms, so that they take seconds, and tell the scripted engine to `/hang` or to `/stall`. The variable can only make the watch quicker.
+- `ORIEL_AI_PING_MS` is the time between two of the main process's questions to a host at work, whether it is there: a whole number of milliseconds from 50 to the usual 10,000. The main process ends a host after half a minute of silence, and one whose engine gets no further for ten minutes. The tests of that ask for 200 ms, so that they take seconds, and tell the scripted engine to `/hang` or to `/stall`. The variable can only make the watch quicker.
 
 Oriel takes itself for packaged when Electron says so, and also when it runs from an archive (`isPackaged` in `electron/main/paths.ts`): Electron goes by the program's file name alone, and a copy of the app can be given another.
 
