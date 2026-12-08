@@ -2,8 +2,8 @@
  * Electron's parts of the AI host, for `ai.ts`: the utility process, the hook that sends a session's pages to
  * it, and what the browser itself knows about the page behind a call.
  *
- * Thin on purpose. The rules are in `ai-policy.ts`, `ai-gate.ts` and `host-supervisor.ts`, which never see
- * Electron; the end-to-end test is this file's test.
+ * Thin on purpose. The rules are in `ai-policy.ts`, `ai-gate.ts` and `host-supervisor.ts`, and what the host
+ * is started with in `host-options.ts`: none of them sees Electron. The end-to-end test is this file's test.
  */
 import {
   type Session,
@@ -13,11 +13,11 @@ import {
   type WebContents,
   webFrameMain,
 } from 'electron';
-import path from 'node:path';
-import { type Caller, SCRIPTED_ENGINE_ARGUMENT } from '../../ai-host/protocol';
+import type { Caller } from '../../ai-host/protocol';
 import { AI_HOST_PATH } from '../paths';
 import type { TabOwner } from '../services';
 import type { AiHostParts } from './ai';
+import { hostStart } from './host-options';
 
 export interface HostPartsDeps {
   /** Which tab a page belongs to. */
@@ -29,26 +29,6 @@ export interface HostPartsDeps {
   readonly scripted: boolean;
   /** The time between two questions to a host at work (`pingEveryOf` in `host-supervisor.ts`). */
   readonly pingEveryMs: number;
-}
-
-/** The variables the host is started with, by platform: where temporary files go, and what Windows cannot do without. */
-const KEPT: readonly string[] =
-  process.platform === 'win32' ? ['SystemRoot', 'windir', 'TEMP', 'TMP'] : ['TMPDIR'];
-
-/**
- * The host's environment: a few variables by name. The host runs native code over text that pages send, and has
- * no use for whatever else the browser was started with: tokens, a proxy's password, the paths of a shell.
- * It is never empty, because Electron hands a process that is given an empty environment the browser's whole one.
- */
-function hostEnvironment(): Record<string, string> {
-  const environment: Record<string, string> = { ORIEL_AI_HOST: '1' };
-  for (const name of KEPT) {
-    const value = process.env[name];
-    if (value !== undefined) {
-      environment[name] = value;
-    }
-  }
-  return environment;
 }
 
 /**
@@ -78,18 +58,16 @@ function frameOrigin(contents: WebContents, caller: Caller): unknown {
 
 export function createHostParts(deps: HostPartsDeps): AiHostParts<Session, UtilityProcess> {
   return {
-    fork: () =>
-      utilityProcess.fork(AI_HOST_PATH, deps.scripted ? [SCRIPTED_ENGINE_ARGUMENT] : [], {
-        serviceName: 'Oriel AI',
-        env: hostEnvironment(),
-        // Beside Oriel's own program, wherever Oriel was started from. Windows looks for a library that native
-        // code names without a folder in the working folder too, and that folder may be a download's.
-        cwd: path.dirname(process.execPath),
-        // The host has nowhere to print. It prints nothing of its own, but the engine's library and the runtime
-        // do when something fails, and what they print may quote a page. (To read it while working on the
-        // host, let the last of these be 'inherit' for the time.)
-        stdio: ['ignore', 'ignore', 'ignore'],
-      }),
+    fork: () => {
+      // What the host is started with is a safeguard of its own, decided where a test reads it.
+      const { args, options } = hostStart({
+        platform: process.platform,
+        environment: process.env,
+        program: process.execPath,
+        scripted: deps.scripted,
+      });
+      return utilityProcess.fork(AI_HOST_PATH, args, options);
+    },
 
     register: (session, process) => session.registerLocalAIHandler(process),
 
