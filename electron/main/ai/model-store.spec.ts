@@ -536,6 +536,48 @@ describe('confirm', () => {
   });
 });
 
+describe('unchanged', () => {
+  it('says yes for the file as it was checked, without hashing or changing anything', async () => {
+    const store = storeWith(server().hop);
+    store.download();
+    await until(store, kind('ready'));
+    const seen: FileState['kind'][] = [];
+    store.subscribe((state) => seen.push(state.kind));
+    expect(store.unchanged()).toBe(true);
+    expect(seen).toEqual([]);
+  });
+
+  it('says no once the time of the file is another, and leaves the looking to confirm', async () => {
+    const store = storeWith(server().hop);
+    store.download();
+    await until(store, kind('ready'));
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(file(), later, later);
+    expect(store.unchanged()).toBe(false);
+    // It only says so: the file is still called ready until somebody has it looked into.
+    expect(store.get()).toEqual({ kind: 'ready' });
+    expect(await store.confirm()).toBe(true);
+    expect(store.unchanged()).toBe(true);
+  });
+
+  it('says no once the file is gone from the disk', async () => {
+    const store = storeWith(server().hop);
+    store.download();
+    await until(store, kind('ready'));
+    rmSync(file());
+    expect(store.unchanged()).toBe(false);
+  });
+
+  it('says no unless the file is ready, and after the store is closed', async () => {
+    expect(storeWith(server().hop).unchanged()).toBe(false);
+    const store = storeWith(server().hop);
+    store.download();
+    await until(store, kind('ready'));
+    store.close();
+    expect(store.unchanged()).toBe(false);
+  });
+});
+
 describe('close', () => {
   it('stops the download, keeps the part, and changes nothing afterwards', async () => {
     const { hop } = server(() => ({ holdAt: 3072 }));

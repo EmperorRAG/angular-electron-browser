@@ -53,6 +53,11 @@ export interface ModelStore extends Store<FileState> {
    * `false` whenever it is not `ready`.
    */
   confirm(): Promise<boolean>;
+  /**
+   * Whether the file is `ready` and its size and time are still what they were when it was checked. Nothing is
+   * hashed and nothing changes: `confirm()` is what looks into a file that this says no to.
+   */
+  unchanged(): boolean;
   /** The browser is quitting: stops whatever runs and keeps the part. Nothing changes after this. */
   close(): void;
 }
@@ -323,6 +328,10 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
         // A job that never runs (a later request stopped it first) answers no.
         void queue.then(() => resolve(false));
       });
+    },
+
+    unchanged() {
+      return !closed && store.get().kind === 'ready' && files.unchanged();
     },
 
     close() {

@@ -177,7 +177,14 @@ export interface Ai extends Store<AiState> {
   remove(): void;
   /** Starts the model again after it stopped working. */
   restart(): void;
-  /** The browser is quitting: stops the download and keeps what has arrived of it. */
+  /** The pages of this profile may reach the model from now on, each by what its person allows the page's site. */
+  attach(profile: Pick<Profile, 'session' | 'permissions'>): void;
+  /** The profile is over: its pages reach no model any more, and what was answered once in it is forgotten. */
+  detach(session: Session): void;
+  /**
+   * The browser is quitting: stops the download and keeps what has arrived of it, and ends the process that
+   * runs the model.
+   */
   close(): void;
 }
 

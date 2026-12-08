@@ -9,6 +9,12 @@
  * Pure: this file imports nothing, and both sides import it.
  */
 
+/**
+ * The argument main starts the host with to get the engine that answers by rule, for the end-to-end tests. Main
+ * gives it only in an unpackaged Oriel, and a host that runs from a packaged one takes no notice of it.
+ */
+export const SCRIPTED_ENGINE_ARGUMENT = '--oriel-ai-engine=scripted';
+
 /** The longest origin either side takes: the same bound the window UI's requests have. */
 export const MAX_ORIGIN_LENGTH = 2048;
 /** The longest path main may name. No real path of a model is anywhere near it. */

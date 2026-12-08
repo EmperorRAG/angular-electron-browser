@@ -10,9 +10,7 @@ import { LanguageModelUtility, localAIHandler } from 'electron';
 import type { Engine } from './engine';
 import { createScriptedEngine } from './engine-scripted';
 import { createHost } from './host';
-
-/** Main asks for the engine that answers by rule with this argument. The end-to-end tests run with it. */
-const SCRIPTED = '--oriel-ai-engine=scripted';
+import { SCRIPTED_ENGINE_ARGUMENT } from './protocol';
 
 /**
  * No engine: its own code "cannot run here", which main shows in Settings as it is.
@@ -32,7 +30,7 @@ function createAbsentEngine(): Engine {
 // A packaged Oriel runs from its archive, and there nobody is answered by rule, whatever was asked for. Main
 // does not ask for it in a packaged app either: this is the second lock on the same door.
 const packaged = __dirname.includes('.asar');
-const scripted = !packaged && process.argv.includes(SCRIPTED);
+const scripted = !packaged && process.argv.includes(SCRIPTED_ENGINE_ARGUMENT);
 
 const port = process.parentPort;
 const host = createHost({

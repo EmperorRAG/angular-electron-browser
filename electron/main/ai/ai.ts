@@ -1,41 +1,245 @@
+/**
+ * The language model on this computer, put together: which model the computer is offered, where its file stands
+ * (`model-store.ts`), the process that runs it (`host-supervisor.ts`) and who may use it (`ai-gate.ts`). This
+ * module holds no rule of its own. It says to each part what the others found out, and publishes the `ai` slice.
+ *
+ * The host runs while the person has the feature switched on, so that a computer the engine cannot run on is
+ * known before anybody fetches gigabytes for it. It is told which file to load only once that file is checked,
+ * and told to let go of it as soon as it is not. Switching the feature off ends the process, and with it every
+ * conversation.
+ *
+ * Pure: Electron's parts are handed in (`host-parts.ts`). `S` is a session and `P` the host process, and
+ * nothing in here looks into either.
+ */
 import type { AiState } from '@oriel/contract';
-import type { Ai } from '../services';
-import { createStore } from '../store';
-import { aiStateOf, type FileState, NO_FILE } from './ai-state';
+import type { Caller, HostModel } from '../../ai-host/protocol';
+import { createStore, type Store } from '../store';
+import { type CallingPage, createAiGate, type GatePermissions } from './ai-gate';
+import { aiStateOf, type EngineState, NO_FILE } from './ai-state';
 import { CATALOGUE, type CatalogueModel, pickModel } from './catalogue';
+import { createHostSupervisor, type HostProcess } from './host-supervisor';
 import type { ModelStore } from './model-store';
 
-export interface AiDeps {
+/** The process that runs the model, and what the browser knows that the rules need. */
+export interface AiHostParts<S, P extends HostProcess> {
+  /** Starts the host process. */
+  readonly fork: () => P;
+  /** Sends the pages of a session to this host from now on, or to nobody (`null`). */
+  readonly register: (session: S, process: P | null) => void;
+  /** The page behind a call, from what the browser itself knows of it. */
+  readonly pageOf: (caller: Caller) => CallingPage<S> | undefined;
+  /** The ids of the web contents that show pages of a session. */
+  readonly contentsOf: (session: S) => readonly number[];
+  readonly now: () => number;
+  /** Calls `then` once, `ms` from now. Returns a function that calls it off. */
+  readonly after: (ms: number, then: () => void) => () => void;
+}
+
+export interface AiDeps<S, P extends HostProcess> {
   /** How much memory the computer has, in bytes. It decides which model the computer is offered. */
   readonly totalMemory: number;
   /** The models to choose from. `CATALOGUE` unless an unpackaged Oriel was given one (`app/services.ts`). */
   readonly catalogue?: readonly CatalogueModel[];
   /** Keeps the offered model's file (`model-store.ts`). `null`: there is nowhere to keep it, so none is fetched. */
   readonly files: ((model: CatalogueModel) => ModelStore) | null;
+  /** Whether the person has switched the feature on. */
+  readonly enabled: Store<boolean>;
+  readonly host: AiHostParts<S, P>;
 }
 
-/**
- * The language model on this computer: which one it is offered, where its file stands and what the person may
- * ask about it. The rules are in `catalogue.ts` and `ai-state.ts`; this module holds the state and publishes it.
- *
- * `model` is the catalogue entry in use (its `format` and `contextTokens`), and `files` keeps its file: `path()`
- * names it once it is `ready`, and `confirm()` says whether it still is the one that was checked.
- */
-export function createAi(deps: AiDeps): Ai {
+/** A profile whose pages may reach the model. */
+export interface AiProfile<S> {
+  readonly session: S;
+  readonly permissions: GatePermissions;
+}
+
+/** What the rest of the main process may ask about the model. `services.ts` names it for Electron's session. */
+export interface AiService<S> extends Store<AiState> {
+  download(): void;
+  cancel(): void;
+  remove(): void;
+  restart(): void;
+  attach(profile: AiProfile<S>): void;
+  detach(session: S): void;
+  close(): void;
+}
+
+export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiService<S> {
+  const { host } = deps;
   const model = pickModel(deps.totalMemory, deps.catalogue ?? CATALOGUE);
   const files = model && deps.files ? keeper(deps.files, model) : null;
-  const stateOf = (file: FileState): AiState =>
-    aiStateOf({ model, shipped: false, file, engine: 'ok' });
-  const store = createStore<AiState>(stateOf(files?.get() ?? NO_FILE));
-  files?.subscribe((file) => store.set(stateOf(file)));
+
+  /** The sessions whose pages may reach the model. */
+  const sessions = new Set<S>();
+  /** The host that listens, when one does. */
+  let listening: P | null = null;
+  /** The host that listens was told to answer with the model, and nothing has changed since. */
+  let configured = false;
+  /** Counts what the host was told: what an older telling finds out afterwards is dropped. */
+  let telling = 0;
+  /** The file was `ready` when it was last looked at. */
+  let fileReady = files?.get().kind === 'ready';
+  /** The engine's own code cannot run on this computer. Nothing changes that while the browser runs. */
+  let unusable = false;
+  let closed = false;
+
+  /** A session that is gone has nobody to send anywhere. */
+  function register(session: S, process: P | null): void {
+    try {
+      host.register(session, process);
+    } catch {
+      // The session ended with its profile.
+    }
+  }
+
+  /**
+   * Tells the host which model to answer with: the file when it is `ready` and still the one that was checked,
+   * otherwise none. `confirm()` hashes a file again that is not as it was, and says so in the file's state, which
+   * brings this function round once more.
+   */
+  async function tell(): Promise<void> {
+    telling += 1;
+    const mine = telling;
+    configured = false;
+    if (!listening || !files || !model) {
+      return;
+    }
+    const usable = files.get().kind === 'ready' && (await files.confirm());
+    if (mine !== telling) {
+      return;
+    }
+    const path = usable ? files.path() : null;
+    const named: HostModel | null =
+      path === null ? null : { path, format: model.format, contextTokens: model.contextTokens };
+    configured = supervisor.send({ type: 'config', model: named }) && named !== null;
+  }
+
+  /** `tell`, whatever happens: a file that cannot be looked at is one nobody is answered from. */
+  const retell = (): void => void tell().catch(() => undefined);
+
+  /** Whether a page may be answered now: the engine runs, and the model it was told of is still the checked file. */
+  function ready(): boolean {
+    if (!configured || !files || supervisor.get().kind !== 'ready') {
+      return false;
+    }
+    if (files.unchanged()) {
+      return true;
+    }
+    // The file is not as it was when it was checked: nobody is answered from it until it has been hashed again.
+    retell();
+    return false;
+  }
+
+  const supervisor = createHostSupervisor<P>({
+    fork: host.fork,
+    now: host.now,
+    after: host.after,
+    up(process) {
+      listening = process;
+      for (const session of sessions) {
+        register(session, process);
+      }
+      retell();
+    },
+    down() {
+      listening = null;
+      configured = false;
+      telling += 1;
+      gate.reset();
+      for (const session of sessions) {
+        register(session, null);
+      }
+    },
+    heard(message) {
+      if (message.type === 'ask') {
+        gate.ask(message);
+      } else if (message.type === 'cancel') {
+        gate.cancel(message.id);
+      }
+      // `selftest`: nobody in a browser that runs asks for one.
+    },
+  });
+
+  const gate = createAiGate<S>({
+    enabled: () => !closed && deps.enabled.get(),
+    ready,
+    struck: (origin) => supervisor.struck(origin),
+    pageOf: host.pageOf,
+    contentsOf: host.contentsOf,
+    send: (message) => supervisor.send(message),
+  });
+
+  function engine(): EngineState {
+    if (unusable) {
+      return 'unusable';
+    }
+    return supervisor.get().kind === 'stopped' ? 'stopped' : 'ok';
+  }
+  const stateNow = (): AiState =>
+    aiStateOf({ model, shipped: false, file: files?.get() ?? NO_FILE, engine: engine() });
+  const store = createStore<AiState>(stateNow());
+  /** Publishes the slice when it says something else than it did. */
+  function publish(): void {
+    const next = stateNow();
+    if (JSON.stringify(next) !== JSON.stringify(store.get())) {
+      store.set(next);
+    }
+  }
+
+  /** The host runs while the feature is on and there is a model that could be kept here. */
+  function follow(): void {
+    supervisor.want(!closed && !unusable && files !== null && deps.enabled.get());
+  }
+
+  supervisor.subscribe((state) => {
+    if (state.kind === 'unusable' && !unusable) {
+      // Starting it again would end the same way: it is left alone until the browser starts anew.
+      unusable = true;
+      follow();
+    }
+    publish();
+  });
+  const stopFiles = files?.subscribe((file) => {
+    const nowReady = file.kind === 'ready';
+    if (nowReady !== fileReady) {
+      fileReady = nowReady;
+      retell();
+    }
+    publish();
+  });
+  const stopEnabled = deps.enabled.subscribe(follow);
+  follow();
+
   return {
     get: store.get,
     subscribe: store.subscribe,
     download: () => files?.download(),
     cancel: () => files?.cancel(),
     remove: () => files?.remove(),
-    restart: () => undefined,
-    close: () => files?.close(),
+    restart: () => supervisor.restart(),
+
+    attach(profile) {
+      sessions.add(profile.session);
+      gate.attach({ key: profile.session, permissions: profile.permissions });
+      if (listening) {
+        register(profile.session, listening);
+      }
+    },
+
+    detach(session) {
+      if (sessions.delete(session)) {
+        gate.detach(session);
+        register(session, null);
+      }
+    },
+
+    close() {
+      closed = true;
+      stopEnabled();
+      stopFiles?.();
+      supervisor.close();
+      files?.close();
+    },
   };
 }
 

@@ -35,14 +35,15 @@ export type HostState =
 /** What the host says that is for others than the supervisor. */
 export type HostRequest = Extract<FromHost, { readonly type: 'ask' | 'cancel' | 'selftest' }>;
 
-export interface SupervisorDeps {
+/** `P`: the process as whoever starts it knows it (Electron's `UtilityProcess`). */
+export interface SupervisorDeps<P extends HostProcess = HostProcess> {
   /** Starts the host process. A start that throws counts as a host that died at once. */
-  readonly fork: () => HostProcess;
+  readonly fork: () => P;
   readonly now: () => number;
   /** Calls `then` once, `ms` from now. Returns a function that calls it off. */
   readonly after: (ms: number, then: () => void) => () => void;
   /** A host has said that it listens: pages may be sent to it, and it may be told which model to use. */
-  readonly up: (process: HostProcess) => void;
+  readonly up: (process: P) => void;
   /** That host is gone, or about to be stopped: no page may be sent to it, and what it had asked is void. */
   readonly down: () => void;
   /** A question of the host's, the taking back of one, or the outcome of a test main asked for. */
@@ -68,10 +69,12 @@ const STARTING: HostState = { kind: 'starting' };
 const STOPPED: HostState = { kind: 'stopped' };
 const UNUSABLE: HostState = { kind: 'unusable' };
 
-export function createHostSupervisor(deps: SupervisorDeps): HostSupervisor {
+export function createHostSupervisor<P extends HostProcess = HostProcess>(
+  deps: SupervisorDeps<P>,
+): HostSupervisor {
   const store = createStore<HostState>(OFF);
   let wanted = false;
-  let running: HostProcess | null = null;
+  let running: P | null = null;
   /** The running host has said that it listens. */
   let listening = false;
   /** When the host died by itself, lately. */
@@ -83,7 +86,7 @@ export function createHostSupervisor(deps: SupervisorDeps): HostSupervisor {
   let callOffStart = (): void => undefined;
 
   /** Lets go of the host that runs, if one does. Nothing it says or does after this is looked at. */
-  function release(): HostProcess | null {
+  function release(): P | null {
     const process = running;
     const wasListening = listening;
     running = null;
@@ -132,7 +135,7 @@ export function createHostSupervisor(deps: SupervisorDeps): HostSupervisor {
     callOffStart = deps.after(delay, start);
   }
 
-  function heard(process: HostProcess, message: unknown): void {
+  function heard(process: P, message: unknown): void {
     if (!isFromHost(message)) {
       return;
     }
@@ -173,7 +176,7 @@ export function createHostSupervisor(deps: SupervisorDeps): HostSupervisor {
       return;
     }
     store.set(STARTING);
-    let process: HostProcess;
+    let process: P;
     try {
       process = deps.fork();
     } catch {

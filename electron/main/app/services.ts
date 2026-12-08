@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
 import { createAi } from '../ai/ai';
 import { CATALOGUE, type CatalogueModel, readCatalogue } from '../ai/catalogue';
+import { createHostParts } from '../ai/host-parts';
 import { createModelStore } from '../ai/model-store';
 import { createNetHop } from '../ai/net-hop';
 import { createBookmarksStore } from '../bookmarks/bookmarks-store';
@@ -16,7 +17,7 @@ import { openHistory } from '../history/open-history';
 import { createPermissions } from '../permissions/permissions';
 import { createExternalOpener } from '../prompts/external';
 import { createPromptQueue } from '../prompts/prompt-queue';
-import type { Profile, Services, Storage, TabOwner } from '../services';
+import type { Ai, Profile, Services, Storage, TabOwner } from '../services';
 import { watchCookiePolicy } from '../sessions/cookie-policy';
 import { createBrowsingSession, createUiSession } from '../sessions/sessions';
 import { createSettingsStore } from '../settings/settings-store';
@@ -93,7 +94,7 @@ export function createServices(deps: ServicesDeps): Services {
   const prompts = createPromptQueue();
   const catalogue = modelCatalogue();
   const storageFolder = storage.folder;
-  const ai = createAi({
+  const ai: Ai = createAi({
     totalMemory: totalmem(),
     catalogue: catalogue.models,
     // Without a folder on the disk there is nowhere to keep gigabytes: no model is fetched.
@@ -109,6 +110,16 @@ export function createServices(deps: ServicesDeps): Services {
               rule: { loopbackHttp: catalogue.test },
               freeBytes,
             }),
+    enabled: {
+      get: () => settings.get().onDeviceAi,
+      subscribe: (listener) => settings.subscribe((value) => listener(value.onDeviceAi)),
+    },
+    host: createHostParts({
+      ownerOf: deps.ownerOf,
+      // The engine that answers by rule is for the end-to-end tests. A packaged Oriel never asks for it: whoever
+      // can set a variable for the app could otherwise have every site answered by a script.
+      scripted: !app.isPackaged && process.env['ORIEL_AI_ENGINE'] === 'scripted',
+    }),
   });
   let normal: Profile | undefined;
   let privateProfile: Profile | undefined;
@@ -146,6 +157,8 @@ export function createServices(deps: ServicesDeps): Services {
       private: isPrivate,
     });
     permissions.watch(session, deps.ownerOf);
+    // The profile's pages may reach the model, each by what this profile's person allows its site.
+    ai.attach({ session, permissions });
     return {
       private: isPrivate,
       session,
@@ -191,12 +204,15 @@ export function createServices(deps: ServicesDeps): Services {
           }
         }
         ended.history.close();
+        // Whatever its pages said to the model is over with them, and so is every answer given once.
+        ai.detach(ended.session);
         void ended.session.clearStorageData().catch(() => undefined);
         void ended.session.clearCache().catch(() => undefined);
       }
     },
     close() {
-      // A download in progress stops; what has arrived stays for the next run to go on from.
+      // A download in progress stops; what has arrived stays for the next run to go on from. The process that
+      // runs the model ends.
       ai.close();
       // Closing the database folds its log into the one file, which is all that is left behind.
       normal?.history.close();
