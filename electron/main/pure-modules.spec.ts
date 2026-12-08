@@ -12,15 +12,67 @@ function sources(folder: string): string[] {
     .map((entry) => path.join(entry.parentPath, entry.name));
 }
 
-const importsElectron = (file: string): boolean =>
-  /from 'electron'|require\('electron'\)/.test(readFileSync(file, 'utf8'));
+/**
+ * The modules a source asks for, as written: `from '…'`, a bare `import '…'`, `import('…')` and `require('…')`,
+ * in either kind of quotation mark. A type-only import counts: it is an import all the same.
+ */
+function modulesAskedFor(text: string): string[] {
+  return [
+    ...text.matchAll(
+      /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)(['"])([^'"\n]+)\1/g,
+    ),
+  ].map((match) => match[2] ?? '');
+}
+/** Electron under any of its names: `electron`, `electron/main`, `electron/common`, `electron/utility`, … */
+const isElectron = (module: string): boolean =>
+  module === 'electron' || module.startsWith('electron/');
+const asksForElectron = (text: string): boolean => modulesAskedFor(text).some(isElectron);
 const relative = (file: string): string => path.relative(ROOT, file);
 
 describe('module boundaries', () => {
-  it('keeps the contract free of Electron and of Angular', () => {
+  // The checks below read sources with a pattern. This is the pattern's own test: what it must see, and what
+  // it must not take for Electron.
+  it('knows every way a source can ask for Electron', () => {
+    for (const source of [
+      "import { app } from 'electron';",
+      "import type { Session } from 'electron';",
+      "import { app } from 'electron/main';",
+      "import { nativeImage } from 'electron/common';",
+      "import { net } from 'electron/utility';",
+      "import { ipcRenderer } from 'electron/renderer';",
+      'import { app } from "electron";',
+      "import {\n  app,\n  session,\n} from 'electron';",
+      "export { app } from 'electron';",
+      "import 'electron';",
+      "const { app } = require('electron');",
+      "const main = require( 'electron/main' );",
+      "const electron = await import('electron');",
+      "let parts: typeof import('electron/main');",
+    ]) {
+      expect(asksForElectron(source), source).toBe(true);
+    }
+    for (const source of [
+      "import { packager } from '@electron/packager';",
+      "import { flipFuses } from '@electron/fuses';",
+      "import { build } from 'electron-builder';",
+      "import { stub } from '../testing/electron.stub';",
+      "import { paths } from './electron';",
+      "import { resistor } from 'electronics/parts';",
+      "const runtime: 'electron' | 'node' = 'electron';",
+      "import path from 'node:path';",
+      "import { isCommandId } from '@oriel/contract';",
+    ]) {
+      expect(asksForElectron(source), source).toBe(false);
+    }
+  });
+
+  it('keeps the contract free of Electron, of Angular and of Node', () => {
     for (const file of sources(path.join(ROOT, 'contract'))) {
-      const text = readFileSync(file, 'utf8');
-      expect(/from '(electron|@angular\/[^']+|node:[^']+)'/.test(text), relative(file)).toBe(false);
+      const outside = modulesAskedFor(readFileSync(file, 'utf8')).filter(
+        (module) =>
+          isElectron(module) || module.startsWith('@angular/') || module.startsWith('node:'),
+      );
+      expect(outside, relative(file)).toEqual([]);
     }
   });
 
@@ -88,15 +140,13 @@ describe('module boundaries', () => {
       'electron/main/ai/shipped-store.ts',
     ];
     for (const file of pure) {
-      expect(importsElectron(path.join(ROOT, file)), file).toBe(false);
+      expect(asksForElectron(readFileSync(path.join(ROOT, file), 'utf8')), file).toBe(false);
     }
   });
 
   it('lets the preload import nothing but Electron and the contract', () => {
     for (const file of sources(path.join(ROOT, 'electron', 'preload'))) {
-      const imports = [...readFileSync(file, 'utf8').matchAll(/from '([^']+)'/g)].map(
-        (match) => match[1],
-      );
+      const imports = modulesAskedFor(readFileSync(file, 'utf8'));
       expect(
         imports.filter((name) => name !== 'electron' && name !== '@oriel/contract'),
         relative(file),
