@@ -149,7 +149,7 @@ const tabLabels = (page) =>
   );
 
 /**
- * The tab strip's keyboard contract (WAI-ARIA 1.2 tabs): 8 checks, each reported through `expect(label, ok)`.
+ * The tab strip's keyboard contract (WAI-ARIA 1.2 tabs): 9 checks, each reported through `expect(label, ok)`.
  * The page must be open with at least three tabs, and its next Tab stop must be the tab strip.
  */
 export async function tabStripContract(page, expect) {
@@ -196,6 +196,25 @@ export async function tabStripContract(page, expect) {
   expect(
     'Ctrl+Shift+PageDown moves the focused tab one place right',
     moved.indexOf(label) === order.indexOf(label) + 1,
+  );
+  // Back to where it was, and right again. A strip that lets go of the focus when it moves a tab fails here:
+  // the second press then goes nowhere.
+  await page.keyboard.press('Control+Shift+PageUp');
+  await page.waitForTimeout(200);
+  const back = await tabLabels(page);
+  const afterBack = await focused(page);
+  await page.keyboard.press('Control+Shift+PageDown');
+  await page.waitForTimeout(200);
+  const again = await tabLabels(page);
+  const afterAgain = await focused(page);
+  expect(
+    'Ctrl+Shift+PageUp moves it back and focus stays on it, so the next press moves it again',
+    afterBack.role === 'tab' &&
+      afterBack.label === label &&
+      back.indexOf(label) === order.indexOf(label) &&
+      afterAgain.role === 'tab' &&
+      afterAgain.label === label &&
+      again.indexOf(label) === moved.indexOf(label),
   );
   const before = moved.length;
   await page.keyboard.press('Delete');

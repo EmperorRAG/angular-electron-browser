@@ -18,7 +18,6 @@ import {
 const HELLO = `${SITE}/hello`;
 const SECOND = `${SITE}/second`;
 const ICON = `${SITE}/icon`;
-const AUDIO = `${SITE}/audio`;
 const TONE = `${SITE}/tone`;
 const HISTORY_URL = 'oriel://history/';
 const SETTINGS_URL = 'oriel://settings/';
@@ -77,20 +76,13 @@ async function chooseInTabMenu(ui: Page, tab: string, item: string): Promise<voi
 }
 
 /**
- * Moves the strip's tab named `tab` one place with Control+Shift+Page Up or Page Down, pressed on that tab as a
- * keyboard presses them: the main process sees the keys before the window UI does. Wait until the strip shows
- * the last move before the next one: the tab is focused here each time, because the strip loses the focus when
- * it moves a tab (reported separately).
+ * Moves the tab that has the keyboard's focus one place with Control+Shift+Page Up or Page Down, as a keyboard
+ * presses them: the main process sees the keys before the window UI does.
  */
 async function moveFromKeyboard(
   app: ElectronApplication,
-  ui: Page,
-  tab: string,
   key: 'PageUp' | 'PageDown',
 ): Promise<void> {
-  const element = ui.getByRole('tab', { name: tab, exact: true });
-  await element.focus();
-  await expect(element).toBeFocused();
   await pressKey(app, UI, key, 'control', 'shift');
 }
 
@@ -131,21 +123,46 @@ test.describe('the order of the tabs', () => {
     await expect.poll(() => stripNames(ui)).toEqual(['Hello fixture', 'Second page', 'Icon check']);
     await expect(selectedTab(ui)).toHaveAccessibleName('Icon check');
 
-    // A tab that is not the active one, from its menu.
+    // A tab that is not the active one, from its menu. The keyboard's focus is on the moved tab afterwards.
+    const helloTab = ui.getByRole('tab', { name: 'Hello fixture', exact: true });
+    await chooseInTabMenu(ui, 'Hello fixture', 'Move tab right');
+    await expect.poll(order).toEqual([second, hello, icon]);
+    await expect.poll(() => stripNames(ui)).toEqual(['Second page', 'Hello fixture', 'Icon check']);
+    await expect(helloTab).toBeFocused();
+    await chooseInTabMenu(ui, 'Hello fixture', 'Move tab left');
+    await expect.poll(order).toEqual([hello, second, icon]);
+    await expect.poll(() => stripNames(ui)).toEqual(['Hello fixture', 'Second page', 'Icon check']);
+    await expect(helloTab).toBeFocused();
     await chooseInTabMenu(ui, 'Hello fixture', 'Move tab right');
     await expect.poll(order).toEqual([second, hello, icon]);
     await expect.poll(() => stripNames(ui)).toEqual(['Second page', 'Hello fixture', 'Icon check']);
     expect(await activeId(ui)).toBe(icon);
     await expect(selectedTab(ui)).toHaveAccessibleName('Icon check');
 
-    // The active tab, from the keyboard, as a keyboard sends the keys: the main process sees them first.
-    await moveFromKeyboard(app, ui, 'Icon check', 'PageUp');
+    // The active tab, from the keyboard, as a keyboard sends the keys: the main process sees them first. The
+    // tab is given the focus once. It keeps it through every move, to the left and to the right: otherwise
+    // the key after the first would go nowhere.
+    const iconTab = ui.getByRole('tab', { name: 'Icon check', exact: true });
+    await iconTab.focus();
+    await expect(iconTab).toBeFocused();
+    await moveFromKeyboard(app, 'PageUp');
     await expect.poll(order).toEqual([second, icon, hello]);
     await expect.poll(() => stripNames(ui)).toEqual(['Second page', 'Icon check', 'Hello fixture']);
-    await moveFromKeyboard(app, ui, 'Icon check', 'PageUp');
+    await expect(iconTab).toBeFocused();
+    await moveFromKeyboard(app, 'PageUp');
     await expect.poll(order).toEqual([icon, second, hello]);
     await expect.poll(() => stripNames(ui)).toEqual(['Icon check', 'Second page', 'Hello fixture']);
-    await moveFromKeyboard(app, ui, 'Icon check', 'PageDown');
+    await expect(iconTab).toBeFocused();
+    await moveFromKeyboard(app, 'PageDown');
+    await expect.poll(order).toEqual([second, icon, hello]);
+    await expect.poll(() => stripNames(ui)).toEqual(['Second page', 'Icon check', 'Hello fixture']);
+    await expect(iconTab).toBeFocused();
+    await moveFromKeyboard(app, 'PageDown');
+    await expect.poll(order).toEqual([second, hello, icon]);
+    // The strip counts a move from the place it shows the tab at: each key waits for the move before it.
+    await expect.poll(() => stripNames(ui)).toEqual(['Second page', 'Hello fixture', 'Icon check']);
+    await expect(iconTab).toBeFocused();
+    await moveFromKeyboard(app, 'PageUp');
     await expect.poll(order).toEqual([second, icon, hello]);
     await expect.poll(() => stripNames(ui)).toEqual(['Second page', 'Icon check', 'Hello fixture']);
 
@@ -187,9 +204,14 @@ test.describe('the order of the tabs', () => {
     await chooseInTabMenu(ui, 'Hello fixture', 'Move tab left');
     await settled(ui);
     expect(await order()).toEqual([`pinned ${icon}`, `pinned ${second}`, hello]);
-    await moveFromKeyboard(app, ui, 'Hello fixture', 'PageUp');
+    const helloTab = ui.getByRole('tab', { name: 'Hello fixture', exact: true });
+    await helloTab.focus();
+    await expect(helloTab).toBeFocused();
+    await moveFromKeyboard(app, 'PageUp');
     await settled(ui);
     expect(await order()).toEqual([`pinned ${icon}`, `pinned ${second}`, hello]);
+    // A move that was refused takes the focus nowhere, now or when the strip next changes.
+    await expect(helloTab).toBeFocused();
     await expect
       .poll(() => stripNames(ui))
       .toEqual(['Icon check, pinned', 'Second page, pinned', 'Hello fixture']);
@@ -282,27 +304,15 @@ test.describe('sound', () => {
     expect(await mutedAt(app, SECOND)).toEqual([false]);
   });
 
-  // A computer without a sound device may never call a tab audible: these tests depend on one.
-  test('a tab is audible while its page plays a tone, and not after', async ({ app, ui }) => {
-    const page = await show(app, ui, AUDIO);
-    const id = (await activeId(ui)) ?? '';
-    expect((await tabOf(ui, id))?.audible).toBe(false);
-
-    await page.getByRole('button', { name: 'Play a tone' }).click();
-
-    await expect.poll(async () => (await tabOf(ui, id))?.audible).toBe(true);
-    await expect(selectedTab(ui)).toHaveAccessibleName('Audio check, playing audio');
-    // The tone lasts three seconds, and Chromium waits a moment more before it calls a tab silent.
-    await expect.poll(async () => (await tabOf(ui, id))?.audible, { timeout: 15_000 }).toBe(false);
-    await expect(selectedTab(ui)).toHaveAccessibleName('Audio check');
-  });
-
-  test('a tab that plays sound is muted and unmuted from its menu: in main, in its page and in the strip', async ({
+  // The tone is quiet (the fixture's /tone): the tests run on computers where people work.
+  test('a tab is audible while its page plays a tone, is muted and unmuted from its menu, and is silent after', async ({
     app,
     ui,
   }) => {
     const page = await show(app, ui, TONE);
     const id = (await activeId(ui)) ?? '';
+    expect((await tabOf(ui, id))?.audible).toBe(false);
+    await expect(selectedTab(ui)).toHaveAccessibleName('Tone check');
     await page.getByRole('button', { name: 'Play a quiet tone' }).click();
     await expect.poll(async () => (await tabOf(ui, id))?.audible).toBe(true);
     await expect(selectedTab(ui)).toHaveAccessibleName('Tone check, playing audio');
@@ -317,8 +327,10 @@ test.describe('sound', () => {
     expect(await mutedAt(app, TONE)).toEqual([false]);
     await expect(selectedTab(ui)).toHaveAccessibleName('Tone check, playing audio');
 
+    // Chromium waits a moment before it calls a tab silent.
     await page.getByRole('button', { name: 'Stop the tone' }).click();
     await expect.poll(async () => (await tabOf(ui, id))?.audible, { timeout: 15_000 }).toBe(false);
+    await expect(selectedTab(ui)).toHaveAccessibleName('Tone check');
   });
 });
 
