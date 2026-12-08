@@ -54,7 +54,7 @@
   (backdropClick)="open.set(false)"
   (detach)="closed()"
 >
-  <!-- A download that pauses, resumes or finishes draws other buttons: focus stays with it (`ListFocus`). -->
+  <!-- A download that leaves the list takes its buttons with it: focus goes next door (`ListFocus`). -->
   <ori-toolbar-popup
     [labelledBy]="titleId"
     [oriListFocus]="listed()"
@@ -68,6 +68,7 @@
           <ori-download-item
             [attr.data-ori-entry]="download.id"
             [download]="download"
+            [announce]="announce()"
             (pause)="send('downloads:pause', $event)"
             (resume)="send('downloads:resume', $event)"
             (cancel)="send('downloads:cancel', $event)"

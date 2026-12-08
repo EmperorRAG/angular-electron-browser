@@ -44,12 +44,13 @@ let pages = 0;
  *
  * A download finishing or failing is announced by the item itself, through its own status region. The page
  * keeps one item per download for as long as it is listed, so the region is there to change, and it says
- * nothing while the page is hidden behind another tab.
+ * nothing while the page is hidden behind another tab. An item says only a change it sees: one drawn with its
+ * download already finished says nothing.
  *
- * The item draws other buttons when its state changes, and an entry that leaves the list takes its buttons
- * with it: either way the button that had focus is gone. `ListFocus` puts focus on the button that takes its
- * place, or on the entry next to the one that left, whether the page asked for the change ("Pause", "Remove
- * from list") or not (a download that finishes, an entry that another window removes).
+ * The item keeps focus through a change of its download's state: its primary button is one element in every
+ * state, and Cancel hands focus to it as it leaves. An entry that leaves the list takes its buttons with it,
+ * and `ListFocus` puts focus on the entry next to the one that left, whether the page asked for it ("Remove
+ * from list") or not (an entry that another window removes).
  */
 @Component({
   selector: 'ori-downloads-page',

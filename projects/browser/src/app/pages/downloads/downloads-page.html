@@ -44,9 +44,8 @@
 <p class="visually-hidden" role="status">{{ announcement() }}</p>
 
 <!--
-  A download that finishes or fails draws other buttons, and one that is removed in another window leaves this
-  one: focus stays with the entry, or goes to the one next to it (`ListFocus`). The element outlives the list,
-  so that it is there when the last entry goes.
+  A download that is removed, here or in another window, leaves this list: focus goes to the entry next to it
+  (`ListFocus`). The element outlives the list, so that it is there when the last entry goes.
 -->
 <div [oriListFocus]="listed()" [listControl]="itemAction" [listOtherwise]="searchField">
   @if (!downloads().length) {

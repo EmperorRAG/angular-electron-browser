@@ -36,7 +36,7 @@ Oriel targets **WCAG 2.2 Level AA as a hard floor** and meets **Level AAA by def
 | Find bar | `search` landmark; count is `role="status"` | Enter / Shift+Enter / Escape are announced with `aria-keyshortcuts`. |
 | Permission prompt | non-modal `dialog`, `aria-labelledby` + `aria-describedby` | Does not steal focus; Escape dismisses. |
 | Clear browsing data | modal `dialog` (MatDialog: `aria-modal`, focus trap, focus restore) | Checkboxes grouped in `<fieldset>` + `<legend>`; the cross-field error uses `role="alert"`. |
-| Downloads | `list` / `listitem`; `progressbar` with `aria-label` and `aria-valuetext` | Completion and failure are announced once through `role="status"`; progress ticks are not. |
+| Downloads | `list` / `listitem`; `progressbar` with `aria-label` and `aria-valuetext` | Completion and failure are announced once through `role="status"`, and only by a row that sees the change; progress ticks are not. One primary button per row keeps focus when the state changes. |
 | Appearance picker | `radiogroup` / `radio` (Material button toggle, single selection) | Group named with `aria-label`. |
 
 ## Keyboard map

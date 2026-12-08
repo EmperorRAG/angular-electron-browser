@@ -10,6 +10,7 @@ import {
   callsTo,
   overlay,
   overlayButton,
+  patchTab,
   pressEscape,
   renderActions,
   settle,
@@ -340,5 +341,40 @@ describe('Download news', () => {
     pressEscape();
     await settle(fixture);
     expect(onShow.listed()).toBe(false);
+  });
+
+  /** What the popup's row for `<id>.zip` says in its status region. */
+  const rowSays = (id: string): string | undefined =>
+    [...document.querySelectorAll('.cdk-overlay-container [role="listitem"]')]
+      .find(
+        (item) =>
+          item.querySelector('.ori-download-item__name')?.textContent?.trim() === `${id}.zip`,
+      )
+      ?.querySelector('[role="status"]')
+      ?.textContent?.trim();
+
+  it('is said by the popup’s row that sees a download finish', async () => {
+    const fixture = await renderWith([running('a', 10), download('b')]);
+    action(fixture, 'Downloads, 1 in progress').click();
+    await settle(fixture);
+    // A row drawn with its download already finished says nothing.
+    expect(rowSays('b')).toBe('');
+
+    mockBridge().set('downloads', { items: [download('a'), download('b')] });
+    await settle(fixture);
+
+    expect(rowSays('a')).toBe('Download complete: a.zip');
+  });
+
+  it('is left to the Downloads page’s rows when the popup is open over that page', async () => {
+    const fixture = await renderWith([running('a', 10)]);
+    await patchTab(fixture, { content: { kind: 'internal', page: 'downloads', path: '/' } });
+    action(fixture, 'Downloads, 1 in progress').click();
+    await settle(fixture);
+
+    mockBridge().set('downloads', { items: [download('a')] });
+    await settle(fixture);
+
+    expect(rowSays('a')).toBe('');
   });
 });
