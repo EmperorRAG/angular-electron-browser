@@ -112,7 +112,7 @@ describe('planAi', () => {
     }
   });
 
-  it('takes a page on this computer and a local file as sites', () => {
+  it('takes a page on this computer as a site', () => {
     expect(
       planAi(
         facts({
@@ -122,15 +122,20 @@ describe('planAi', () => {
         }),
       ),
     ).toEqual({ action: 'ask', origin: 'http://localhost:4200' });
-    expect(
-      planAi(
-        facts({
-          callerOrigin: 'file://',
-          frameOrigin: 'file://',
-          tabUrl: 'file:///Users/x/a.html',
-        }),
-      ),
-    ).toEqual({ action: 'ask', origin: 'file://' });
+  });
+
+  it('refuses a local file, whatever was answered for one: every file on the disk is one site', () => {
+    const file = {
+      callerOrigin: 'file://',
+      frameOrigin: 'file://',
+      tabUrl: 'file:///Users/x/a.html',
+    };
+    for (const op of ['availability', 'create'] as const) {
+      expect(planAi(facts({ ...file, op })), op).toEqual({ action: 'refuse' });
+      // A yes that one file was given would be every other file's yes as well.
+      expect(planAi(facts({ ...file, op, remembered: 'allow' })), op).toEqual({ action: 'refuse' });
+      expect(planAi(facts({ ...file, op, answered: 'allow' })), op).toEqual({ action: 'refuse' });
+    }
   });
 
   it('reads an origin however Chromium writes it', () => {

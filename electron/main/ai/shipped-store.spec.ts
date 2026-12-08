@@ -106,9 +106,12 @@ describe('the file of a model that came with Oriel', () => {
     expect(store.unchanged()).toBe(true);
     await expect(store.confirm()).resolves.toBe(true);
     const kept = readChecked(record.read()).get(MODEL.id);
+    const stats = statSync(file());
     expect(kept).toEqual({
       size: BYTES.length,
-      mtimeMs: statSync(file()).mtimeMs,
+      mtimeMs: stats.mtimeMs,
+      ctimeMs: stats.ctimeMs,
+      ino: stats.ino,
       sha256: MODEL.sha256,
     });
   });
@@ -232,6 +235,23 @@ describe('the file of a model that came with Oriel', () => {
     expect(store.path()).toBeNull();
     expect(readChecked(record.read()).has(MODEL.id)).toBe(false);
     expect(sha(readFileSync(file()))).toBe(sha(OTHER));
+  });
+
+  // The installed app's folder can be written by whoever installed it. Size and time alone would be believed.
+  it('is hashed again when it was written again with its time set back, and is then not the file', async () => {
+    put(BYTES);
+    const store = make();
+    await settled(store);
+    const before = statSync(file());
+    // A disk that keeps its times by the clock's tick gives the next change another time only after one.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    writeFileSync(file(), OTHER);
+    utimesSync(file(), before.atime, before.mtime);
+    expect(statSync(file()).mtimeMs).toBe(before.mtimeMs);
+    expect(store.unchanged()).toBe(false);
+    await expect(store.confirm()).resolves.toBe(false);
+    expect(store.get()).toEqual(NOT_THE_FILE);
+    expect(store.path()).toBeNull();
   });
 
   it('says nothing more once the browser quits', async () => {

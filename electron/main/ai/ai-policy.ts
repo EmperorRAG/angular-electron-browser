@@ -9,7 +9,7 @@
 import type { OriPermissionKind, PermissionSetting, SitePermissionsState } from '@oriel/contract';
 import type { AskOp } from '../../ai-host/protocol';
 import { permissionOrigin } from '../permissions/origin';
-import { isTrustworthyOrigin } from '../permissions/policy';
+import { FILE_ORIGIN, isTrustworthyOrigin } from '../permissions/policy';
 
 /** The permission a site holds to use the model. */
 export const AI_PERMISSION = 'language-model' satisfies OriPermissionKind;
@@ -51,6 +51,9 @@ const REFUSE = { action: 'refuse' } as const;
  * feature is off or the model not ready, the page is not a tab, its site is not one a permission can be given
  * to, or the frame that calls is not of the tab's own site (a frame of another site, or a document without an
  * origin of its own).
+ *
+ * A file on this computer is refused too. All of them are one site to a permission, so a yes the person asked
+ * to keep for one would be a yes for every file that is ever opened, a downloaded one included.
  */
 function siteOf(facts: AiFacts): string | null {
   if (!facts.enabled || !facts.ready || facts.struck || facts.tabUrl === undefined) {
@@ -59,6 +62,7 @@ function siteOf(facts: AiFacts): string | null {
   const origin = permissionOrigin(facts.callerOrigin);
   if (
     origin === null ||
+    origin === FILE_ORIGIN ||
     !isTrustworthyOrigin(origin) ||
     permissionOrigin(facts.tabUrl) !== origin ||
     typeof facts.frameOrigin !== 'string' ||

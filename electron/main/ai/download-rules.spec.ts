@@ -9,6 +9,7 @@ import {
   enoughSpace,
   FIRST_WAIT_MS,
   IDLE_TRIES,
+  isPublicHost,
   judge,
   LONGEST_WAIT_MS,
   MAX_ADDRESS_LENGTH,
@@ -79,6 +80,50 @@ describe('allowedAddress', () => {
     }
   });
 
+  it('takes https only to a host that is named as a server out on the internet is', () => {
+    for (const url of [
+      // This computer, by every name and number it has.
+      'https://localhost/models/a',
+      'https://localhost:8443/models/a',
+      'https://localhost./models/a',
+      'https://app.localhost/models/a',
+      'https://127.0.0.1/models/a',
+      'https://127.1/models/a',
+      'https://2130706433/models/a',
+      'https://0x7f.0.0.1/models/a',
+      'https://[::1]/models/a',
+      'https://[::ffff:127.0.0.1]/models/a',
+      // The network behind it.
+      'https://10.0.0.1/models/a',
+      'https://192.168.1.1/admin',
+      'https://169.254.169.254/latest/meta-data/',
+      'https://[fe80::1]/models/a',
+      'https://[fd00::1]/models/a',
+      'https://router/models/a',
+      'https://printer.local/models/a',
+      'https://nas.home.arpa/models/a',
+      'https://build.corp.internal/models/a',
+      // A number out on the internet is no name either: the pinned address and its CDN have names.
+      'https://93.184.216.34/models/a',
+      'https://[2606:2800:220:1:248:1893:25c8:1946]/models/a',
+    ]) {
+      expect(allowedAddress(url, STRICT), url).toBeNull();
+      expect(allowedAddress(url, TESTING), url).toBeNull();
+    }
+    for (const url of [
+      'https://models.example/a',
+      'https://cdn-lfs.models.example/a',
+      'https://models.example./a',
+      // Names that only look like the ones above.
+      'https://localhost.example/a',
+      'https://local.example/a',
+      'https://internal.example/a',
+      'https://10.0.0.1.example/a',
+    ]) {
+      expect(allowedAddress(url, STRICT), url).toBe(url);
+    }
+  });
+
   it('refuses a user name or a password in the address', () => {
     expect(allowedAddress('https://user@models.example/a', STRICT)).toBeNull();
     expect(allowedAddress('https://user:secret@models.example/a', STRICT)).toBeNull();
@@ -94,6 +139,33 @@ describe('allowedAddress', () => {
     const fits = `https://models.example/${'a'.repeat(MAX_ADDRESS_LENGTH - 23)}`;
     expect(fits).toHaveLength(MAX_ADDRESS_LENGTH);
     expect(allowedAddress(fits, STRICT)).toBe(fits);
+  });
+});
+
+describe('isPublicHost', () => {
+  it('goes by the name alone, whatever its case and with or without the dot at its end', () => {
+    for (const host of ['models.example', 'Models.Example', 'models.example.', 'a.b.c.example']) {
+      expect(isPublicHost(host), host).toBe(true);
+    }
+    for (const host of [
+      '',
+      '.',
+      'localhost',
+      'LOCALHOST',
+      'localhost.',
+      'intranet',
+      'app.localhost',
+      'Printer.LOCAL',
+      'printer.local.',
+      'nas.home.arpa',
+      'build.internal',
+      '127.0.0.1',
+      '10.1.2.3',
+      '[::1]',
+      '[2606:2800:220:1:248:1893:25c8:1946]',
+    ]) {
+      expect(isPublicHost(host), host).toBe(false);
+    }
   });
 });
 
@@ -123,6 +195,24 @@ describe('redirectTarget', () => {
       'http://127.0.0.1:4310/models/run/signed/a.gguf?s=1',
     );
     expect(redirectTarget(local, 'http://example.com/a', 1, TESTING)).toBeNull();
+  });
+
+  it('follows no answer that sends the request to this computer or into the network behind it', () => {
+    for (const location of [
+      'https://localhost/admin',
+      'https://127.0.0.1:8443/admin',
+      'https://[::1]/admin',
+      'https://192.168.1.1/admin',
+      'https://169.254.169.254/latest/meta-data/',
+      'https://router/admin',
+      'https://nas.local/admin',
+      '//10.0.0.1/admin',
+    ]) {
+      expect(redirectTarget(PINNED, location, 0, STRICT), location).toBeNull();
+      expect(redirectTarget(SIGNED, location, 1, STRICT), location).toBeNull();
+      // The tests' own rule opens plain http to this computer by its loopback names, and nothing else.
+      expect(redirectTarget(PINNED, location, 0, TESTING), location).toBeNull();
+    }
   });
 
   it('follows at most five hops', () => {

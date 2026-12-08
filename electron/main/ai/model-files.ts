@@ -4,15 +4,20 @@
  *
  *   <userData>/oriel/models/<file>        the file, once it has hashed to the pin
  *   <userData>/oriel/models/<file>.part   the download until then; writes go here and nowhere else
- *   <userData>/oriel/ai.json              `checked`: for each model id, the size, the modification time and the
- *                                         SHA-256 its file had when it was last hashed
+ *   <userData>/oriel/ai.json              `checked`: for each model id, what its file was when it was last
+ *                                         hashed: its size, its two times, its number on the disk, its SHA-256
  *
- * Native code reads the file, so it is used only once it has hashed to the pin, and only for as long as its size
- * and time are the ones recorded then. Anything else under its name is deleted, not trusted.
+ * Native code reads the file, so it is used only once it has hashed to the pin, and only for as long as it is
+ * the file recorded then, unchanged (`Checked`). Anything else under its name is deleted, not trusted.
  *
  * Nothing is written through a link: one put where the part goes would send gigabytes from a server wherever it
  * points (see `fileExists` in `downloads/files.ts`). The part is made anew with `O_EXCL`, opened again with
- * `O_NOFOLLOW`, and a link found in its place or the file's is removed, never followed.
+ * `O_NOFOLLOW`, and a link found in its place or the file's is removed, never followed. That holds for both
+ * kinds of link: a part that has a second name somewhere is another file's bytes under this name.
+ *
+ * Nothing is read, written or deleted in a models folder that is itself a link: what happens to files under
+ * these names happens in Oriel's own folder or not at all. The folder is looked at before each use. Node cannot
+ * open a file by its place in an open folder, so a folder exchanged in the instant between is not caught.
  */
 import { createHash } from 'node:crypto';
 import { constants, lstatSync, rmSync, type Stats } from 'node:fs';
@@ -30,12 +35,26 @@ const READ_BYTES = 4 * 1024 * 1024;
 const MAX_RECORDS = 64;
 const SHA256 = /^[0-9a-f]{64}$/;
 
-/** What a file was when it was hashed. */
+/**
+ * What a file was when it was hashed. A file is taken for the hashed one only while all of it still holds.
+ * Size and modification time alone would not do: any program can write a file again and set that time back.
+ */
 export interface Checked {
   readonly size: number;
   readonly mtimeMs: number;
+  /**
+   * When anything of the file last changed: its bytes, its name, its times. The system keeps it; on macOS and
+   * Linux no program can set it, and on Windows few do.
+   */
+  readonly ctimeMs: number;
+  /** The file's number on its disk. Another file moved under the same name has another. */
+  readonly ino: number;
   readonly sha256: string;
 }
+
+/** A time or a file's number as the disk gives it: a number that is not below nothing. */
+const isMeasure = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -44,20 +63,30 @@ function readEntry(value: unknown): Checked | null {
   if (!isRecord(value)) {
     return null;
   }
-  const { size, mtimeMs, sha256 } = value;
+  const { size, mtimeMs, ctimeMs, ino, sha256 } = value;
   if (
     typeof size !== 'number' ||
     !Number.isSafeInteger(size) ||
     size <= 0 ||
-    typeof mtimeMs !== 'number' ||
-    !Number.isFinite(mtimeMs) ||
-    mtimeMs < 0 ||
+    !isMeasure(mtimeMs) ||
+    !isMeasure(ctimeMs) ||
+    !isMeasure(ino) ||
     typeof sha256 !== 'string' ||
     !SHA256.test(sha256)
   ) {
     return null;
   }
-  return { size, mtimeMs, sha256 };
+  return { size, mtimeMs, ctimeMs, ino, sha256 };
+}
+
+/** Whether `stats` are of the very file `checked` was taken from, with nothing of it changed since. */
+function asItWas(checked: Checked, stats: Stats): boolean {
+  return (
+    checked.size === stats.size &&
+    checked.mtimeMs === stats.mtimeMs &&
+    checked.ctimeMs === stats.ctimeMs &&
+    checked.ino === stats.ino
+  );
 }
 
 /**
@@ -101,12 +130,7 @@ export function checkedRecord(
   return {
     holds(stats) {
       const record = records().get(model.id);
-      return (
-        record !== undefined &&
-        record.sha256 === model.sha256 &&
-        record.size === stats.size &&
-        record.mtimeMs === stats.mtimeMs
-      );
+      return record !== undefined && record.sha256 === model.sha256 && asItWas(record, stats);
     },
     keep(checked) {
       const all = records();
@@ -127,7 +151,7 @@ export type Found =
   | { readonly kind: 'none' }
   /** Part of the file, `bytes` long. */
   | { readonly kind: 'part'; readonly bytes: number }
-  /** A file at the pinned size. `checked`: its size and time are what they were when it hashed to the pin. */
+  /** A file at the pinned size. `checked`: it is the file that hashed to the pin, unchanged since. */
   | { readonly kind: 'whole'; readonly checked: boolean };
 
 /** The part, open for writing. One at a time: whoever opens it closes it before anybody opens it again. */
@@ -150,12 +174,13 @@ export interface ModelFiles {
   readonly file: string;
   /**
    * What is there now: a few `lstat`s, nothing hashed. A file under the model's name that cannot be it (a link,
-   * or a file of another size) is deleted on the way, and so is a part that is a link or is too long.
+   * or a file of another size) is deleted on the way, and so is a part that is a link or is too long. In a
+   * models folder that is a link there is nothing, and nothing is deleted.
    */
   look(): Found;
   /** How many bytes the part holds: 0 when there is none, or none that can be used. */
   partBytes(): number;
-  /** Whether the file is still the one that hashed to the pin: the same size and time as recorded. */
+  /** Whether the file is still the one that hashed to the pin: as it was recorded then. */
   unchanged(): boolean;
   /** Opens the part to write to, made when there is none. Makes the folder. Rejects with the system's error. */
   openPart(): Promise<PartFile>;
@@ -167,7 +192,10 @@ export interface ModelFiles {
   /** Hashes the file in place: `true` and recorded when it is the pinned one, `false` and deleted otherwise. */
   check(signal: AbortSignal): Promise<boolean>;
   removePart(): Promise<void>;
-  /** Deletes the file, the part and the record. Resolves `false` when something could not be deleted. */
+  /**
+   * Deletes the file, the part and the record. Resolves `false` when something could not be deleted. In a
+   * models folder that is a link only the record goes.
+   */
   removeAll(): Promise<boolean>;
 }
 
@@ -244,11 +272,14 @@ export async function hashFile(
     }
     signal.throwIfAborted();
     // Changed while it was read: what was hashed is not what is there.
-    const after = await handle.stat();
-    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
-      return null;
-    }
-    return { size, mtimeMs: before.mtimeMs, sha256: hash.digest('hex') };
+    const checked: Checked = {
+      size,
+      mtimeMs: before.mtimeMs,
+      ctimeMs: before.ctimeMs,
+      ino: before.ino,
+      sha256: hash.digest('hex'),
+    };
+    return asItWas(checked, await handle.stat()) ? checked : null;
   } finally {
     await handle.close();
   }
@@ -294,20 +325,36 @@ export function createModelFiles(deps: ModelFilesDeps): ModelFiles {
   const record = checkedRecord(deps.record, model);
   const { keep, forget } = record;
   const asRecorded = (stats: Stats): boolean => record.holds(stats);
+  /** Whether the models folder is a folder of its own. In a link to one, the names below are somebody else's. */
+  const ownFolder = (): boolean => entryAt(folder)?.isDirectory() === true;
 
   function partBytes(): number {
-    const found = entryAt(part);
+    const found = ownFolder() ? entryAt(part) : undefined;
     if (!found) {
       return 0;
     }
-    if (found.isFile() && found.size <= model.sizeBytes) {
+    if (found.isFile() && found.nlink <= 1 && found.size <= model.sizeBytes) {
       return found.size;
     }
-    // A link, or more bytes than the file has: nothing to go on from.
+    // A link of either kind, or more bytes than the file has: nothing to go on from. Only the name goes.
     if (found.isFile() || found.isSymbolicLink()) {
       removeQuietly(part);
     }
     return 0;
+  }
+
+  async function check(signal: AbortSignal): Promise<boolean> {
+    if (!ownFolder()) {
+      return false;
+    }
+    const hashed = await hashFile(file, model.sizeBytes, signal);
+    if (hashed?.sha256 !== model.sha256) {
+      await rm(file, { force: true });
+      forget();
+      return false;
+    }
+    keep(hashed);
+    return true;
   }
 
   return {
@@ -315,6 +362,9 @@ export function createModelFiles(deps: ModelFilesDeps): ModelFiles {
     file,
 
     look() {
+      if (!ownFolder()) {
+        return { kind: 'none' };
+      }
       const found = entryAt(file);
       if (found?.isFile() && found.size === model.sizeBytes) {
         return { kind: 'whole', checked: asRecorded(found) };
@@ -330,7 +380,7 @@ export function createModelFiles(deps: ModelFilesDeps): ModelFiles {
     partBytes,
 
     unchanged() {
-      const found = entryAt(file);
+      const found = ownFolder() ? entryAt(file) : undefined;
       return (
         found !== undefined && found.isFile() && found.size === model.sizeBytes && asRecorded(found)
       );
@@ -344,9 +394,10 @@ export function createModelFiles(deps: ModelFilesDeps): ModelFiles {
       }
       const found = await lstat(part).catch(() => undefined);
       let handle: FileHandle;
-      if (found?.isFile()) {
+      if (found?.isFile() && found.nlink <= 1) {
         handle = await open(part, constants.O_WRONLY | NO_FOLLOW);
       } else {
+        // A link of either kind, or no file: the name goes, and what it named is left as it is.
         if (found) {
           await rm(part, { force: true });
         }
@@ -361,6 +412,10 @@ export function createModelFiles(deps: ModelFilesDeps): ModelFiles {
         if (!stats.isFile()) {
           throw Object.assign(new Error('The part is not a file.'), { code: 'EISDIR' });
         }
+        // Given a second name between the look and the open: these are another file's bytes.
+        if (stats.nlink > 1) {
+          throw Object.assign(new Error('The part has another name.'), { code: 'EMLINK' });
+        }
         if (stats.size > model.sizeBytes) {
           await handle.truncate(0);
           return partFile(handle, 0);
@@ -373,33 +428,38 @@ export function createModelFiles(deps: ModelFilesDeps): ModelFiles {
     },
 
     async finish(signal) {
+      if (!ownFolder()) {
+        return false;
+      }
       const hashed = await hashFile(part, model.sizeBytes, signal);
       if (hashed?.sha256 !== model.sha256) {
         await rm(part, { force: true });
         return false;
       }
-      // A rename keeps the time, so the record holds for the file in its place.
       await rename(part, file);
-      keep(hashed);
-      return true;
+      // A new name is a change to the file, so its change time is read where it now is. What else is the same
+      // says that this is the file that was hashed; anything other in its place is hashed for itself.
+      const placed = entryAt(file);
+      if (placed?.isFile() && asItWas({ ...hashed, ctimeMs: placed.ctimeMs }, placed)) {
+        keep({ ...hashed, ctimeMs: placed.ctimeMs });
+        return true;
+      }
+      return check(signal);
     },
 
-    async check(signal) {
-      const hashed = await hashFile(file, model.sizeBytes, signal);
-      if (hashed?.sha256 !== model.sha256) {
-        await rm(file, { force: true });
-        forget();
-        return false;
-      }
-      keep(hashed);
-      return true;
-    },
+    check,
 
     async removePart() {
-      await rm(part, { force: true });
+      if (ownFolder()) {
+        await rm(part, { force: true });
+      }
     },
 
     async removeAll() {
+      if (!ownFolder()) {
+        forget();
+        return true;
+      }
       let removed = true;
       try {
         await rm(file, { force: true });

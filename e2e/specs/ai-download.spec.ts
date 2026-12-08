@@ -93,9 +93,17 @@ test.describe("the model's file", () => {
         { path: 'pinned/model.gguf', range: null },
         { path: 'signed/model.gguf', range: null },
       ]);
+      // What is kept of the check is the hash, and how the file stood in its place when it was hashed.
+      const placed = statSync(file);
       await expect
         .poll(() => recorded(profile))
-        .toEqual({ size: info.sizeBytes, mtimeMs: statSync(file).mtimeMs, sha256: info.sha256 });
+        .toEqual({
+          size: info.sizeBytes,
+          mtimeMs: placed.mtimeMs,
+          ctimeMs: placed.ctimeMs,
+          ino: placed.ino,
+          sha256: info.sha256,
+        });
     });
   });
 

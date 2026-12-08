@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import {
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -17,7 +19,13 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createMemoryStorage } from '../persistence/memory-storage';
 import type { JsonFile } from '../services';
 import type { CatalogueModel } from './catalogue';
-import { createModelFiles, type ModelFiles, readChecked } from './model-files';
+import {
+  checkedRecord,
+  createModelFiles,
+  hashFile,
+  type ModelFiles,
+  readChecked,
+} from './model-files';
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'oriel-model-files-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -77,6 +85,18 @@ async function finished(): Promise<void> {
   expect(await files.finish(live())).toBe(true);
 }
 
+/** Long enough for a disk that keeps its times by the clock's tick to give the next change another time. */
+const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 30));
+
+/** A models folder that is a link to `elsewhere`, a folder outside Oriel's own. */
+function linkedFolder(): string {
+  const elsewhere = path.join(root, `linked-${count}`);
+  mkdirSync(elsewhere);
+  mkdirSync(path.dirname(folder), { recursive: true });
+  symlinkSync(elsewhere, folder);
+  return elsewhere;
+}
+
 describe('createModelFiles', () => {
   it('puts the file and its part in the folder, under the catalogue name', () => {
     expect(files.folder).toBe(folder);
@@ -92,7 +112,13 @@ describe('createModelFiles', () => {
 });
 
 describe('readChecked', () => {
-  const good = { size: 4096, mtimeMs: 1_700_000_000_123.25, sha256: 'a'.repeat(64) };
+  const good = {
+    size: 4096,
+    mtimeMs: 1_700_000_000_123.25,
+    ctimeMs: 1_700_000_000_456.5,
+    ino: 8_650_752,
+    sha256: 'a'.repeat(64),
+  };
 
   it('reads what this module writes', () => {
     expect(readChecked({ checked: { 'fieldwork-small': good } })).toEqual(
@@ -116,6 +142,22 @@ describe('readChecked', () => {
           'string-size': { ...good, size: '4096' },
           'no-time': { ...good, mtimeMs: null },
           'past-time': { ...good, mtimeMs: -1 },
+          'no-change-time': {
+            size: good.size,
+            mtimeMs: good.mtimeMs,
+            ino: good.ino,
+            sha256: good.sha256,
+          },
+          'text-change-time': { ...good, ctimeMs: '1700000000456.5' },
+          'past-change-time': { ...good, ctimeMs: -1 },
+          'no-number': {
+            size: good.size,
+            mtimeMs: good.mtimeMs,
+            ctimeMs: good.ctimeMs,
+            sha256: good.sha256,
+          },
+          'text-number': { ...good, ino: '8650752' },
+          'negative-number': { ...good, ino: -1 },
           'upper-hash': { ...good, sha256: 'A'.repeat(64) },
           'short-hash': { ...good, sha256: 'a'.repeat(63) },
           'not-an-entry': 'checked',
@@ -123,9 +165,39 @@ describe('readChecked', () => {
       }),
     );
     expect(readChecked(saved)).toEqual(new Map([['fieldwork-small', good]]));
+    // Windows numbers its files past what a number holds exactly. Such a number is still the same each time.
+    const far = { ...good, ino: 2 ** 60 + 2 ** 20 };
+    expect(readChecked(JSON.parse(JSON.stringify({ checked: { far } }))).get('far')).toEqual(far);
     // JSON.parse makes `__proto__` a key of its own, as a stranger's document would have it.
     const sneaky: unknown = JSON.parse(`{"checked":{"__proto__":${JSON.stringify(good)}}}`);
     expect(readChecked(sneaky).size).toBe(0);
+  });
+});
+
+describe('checkedRecord', () => {
+  it('holds for the very file that was hashed, and for nothing that differs from it in any way', () => {
+    put(file(), BYTES);
+    const stats = statSync(file());
+    const { size, mtimeMs, ctimeMs, ino } = stats;
+    const exact = { size, mtimeMs, ctimeMs, ino, sha256: MODEL.sha256 };
+    const kept = checkedRecord(record, MODEL);
+    expect(kept.holds(stats)).toBe(false);
+    kept.keep(exact);
+    expect(kept.holds(stats)).toBe(true);
+    // Each of these alone is a file that was written again, given another name's place, or never hashed.
+    for (const other of [
+      { ...exact, size: size + 1 },
+      { ...exact, mtimeMs: mtimeMs + 1 },
+      { ...exact, ctimeMs: ctimeMs + 1 },
+      { ...exact, ino: ino + 1 },
+      { ...exact, sha256: sha(OTHER) },
+    ]) {
+      kept.keep(other);
+      expect(kept.holds(stats), JSON.stringify(other)).toBe(false);
+    }
+    kept.keep(exact);
+    kept.forget();
+    expect(kept.holds(stats)).toBe(false);
   });
 });
 
@@ -157,6 +229,21 @@ describe('look', () => {
     expect(files.look()).toEqual({ kind: 'none' });
     expect(existsSync(part())).toBe(false);
     expect(readFileSync(elsewhere, 'utf8')).toBe('kept');
+  });
+
+  // A second name for a file's bytes: writing on from here would write into that file.
+  it('removes a part that is another file under a second name, and leaves that file', () => {
+    const elsewhere = path.join(root, `named-twice-${count}`);
+    writeFileSync(elsewhere, BYTES.subarray(0, 1000));
+    mkdirSync(folder, { recursive: true });
+    linkSync(elsewhere, part());
+    expect(files.partBytes()).toBe(0);
+    expect(existsSync(part())).toBe(false);
+    expect(readFileSync(elsewhere)).toEqual(Buffer.from(BYTES.subarray(0, 1000)));
+    linkSync(elsewhere, part());
+    expect(files.look()).toEqual({ kind: 'none' });
+    expect(existsSync(part())).toBe(false);
+    expect(statSync(elsewhere).nlink).toBe(1);
   });
 
   it('finds the whole file, checked when it is as recorded', async () => {
@@ -268,13 +355,130 @@ describe('openPart', () => {
     expect(statSync(part()).size).toBe(100);
   });
 
+  it('writes nothing into a file that has the part as its second name', async () => {
+    const elsewhere = path.join(root, `second-name-${count}`);
+    writeFileSync(elsewhere, 'kept');
+    mkdirSync(folder, { recursive: true });
+    linkSync(elsewhere, part());
+    const opened = await files.openPart();
+    try {
+      expect(opened.bytes).toBe(0);
+      await opened.append(BYTES.subarray(0, 100));
+    } finally {
+      await opened.close();
+    }
+    expect(readFileSync(elsewhere, 'utf8')).toBe('kept');
+    expect(statSync(elsewhere).nlink).toBe(1);
+    expect(statSync(part()).size).toBe(100);
+  });
+
   it('writes nothing into a models folder that is a link', async () => {
-    const elsewhere = path.join(root, `folder-${count}`);
-    mkdirSync(elsewhere);
-    mkdirSync(path.dirname(folder), { recursive: true });
-    symlinkSync(elsewhere, folder);
+    const elsewhere = linkedFolder();
     await expect(files.openPart()).rejects.toMatchObject({ code: 'ENOTDIR' });
     expect(existsSync(path.join(elsewhere, `${MODEL.file}.part`))).toBe(false);
+  });
+});
+
+// Whoever made the link decides what is behind it: files under these names there are not Oriel's.
+describe('a models folder that is a link', () => {
+  const names = (elsewhere: string): { whole: string; partial: string } => ({
+    whole: path.join(elsewhere, MODEL.file),
+    partial: path.join(elsewhere, `${MODEL.file}.part`),
+  });
+
+  it('holds nothing to find, and nothing in it is deleted for being the wrong file', () => {
+    const { whole, partial } = names(linkedFolder());
+    writeFileSync(whole, BYTES.subarray(0, 100));
+    writeFileSync(partial, bytesOf(7, BYTES.length + 1));
+    expect(files.look()).toEqual({ kind: 'none' });
+    expect(files.partBytes()).toBe(0);
+    expect(files.unchanged()).toBe(false);
+    expect(statSync(whole).size).toBe(100);
+    expect(statSync(partial).size).toBe(BYTES.length + 1);
+  });
+
+  it('is not hashed in, finished in or recorded, even with the right bytes there', async () => {
+    const { whole, partial } = names(linkedFolder());
+    writeFileSync(whole, OTHER);
+    writeFileSync(partial, BYTES);
+    expect(await files.check(live())).toBe(false);
+    expect(await files.finish(live())).toBe(false);
+    expect(readFileSync(whole)).toEqual(Buffer.from(OTHER));
+    expect(readFileSync(partial)).toEqual(Buffer.from(BYTES));
+    writeFileSync(whole, BYTES);
+    expect(await files.check(live())).toBe(false);
+    expect(files.look()).toEqual({ kind: 'none' });
+    expect(record.read()).toBeUndefined();
+  });
+
+  it('is not where the checked file is, even with that very file behind it', async () => {
+    await finished();
+    expect(files.unchanged()).toBe(true);
+    // Oriel's own folder, moved away whole, and a link to it under its name: the file is as it was recorded.
+    const elsewhere = path.join(root, `moved-${count}`);
+    renameSync(folder, elsewhere);
+    symlinkSync(elsewhere, folder);
+    expect(checkedRecord(record, MODEL).holds(statSync(file()))).toBe(true);
+    expect(files.unchanged()).toBe(false);
+    expect(files.look()).toEqual({ kind: 'none' });
+    expect(existsSync(path.join(elsewhere, MODEL.file))).toBe(true);
+  });
+
+  it('loses nothing when the model is removed, but for the record', async () => {
+    await finished();
+    expect(readChecked(record.read()).has(MODEL.id)).toBe(true);
+    // The folder that was Oriel's own is exchanged for a link, with files of these names behind it.
+    rmSync(folder, { recursive: true });
+    rmSync(path.join(root, `linked-${count}`), { recursive: true, force: true });
+    const { whole, partial } = names(linkedFolder());
+    writeFileSync(whole, BYTES);
+    writeFileSync(partial, BYTES.subarray(0, 10));
+    await files.removePart();
+    expect(await files.removeAll()).toBe(true);
+    expect(existsSync(whole)).toBe(true);
+    expect(existsSync(partial)).toBe(true);
+    expect(record.read()).toBeUndefined();
+  });
+});
+
+describe('hashFile', () => {
+  it('says what the file is and what it hashes to', async () => {
+    put(file(), BYTES);
+    const stats = statSync(file());
+    expect(await hashFile(file(), BYTES.length, live())).toEqual({
+      size: BYTES.length,
+      mtimeMs: stats.mtimeMs,
+      ctimeMs: stats.ctimeMs,
+      ino: stats.ino,
+      sha256: sha(BYTES),
+    });
+  });
+
+  it('hashes nothing that is not a file of the given size', async () => {
+    expect(await hashFile(file(), BYTES.length, live())).toBeNull();
+    put(file(), BYTES);
+    expect(await hashFile(file(), BYTES.length + 1, live())).toBeNull();
+    expect(await hashFile(folder, BYTES.length, live())).toBeNull();
+  });
+
+  it('takes nothing from a file that was written while it was read', async () => {
+    put(file(), BYTES);
+    // Long since written, so that the next write is at another time whatever the disk's clock counts in.
+    const long = new Date(Date.UTC(2026, 0, 1));
+    utimesSync(file(), long, long);
+    const signal = live();
+    let asked = 0;
+    // It is asked whether to go on before the file is opened, before its one piece is read, and after: by the
+    // third time every byte is hashed and the file is still open.
+    signal.throwIfAborted = (): void => {
+      asked += 1;
+      if (asked === 3) {
+        writeFileSync(file(), OTHER);
+      }
+    };
+    expect(await hashFile(file(), BYTES.length, signal)).toBeNull();
+    expect(asked).toBe(3);
+    expect(await hashFile(file(), BYTES.length, live())).toMatchObject({ sha256: sha(OTHER) });
   });
 });
 
@@ -283,10 +487,13 @@ describe('finish', () => {
     await finished();
     expect(existsSync(part())).toBe(false);
     expect(readFileSync(file())).toEqual(Buffer.from(BYTES));
+    // The record is of the file where it now is: taking its name changed the time the system keeps for it.
     const stats = statSync(file());
     expect(readChecked(record.read()).get(MODEL.id)).toEqual({
       size: BYTES.length,
       mtimeMs: stats.mtimeMs,
+      ctimeMs: stats.ctimeMs,
+      ino: stats.ino,
       sha256: MODEL.sha256,
     });
     expect(files.unchanged()).toBe(true);
@@ -337,7 +544,9 @@ describe('check', () => {
   });
 
   it('keeps the records of other models', async () => {
-    record.write({ checked: { other: { size: 1, mtimeMs: 1, sha256: 'b'.repeat(64) } } });
+    record.write({
+      checked: { other: { size: 1, mtimeMs: 1, ctimeMs: 1, ino: 1, sha256: 'b'.repeat(64) } },
+    });
     await finished();
     expect([...readChecked(record.read()).keys()].sort()).toEqual(['fieldwork-small', 'other']);
     await files.removeAll();
@@ -356,6 +565,47 @@ describe('unchanged', () => {
     await finished();
     const later = new Date(Date.now() + 60_000);
     utimesSync(file(), later, later);
+    expect(files.unchanged()).toBe(false);
+  });
+
+  /** A time of whole milliseconds, which is as exactly as Node sets one: such a time can be set back to. */
+  const WHEN = new Date(Date.UTC(2026, 5, 1, 12));
+
+  /** The checked file, with `WHEN` as the time it was last written. */
+  async function finishedAt(): Promise<void> {
+    put(part(), BYTES);
+    utimesSync(part(), WHEN, WHEN);
+    expect(await files.finish(live())).toBe(true);
+    expect(files.unchanged()).toBe(true);
+  }
+
+  // What a program does that wants its bytes taken for the checked ones: the size and the time are as before.
+  it('fails once the file was written again, even with its time set back', async () => {
+    await finishedAt();
+    const before = statSync(file());
+    await tick();
+    writeFileSync(file(), OTHER);
+    utimesSync(file(), WHEN, WHEN);
+    const after = statSync(file());
+    expect(after.size).toBe(before.size);
+    expect(after.mtimeMs).toBe(before.mtimeMs);
+    expect(after.ino).toBe(before.ino);
+    expect(files.unchanged()).toBe(false);
+    expect(files.look()).toEqual({ kind: 'whole', checked: false });
+    // Looked into, it is not the file, and goes.
+    expect(await files.check(live())).toBe(false);
+    expect(existsSync(file())).toBe(false);
+  });
+
+  it('fails for another file moved under the name, of the same size and time', async () => {
+    await finishedAt();
+    const before = statSync(file());
+    const other = path.join(folder, 'other.tmp');
+    writeFileSync(other, OTHER);
+    utimesSync(other, WHEN, WHEN);
+    renameSync(other, file());
+    expect(statSync(file()).mtimeMs).toBe(before.mtimeMs);
+    expect(statSync(file()).ino).not.toBe(before.ino);
     expect(files.unchanged()).toBe(false);
   });
 });

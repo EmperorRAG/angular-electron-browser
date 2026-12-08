@@ -232,9 +232,12 @@ describe('download', () => {
     expect(ranges).toEqual([null]);
     expect(readFileSync(file())).toEqual(Buffer.from(BYTES));
     expect(existsSync(part())).toBe(false);
+    const placed = statSync(file());
     expect(readChecked(record.read()).get(MODEL.id)).toEqual({
       size: SIZE,
-      mtimeMs: statSync(file()).mtimeMs,
+      mtimeMs: placed.mtimeMs,
+      ctimeMs: placed.ctimeMs,
+      ino: placed.ino,
       sha256: SHA,
     });
     expect(store.path()).toBe(file());

@@ -30,6 +30,28 @@ const GONE: ReadonlySet<number> = new Set([401, 403, 404, 410]);
 const EXPIRED: ReadonlySet<number> = new Set([403, 410]);
 /** What an unpackaged Oriel with a test catalogue may also fetch over plain http: this computer, by name. */
 const LOOPBACK: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '[::1]']);
+/**
+ * A host that is a number: four parts for the old kind of address, brackets for the new. The URL parser writes
+ * every number so, however it was given (`2130706433` and `0x7f.1` both come out as `127.0.0.1`).
+ */
+const NUMBERED_HOST = /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[.*\])$/;
+/** The endings of names that are never out on the internet: this computer's, and the local network's own. */
+const LOCAL_ENDINGS: readonly string[] = ['.localhost', '.local', '.internal', '.home.arpa'];
+
+/**
+ * Whether a host is named the way a server out on the internet is: by a name of more than one part. A number,
+ * a name of one part and a name of the local network are not. The pinned address has such a name, and so has
+ * every address it is known to send a request on to; an answer that sends one to this computer or into the
+ * network behind it is not followed. (A name may still stand for an address in there: that is not looked up.)
+ */
+export function isPublicHost(hostname: string): boolean {
+  const name = hostname.toLowerCase().replace(/\.$/, '');
+  return (
+    name.includes('.') &&
+    !NUMBERED_HOST.test(name) &&
+    !LOCAL_ENDINGS.some((ending) => name.endsWith(ending))
+  );
+}
 
 export interface AddressRule {
   /**
@@ -40,8 +62,9 @@ export interface AddressRule {
 }
 
 /**
- * `url` as it is asked for, or `null` when it may not be: `https:` only (or loopback `http:` under `rule`), no
- * user name or password, and not too long. The fragment is dropped: it is never sent.
+ * `url` as it is asked for, or `null` when it may not be: `https:` only, to a host out on the internet (or
+ * loopback `http:` under `rule`), no user name or password, and not too long. The fragment is dropped: it is
+ * never sent.
  */
 export function allowedAddress(url: string, rule: AddressRule): string | null {
   if (url.length > MAX_ADDRESS_LENGTH || !URL.canParse(url)) {
@@ -52,7 +75,7 @@ export function allowedAddress(url: string, rule: AddressRule): string | null {
   if (parsed.username !== '' || parsed.password !== '' || parsed.href.length > MAX_ADDRESS_LENGTH) {
     return null;
   }
-  const secure = parsed.protocol === 'https:';
+  const secure = parsed.protocol === 'https:' && isPublicHost(parsed.hostname);
   const loopback =
     rule.loopbackHttp && parsed.protocol === 'http:' && LOOPBACK.has(parsed.hostname);
   return secure || loopback ? parsed.href : null;
