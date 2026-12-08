@@ -146,11 +146,14 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
     }
   }
 
+  /** Deletes the part. One that cannot be deleted stays, and is looked at again next time. */
+  const dropPart = (): Promise<void> => files.removePart().catch(() => undefined);
+
   /** The bytes kept of a download that stopped. A part with none is deleted: `absent` means nothing is there. */
   async function keptBytes(): Promise<number> {
     const bytes = files.partBytes();
     if (bytes === 0) {
-      await files.removePart();
+      await dropPart();
     }
     return bytes;
   }
@@ -174,9 +177,27 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
     settle(ok ? READY : stateOf(files.look()));
     if (ok) {
       // Beside the checked file, a part is of no more use.
-      await files.removePart().catch(() => undefined);
+      await dropPart();
     }
     return ok;
+  }
+
+  /**
+   * Says what is on the disk, as at start: a whole file that is not as it was checked is hashed before anybody may
+   * use it, and a part beside a checked file is of no more use.
+   */
+  function fromDisk(found: Found): void {
+    const mine = epoch;
+    settle(stateOf(found));
+    if (found.kind === 'whole') {
+      enqueue(async (signal) => {
+        if (!found.checked) {
+          await check(mine, signal);
+        } else if (files.partBytes() > 0) {
+          await dropPart();
+        }
+      });
+    }
   }
 
   async function fetchFile(mine: number, signal: AbortSignal): Promise<void> {
@@ -203,7 +224,7 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
     if (end.kind === 'failed') {
       logFailure(end.reason);
       if (end.reason === 'mismatch') {
-        await files.removePart();
+        await dropPart();
       }
       const bytes = await keptBytes();
       if (mine === epoch) {
@@ -230,18 +251,8 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
     }
   }
 
-  // What the last run left: a whole file that was never checked is hashed before anybody may use it, and a
-  // part beside a checked file is of no more use.
-  if (found.kind === 'whole') {
-    const mine = epoch;
-    enqueue(async (signal) => {
-      if (!found.checked) {
-        await check(mine, signal);
-      } else if (files.partBytes() > 0) {
-        await files.removePart();
-      }
-    });
-  }
+  // What the last run left.
+  fromDisk(found);
 
   return {
     model: deps.model,
@@ -287,8 +298,9 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
       settle(ABSENT);
       enqueue(async () => {
         if (!(await files.removeAll()) && mine === epoch) {
+          // Whatever stayed is said as it is: a file that is in use, for one, is still the checked file.
           console.error("Oriel: the model's file could not all be deleted.");
-          settle(stateOf(files.look()));
+          fromDisk(files.look());
         }
       });
     },

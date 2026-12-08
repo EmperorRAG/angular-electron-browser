@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -453,6 +454,26 @@ describe('remove', () => {
     await pause();
     expect(store.get()).toEqual({ kind: 'absent' });
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'says the file is still ready when it cannot be deleted',
+    async () => {
+      const store = storeWith(server().hop);
+      store.download();
+      await until(store, kind('ready'));
+      // A folder that may not be written to stands in for a file the system will not let go of.
+      chmodSync(folder, 0o500);
+      try {
+        store.remove();
+        expect(store.get()).toEqual({ kind: 'absent' });
+        expect(await until(store, kind('ready'))).toEqual({ kind: 'ready' });
+        expect(existsSync(file())).toBe(true);
+        expect(readChecked(record.read()).get(MODEL.id)?.sha256).toBe(SHA);
+      } finally {
+        chmodSync(folder, 0o700);
+      }
+    },
+  );
 
   it('deletes a part, and then a download starts from nothing', async () => {
     put(part(), OTHER.subarray(0, 3000));
