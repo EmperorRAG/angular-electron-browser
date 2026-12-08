@@ -26,9 +26,10 @@ const platform: OrielPlatform =
 /**
  * `ORIEL_SMOKE=1` is the packaging check: start, wait for the window UI's first render, say so, start the
  * engine that runs the language model, say how that went and what became of the models that came with the
- * package, and quit. It proves that the packaged files, the `oriel:` protocol, the preload and the bridge all
- * work together, that the engine's native files load from where the package put them, and that a model the
- * package was given is found and is the file that was listed.
+ * package, have the engine load the one this computer is offered, and quit. It proves that the packaged files,
+ * the `oriel:` protocol, the preload and the bridge all work together, that the engine's native files load
+ * from where the package put them, and that a model the package was given is found, is the file that was
+ * listed, and is one the engine reads from where the package keeps it.
  */
 const smoke = process.env['ORIEL_SMOKE'] === '1';
 /** Long enough for a system that looks native files over the first time they are loaded: a quarter of a minute. */
@@ -105,6 +106,8 @@ function settledAi(ai: Services['ai']): Promise<AiState> {
  * The second half of the smoke start: whether the engine starts, and what became of the models the package was
  * given. `oriel:smoke:models 1 stories-260k ready` says that one model came with this copy, that this computer
  * is offered it, and that its file hashed to what the package listed. `oriel:smoke:models 0`: none came with it.
+ * `oriel:smoke:model-ok stories-260k` then says that the host's engine read that file and has the model in
+ * memory: the host is another process than this one, and on a Mac it answers to the system for itself.
  */
 async function smokeEngine(ai: Services['ai']): Promise<void> {
   const device = await ai.probe();
@@ -116,11 +119,14 @@ async function smokeEngine(ai: Services['ai']): Promise<void> {
   const { model, status } = await settledAi(ai);
   const count = shippedModels().length;
   // A model without a source is one that came with Oriel. Its id is one the list's rules let through.
-  console.log(
-    model?.source === null
-      ? `oriel:smoke:models ${count} ${model.id} ${status.kind}`
-      : `oriel:smoke:models ${count}`,
-  );
+  if (model?.source !== null) {
+    console.log(`oriel:smoke:models ${count}`);
+    return;
+  }
+  console.log(`oriel:smoke:models ${count} ${model.id} ${status.kind}`);
+  if (status.kind === 'ready') {
+    console.log(`oriel:smoke:model-${(await ai.warm()) ? 'ok' : 'failed'} ${model.id}`);
+  }
 }
 
 async function start(): Promise<void> {

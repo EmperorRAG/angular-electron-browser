@@ -182,6 +182,11 @@ export interface Ai extends Store<AiState> {
    * computes on (`metal`, `cpu`), or with `null` when the engine does not start. For the packaging check.
    */
   probe(): Promise<string | null>;
+  /**
+   * Has that process put the offered model in memory now, whatever the setting says, and resolves with whether
+   * it is there. For the packaging check: no page can bring it about.
+   */
+  warm(): Promise<boolean>;
   /** The pages of this profile may reach the model from now on, each by what its person allows the page's site. */
   attach(profile: Pick<Profile, 'session' | 'permissions'>): void;
   /** The profile is over: its pages reach no model any more, and what was answered once in it is forgotten. */

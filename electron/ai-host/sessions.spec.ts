@@ -1298,6 +1298,76 @@ describe('the model in memory', () => {
   });
 });
 
+describe('warm', () => {
+  it('puts the model in memory once main has said that its file may be read, for nobody', async () => {
+    const { sessions, engine, loads, working, timers } = setup();
+    const load = vi.spyOn(engine, 'load');
+    await expect(sessions.warm()).resolves.toBe(true);
+    expect(loads()).toBe(1);
+    expect(load).toHaveBeenCalledWith(MODEL);
+    // It read no page's text: main is told of no site.
+    expect(working).toEqual([]);
+    // Nobody may ever ask for it: the wait to let it go has started.
+    expect(timers.filter((timer) => !timer.off).map((timer) => timer.ms)).toEqual([IDLE_UNLOAD_MS]);
+    // The page that asks next finds it there.
+    await sessions.create(page(), {});
+    expect(loads()).toBe(1);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('says yes at once when the model is in memory already', async () => {
+    const { sessions, engine, loads } = setup();
+    await sessions.create(page(), {});
+    const load = vi.spyOn(engine, 'load');
+    await expect(sessions.warm()).resolves.toBe(true);
+    expect(loads()).toBe(1);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('says no when main has named no model, and asks nothing', async () => {
+    const { sessions, engine, loads } = setup({ model: null });
+    const load = vi.spyOn(engine, 'load');
+    await expect(sessions.warm()).resolves.toBe(false);
+    expect(loads()).toBe(0);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('says no, and reads nothing, when main says that the file may not be read', async () => {
+    const { sessions, engine, failures } = setup({ mayLoad: () => false });
+    const load = vi.spyOn(engine, 'load');
+    await expect(sessions.warm()).resolves.toBe(false);
+    expect(load).not.toHaveBeenCalled();
+    expect(failures()).toBe(0);
+  });
+
+  it('says no when the file cannot be loaded, and main is told that the model failed', async () => {
+    const scripted = createScriptedEngine({ wait: () => Promise.resolve() });
+    const engine: Engine = { ...scripted, load: () => Promise.reject(new Error('no model')) };
+    const { sessions, failures } = setup({ engine });
+    await expect(sessions.warm()).resolves.toBe(false);
+    expect(failures()).toBe(1);
+    await expect(sessions.availability(page(), {})).resolves.toBe('unavailable');
+  });
+
+  it('waits its turn behind the work that is under way', async () => {
+    const { engine, release } = heldEngine();
+    const { sessions } = setup({ engine });
+    const conversation = await sessions.create(page(), {});
+    await sessions.unload();
+    const load = vi.spyOn(engine, 'load');
+    const answering = conversation.prompt(user('Is the tide in?'));
+    await settle();
+    expect(load).toHaveBeenCalledTimes(1);
+    const warming = sessions.warm();
+    await settle();
+    release();
+    await answering;
+    // The prompt had it read: the model is there when the turn comes, and nothing is read twice.
+    await expect(warming).resolves.toBe(true);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('what the engine is given', () => {
   it('is the page’s text as plain turns, whatever the text looks like', async () => {
     const { sessions, engine } = setup();

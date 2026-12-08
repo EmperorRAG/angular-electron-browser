@@ -251,6 +251,19 @@ describe('the host’s supervisor', () => {
     expect(hosts[0]?.posted).toEqual([]);
   });
 
+  it('hands on the host’s word whether it has put the model in memory, once the host listens', () => {
+    const { supervisor, hosts, heard } = setup();
+    supervisor.want(true);
+    hosts[0]?.say({ type: 'warmed', ok: true });
+    expect(heard).toEqual([]);
+    hosts[0]?.say({ type: 'ready' });
+    hosts[0]?.say({ type: 'warmed', ok: true });
+    hosts[0]?.say({ type: 'warmed', ok: 'yes' });
+    expect(heard).toEqual([{ type: 'warmed', ok: true }]);
+    // It says nothing about how the engine fares.
+    expect(supervisor.get()).toEqual({ kind: 'starting' });
+  });
+
   it('answers the host that it has heard whose text comes next', () => {
     const { hosts } = running();
     hosts[0]?.say({ type: 'busy', id: 5, origin: TIDES });

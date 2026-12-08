@@ -88,7 +88,9 @@ export type FromHost =
    * The answer to a `ping`: the host still reads its messages. `progress`: how far its engine has got, a number
    * that grows as the engine reads and writes (`Engine.progress`).
    */
-  | { readonly type: 'pong'; readonly progress: number };
+  | { readonly type: 'pong'; readonly progress: number }
+  /** The answer to a `warm`: whether the model main named is in memory now. */
+  | { readonly type: 'warmed'; readonly ok: boolean };
 
 export type FromMain =
   /** The model to answer with, or `null`: answer nobody, and let go of what is in memory. */
@@ -107,7 +109,13 @@ export type FromMain =
    * Are you there, and how far has the engine got? A host that works for a site and says nothing to this for a
    * while is taken for hung, and so is one that says for long that its engine has got no further.
    */
-  | { readonly type: 'ping' };
+  | { readonly type: 'ping' }
+  /**
+   * Put the model in memory now, as the first conversation of a page would have it done: the engine asks with
+   * `load` first, as before every load. No page can bring this about. The packaging check asks it of a
+   * packaged Oriel, to see that the host can read a model from where a package keeps it (`main.ts`).
+   */
+  | { readonly type: 'warm' };
 
 const FRAME_TOKEN = /^[0-9A-Fa-f]{32}$/;
 
@@ -190,6 +198,8 @@ export function isFromHost(value: unknown): value is FromHost {
         isCount(value['id']) &&
         isText(value['origin'], MAX_ORIGIN_LENGTH)
       );
+    case 'warmed':
+      return hasOnly(value, ['type', 'ok']) && typeof value['ok'] === 'boolean';
     default:
       return false;
   }
@@ -224,6 +234,7 @@ export function isFromMain(value: unknown): value is FromMain {
     }
     case 'unload':
     case 'ping':
+    case 'warm':
       return hasOnly(value, ['type']);
     default:
       return false;

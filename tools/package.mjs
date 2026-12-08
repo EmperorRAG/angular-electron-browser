@@ -216,6 +216,12 @@ const SMOKE_AI_OK = /^oriel:smoke:ai-ok ([a-z0-9-]+)$/;
  * stands: `oriel:smoke:models 1 stories-260k ready`. The count alone when the computer is offered none of them.
  */
 const SMOKE_MODELS = /^oriel:smoke:models (\d+)(?: (\S+) ([a-z]+))?$/;
+/**
+ * The model the AI host's engine then read and holds in memory: `oriel:smoke:model-ok stories-260k`. The host is
+ * a process of its own, and on a Mac it answers to the system for itself: that main found the file does not
+ * say that the host can read it.
+ */
+const SMOKE_MODEL_OK = /^oriel:smoke:model-ok (\S+)$/;
 /** The app gives up by itself after 60 seconds (electron/main/main.ts). This catches one that hangs. */
 const SMOKE_GUARD_MS = 90_000;
 
@@ -976,7 +982,8 @@ function checkSignature(app) {
  * Starts the packaged app the way a person would, on a profile of its own. With ORIEL_SMOKE=1 the app prints
  * `oriel:smoke:ok` once the window UI has rendered for the first time, then starts the AI host, prints
  * `oriel:smoke:ai-ok` and what the engine computes on once the engine's native files are loaded, says with
- * `oriel:smoke:models` what it made of the models that came with it (`shipped`, or none), and quits.
+ * `oriel:smoke:models` what it made of the models that came with it (`shipped`, or none), has the engine load
+ * the one this computer is offered and says `oriel:smoke:model-ok` for it, and quits.
  */
 function smokeStart(binary, shipped) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oriel-package-'));
@@ -1000,10 +1007,11 @@ function smokeStart(binary, shipped) {
   const lines = stdout.split(/\r?\n/);
   const engine = lines.map((line) => SMOKE_AI_OK.exec(line)?.[1]).find(Boolean);
   const models = lines.map((line) => SMOKE_MODELS.exec(line)).find(Boolean);
+  const loaded = lines.map((line) => SMOKE_MODEL_OK.exec(line)?.[1]).find(Boolean);
   const saidAll = run.status === 0 && lines.includes(SMOKE_OK) && engine && models;
-  const problem = saidAll ? modelsProblem(models, shipped) : smokeFailure(run, seconds);
+  const problem = saidAll ? modelsProblem(models, loaded, shipped) : smokeFailure(run, seconds);
   if (!problem) {
-    const model = models[2] ? `, the model ${models[2]} ${models[3]}` : '';
+    const model = models[2] ? `, the model ${models[2]} ${models[3]} and loaded by the host` : '';
     return `${SMOKE_OK}, the engine on ${engine}${model}, after ${seconds} s`;
   }
   const output = [stdout, run.stderr ?? '']
@@ -1018,9 +1026,9 @@ function smokeStart(binary, shipped) {
 /**
  * What is wrong with what the app said of its models, or nothing. It must have taken every model of the list,
  * and when this computer has the memory for one of them, that one must be offered, with its file hashed and
- * found to be the listed one.
+ * found to be the listed one, and the AI host's engine must have read it (`loaded`: the model it said so of).
  */
-function modelsProblem([, count, id, state], shipped) {
+function modelsProblem([, count, id, state], loaded, shipped) {
   const given = shipped?.models ?? [];
   if (Number(count) !== given.length) {
     return (
@@ -1037,6 +1045,12 @@ function modelsProblem([, count, id, state], shipped) {
   }
   if (!offered && id) {
     return `this computer has too little memory for any of the models, and was offered ${id}`;
+  }
+  if (offered && loaded !== offered.id) {
+    return (
+      `the file of ${offered.id} is the listed one, and the AI host's engine did not load it ` +
+      `(no oriel:smoke:model-ok ${offered.id}). The host reads it from beside the archive, in models/`
+    );
   }
   return null;
 }

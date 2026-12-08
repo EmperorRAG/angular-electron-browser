@@ -67,7 +67,10 @@ export type HostState =
   | { readonly kind: 'ready'; readonly device: string };
 
 /** What the host says that is for others than the supervisor. */
-export type HostRequest = Extract<FromHost, { readonly type: 'ask' | 'cancel' | 'load' }>;
+export type HostRequest = Extract<
+  FromHost,
+  { readonly type: 'ask' | 'cancel' | 'load' | 'warmed' }
+>;
 
 /** `P`: the process as whoever starts it knows it (Electron's `UtilityProcess`). */
 export interface SupervisorDeps<P extends HostProcess = HostProcess> {
@@ -82,7 +85,10 @@ export interface SupervisorDeps<P extends HostProcess = HostProcess> {
   readonly up: (process: P) => void;
   /** That host is gone, or about to be stopped: no page may be sent to it, and what it had asked is void. */
   readonly down: () => void;
-  /** A question of the host's that is not this module's to answer, or the taking back of one. */
+  /**
+   * A question of the host's that is not this module's to answer, the taking back of one, or the host's answer
+   * to something this module did not ask.
+   */
   readonly heard: (message: HostRequest) => void;
 }
 
@@ -285,6 +291,7 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
       case 'ask':
       case 'cancel':
       case 'load':
+      case 'warmed':
         if (listening) {
           deps.heard(message);
         }

@@ -83,6 +83,13 @@ export interface AiService<S> extends Store<AiState> {
    * packaged Oriel: it is the one place where the engine's native files are loaded from beside the archive.
    */
   probe(): Promise<string | null>;
+  /**
+   * Has the host put the offered model in memory now, whatever the setting says, and resolves with whether it
+   * is there: the engine runs, the model's file is the checked one, and the engine could read it. The
+   * packaging check asks this of a packaged Oriel: it is the one place where a host reads a model from where
+   * a package keeps it.
+   */
+  warm(): Promise<boolean>;
   attach(profile: AiProfile<S>): void;
   detach(session: S): void;
   close(): void;
@@ -105,8 +112,12 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
   let fileReady = files?.get().kind === 'ready';
   /** The engine's own code cannot run on this computer. Nothing changes that while the browser runs. */
   let unusable = false;
-  /** How many `probe()`s wait for the engine: the host runs for them. */
+  /** How many `probe()`s and `warm()`s wait for the host: it runs for them. */
   let probing = 0;
+  /** A `warm()` that is under way. A second one asked meanwhile gets the same answer. */
+  let warming: Promise<boolean> | null = null;
+  /** Takes the host's answer to a `warm`, while one is awaited. */
+  let warmed: ((ok: boolean) => void) | null = null;
   let closed = false;
 
   /** A session that is gone has nobody to send anywhere. */
@@ -200,6 +211,8 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
       listening = null;
       configured = false;
       telling += 1;
+      // A host that is gone has put nothing in memory.
+      warmed?.(false);
       gate.reset();
       for (const session of sessions) {
         register(session, null);
@@ -215,6 +228,9 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
           break;
         case 'load':
           void mayLoad(message.id);
+          break;
+        case 'warmed':
+          warmed?.(message.ok);
           break;
       }
     },
@@ -272,6 +288,64 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
   const stopEnabled = deps.enabled.subscribe(follow);
   follow();
 
+  function probe(): Promise<string | null> {
+    return new Promise<string | null>((resolve) => {
+      let settled = false;
+      let stop = (): void => undefined;
+      const look = (state: HostState): void => {
+        // An engine that cannot run here is known by `unusable`: its host is not wanted from then on, and
+        // the supervisor says `off` for it.
+        const over = state.kind === 'ready' || state.kind === 'stopped' || unusable;
+        // Off or starting: the answer is still to come, unless the browser is quitting.
+        if (settled || !(over || closed)) {
+          return;
+        }
+        settled = true;
+        stop();
+        probing -= 1;
+        // The host goes again unless the feature, or somebody else who waits, keeps it.
+        follow();
+        resolve(state.kind === 'ready' ? state.device : null);
+      };
+      probing += 1;
+      stop = supervisor.subscribe(look);
+      follow();
+      look(supervisor.get());
+    });
+  }
+
+  /** The host's answer to a `warm`, or no when no host listens or the one that does goes first. */
+  function hostWarmed(): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      warmed = (ok) => {
+        warmed = null;
+        resolve(ok);
+      };
+      if (!supervisor.send({ type: 'warm' })) {
+        warmed(false);
+      }
+    });
+  }
+
+  async function warmHost(): Promise<boolean> {
+    // The host is kept for the whole question: a probe by itself lets it go once the engine has answered.
+    probing += 1;
+    try {
+      if ((await probe()) === null) {
+        return false;
+      }
+      if (!configured) {
+        // The host has not been told of the model yet, or was told of none: the file is looked at once more.
+        await tell().catch(() => undefined);
+      }
+      // The host loads what it was told of, and nothing when it was told of nothing.
+      return configured && !closed && (await hostWarmed());
+    } finally {
+      probing -= 1;
+      follow();
+    }
+  }
+
   return {
     get: store.get,
     subscribe: store.subscribe,
@@ -287,30 +361,13 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
       supervisor.restart();
     },
 
-    probe() {
-      return new Promise<string | null>((resolve) => {
-        let settled = false;
-        let stop = (): void => undefined;
-        const look = (state: HostState): void => {
-          // An engine that cannot run here is known by `unusable`: its host is not wanted from then on, and
-          // the supervisor says `off` for it.
-          const over = state.kind === 'ready' || state.kind === 'stopped' || unusable;
-          // Off or starting: the answer is still to come, unless the browser is quitting.
-          if (settled || !(over || closed)) {
-            return;
-          }
-          settled = true;
-          stop();
-          probing -= 1;
-          // The host goes again unless the feature keeps it.
-          follow();
-          resolve(state.kind === 'ready' ? state.device : null);
-        };
-        probing += 1;
-        stop = supervisor.subscribe(look);
-        follow();
-        look(supervisor.get());
+    probe,
+
+    warm() {
+      warming ??= warmHost().finally(() => {
+        warming = null;
       });
+      return warming;
     },
 
     attach(profile) {

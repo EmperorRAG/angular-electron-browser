@@ -782,6 +782,142 @@ describe('a probe of the engine', () => {
   });
 });
 
+describe('warming the model', () => {
+  it('starts the host with the feature off, has it load the model it was told of, and ends it again', async () => {
+    const { ai, hosts, up } = setup({ enabled: false, file: { kind: 'ready' } });
+    expect(hosts).toHaveLength(0);
+    const warm = ai.warm();
+    expect(hosts).toHaveLength(1);
+    const host = await up();
+    // Told of the model first, then asked to load it.
+    expect(host.posted).toEqual([{ type: 'config', model: named }, { type: 'warm' }]);
+    expect(host.killed).toBe(false);
+    host.say({ type: 'warmed', ok: true });
+    await expect(warm).resolves.toBe(true);
+    expect(host.killed).toBe(true);
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('answers the engine’s question whether the file may be read, as before every load', async () => {
+    const { ai, files, up } = setup({ enabled: false, file: { kind: 'ready' } });
+    const warm = ai.warm();
+    const host = await up();
+    files.asked.length = 0;
+    host.say({ type: 'load', id: 5 });
+    await settle();
+    expect(files.asked).toEqual(['confirm']);
+    expect(host.posted.at(-1)).toEqual({ type: 'answer', id: 5, allowed: true });
+    host.say({ type: 'warmed', ok: true });
+    await expect(warm).resolves.toBe(true);
+  });
+
+  it('says what the host says', async () => {
+    const { ai, up } = setup({ enabled: false, file: { kind: 'ready' } });
+    const warm = ai.warm();
+    const host = await up();
+    host.say({ type: 'warmed', ok: false });
+    await expect(warm).resolves.toBe(false);
+  });
+
+  it('says no without asking the host when the engine does not run', async () => {
+    const { ai, hosts } = setup({ enabled: false, file: { kind: 'ready' } });
+    const warm = ai.warm();
+    hosts[0]?.say({ type: 'ready' });
+    hosts[0]?.say({ type: 'engine', state: 'failed', problem: 'native' });
+    await expect(warm).resolves.toBe(false);
+    expect(hosts[0]?.posted).not.toContainEqual({ type: 'warm' });
+    expect(hosts[0]?.killed).toBe(true);
+  });
+
+  it('says no without asking the host when there is no checked file to load', async () => {
+    for (const file of [{ kind: 'absent' }, { kind: 'partial', receivedBytes: 300 }] as const) {
+      const { ai, hosts, up } = setup({ enabled: false, file });
+      const warm = ai.warm();
+      const host = await up();
+      await expect(warm).resolves.toBe(false);
+      expect(host.posted).not.toContainEqual({ type: 'warm' });
+      // The host was told of no model at any time.
+      expect(host.posted.every((message) => message.type === 'config' && !message.model)).toBe(
+        true,
+      );
+      expect(hosts[0]?.killed).toBe(true);
+    }
+  });
+
+  it('says no for a computer that is offered no model', async () => {
+    const { ai, up } = setup({ memory: 1000 });
+    const warm = ai.warm();
+    const host = await up();
+    await expect(warm).resolves.toBe(false);
+    expect(host.posted).toEqual([]);
+  });
+
+  it('says no when the file turns out not to be the checked one', async () => {
+    const { ai, files, up } = setup({ enabled: false, file: { kind: 'ready' } });
+    files.disk.confirm = () => Promise.resolve(false);
+    const warm = ai.warm();
+    const host = await up();
+    await expect(warm).resolves.toBe(false);
+    expect(host.posted).not.toContainEqual({ type: 'warm' });
+  });
+
+  it('says no when the host goes before it has answered', async () => {
+    const { ai, up } = setup({ enabled: false, file: { kind: 'ready' } });
+    const warm = ai.warm();
+    const host = await up();
+    expect(host.posted.at(-1)).toEqual({ type: 'warm' });
+    host.exit();
+    await expect(warm).resolves.toBe(false);
+  });
+
+  it('says no when the model cannot be loaded: the host says that its engine failed', async () => {
+    const { ai, up } = setup({ enabled: false, file: { kind: 'ready' } });
+    const warm = ai.warm();
+    const host = await up();
+    host.say({ type: 'engine', state: 'failed', problem: 'model' });
+    await expect(warm).resolves.toBe(false);
+    expect(host.killed).toBe(true);
+  });
+
+  it('asks the host once for all who ask meanwhile, and anew for whoever asks afterwards', async () => {
+    const { ai, hosts, up } = setup({ enabled: false, file: { kind: 'ready' } });
+    const warms = [ai.warm(), ai.warm()];
+    const host = await up();
+    expect(host.posted.filter((message) => message.type === 'warm')).toHaveLength(1);
+    host.say({ type: 'warmed', ok: true });
+    await expect(Promise.all(warms)).resolves.toEqual([true, true]);
+    expect(host.killed).toBe(true);
+
+    const again = ai.warm();
+    expect(hosts).toHaveLength(2);
+    const next = await up();
+    next.say({ type: 'warmed', ok: true });
+    await expect(again).resolves.toBe(true);
+  });
+
+  it('leaves the host that the feature keeps, and takes no answer that nobody waits for', async () => {
+    const { ai, hosts, up } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    host.say({ type: 'warmed', ok: true });
+    const warm = ai.warm();
+    await settle();
+    expect(host.posted.at(-1)).toEqual({ type: 'warm' });
+    host.say({ type: 'warmed', ok: true });
+    await expect(warm).resolves.toBe(true);
+    expect(host.killed).toBe(false);
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('is answered with no when the browser quits first', async () => {
+    const { ai, up } = setup({ enabled: false, file: { kind: 'ready' } });
+    const warm = ai.warm();
+    const host = await up();
+    ai.close();
+    await expect(warm).resolves.toBe(false);
+    expect(host.killed).toBe(true);
+  });
+});
+
 describe('quitting', () => {
   it('ends the host, sends its pages to nobody and lets go of the file', async () => {
     const { ai, up, files, registered, enabled, hosts } = setup({ file: { kind: 'ready' } });
