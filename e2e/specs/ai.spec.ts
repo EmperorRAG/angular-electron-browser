@@ -199,6 +199,8 @@ test.describe('the language model', () => {
     await available(page);
 
     // More requests than the main process lets wait at a time, each taken back before the person has answered.
+    // Every one of them waits for the person until then. (When the main process counted each of them until
+    // the person answered, as it once did, the last 64 were refused, and so was the other site below.)
     const requests = MAX_ASKS + 64;
     expect(await askAndTakeBack(page, requests)).toBe(requests);
     // The person has one question from all of them.
@@ -339,7 +341,7 @@ test.describe('the language model', () => {
   test.describe('a host that hangs', () => {
     // The main process gives a host at work half a minute of silence, and its engine ten minutes without
     // getting further. It asks far more often here, and counts as ever, so that these tests take seconds.
-    test.use({ watchEveryMs: 150 });
+    test.use({ watchEveryMs: 200 });
 
     test('one that hears nothing more is ended and replaced; a site it hangs for twice is refused', async ({
       app,

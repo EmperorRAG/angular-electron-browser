@@ -106,9 +106,12 @@ export function keepConversations(page: Page, count: number): Promise<string[]> 
 
 /**
  * Asks for a conversation and takes the request back, `count` times over, from the page's own script. Each
- * request is with the main process before it is taken back: the page asks whether the model is there right
- * after it, a question that goes the same way behind it, and waits for that answer first. Returns how many of
- * the requests ended as taken back, which is all of them when none was answered before.
+ * request is with the main process before it is taken back. To that end the page asks twice whether the model
+ * is there, and waits for each answer. Chromium asks that by itself before it passes a request on, and the
+ * host answers a page with the answer that is under way, so the page's first answer can come before the
+ * request has gone; its second question goes the same way behind the request. Returns how many of the requests
+ * ended as taken back: the ones that still waited for the person then. A request that the main process
+ * refuses is told so before the page takes it back, and is not one of them.
  */
 export function askAndTakeBack(page: Page, count: number): Promise<number> {
   return page.evaluate(async (wanted) => {
@@ -125,6 +128,7 @@ export function askAndTakeBack(page: Page, count: number): Promise<number> {
         () => 'open',
         (error: unknown) => (error instanceof Error ? error.name : 'refused'),
       );
+      await LanguageModel.availability();
       await LanguageModel.availability();
       stop.abort();
       if ((await made) === 'AbortError') {
