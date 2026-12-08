@@ -144,7 +144,19 @@ describe('allowedAddress', () => {
 
 describe('isPublicHost', () => {
   it('goes by the name alone, whatever its case and with or without the dot at its end', () => {
-    for (const host of ['models.example', 'Models.Example', 'models.example.', 'a.b.c.example']) {
+    for (const host of [
+      'models.example',
+      'Models.Example',
+      'models.example.',
+      'a.b.c.example',
+      // A local network's ending is the whole last part of a name, not the letters it ends in.
+      'lan.example',
+      'home.example.',
+      'test.example',
+      'files.xlan',
+      'box.athome',
+      'my.intranets',
+    ]) {
       expect(isPublicHost(host), host).toBe(true);
     }
     for (const host of [
@@ -159,6 +171,13 @@ describe('isPublicHost', () => {
       'printer.local.',
       'nas.home.arpa',
       'build.internal',
+      'localhost.localdomain',
+      'wiki.intranet',
+      'db.private',
+      'nas.home',
+      'Files.LAN.',
+      'wiki.corp',
+      'app.test',
       '127.0.0.1',
       '10.1.2.3',
       '[::1]',
