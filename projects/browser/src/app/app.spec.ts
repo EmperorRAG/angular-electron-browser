@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { mockBridge } from '../testing/mock';
 import { App } from './app';
 import { PageLanding } from './focus/page-landing';
+import { PAGE_ICONS } from './shell/page-icons';
 import { BrowserState } from './state/browser-state';
 
 async function render() {
@@ -17,6 +18,23 @@ describe('App', () => {
     const tabs = [...fixture.nativeElement.querySelectorAll('[role="tab"]')] as HTMLElement[];
     expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(['New tab']);
     expect(tabs[0]?.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it("draws a tab on one of Oriel's pages with that page's icon, and a site's tab with the site's own", async () => {
+    const fixture = await render();
+    const bridge = mockBridge();
+    const site = await bridge.invoke('tab:new', { url: 'https://example.com/' });
+    bridge.patchTab(site, { favicon: 'oriel://chrome/_favicon/example' });
+    await bridge.invoke('tab:new', { url: 'oriel://history/' });
+    await fixture.whenStable();
+    const icons = [...fixture.nativeElement.querySelectorAll('[role="tab"] img.ori-favicon')].map(
+      (icon) => (icon as HTMLImageElement).getAttribute('src'),
+    );
+    expect(icons).toEqual([
+      PAGE_ICONS.newtab,
+      'oriel://chrome/_favicon/example',
+      PAGE_ICONS.history,
+    ]);
   });
 
   it('tells the main process when it has rendered and where the page goes', async () => {

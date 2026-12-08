@@ -23,6 +23,7 @@ import { Dialogs } from './shell/dialogs/dialogs';
 import { FindBand } from './shell/find-band/find-band';
 import { Notices } from './shell/notices/notices';
 import { PageSlot } from './shell/page-slot';
+import { withPageIcons } from './shell/page-icons';
 import { PromptLayer } from './shell/prompt-layer/prompt-layer';
 import { SiteInfo } from './shell/site-info/site-info';
 import { ToolbarActions } from './shell/toolbar-actions/toolbar-actions';
@@ -75,6 +76,8 @@ export class App {
   protected readonly pageFullscreen = computed(() => this.state.window().pageFullscreen);
   protected readonly settings = this.state.settings;
   protected readonly tabs = this.state.tabs;
+  /** The tabs as the strip shows them: a tab on one of Oriel's pages carries that page's icon. */
+  protected readonly stripTabs = computed(() => withPageIcons(this.tabs()));
   protected readonly active = this.state.activeTab;
   /** Follows the main process, and shows a click at once while its answer is on the way. */
   protected readonly selectedId = linkedSignal(() => this.state.activeId() ?? undefined);

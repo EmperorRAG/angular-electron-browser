@@ -20,6 +20,10 @@ const SECOND = `${SITE}/second`;
 const ICON = `${SITE}/icon`;
 const TONE = `${SITE}/tone`;
 const HISTORY_URL = 'oriel://history/';
+/** An icon the main process fetched for a site, as the window UI is given it. */
+const SERVED_ICON = /^oriel:\/\/chrome\/_favicon\/[0-9a-f]{32}$/;
+/** An icon the window UI draws itself, from the library's icon set. */
+const DRAWING = /^data:image\/svg\+xml,/;
 const SETTINGS_URL = 'oriel://settings/';
 
 /** The tabs as the main process holds them, in strip order. */
@@ -382,6 +386,51 @@ test.describe('Oriel’s own pages', () => {
       .poll(() => stripNames(ui))
       .toEqual(['Hello fixture', 'History', 'Second page', 'Settings']);
     await expect(ui.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible();
+  });
+
+  test('a tab on one of them shows that page’s icon, where a site’s tab shows the site’s own or the globe', async ({
+    app,
+    ui,
+  }) => {
+    await show(app, ui, HELLO);
+    await openTab(app, ui, ICON);
+    await chooseInOrielMenu(ui, 'History');
+    await ui.getByRole('button', { name: 'New tab', exact: true }).click();
+    await expect
+      .poll(() => stripNames(ui))
+      .toEqual(['Hello fixture', 'Icon check', 'History', 'New tab']);
+    await expect.poll(async () => (await tabsOf(ui))[1]?.favicon ?? '').toMatch(SERVED_ICON);
+
+    /** Each tab's icon in strip order: its address, and whether the image was drawn. */
+    const icons = (): Promise<{ src: string; drawn: boolean }[]> =>
+      ui
+        .getByRole('tab')
+        .locator('img.ori-favicon')
+        .evaluateAll((images) =>
+          images.map((image) => ({
+            src: image.getAttribute('src') ?? '',
+            drawn:
+              (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0,
+          })),
+        );
+    // Drawn, each of them: the window UI's content security policy lets these images through.
+    await expect
+      .poll(async () => (await icons()).map((icon) => icon.drawn))
+      .toEqual([true, true, true, true]);
+    const [globe, site, history, newTab] = (await icons()).map((icon) => icon.src);
+    // A site without an icon keeps the globe, and a site with one shows it: the main process fetched it.
+    expect(globe).toMatch(DRAWING);
+    expect(site).toMatch(SERVED_ICON);
+    // Oriel's pages have an icon each, which the window UI draws itself: nothing is fetched for them.
+    expect(history).toMatch(DRAWING);
+    expect(newTab).toMatch(DRAWING);
+    expect(new Set([globe, history, newTab]).size).toBe(3);
+    expect((await tabsOf(ui)).map((tab) => tab.favicon === null)).toEqual([
+      true,
+      false,
+      true,
+      true,
+    ]);
   });
 });
 
