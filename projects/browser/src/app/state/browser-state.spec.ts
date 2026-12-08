@@ -244,6 +244,24 @@ describe('BrowserState', () => {
       bridge.emit('state', { slice: 'tabs', rev: 2, value: next });
       expect(state.activeId()).toBe('mock-3');
     });
+
+    it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf', 'isPrototypeOf'])(
+      'ignores an event for %j, a name every object inherits, without an error',
+      async (slice) => {
+        const state = await loaded();
+        const bridge = mockBridge();
+        const before = readAll(state);
+
+        expect(() =>
+          bridge.emit('state', {
+            slice,
+            rev: 99,
+            value: { tabs: [], activeId: null, canReopenClosed: true },
+          } as unknown as StateEvent),
+        ).not.toThrow();
+        expect(readAll(state)).toEqual(before);
+      },
+    );
   });
 
   describe('a snapshot that arrives after an event', () => {

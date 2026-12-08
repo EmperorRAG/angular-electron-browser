@@ -79,10 +79,16 @@ export class BrowserState {
     }
   }
 
-  /** A slice is replaced whole, and only by a newer revision: a late snapshot never undoes an event. */
+  /**
+   * A slice is replaced whole, and only by a newer revision: a late snapshot never undoes an event. An event
+   * for a name that is no slice is dropped, and so is one for a name every object inherits (`valueOf`).
+   */
   private apply(event: StateEvent): void {
-    const slice = this.slices[event.slice] as WritableSignal<Revisioned<unknown>> | undefined;
-    if (slice && event.rev > slice().rev) {
+    if (!Object.hasOwn(this.slices, event.slice)) {
+      return;
+    }
+    const slice = this.slices[event.slice] as WritableSignal<Revisioned<unknown>>;
+    if (event.rev > slice().rev) {
       slice.set({ rev: event.rev, value: event.value });
     }
   }
