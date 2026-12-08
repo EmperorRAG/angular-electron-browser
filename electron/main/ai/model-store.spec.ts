@@ -1,0 +1,553 @@
+import { createHash } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Timers } from '../ipc/throttle';
+import { createMemoryStorage } from '../persistence/memory-storage';
+import type { JsonFile } from '../services';
+import type { FileState } from './ai-state';
+import type { CatalogueModel } from './catalogue';
+import { FIRST_WAIT_MS } from './download-rules';
+import type { Hop, HopAnswer } from './model-download';
+import { readChecked } from './model-files';
+import { createModelStore, type ModelStore, type ModelStoreDeps } from './model-store';
+
+const root = mkdtempSync(path.join(os.tmpdir(), 'oriel-model-store-'));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+function bytesOf(seed: number, length = 8192): Uint8Array {
+  const bytes = new Uint8Array(length);
+  let state = seed;
+  for (let at = 0; at < length; at++) {
+    state = (state * 1103515245 + 12345) >>> 0;
+    bytes[at] = state >>> 24;
+  }
+  return bytes;
+}
+
+const BYTES = bytesOf(21);
+const OTHER = bytesOf(22);
+const SIZE = BYTES.length;
+const SHA = createHash('sha256').update(BYTES).digest('hex');
+const PINNED = 'https://models.example/fieldwork/resolve/0123abcd/small.gguf';
+
+const MODEL: CatalogueModel = {
+  id: 'fieldwork-small',
+  name: 'Fieldwork Small',
+  publisher: 'Fieldwork',
+  licence: 'Apache License 2.0',
+  file: 'fieldwork-small.gguf',
+  sizeBytes: SIZE,
+  sha256: SHA,
+  url: PINNED,
+  minMemoryBytes: 1,
+  format: 'gemma4',
+  contextTokens: 2048,
+};
+
+const never = (): Promise<never> => new Promise(() => undefined);
+
+interface Serve {
+  /** What the server sends: the file's bytes, or other bytes of the same length. */
+  readonly bytes?: Uint8Array;
+  readonly status?: number;
+  /** After this many bytes of the body, it goes silent until the request is aborted. */
+  readonly holdAt?: number;
+}
+
+/** A server of the file that honours `Range`, and notes the `Range` of each request. */
+function server(serve: () => Serve = () => ({})) {
+  const ranges: (string | null)[] = [];
+  const hop: Hop = async (_url, request) => {
+    const range = request.headers['Range'] ?? null;
+    ranges.push(range);
+    const { bytes = BYTES, status, holdAt } = serve();
+    const from = range ? Number(/^bytes=(\d+)-$/.exec(range)?.[1]) : 0;
+    const answer: HopAnswer = {
+      status: status ?? (range ? 206 : 200),
+      header: (name) =>
+        name === 'content-range' && range
+          ? `bytes ${from}-${SIZE - 1}/${SIZE}`
+          : name === 'content-length'
+            ? String(SIZE - from)
+            : null,
+      body: (async function* () {
+        for (let at = from; at < SIZE; at += 1024) {
+          if (holdAt !== undefined && at >= holdAt) {
+            await new Promise((resolve) => request.signal.addEventListener('abort', resolve));
+            throw new Error('net::ERR_ABORTED');
+          }
+          yield bytes.subarray(at, Math.min(at + 1024, SIZE));
+        }
+      })(),
+      cancel: () => undefined,
+    };
+    return answer;
+  };
+  return { hop, ranges };
+}
+
+/** Real timers, except that a wait between tries passes at once. */
+const QUICK: Timers = {
+  now: () => performance.now(),
+  setTimeout: (run, ms) => setTimeout(run, ms >= FIRST_WAIT_MS ? 0 : ms),
+  clearTimeout: (handle) => clearTimeout(handle as Parameters<typeof clearTimeout>[0]),
+};
+
+let folder: string;
+let record: JsonFile;
+let count = 0;
+const open: ModelStore[] = [];
+
+beforeEach(() => {
+  folder = path.join(root, `case-${++count}`, 'models');
+  record = createMemoryStorage().file('ai');
+  for (const each of open.splice(0)) {
+    each.close();
+  }
+});
+
+const file = (): string => path.join(folder, MODEL.file);
+const part = (): string => `${file()}.part`;
+
+function put(where: string, bytes: Uint8Array): void {
+  mkdirSync(path.dirname(where), { recursive: true });
+  writeFileSync(where, bytes);
+}
+
+function storeWith(hop: Hop, change: Partial<ModelStoreDeps> = {}): ModelStore {
+  const store = createModelStore({
+    model: MODEL,
+    folder,
+    record,
+    hop,
+    rule: { loopbackHttp: false },
+    freeBytes: () => undefined,
+    timers: QUICK,
+    stallMs: 500,
+    ...change,
+  });
+  open.push(store);
+  return store;
+}
+
+/** Resolves with the store's state once `wanted` holds for it. */
+function until(store: ModelStore, wanted: (state: FileState) => boolean): Promise<FileState> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`still ${JSON.stringify(store.get())}`)), 5000);
+    const look = (state: FileState): boolean => {
+      if (!wanted(state)) {
+        return false;
+      }
+      clearTimeout(timer);
+      stop();
+      resolve(state);
+      return true;
+    };
+    const stop = store.subscribe(look);
+    look(store.get());
+  });
+}
+
+const kind =
+  (...kinds: FileState['kind'][]) =>
+  (state: FileState): boolean =>
+    kinds.includes(state.kind);
+
+/** Gives the store time to do something it should not do: a test that waits for what it should do polls. */
+const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 50));
+
+/** Waits until the disk is as `expected` says. */
+const onDisk = (expected: () => void): Promise<void> =>
+  vi.waitFor(expected, { timeout: 5000, interval: 10 });
+
+describe('the model store at start', () => {
+  it('finds nothing', () => {
+    expect(storeWith(server().hop).get()).toEqual({ kind: 'absent' });
+  });
+
+  it('finds the part a download left, by its length', () => {
+    put(part(), BYTES.subarray(0, 3000));
+    expect(storeWith(server().hop).get()).toEqual({ kind: 'partial', receivedBytes: 3000 });
+  });
+
+  it('finds the checked file ready, without hashing it, and lets a stray part go', async () => {
+    const first = storeWith(server().hop);
+    first.download();
+    await until(first, kind('ready'));
+    put(part(), BYTES.subarray(0, 10));
+    const again = storeWith(server().hop);
+    expect(again.get()).toEqual({ kind: 'ready' });
+    expect(again.path()).toBe(file());
+    await onDisk(() => expect(existsSync(part())).toBe(false));
+  });
+
+  it('hashes a whole file that has no record before anybody may use it', async () => {
+    put(file(), BYTES);
+    const store = storeWith(server().hop);
+    expect(store.get()).toEqual({ kind: 'checking' });
+    expect(store.path()).toBeNull();
+    await until(store, kind('ready'));
+    expect(readChecked(record.read()).get(MODEL.id)?.sha256).toBe(SHA);
+  });
+
+  it('deletes a whole file that hashes wrong', async () => {
+    put(file(), OTHER);
+    const store = storeWith(server().hop);
+    expect(store.get()).toEqual({ kind: 'checking' });
+    expect(await until(store, kind('absent'))).toEqual({ kind: 'absent' });
+    expect(existsSync(file())).toBe(false);
+  });
+
+  it('fetches nothing by itself', async () => {
+    const { hop, ranges } = server();
+    put(part(), BYTES.subarray(0, 3000));
+    const store = storeWith(hop);
+    await pause();
+    expect(ranges).toEqual([]);
+    expect(store.get().kind).toBe('partial');
+  });
+});
+
+describe('download', () => {
+  it('fetches the file, checks it and puts it in place', async () => {
+    const { hop, ranges } = server();
+    const store = storeWith(hop);
+    const seen: FileState[] = [];
+    store.subscribe((state) => seen.push(state));
+    store.download();
+    expect(store.get()).toEqual({ kind: 'downloading', receivedBytes: 0 });
+    await until(store, kind('ready'));
+    expect(ranges).toEqual([null]);
+    expect(readFileSync(file())).toEqual(Buffer.from(BYTES));
+    expect(existsSync(part())).toBe(false);
+    expect(readChecked(record.read()).get(MODEL.id)).toEqual({
+      size: SIZE,
+      mtimeMs: statSync(file()).mtimeMs,
+      sha256: SHA,
+    });
+    expect(store.path()).toBe(file());
+    expect(seen.map((each) => each.kind)).toContain('checking');
+    // Nothing of the file's place, its address or its server is in what the window UI is told.
+    const told = JSON.stringify(seen);
+    expect(told).not.toContain(folder);
+    expect(told).not.toContain('models.example');
+  });
+
+  it('goes on from a part, asking for the rest', async () => {
+    put(part(), BYTES.subarray(0, 3000));
+    const { hop, ranges } = server();
+    const store = storeWith(hop);
+    store.download();
+    expect(store.get()).toEqual({ kind: 'downloading', receivedBytes: 3000 });
+    await until(store, kind('ready'));
+    expect(ranges).toEqual(['bytes=3000-']);
+  });
+
+  it('starts only from absent, partial or failed', async () => {
+    const { hop, ranges } = server(() => ({ holdAt: 2048 }));
+    const store = storeWith(hop);
+    store.download();
+    store.download();
+    await until(store, (state) => state.kind === 'downloading' && state.receivedBytes === 2048);
+    expect(ranges).toEqual([null]);
+    store.remove();
+    await onDisk(() => expect(existsSync(part())).toBe(false));
+    expect(store.get()).toEqual({ kind: 'absent' });
+
+    const ready = storeWith(server().hop);
+    ready.download();
+    await until(ready, kind('ready'));
+    const later = server();
+    const again = storeWith(later.hop);
+    again.download();
+    await pause();
+    expect(later.ranges).toEqual([]);
+    expect(again.get()).toEqual({ kind: 'ready' });
+  });
+
+  it('fails as gone when the server no longer has the file, keeping the part', async () => {
+    put(part(), BYTES.subarray(0, 3000));
+    const store = storeWith(server(() => ({ status: 404 })).hop);
+    store.download();
+    expect(await until(store, kind('failed'))).toEqual({
+      kind: 'failed',
+      reason: 'gone',
+      receivedBytes: 3000,
+    });
+  });
+
+  it('fails as a mismatch when the bytes are not the pinned file, and keeps nothing of them', async () => {
+    const store = storeWith(server(() => ({ bytes: OTHER })).hop);
+    store.download();
+    expect(await until(store, kind('failed'))).toEqual({
+      kind: 'failed',
+      reason: 'mismatch',
+      receivedBytes: 0,
+    });
+    expect(existsSync(part())).toBe(false);
+    expect(existsSync(file())).toBe(false);
+    expect(record.read()).toBeUndefined();
+  });
+
+  it('can be tried again after it failed', async () => {
+    let calls = 0;
+    const store = storeWith(server(() => (++calls === 1 ? { status: 410 } : {})).hop);
+    store.download();
+    await until(store, kind('failed'));
+    store.download();
+    await until(store, kind('ready'));
+  });
+
+  it('fails as space when the disk has no room for the rest', async () => {
+    const store = storeWith(server().hop, { freeBytes: () => 0 });
+    store.download();
+    expect(await until(store, kind('failed'))).toEqual({
+      kind: 'failed',
+      reason: 'space',
+      receivedBytes: 0,
+    });
+  });
+
+  it('shows progress at most ten times a second, and never loses the last', async () => {
+    let clock = 1000;
+    const waiting = new Map<number, { readonly at: number; readonly run: () => void }>();
+    let handles = 0;
+    const timers: Timers = {
+      now: () => clock,
+      setTimeout: (run, ms) => {
+        waiting.set(++handles, { at: clock + ms, run });
+        return handles;
+      },
+      clearTimeout: (handle) => {
+        waiting.delete(handle as number);
+      },
+    };
+    const store = storeWith(server(() => ({ holdAt: 5 * 1024 })).hop, {
+      timers,
+      stallMs: 10_000_000,
+    });
+    const shown: number[] = [];
+    store.subscribe((state) => {
+      if (state.kind === 'downloading') {
+        shown.push(state.receivedBytes);
+      }
+    });
+    store.download();
+    // The download writes five pieces while the clock stands still.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(shown).toEqual([0, 0]);
+    clock += 100;
+    for (const [handle, timer] of [...waiting]) {
+      if (timer.at <= clock) {
+        waiting.delete(handle);
+        timer.run();
+      }
+    }
+    expect(shown).toEqual([0, 0, 5 * 1024]);
+    expect(store.get()).toEqual({ kind: 'downloading', receivedBytes: 5 * 1024 });
+    store.cancel();
+    expect(store.get()).toEqual({ kind: 'partial', receivedBytes: 5 * 1024 });
+  });
+});
+
+describe('cancel', () => {
+  it('stops the download and keeps what arrived, which the next download goes on from', async () => {
+    const holding = server(() => ({ holdAt: 4096 }));
+    const store = storeWith(holding.hop);
+    store.download();
+    await until(store, (state) => state.kind === 'downloading' && state.receivedBytes === 4096);
+    store.cancel();
+    store.cancel();
+    expect(store.get()).toEqual({ kind: 'partial', receivedBytes: 4096 });
+    await pause();
+    expect(store.get()).toEqual({ kind: 'partial', receivedBytes: 4096 });
+    expect(statSync(part()).size).toBe(4096);
+
+    const resumed = server();
+    const next = storeWith(resumed.hop);
+    expect(next.get()).toEqual({ kind: 'partial', receivedBytes: 4096 });
+    next.download();
+    await until(next, kind('ready'));
+    expect(resumed.ranges).toEqual(['bytes=4096-']);
+    expect(readFileSync(file())).toEqual(Buffer.from(BYTES));
+  });
+
+  it('leaves nothing when nothing had arrived', async () => {
+    const store = storeWith(server(() => ({ holdAt: 0 })).hop);
+    store.download();
+    await until(store, (state) => state.kind === 'downloading' && existsSync(part()));
+    store.cancel();
+    expect(store.get()).toEqual({ kind: 'absent' });
+    // Not even an empty part is left.
+    await onDisk(() => expect(existsSync(part())).toBe(false));
+    expect(store.get()).toEqual({ kind: 'absent' });
+  });
+
+  it('does nothing unless a download runs', async () => {
+    put(part(), BYTES.subarray(0, 100));
+    const store = storeWith(server().hop);
+    store.cancel();
+    expect(store.get()).toEqual({ kind: 'partial', receivedBytes: 100 });
+  });
+
+  it('lets a download start again at once', async () => {
+    const holding = server(() => ({ holdAt: 2048 }));
+    const store = storeWith(holding.hop);
+    store.download();
+    await until(store, (state) => state.kind === 'downloading' && state.receivedBytes === 2048);
+    store.cancel();
+    store.download();
+    store.cancel();
+    store.download();
+    await until(store, (state) => state.kind === 'downloading' && state.receivedBytes === 2048);
+    // One download at a time touched the part: it holds what one server sent, from its start.
+    store.cancel();
+    await pause();
+    expect(readFileSync(part())).toEqual(Buffer.from(BYTES.subarray(0, 2048)));
+    expect(store.get()).toEqual({ kind: 'partial', receivedBytes: 2048 });
+  });
+});
+
+describe('remove', () => {
+  it('deletes the checked file and its record', async () => {
+    const store = storeWith(server().hop);
+    store.download();
+    await until(store, kind('ready'));
+    store.remove();
+    expect(store.get()).toEqual({ kind: 'absent' });
+    expect(store.path()).toBeNull();
+    await onDisk(() => expect(existsSync(file())).toBe(false));
+    expect(record.read()).toBeUndefined();
+  });
+
+  it('stops a download and deletes what arrived', async () => {
+    const store = storeWith(server(() => ({ holdAt: 4096 })).hop);
+    store.download();
+    await until(store, (state) => state.kind === 'downloading' && state.receivedBytes === 4096);
+    store.remove();
+    store.remove();
+    expect(store.get()).toEqual({ kind: 'absent' });
+    await onDisk(() => expect(existsSync(part())).toBe(false));
+    await pause();
+    expect(store.get()).toEqual({ kind: 'absent' });
+  });
+
+  it('stops the check of a file found at start, and deletes it', async () => {
+    put(file(), BYTES);
+    const store = storeWith(server().hop);
+    expect(store.get()).toEqual({ kind: 'checking' });
+    store.remove();
+    expect(store.get()).toEqual({ kind: 'absent' });
+    await onDisk(() => expect(existsSync(file())).toBe(false));
+    await pause();
+    expect(store.get()).toEqual({ kind: 'absent' });
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'says the file is still ready when it cannot be deleted',
+    async () => {
+      const store = storeWith(server().hop);
+      store.download();
+      await until(store, kind('ready'));
+      // A folder that may not be written to stands in for a file the system will not let go of.
+      chmodSync(folder, 0o500);
+      try {
+        store.remove();
+        expect(store.get()).toEqual({ kind: 'absent' });
+        expect(await until(store, kind('ready'))).toEqual({ kind: 'ready' });
+        expect(existsSync(file())).toBe(true);
+        expect(readChecked(record.read()).get(MODEL.id)?.sha256).toBe(SHA);
+      } finally {
+        chmodSync(folder, 0o700);
+      }
+    },
+  );
+
+  it('deletes a part, and then a download starts from nothing', async () => {
+    put(part(), OTHER.subarray(0, 3000));
+    const { hop, ranges } = server();
+    const store = storeWith(hop);
+    store.remove();
+    store.download();
+    await until(store, kind('ready'));
+    expect(ranges).toEqual([null]);
+  });
+});
+
+describe('confirm', () => {
+  it('says yes at once for the file as it was checked', async () => {
+    const store = storeWith(server().hop);
+    store.download();
+    await until(store, kind('ready'));
+    expect(await store.confirm()).toBe(true);
+    expect(store.get()).toEqual({ kind: 'ready' });
+  });
+
+  it('hashes the file again when its time changed, and keeps it when it still is the pinned file', async () => {
+    const store = storeWith(server().hop);
+    store.download();
+    await until(store, kind('ready'));
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(file(), later, later);
+    const seen: FileState['kind'][] = [];
+    store.subscribe((state) => seen.push(state.kind));
+    expect(await store.confirm()).toBe(true);
+    expect(seen).toEqual(['checking', 'ready']);
+    expect(readChecked(record.read()).get(MODEL.id)?.mtimeMs).toBe(statSync(file()).mtimeMs);
+  });
+
+  it('deletes a file that was changed into another, and says no', async () => {
+    const store = storeWith(server().hop);
+    store.download();
+    await until(store, kind('ready'));
+    writeFileSync(file(), OTHER);
+    expect(await store.confirm()).toBe(false);
+    expect(store.get()).toEqual({ kind: 'absent' });
+    expect(store.path()).toBeNull();
+    expect(existsSync(file())).toBe(false);
+  });
+
+  it('says no unless the file is ready', async () => {
+    expect(await storeWith(server().hop).confirm()).toBe(false);
+  });
+
+  it('says no when the file is removed while it is checked', async () => {
+    const store = storeWith(server().hop);
+    store.download();
+    await until(store, kind('ready'));
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(file(), later, later);
+    const answer = store.confirm();
+    store.remove();
+    expect(await answer).toBe(false);
+    expect(store.get()).toEqual({ kind: 'absent' });
+  });
+});
+
+describe('close', () => {
+  it('stops the download, keeps the part, and changes nothing afterwards', async () => {
+    const { hop } = server(() => ({ holdAt: 3072 }));
+    const store = storeWith(hop);
+    store.download();
+    await until(store, (state) => state.kind === 'downloading' && state.receivedBytes === 3072);
+    store.close();
+    store.remove();
+    store.download();
+    await pause();
+    expect(store.get()).toEqual({ kind: 'downloading', receivedBytes: 3072 });
+    expect(statSync(part()).size).toBe(3072);
+    expect(storeWith(server().hop).get()).toEqual({ kind: 'partial', receivedBytes: 3072 });
+  });
+});

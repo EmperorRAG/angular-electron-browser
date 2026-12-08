@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { CATALOGUE, type CatalogueModel, describeModel, pickModel } from './catalogue';
+import {
+  CATALOGUE,
+  type CatalogueModel,
+  describeModel,
+  isModelId,
+  isPlainFileName,
+  pickModel,
+  readCatalogue,
+} from './catalogue';
 
 const GIB = 1024 ** 3;
 
@@ -98,5 +106,112 @@ describe('describeModel', () => {
 
   it('names no source for a model that came with Oriel', () => {
     expect(describeModel(model('large', GIB), true).source).toBeNull();
+  });
+});
+
+describe('readCatalogue', () => {
+  const entry = (change: Record<string, unknown> = {}): Record<string, unknown> => ({
+    ...model('fixture-small', 1),
+    ...change,
+  });
+
+  it('reads a catalogue written as JSON, in its order', () => {
+    expect(readCatalogue(JSON.parse(JSON.stringify(CATALOGUE)))).toEqual(CATALOGUE);
+    const list = [entry(), entry({ id: 'fixture-tiny', file: 'fixture-tiny.gguf' })];
+    expect(readCatalogue(list)?.map((each) => each.id)).toEqual(['fixture-small', 'fixture-tiny']);
+    expect(readCatalogue([])).toEqual([]);
+    // A test catalogue fetches from the fixture site; whether it may is the download's rule to decide.
+    const local = entry({ url: 'http://127.0.0.1:4310/models/a/small.gguf' });
+    expect(readCatalogue([local])).toHaveLength(1);
+  });
+
+  it('reads nothing that is not a list of models', () => {
+    for (const value of [null, undefined, 'models', 42, {}, { models: [entry()] }]) {
+      expect(readCatalogue(value), JSON.stringify(value)).toBeNull();
+    }
+    const many = Array.from({ length: 17 }, (_, at) =>
+      entry({ id: `m${at}`, file: `m${at}.gguf` }),
+    );
+    expect(readCatalogue(many.slice(0, 16))).toHaveLength(16);
+    expect(readCatalogue(many)).toBeNull();
+  });
+
+  it('refuses the whole catalogue for one entry that is not as it should be', () => {
+    const wrong: Record<string, unknown>[] = [
+      { id: 'Fieldwork' },
+      { id: '../small' },
+      { id: '__proto__' },
+      { id: '' },
+      { id: 7 },
+      { name: '' },
+      { name: '   ' },
+      { name: 'Small\nmodel' },
+      { publisher: 'x'.repeat(201) },
+      { licence: null },
+      { file: '../small.gguf' },
+      { file: 'models/small.gguf' },
+      { file: 'small.gguf/' },
+      { file: '.gguf' },
+      { file: 'small.bin' },
+      { file: `${'a'.repeat(124)}.gguf` },
+      { sizeBytes: 0 },
+      { sizeBytes: 1.5 },
+      { sizeBytes: '1024' },
+      { sizeBytes: 2 ** 53 },
+      { sha256: 'A'.repeat(64) },
+      { sha256: 'a'.repeat(63) },
+      { url: 'ftp://models.example/small.gguf' },
+      { url: 'https://user:pw@models.example/small.gguf' },
+      { url: 'not an address' },
+      { url: `https://models.example/${'a'.repeat(2048)}` },
+      { minMemoryBytes: -1 },
+      { format: 'chatml' },
+      { contextTokens: 0 },
+      { contextTokens: 2 ** 21 },
+    ];
+    for (const change of wrong) {
+      expect(readCatalogue([entry(change)]), JSON.stringify(change)).toBeNull();
+    }
+    expect(readCatalogue([entry(), 'second'])).toBeNull();
+    expect(readCatalogue([[entry()]])).toBeNull();
+  });
+
+  it('refuses an entry with a field too many or one missing', () => {
+    expect(readCatalogue([entry({ extra: true })])).toBeNull();
+    const { contextTokens: _dropped, ...missing } = entry();
+    expect(readCatalogue([missing])).toBeNull();
+    expect(readCatalogue([entry({ contextTokens: undefined })])).toBeNull();
+  });
+
+  it('refuses two models with one id or one file', () => {
+    expect(readCatalogue([entry(), entry({ file: 'other.gguf' })])).toBeNull();
+    expect(readCatalogue([entry(), entry({ id: 'other' })])).toBeNull();
+  });
+});
+
+describe('isModelId and isPlainFileName', () => {
+  it('take the ids and the file names of the catalogue', () => {
+    for (const each of CATALOGUE) {
+      expect(isModelId(each.id), each.id).toBe(true);
+      expect(isPlainFileName(each.file), each.file).toBe(true);
+    }
+  });
+
+  it('take no name that could reach outside the folder it is joined to', () => {
+    for (const name of [
+      '..',
+      '.gguf',
+      '../a.gguf',
+      'a/b.gguf',
+      'a\\b.gguf',
+      'a.gguf\0',
+      'a b.gguf',
+      '',
+    ]) {
+      expect(isPlainFileName(name), name).toBe(false);
+    }
+    for (const id of ['', '-a', '.a', 'A', 'a/b', 'a_b', 'a'.repeat(65), '__proto__']) {
+      expect(isModelId(id), id).toBe(false);
+    }
   });
 });

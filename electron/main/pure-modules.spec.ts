@@ -77,6 +77,11 @@ describe('module boundaries', () => {
       'electron/main/sessions/cookie-policy.ts',
       'electron/main/ai/catalogue.ts',
       'electron/main/ai/ai-state.ts',
+      'electron/main/ai/ai.ts',
+      'electron/main/ai/download-rules.ts',
+      'electron/main/ai/model-files.ts',
+      'electron/main/ai/model-download.ts',
+      'electron/main/ai/model-store.ts',
     ];
     for (const file of pure) {
       expect(importsElectron(path.join(ROOT, file)), file).toBe(false);

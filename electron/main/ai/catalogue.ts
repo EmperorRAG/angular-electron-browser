@@ -85,6 +85,122 @@ export function pickModel(
   return catalogue.find((model) => totalMemoryBytes >= model.minMemoryBytes) ?? null;
 }
 
+/** A model's id: what names it in the catalogue and in the record of what was checked. */
+export function isModelId(id: string): boolean {
+  return /^[a-z0-9][a-z0-9.-]{0,63}$/.test(id);
+}
+
+/** One part of a path and nothing more, ending in `.gguf`: joined to a folder, it names a file in that folder. */
+export function isPlainFileName(name: string): boolean {
+  return name.length <= 128 && /^[\w-][\w.-]*\.gguf$/.test(name);
+}
+
+/** The most models a catalogue given as JSON may list. */
+const MAX_MODELS = 16;
+const MAX_TEXT_LENGTH = 200;
+const MAX_URL_LENGTH = 2048;
+const MAX_CONTEXT_TOKENS = 1 << 20;
+const FIELDS: readonly (keyof CatalogueModel)[] = [
+  'id',
+  'name',
+  'publisher',
+  'licence',
+  'file',
+  'sizeBytes',
+  'sha256',
+  'url',
+  'minMemoryBytes',
+  'format',
+  'contextTokens',
+];
+
+const isText = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  value.trim() !== '' &&
+  value.length <= MAX_TEXT_LENGTH &&
+  !/[\u0000-\u001f\u007f]/.test(value);
+
+const isCount = (value: unknown, least: number, most = Number.MAX_SAFE_INTEGER): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= least && value <= most;
+
+/** An address a file can be fetched from: http or https, without a user name or a password. */
+function isFileAddress(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > MAX_URL_LENGTH || !URL.canParse(value)) {
+    return false;
+  }
+  const url = new URL(value);
+  return (
+    (url.protocol === 'https:' || url.protocol === 'http:') &&
+    url.username === '' &&
+    url.password === ''
+  );
+}
+
+function readModel(value: unknown): CatalogueModel | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const entry = value as Readonly<Record<string, unknown>>;
+  const keys = Object.keys(entry);
+  if (keys.length !== FIELDS.length || !FIELDS.every((field) => Object.hasOwn(entry, field))) {
+    return null;
+  }
+  const { id, name, publisher, licence, file, sizeBytes, sha256, url } = entry;
+  const { minMemoryBytes, format, contextTokens } = entry;
+  const chatFormat = CHAT_FORMATS.find((each) => each === format);
+  if (
+    typeof id !== 'string' ||
+    !isModelId(id) ||
+    !isText(name) ||
+    !isText(publisher) ||
+    !isText(licence) ||
+    typeof file !== 'string' ||
+    !isPlainFileName(file) ||
+    !isCount(sizeBytes, 1) ||
+    typeof sha256 !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(sha256) ||
+    !isFileAddress(url) ||
+    !isCount(minMemoryBytes, 0) ||
+    !chatFormat ||
+    !isCount(contextTokens, 1, MAX_CONTEXT_TOKENS)
+  ) {
+    return null;
+  }
+  return {
+    id,
+    name,
+    publisher,
+    licence,
+    file,
+    sizeBytes,
+    sha256,
+    url,
+    minMemoryBytes,
+    format: chatFormat,
+    contextTokens,
+  };
+}
+
+/**
+ * A catalogue given as JSON (parsed, so `unknown`): a list of models, each with every field of `CatalogueModel`
+ * and nothing more, in the order `pickModel` reads them. `null` when anything in it is not as it should be, or
+ * two models share an id or a file. Whether its addresses may be fetched is the download's rule to decide.
+ */
+export function readCatalogue(value: unknown): CatalogueModel[] | null {
+  if (!Array.isArray(value) || value.length > MAX_MODELS) {
+    return null;
+  }
+  const models: CatalogueModel[] = [];
+  for (const raw of value as readonly unknown[]) {
+    const model = readModel(raw);
+    if (!model || models.some((other) => other.id === model.id || other.file === model.file)) {
+      return null;
+    }
+    models.push(model);
+  }
+  return models;
+}
+
 /** A model as the window UI describes it. `shipped`: its file came with this copy of Oriel, and is not fetched. */
 export function describeModel(model: CatalogueModel, shipped: boolean): AiModel {
   return {
