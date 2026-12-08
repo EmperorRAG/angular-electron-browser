@@ -143,6 +143,7 @@ Every page is a complete document with one `h1`, fictional content and no outsid
 | --- | --- |
 | `/hello`, `/second`, `/long`, `/form`, `/links`, `/opener`, `/context` | Navigation, find in page (`/long` has the word `lighthouse` exactly 5 times), forms, new tabs and popups (`/links?auto=1` opens one without a user gesture) and context menus. |
 | `/download/report.txt`, `/download/slow.bin`, `/download/no-length.bin` | Downloads: about 2 KiB at once, 256 KiB over about 5 s with a length, and 64 KiB in chunks without one. |
+| `/download/install.sh` | A download of a kind that can run programs (a shell script of two lines that only prints a sentence): Oriel asks before it opens one. No test runs it. |
 | `/redirect?to=<path>`, `/hop?to=<path>`, `/slow?ms=<n>`, `/status/404`, `/status/500`, `/auth` | Redirects, a page that moves on by itself once it has loaded (a step back passes over it), slow loads, error statuses and HTTP sign-in (`oriel` / `lighthouse`). |
 | `/auth-embed`, `/auth-embed?from=own` | A page with a frame behind HTTP sign-in: on the site's other name (another server, which may not ask the person), or on the page's own. The page writes `answered` once the frame has its answer, whichever it is. |
 | `/unsteady?id=<id>`, `/unsteady/mend?id=<id>` | A page that fails to load (the connection is cut) until it has been mended for that id, and loads from then on. |

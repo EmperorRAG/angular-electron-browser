@@ -91,6 +91,13 @@ export interface HistoryStore {
   close(): void;
 }
 
+/**
+ * Asks the person whether a downloaded file of a kind that can run programs is to be opened, and resolves
+ * `true` only for a yes. The window that was asked to open the file puts the question, in a dialog of the
+ * system's own.
+ */
+export type ConfirmOpen = (fileName: string) => Promise<boolean>;
+
 export interface Downloads extends Store<DownloadsState> {
   /** Starts following a session's downloads. */
   watch(session: Session): void;
@@ -98,8 +105,11 @@ export interface Downloads extends Store<DownloadsState> {
   resume(id: string): void;
   cancel(id: string): void;
   retry(id: string): void;
-  /** Opens the file with the system's app for it. */
-  open(id: string): void;
+  /**
+   * Opens the file with the system's app for it. A file of a kind that can run programs, or change how the
+   * computer is set up, is opened only after `confirm` has said yes.
+   */
+  open(id: string, confirm: ConfirmOpen): void;
   /** Shows the file in the system's file manager. */
   show(id: string): void;
   /** Takes one download off the list; the file stays. A running download is cancelled first. */

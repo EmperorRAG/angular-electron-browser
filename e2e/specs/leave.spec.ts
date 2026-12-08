@@ -7,8 +7,8 @@ const LEAVE = 0;
 const STAY = 1;
 
 /**
- * The leave question is the browser's one native dialog, and a test cannot press its buttons. This stands in
- * for it: it notes what was asked and answers with the button the test chose.
+ * The leave question is a native dialog, and a test cannot press its buttons. This stands in for it: it notes
+ * what was asked and answers with the button the test chose.
  */
 async function answerWith(
   app: ElectronApplication,

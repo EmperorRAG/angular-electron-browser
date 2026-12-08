@@ -130,8 +130,6 @@ export interface DownloadState extends OriDownload {
   readonly startedAt: number;
   /** Bytes per second right now; 0 when nothing is arriving. */
   readonly bytesPerSecond: number;
-  /** The file can run code when opened, so the UI asks before opening it. */
-  readonly risky: boolean;
 }
 
 export interface DownloadsState {

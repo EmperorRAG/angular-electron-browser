@@ -126,7 +126,7 @@ export function uniqueFileName(name: string, taken: (candidate: string) => boole
 }
 
 /**
- * File types that can run code when opened (by extension): the UI warns before opening these.
+ * File types that can run code when opened (by extension): the browser asks before it opens one of these.
  *
  * The extension is what follows the last dot, in any case. Dots and spaces after it do not count, because Windows
  * drops them: `setup.exe.` runs as `setup.exe`. A name with no extension is not risky.

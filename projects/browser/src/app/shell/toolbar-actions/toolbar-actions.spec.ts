@@ -43,7 +43,6 @@ describe('ToolbarActions', () => {
           totalBytes: 10,
           startedAt: 0,
           bytesPerSecond: 0,
-          risky: false,
         },
       ],
     });

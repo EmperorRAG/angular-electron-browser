@@ -754,7 +754,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       sync();
     });
     // A page with work that is not saved may ask before it is left (`beforeunload`). Electron wants the answer
-    // before this listener returns, which is why this is the browser's one native dialog.
+    // before this listener returns, which is why the question is a native dialog that the main process waits in.
     contents.on('will-prevent-unload', (event) => {
       const closing = tab.closing !== null;
       // The person sees the page they are asked about.

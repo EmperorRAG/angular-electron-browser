@@ -185,7 +185,11 @@ export interface Invokes {
   'downloads:cancel': [ItemRef, void];
   /** Starts a failed or cancelled download again. */
   'downloads:retry': [ItemRef, void];
-  /** Opens the file with the system's app for it. The UI asks first when the download is `risky`. */
+  /**
+   * Opens the file with the system's app for it. Before a file of a kind that can run programs, the main
+   * process asks the person in a dialog of the system's own, and the UI asks nothing: the answer here comes at
+   * once and says nothing about what the person chose.
+   */
   'downloads:open': [ItemRef, void];
   'downloads:show': [ItemRef, void];
   /** Takes one download off the list. The file stays. */

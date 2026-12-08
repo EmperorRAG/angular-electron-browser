@@ -24,6 +24,7 @@ import {
 import { movesFocus } from '../commands/key-match';
 import { createReservedMatcher } from '../commands/shortcuts';
 import { showPageMenu } from '../context-menu/page-menu';
+import { CANCEL_BUTTON, OPEN_BUTTON, openQuestion } from '../downloads/open-question';
 import { withBookmarkIcons } from '../favicons/bookmark-icons';
 import { createPublisher } from '../ipc/publisher';
 import { registerInvokeHandlers } from '../ipc/register';
@@ -53,8 +54,9 @@ export interface OrielWindow {
   /** Shows one of Oriel's own pages: in the tab that has it, in place of a new tab page, or in a new tab. */
   openInternal(page: InternalPage): void;
   /**
-   * A menu or a dialog of the window UI is open and has the keyboard. Until it closes, a shortcut does nothing:
-   * the tab it would close or leave is out of reach behind what is open.
+   * A menu or a dialog of the window UI, or a question of the system's own on this window, is open and has the
+   * keyboard. Until it closes, a shortcut does nothing: the tab it would close or leave is out of reach behind
+   * what is open.
    */
   isModal(): boolean;
   /** Puts the window in full screen, or takes it out. */
@@ -242,13 +244,50 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   const publishWindow = (): void => publisher.set('window', windowState());
 
   let modal = false;
+  /** The questions of the system's own that are open on this window. Each entry ends its question with a no. */
+  const questions = new Set<() => void>();
+  /**
+   * Asks whether a downloaded file of a kind that can run programs is to be opened, in a dialog of the system's
+   * own on this window. It is not one of the window UI's dialogs: whether such a file runs must not hang on
+   * what the UI draws, or leaves out. Cancel is what Enter and Escape choose.
+   */
+  const confirmOpen = (fileName: string): Promise<boolean> => {
+    if (base.isDestroyed()) {
+      return Promise.resolve(false);
+    }
+    const { message, detail, buttons } = openQuestion(fileName);
+    return new Promise<boolean>((resolve) => {
+      // A window that closes takes its question with it, and then nobody has said yes.
+      const dismiss = (): void => resolve(false);
+      questions.add(dismiss);
+      dialog
+        .showMessageBox(base, {
+          type: 'warning',
+          message,
+          detail,
+          buttons: [...buttons],
+          defaultId: CANCEL_BUTTON,
+          cancelId: CANCEL_BUTTON,
+          noLink: true,
+        })
+        .then(
+          ({ response }) => response === OPEN_BUTTON,
+          () => false,
+        )
+        .then((open) => {
+          questions.delete(dismiss);
+          resolve(open);
+        });
+    });
+  };
   const reserved = createReservedMatcher(deps.platform);
   /**
    * Carries out a reserved shortcut before the page, or the window UI, sees the key. `true`: the key is used up.
-   * Not while a menu or a dialog of the UI has the keyboard, and not while a text is being composed.
+   * Not while a menu or a dialog of the UI, or a question of the system's own, has the keyboard, and not while a
+   * text is being composed.
    */
   const takeKey = (input: Input, from: 'page' | 'ui'): boolean => {
-    const id = modal || input.isComposing ? undefined : reserved(input);
+    const id = modal || questions.size > 0 || input.isComposing ? undefined : reserved(input);
     if (id === undefined) {
       return false;
     }
@@ -407,7 +446,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
         tabs.open(internalUrl(page), { afterId: active?.id });
       }
     },
-    isModal: () => modal,
+    isModal: () => modal || questions.size > 0,
     toggleFullscreen() {
       ownFullscreen = !base.isFullScreen();
       base.setFullScreen(ownFullscreen);
@@ -437,6 +476,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       area,
       snapshot: () => publisher.snapshot(),
       runCommand: (id) => deps.runCommand(id, window, 'ui'),
+      confirmOpen,
       onOverlay(open, hasKeyboard) {
         if (open) {
           // The window UI has something to show (a menu, a question from the page): a page that has the whole
@@ -531,6 +571,10 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   base.on('closed', () => {
     nativeTheme.off('updated', followTheme);
     clearTimeout(showAnyway);
+    for (const dismiss of questions) {
+      dismiss();
+    }
+    questions.clear();
     for (const stop of stopListening) {
       stop();
     }

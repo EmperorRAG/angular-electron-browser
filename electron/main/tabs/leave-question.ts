@@ -1,7 +1,7 @@
 import { quotable } from '@oriel/contract';
 
 /**
- * The words of the one question the browser asks in a native dialog: a page holds work that is not saved
+ * The words of the question the browser asks, in a native dialog, when a page holds work that is not saved
  * (`beforeunload`) and is about to be left or closed. Pure: the window turns this into a message box.
  */
 export interface LeaveQuestion {

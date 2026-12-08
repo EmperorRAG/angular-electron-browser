@@ -29,7 +29,6 @@ function download(id: string, patch: Partial<DownloadState> = {}): DownloadState
     totalBytes: 100,
     startedAt: 0,
     bytesPerSecond: 0,
-    risky: false,
     ...patch,
   };
 }

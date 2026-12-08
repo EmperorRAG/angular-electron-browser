@@ -108,6 +108,7 @@ describe('module boundaries', () => {
       'electron/main/commands/menu-template.ts',
       'electron/main/commands/shortcuts.ts',
       'electron/main/downloads/file-name.ts',
+      'electron/main/downloads/open-question.ts',
       'electron/main/downloads/quarantine.ts',
       'electron/main/history/frecency.ts',
       'electron/main/ipc/throttle.ts',

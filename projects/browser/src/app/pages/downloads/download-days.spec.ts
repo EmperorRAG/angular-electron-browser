@@ -16,7 +16,6 @@ function download(id: string, startedAt: number): DownloadState {
     totalBytes: 10,
     startedAt,
     bytesPerSecond: 0,
-    risky: false,
   };
 }
 

@@ -525,6 +525,8 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     'downloads:cancel': ({ id }) => patchDownload(id, { state: 'cancelled', bytesPerSecond: 0 }),
     'downloads:retry': ({ id }) =>
       patchDownload(id, { state: 'in-progress', receivedBytes: 0, error: undefined }),
+    // The main process asks, in a dialog of the system's own, before it opens a file that can run programs.
+    // There is no such dialog here, and nothing to open either.
     'downloads:open': () => undefined,
     'downloads:show': () => undefined,
     'downloads:remove': ({ id }) =>

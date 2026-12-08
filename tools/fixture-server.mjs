@@ -18,6 +18,8 @@
 //   /download/report.txt      an attachment of about 2 KiB
 //   /download/slow.bin        an attachment of 256 KiB that takes about 5 s, with a content-length
 //   /download/no-length.bin   an attachment of 64 KiB in chunks over about 1 s, without a content-length
+//   /download/install.sh      an attachment of a kind that can run programs: a shell script of two lines that
+//                             only prints a sentence. No test runs it
 //   /redirect?to=<path>       302 to a path on this server, written in printable ASCII (percent-encode the
 //                             rest); anything else is a 400
 //   /slow?ms=<n>              a page that arrives after n ms (1000 if not given, 10 000 at most)
@@ -475,6 +477,14 @@ const ROUTES = {
       'cache-control': 'no-store',
     });
     trickle(response, 8 * KIB, 32, 156);
+  },
+  '/download/install.sh': ({ response }) => {
+    const text = '#!/bin/sh\necho "The fixture site\'s script: it installs nothing."\n';
+    // Not a type Chromium knows: the name the server gives is the name the file gets.
+    sendFile(response, 'application/octet-stream', text, {
+      'content-disposition': 'attachment; filename="install.sh"',
+      'content-length': Buffer.byteLength(text),
+    });
   },
   '/download/no-length.bin': ({ response }) => {
     response.writeHead(200, {
