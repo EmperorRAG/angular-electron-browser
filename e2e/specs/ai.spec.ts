@@ -599,4 +599,46 @@ test.describe('the language model', () => {
     await start(page);
     await expect(conversation(page)).toHaveText('open');
   });
+
+  test('a private window that is closed gives back the conversations of its pages', async ({
+    app,
+    ui,
+  }) => {
+    test.setTimeout(180_000);
+    await switchOn(ui);
+    const windowUis = (): Page[] => app.windows().filter((each) => UI.test(each.url()));
+
+    // A page may have 8 conversations and a site 64. Nine private windows, one after the other, each with a
+    // page of the site that starts its 8 and ends none: 72 between them. The places of each come back when
+    // its window goes, or the ninth window finds no room.
+    const full = Array.from({ length: 7 }, () => 'open');
+    for (let round = 1; round <= 9; round++) {
+      await invoke(ui, 'command:run', { id: 'window.newPrivate' });
+      await expect.poll(() => windowUis().length).toBe(2);
+      const privateUi = windowUis().find((each) => each !== ui);
+      if (!privateUi) {
+        throw new Error('The private window did not open.');
+      }
+      await privateUi.waitForSelector('ori-root [role="tab"]');
+      const page = await load(app, privateUi, `${AI}?window=private-${round}`);
+      await available(page);
+      // A private window asks for each page, and the answer holds for that page.
+      await startAndAnswer(privateUi, page, { allow: true, remember: false });
+      await expect(conversation(page), `window ${round}`).toHaveText('open');
+      // Seven more make the page's eight; a ninth is one too many.
+      const told = await keepConversations(page, 8);
+      expect(told.slice(0, 7), `window ${round}`).toEqual(full);
+      expect(told[7], `window ${round}`).not.toBe('open');
+
+      // The window may be gone before it has answered.
+      await invoke(privateUi, 'command:run', { id: 'window.close' }).catch(() => undefined);
+      await expect.poll(() => windowUis().length).toBe(1);
+    }
+
+    // The window that stayed has room for the site as well.
+    const page = await load(app, ui, AI);
+    await available(page);
+    await startAndAnswer(ui, page, { allow: true, remember: false });
+    await expect(conversation(page)).toHaveText('open');
+  });
 });
