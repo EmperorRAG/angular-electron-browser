@@ -25,6 +25,7 @@
     "test:lib": "ng test oriel-ui --watch=false",
     "e2e": "playwright test",
     "package": "node tools/package.mjs",
+    "check:package": "node tools/package.mjs --models e2e/fixtures/models",
     "check": "npm run format:check && npm run build:lib && npm run check:contrast && npm run check:a11y && npm run build && npm run typecheck && npm run check:rules && npm test && npm run check:a11y:browser && npm run e2e",
     "theme": "node tools/theme.mjs",
     "icons": "node tools/icons.mjs",

@@ -3,12 +3,14 @@
 //
 //   npm run build && node tools/package.mjs    build, package, check, then start the packaged app once
 //   node tools/package.mjs --no-smoke          the same without the start (Linux without a display)
+//   node tools/package.mjs --models <folder>   with language models that come with the app, ready without a
+//                                              download (see "Models" below)
 //
 //   1. Stages dist/app/: the three Electron bundles, the window UI and a generated package.json. main.js and
 //      preload.js require only `electron`. The AI host loads one library, `node-llama-cpp` (llama.cpp), so the
 //      packages that library needs to run are staged under node_modules, as package-lock.json names them, with
 //      the native files of this system only. A list of those native files, each with its SHA-256, is written
-//      beside the host (electron/ai-native.json).
+//      beside the host (electron/ai-native.json), and the licences of llama.cpp go in as licences/llama.cpp.txt.
 //   2. Stops if a staged file contains zone.js or the mock bridge, is a source map, or is native code that is
 //      not the engine's, and if one of Oriel's own files links a source map.
 //   3. Packages dist/app/ as an asar archive with @electron/packager, from the Electron zip that
@@ -19,7 +21,16 @@
 //   4. Flips the Electron fuses (https://www.electronjs.org/docs/latest/tutorial/fuses), signs ad hoc on macOS,
 //      reads the fuses and the signature back, and checks that the native files are still the listed ones.
 //   5. Starts the packaged app with ORIEL_SMOKE=1 on a throwaway profile, waits for the UI's first render and
-//      for the AI host to load the engine's native files.
+//      for the AI host to load the engine's native files, and hears what the app made of the models it was
+//      given.
+//
+// Models. `--models <folder>` names a folder with the .gguf files and a `models.json` that lists them: for each,
+// `id`, `name`, `publisher`, `licence`, `file`, `minMemoryBytes`, `format` (how its conversations are written:
+// `gemma4`) and `contextTokens`. Their sizes and SHA-256s are measured here and written into the archive
+// (electron/ai-models.json); the files go beside it, in <resources>/models, with any LICENSE, NOTICE or COPYING
+// file of the folder. A computer with room for one of them is offered it before any model it would have to
+// fetch, and the app hashes the file before the engine reads it. Shipping a model is distributing it: its
+// licence says what has to go with it.
 //
 // Electron checks the archive against a hash kept in the app, on macOS and Windows. What lies beside the
 // archive is outside that check, which is why the host holds the native files to the list inside it before
@@ -44,7 +55,9 @@ import { packager } from '@electron/packager';
 
 const require = createRequire(import.meta.url);
 
-// Every path below is relative to the workspace root, wherever the script is started from.
+/** Where the script was started: a folder named on the command line is found from here. */
+const STARTED_IN = process.cwd();
+// Every other path below is relative to the workspace root, wherever the script is started from.
 process.chdir(path.resolve(import.meta.dirname, '..'));
 
 const UI_BUILD = 'dist/browser';
@@ -74,6 +87,11 @@ const NATIVE_FILES = '**/node_modules/@node-llama-cpp/*/bins/**';
 const isNative = (file) => /^node_modules\/@node-llama-cpp\/[^/]+\/bins\//.test(file);
 /** The list of them inside the archive: electron/ai-host/native-check.ts reads it there. */
 const NATIVE_LIST = 'electron/ai-native.json';
+/**
+ * The licences of what those native files are built from, llama.cpp and the code it compiles in, and where
+ * the text goes in the app. Each staged package brings its own licence file; the native files bring none.
+ */
+const ENGINE_NOTICE = ['tools/notices/llama.cpp.txt', 'licences/llama.cpp.txt'];
 /**
  * What is not staged of an installed package: source maps and type declarations, which nothing loads; lock
  * files and compiled objects, which @electron/packager leaves out by itself; and llama.cpp's own sources
@@ -117,6 +135,28 @@ const ENGINE_PATCH = {
   patched: 'b1cf5398a35d6c64c407de00c091088d7aa47d476a6adf84f2f94284860cd694',
 };
 
+/** What a models folder says of its models, and the fields each entry has: no more, no fewer. */
+const MODELS_MANIFEST = 'models.json';
+const MODEL_FIELDS = [
+  'id',
+  'name',
+  'publisher',
+  'licence',
+  'file',
+  'minMemoryBytes',
+  'format',
+  'contextTokens',
+];
+/** The formats the engine can write a conversation in: CHAT_FORMATS of electron/main/ai/catalogue.ts. */
+const CHAT_FORMATS = ['gemma4', 'plain'];
+const MAX_MODELS = 16;
+/** The list of the models inside the archive: the app reads it there (electron/main/paths.ts). */
+const MODELS_LIST = 'electron/ai-models.json';
+/** Where their files go, beside the archive: gigabytes do not belong in one. */
+const MODELS_FOLDER = 'models';
+/** A licence or a notice in the models folder goes with the models. */
+const NOTICE_NAME = /^(LICEN[CS]E|NOTICE|COPYING)([-_.][\w.-]*)?$/i;
+
 const PRODUCT_NAME = 'Oriel';
 // Placeholders: the owner replaces both before the first real release.
 const BUNDLE_ID = 'dev.oriel.browser';
@@ -147,6 +187,11 @@ const FUSE_STATES = {
 const SMOKE_OK = 'oriel:smoke:ok';
 /** Followed by what the engine computes on: `oriel:smoke:ai-ok metal`. */
 const SMOKE_AI_OK = /^oriel:smoke:ai-ok ([a-z0-9-]+)$/;
+/**
+ * How many models the app took from its list, then the one this computer is offered of them and where its file
+ * stands: `oriel:smoke:models 1 stories-260k ready`. The count alone when the computer is offered none of them.
+ */
+const SMOKE_MODELS = /^oriel:smoke:models (\d+)(?: (\S+) ([a-z]+))?$/;
 /** The app gives up by itself after 60 seconds (electron/main/main.ts). This catches one that hangs. */
 const SMOKE_GUARD_MS = 90_000;
 
@@ -172,11 +217,25 @@ function reason(error) {
 }
 
 function readArguments(args) {
-  const unknown = args.filter((arg) => arg !== '--no-smoke');
-  if (unknown.length) {
-    fail(`unknown argument ${unknown.join(' ')}. Usage: node tools/package.mjs [--no-smoke]`);
+  const options = { smoke: true, models: null };
+  for (let at = 0; at < args.length; at += 1) {
+    const folder = args[at + 1];
+    if (args[at] === '--no-smoke') {
+      options.smoke = false;
+    } else if (args[at] === '--models') {
+      if (folder === undefined || folder.startsWith('--')) {
+        fail('--models needs the folder that holds the models and their models.json.');
+      }
+      options.models = path.resolve(STARTED_IN, folder);
+      at += 1;
+    } else {
+      fail(
+        `unknown argument ${args[at]}. ` +
+          'Usage: node tools/package.mjs [--no-smoke] [--models <folder>]',
+      );
+    }
   }
-  return { smoke: !args.includes('--no-smoke') };
+  return options;
 }
 
 /** Says so before any work is done, not once everything else has passed. */
@@ -238,6 +297,123 @@ function sizeOf(dir) {
     bytes += entry.isFile() ? fs.statSync(file).size : 0;
   });
   return bytes;
+}
+
+/** The SHA-256 of a file of any length, read a piece at a time. */
+function hashOfFile(file) {
+  const hash = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(8 * 1024 * 1024);
+  const handle = fs.openSync(file, 'r');
+  try {
+    for (;;) {
+      const read = fs.readSync(handle, buffer, 0, buffer.length, null);
+      if (read <= 0) {
+        break;
+      }
+      hash.update(buffer.subarray(0, read));
+    }
+  } finally {
+    fs.closeSync(handle);
+  }
+  return hash.digest('hex');
+}
+
+/** What is wrong with one entry of a models folder's list, in words. Nothing when it is as it should be. */
+function modelProblems(entry) {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+    return ['is not an object'];
+  }
+  const isText = (value) =>
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    value.length <= 200 &&
+    !/[\u0000-\u001f\u007f]/.test(value);
+  const isCount = (value, least, most = Number.MAX_SAFE_INTEGER) =>
+    Number.isSafeInteger(value) && value >= least && value <= most;
+  const rules = {
+    id: [
+      typeof entry.id === 'string' && /^[a-z0-9][a-z0-9.-]{0,63}$/.test(entry.id),
+      'small letters, digits, dots and hyphens, 64 at most, not starting with a dot or a hyphen',
+    ],
+    name: [isText(entry.name), 'a line of text'],
+    publisher: [isText(entry.publisher), 'a line of text'],
+    licence: [isText(entry.licence), 'the name of a licence'],
+    file: [
+      typeof entry.file === 'string' &&
+        entry.file.length <= 128 &&
+        /^[\w-][\w.-]*\.gguf$/.test(entry.file),
+      'the name of a .gguf file in the folder, without a path',
+    ],
+    minMemoryBytes: [isCount(entry.minMemoryBytes, 0), 'a whole number of bytes'],
+    format: [CHAT_FORMATS.includes(entry.format), `one of ${CHAT_FORMATS.join(', ')}`],
+    contextTokens: [isCount(entry.contextTokens, 1, 1 << 20), 'a whole number from 1 to 1048576'],
+  };
+  const unknown = Object.keys(entry).filter((key) => !MODEL_FIELDS.includes(key));
+  return [
+    ...MODEL_FIELDS.filter((field) => !rules[field][0]).map(
+      (field) => `\`${field}\` must be ${rules[field][1]}`,
+    ),
+    ...(unknown.length ? [`has fields the list does not know (${unknown.join(', ')})`] : []),
+  ];
+}
+
+/**
+ * The models a package is given: what `models.json` in `folder` says of each, with the size and the SHA-256 of
+ * its file as measured here. The rules are those of `readShipped` in electron/main/ai/catalogue.ts, which the
+ * packaged app reads the list by; the smoke start says how many it took, and that must be all of them.
+ */
+function readModels(folder) {
+  const manifest = path.join(folder, MODELS_MANIFEST);
+  if (!fs.existsSync(manifest)) {
+    fail(`${folder} has no ${MODELS_MANIFEST}, the file that lists its models.`);
+  }
+  let entries;
+  try {
+    entries = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  } catch (error) {
+    fail(`${manifest} cannot be read as JSON. ${reason(error)}`);
+  }
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_MODELS) {
+    fail(`${manifest} must be a list of 1 to ${MAX_MODELS} models.`);
+  }
+  const problems = entries.flatMap((entry, index) =>
+    modelProblems(entry).map((problem) => `model ${index + 1} ${problem}`),
+  );
+  for (const field of ['id', 'file']) {
+    const values = entries.map((entry) => entry?.[field]);
+    if (new Set(values).size !== values.length) {
+      problems.push(`two models have one \`${field}\``);
+    }
+  }
+  if (problems.length) {
+    fail(`${manifest} does not list models as Oriel reads them.${list(problems)}`);
+  }
+  const models = entries.map((entry) => {
+    const file = path.join(folder, entry.file);
+    const found = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!found?.isFile() || found.size < 1) {
+      fail(`${file} is not a file with something in it. ${manifest} names it.`);
+    }
+    // In the order the app's own list has its fields, and nothing but them.
+    return {
+      id: entry.id,
+      name: entry.name,
+      publisher: entry.publisher,
+      licence: entry.licence,
+      file: entry.file,
+      sizeBytes: found.size,
+      sha256: hashOfFile(file),
+      minMemoryBytes: entry.minMemoryBytes,
+      format: entry.format,
+      contextTokens: entry.contextTokens,
+    };
+  });
+  const notices = fs
+    .readdirSync(folder, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && NOTICE_NAME.test(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+  return { folder, models, notices };
 }
 
 /**
@@ -339,7 +515,8 @@ function patchEngine() {
     fail(
       `${ENGINE_PATCH.file} of node-llama-cpp ${version} is not the file tools/package.mjs knows. ` +
         'Read ENGINE_PATCH there, look at getShouldTestBinaryBeforeLoading in the new file, and pin its hash ' +
-        'once the line it adds on Linux is right for it, or no longer needed.',
+        'once the line it adds on Linux is right for it, or no longer needed. Renew ' +
+        `${ENGINE_NOTICE[0]} from the new sources as well.`,
     );
   }
   if (!LINUX) {
@@ -375,10 +552,11 @@ function listNativeFiles() {
 
 /**
  * Builds dist/app/ in the shape electron/main/paths.ts expects: electron/main.js finds the UI at ../browser and
- * the preload and the AI host beside itself; the host finds its library in node_modules. Returns the staged
- * files, the engine's packages and whether the library was patched.
+ * the preload, the AI host and the list of the models that come with the app (`shipped`, when there are any)
+ * beside itself; the host finds its library in node_modules. Returns the staged files, the engine's packages
+ * and whether the library was patched.
  */
-function stage(manifest) {
+function stage(manifest, shipped) {
   fs.rmSync(STAGE, { recursive: true, force: true });
   fs.mkdirSync(`${STAGE}/electron`, { recursive: true });
   for (const name of BUNDLES) {
@@ -392,6 +570,11 @@ function stage(manifest) {
   packages.forEach(stagePackage);
   const patched = patchEngine();
   listNativeFiles();
+  fs.mkdirSync(path.dirname(`${STAGE}/${ENGINE_NOTICE[1]}`), { recursive: true });
+  fs.copyFileSync(ENGINE_NOTICE[0], `${STAGE}/${ENGINE_NOTICE[1]}`);
+  if (shipped) {
+    fs.writeFileSync(`${STAGE}/${MODELS_LIST}`, `${JSON.stringify(shipped.models, null, 2)}\n`);
+  }
   // No dependencies and no scripts. Written the way @electron/packager rewrites it, so that the packaged copy
   // is this file, byte for byte.
   const appManifest = {
@@ -476,17 +659,21 @@ async function pack(manifest, electronVersion) {
 function layout(folder) {
   if (MAC) {
     const app = path.join(folder, `${PRODUCT_NAME}.app`);
+    const resources = path.join(app, 'Contents', 'Resources');
     return {
       app,
       binary: path.join(app, 'Contents', 'MacOS', PRODUCT_NAME),
-      archive: path.join(app, 'Contents', 'Resources', 'app.asar'),
+      resources,
+      archive: path.join(resources, 'app.asar'),
       plist: path.join(app, 'Contents', 'Info.plist'),
     };
   }
+  const resources = path.join(folder, 'resources');
   return {
     app: folder,
     binary: path.join(folder, WINDOWS ? `${PRODUCT_NAME}.exe` : PRODUCT_NAME),
-    archive: path.join(folder, 'resources', 'app.asar'),
+    resources,
+    archive: path.join(resources, 'app.asar'),
   };
 }
 
@@ -588,6 +775,48 @@ function checkOutside(target, staged) {
 }
 
 /**
+ * Puts the models' files, and the notices that go with them, where the app looks for them: <resources>/models.
+ * Before the app is signed, so that on macOS the signature seals them like every other resource.
+ */
+function copyModels(target, shipped) {
+  const folder = path.join(target.resources, MODELS_FOLDER);
+  fs.mkdirSync(folder);
+  for (const name of [...shipped.models.map((model) => model.file), ...shipped.notices]) {
+    // A copy that shares the original's blocks where the disk can: these are gigabytes.
+    fs.copyFileSync(
+      path.join(shipped.folder, name),
+      path.join(folder, name),
+      fs.constants.COPYFILE_FICLONE,
+    );
+  }
+}
+
+/**
+ * The models folder of the packaged app must hold the listed files, each of the size and the hash that the list
+ * inside the archive says, the notices, and nothing else. Run after signing, as the last word on what ships.
+ */
+function checkModels(target, shipped) {
+  const folder = path.join(target.resources, MODELS_FOLDER);
+  const problems = [];
+  for (const model of shipped.models) {
+    const file = path.join(folder, model.file);
+    const found = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!found?.isFile() || found.size !== model.sizeBytes || hashOfFile(file) !== model.sha256) {
+      problems.push(`${model.file} is not the file that was listed`);
+    }
+  }
+  const expected = new Set([...shipped.models.map((model) => model.file), ...shipped.notices]);
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+    if (!entry.isFile() || !expected.has(entry.name)) {
+      problems.push(`${entry.name} was not put there`);
+    }
+  }
+  if (problems.length) {
+    fail(`${folder} does not hold exactly the models of ${shipped.folder}.${list(problems)}`);
+  }
+}
+
+/**
  * Whether the packager recorded the hash of the archive's header where Electron looks for it: in Info.plist on
  * macOS, in a resource of the executable on Windows. With the integrity fuse on, Electron compares the archive
  * with that record at start-up, and an app without a matching record does not start.
@@ -675,9 +904,10 @@ function checkSignature(app) {
 /**
  * Starts the packaged app the way a person would, on a profile of its own. With ORIEL_SMOKE=1 the app prints
  * `oriel:smoke:ok` once the window UI has rendered for the first time, then starts the AI host, prints
- * `oriel:smoke:ai-ok` and what the engine computes on once the engine's native files are loaded, and quits.
+ * `oriel:smoke:ai-ok` and what the engine computes on once the engine's native files are loaded, says with
+ * `oriel:smoke:models` what it made of the models that came with it (`shipped`, or none), and quits.
  */
-function smokeStart(binary) {
+function smokeStart(binary, shipped) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oriel-package-'));
   const started = Date.now();
   const run = spawnSync(path.resolve(binary), [], {
@@ -698,16 +928,46 @@ function smokeStart(binary) {
   const stdout = run.stdout ?? '';
   const lines = stdout.split(/\r?\n/);
   const engine = lines.map((line) => SMOKE_AI_OK.exec(line)?.[1]).find(Boolean);
-  if (run.status === 0 && lines.includes(SMOKE_OK) && engine) {
-    return `${SMOKE_OK} and the engine on ${engine}, after ${seconds} s`;
+  const models = lines.map((line) => SMOKE_MODELS.exec(line)).find(Boolean);
+  const saidAll = run.status === 0 && lines.includes(SMOKE_OK) && engine && models;
+  const problem = saidAll ? modelsProblem(models, shipped) : smokeFailure(run, seconds);
+  if (!problem) {
+    const model = models[2] ? `, the model ${models[2]} ${models[3]}` : '';
+    return `${SMOKE_OK}, the engine on ${engine}${model}, after ${seconds} s`;
   }
   const output = [stdout, run.stderr ?? '']
     .map((stream) => stream.trim().slice(-2000))
     .filter(Boolean);
   fail(
-    `the packaged app did not pass its smoke start: ${smokeFailure(run, seconds)}.` +
+    `the packaged app did not pass its smoke start: ${problem}.` +
       (output.length ? `\n${output.join('\n')}` : ' It printed nothing.'),
   );
+}
+
+/**
+ * What is wrong with what the app said of its models, or nothing. It must have taken every model of the list,
+ * and when this computer has the memory for one of them, that one must be offered, with its file hashed and
+ * found to be the listed one.
+ */
+function modelsProblem([, count, id, state], shipped) {
+  const given = shipped?.models ?? [];
+  if (Number(count) !== given.length) {
+    return (
+      `it took ${count} of the ${given.length} models it was given. The rules it reads the list by are ` +
+      'in electron/main/ai/catalogue.ts (readShipped)'
+    );
+  }
+  // The first with room, as pickModel has it. The app counts the same memory.
+  const offered = given.find((model) => os.totalmem() >= model.minMemoryBytes);
+  if (offered && (id !== offered.id || state !== 'ready')) {
+    return id === offered.id
+      ? `the file of ${id} is ${state}, not ready`
+      : `this computer should be offered ${offered.id}, and was offered ${id ?? 'none of the models'}`;
+  }
+  if (!offered && id) {
+    return `this computer has too little memory for any of the models, and was offered ${id}`;
+  }
+  return null;
 }
 
 /** The app's helper processes may hold the profile for a moment after it has quit. */
@@ -730,10 +990,14 @@ function smokeFailure(run, seconds) {
   if (run.signal) {
     return `killed by ${run.signal}`;
   }
-  return `exit code ${run.status} after ${seconds} s, without ${SMOKE_OK} and oriel:smoke:ai-ok`;
+  return (
+    `exit code ${run.status} after ${seconds} s, without ${SMOKE_OK}, oriel:smoke:ai-ok and ` +
+    'oriel:smoke:models'
+  );
 }
 
-function printSummary({ manifest, electronVersion, target, archive, outside, fuses, smoke }) {
+function printSummary(result) {
+  const { manifest, electronVersion, target, archive, outside, shipped, fuses, smoke } = result;
   const row = (label, value) => console.log(`  ${label.padEnd(13)}${value}`);
   const widest = Math.max(...fuses.map((fuse) => fuse.name.length));
   console.log(
@@ -745,6 +1009,9 @@ function printSummary({ manifest, electronVersion, target, archive, outside, fus
     `${mib(sizeOf(target.app))}; app.asar ${mib(archive.bytes)}, ${archive.files.size - outside} files; ` +
       `${outside} native files beside it`,
   );
+  (shipped?.models ?? [{}]).forEach((model, index) => {
+    row(index ? '' : 'Models', model.id ? `${model.name}, ${mib(model.sizeBytes)}` : 'none');
+  });
   row('Signature', MAC ? 'ad hoc, accepted by codesign --verify --deep --strict' : 'none');
   fuses.forEach(({ name, on, note }, index) => {
     const state = `${name.padEnd(widest)}  ${on ? 'on' : 'off'}`;
@@ -764,7 +1031,9 @@ checkBuild();
 const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 const electronVersion = require('electron/package.json').version;
 
-const { files: staged, packages, patched } = stage(manifest);
+const shipped = options.models ? readModels(options.models) : null;
+
+const { files: staged, packages, patched } = stage(manifest, shipped);
 checkStaged(staged);
 const own = [...staged.keys()].filter((file) => !file.startsWith('node_modules/')).length;
 console.log(
@@ -785,8 +1054,12 @@ if (integrity && !integrityIsRecorded(target, archive.headerHash)) {
       'With the integrity fuse on, the app would not start; without it, the archive is not validated.',
   );
 }
+if (shipped) {
+  copyModels(target, shipped);
+}
 console.log(
-  `Packaged ${target.archive}: the staged files and nothing else, the engine's native files beside it.`,
+  `Packaged ${target.archive}: the staged files and nothing else, the engine's native files beside it` +
+    `${shipped ? `, ${shipped.models.length} of the models in ${MODELS_FOLDER}/` : ''}.`,
 );
 
 const plan = fusePlan(integrity);
@@ -795,9 +1068,12 @@ const fuses = await readFuses(target.binary, plan);
 if (MAC) {
   checkSignature(target.app);
 }
-// Signing must have left the native files as they are listed inside the archive.
+// Signing must have left the native files, and the models, as they are listed inside the archive.
 const outside = checkOutside(target, staged);
+if (shipped) {
+  checkModels(target, shipped);
+}
 console.log(`Flipped and read back ${fuses.length} fuses${MAC ? ', signed ad hoc' : ''}.`);
 
-const smoke = options.smoke ? smokeStart(target.binary) : 'skipped (--no-smoke)';
-printSummary({ manifest, electronVersion, target, archive, outside, fuses, smoke });
+const smoke = options.smoke ? smokeStart(target.binary, shipped) : 'skipped (--no-smoke)';
+printSummary({ manifest, electronVersion, target, archive, outside, shipped, fuses, smoke });

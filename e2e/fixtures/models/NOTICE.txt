@@ -3,7 +3,9 @@ stories260K.gguf
 
 A language model of about 260,000 parameters that writes very short children's stories. Oriel's tests load it
 to run the real engine without fetching anything: electron/ai-host/engine-llama.spec.ts and
-e2e/specs/ai-engine.spec.ts. It is test data. No build of Oriel contains it.
+e2e/specs/ai-engine.spec.ts. It is test data. `npm run check:package` puts it, with this notice, into a package
+made to be started once and thrown away (models.json lists it for that); `npm run package`, which makes the
+app, does not.
 
   Size      1,185,376 bytes
   SHA-256   270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d
