@@ -72,9 +72,7 @@ export type FromHost =
    * site it died for.
    */
   | { readonly type: 'busy'; readonly origin: string }
-  | { readonly type: 'idle' }
-  /** The answer to `selftest`: the engine's native code loaded, or it did not. */
-  | { readonly type: 'selftest'; readonly ok: boolean };
+  | { readonly type: 'idle' };
 
 export type FromMain =
   /** The model to answer with, or `null`: answer nobody, and let go of what is in memory. */
@@ -88,9 +86,7 @@ export type FromMain =
       readonly webContentsIds: readonly number[];
     }
   /** Let go of the model in memory. Conversations stay: they are plain data. */
-  | { readonly type: 'unload' }
-  /** Load the engine's native code and say whether that worked. The packaging check asks this. */
-  | { readonly type: 'selftest' };
+  | { readonly type: 'unload' };
 
 const FRAME_TOKEN = /^[0-9A-Fa-f]{32}$/;
 
@@ -166,8 +162,6 @@ export function isFromHost(value: unknown): value is FromHost {
       return hasOnly(value, ['type', 'id']) && isCount(value['id']);
     case 'busy':
       return hasOnly(value, ['type', 'origin']) && isText(value['origin'], MAX_ORIGIN_LENGTH);
-    case 'selftest':
-      return hasOnly(value, ['type', 'ok']) && typeof value['ok'] === 'boolean';
     default:
       return false;
   }
@@ -201,7 +195,6 @@ export function isFromMain(value: unknown): value is FromMain {
       );
     }
     case 'unload':
-    case 'selftest':
       return hasOnly(value, ['type']);
     default:
       return false;

@@ -17,7 +17,7 @@ import { createStore, type Store } from '../store';
 import { type CallingPage, createAiGate, type GatePermissions } from './ai-gate';
 import { aiStateOf, type EngineState, NO_FILE } from './ai-state';
 import { CATALOGUE, type CatalogueModel, pickModel } from './catalogue';
-import { createHostSupervisor, type HostProcess } from './host-supervisor';
+import { createHostSupervisor, type HostProcess, type HostState } from './host-supervisor';
 import type { ModelStore } from './model-store';
 
 /** The process that runs the model, and what the browser knows that the rules need. */
@@ -59,6 +59,12 @@ export interface AiService<S> extends Store<AiState> {
   cancel(): void;
   remove(): void;
   restart(): void;
+  /**
+   * Starts the host, whatever the setting says and whether or not there is a model, and resolves with what its
+   * engine computes on, or with `null` when the engine does not start. The packaging check asks this of a
+   * packaged Oriel: it is the one place where the engine's native files are loaded from beside the archive.
+   */
+  probe(): Promise<string | null>;
   attach(profile: AiProfile<S>): void;
   detach(session: S): void;
   close(): void;
@@ -81,6 +87,8 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
   let fileReady = files?.get().kind === 'ready';
   /** The engine's own code cannot run on this computer. Nothing changes that while the browser runs. */
   let unusable = false;
+  /** How many `probe()`s wait for the engine: the host runs for them. */
+  let probing = 0;
   let closed = false;
 
   /** A session that is gone has nobody to send anywhere. */
@@ -153,10 +161,9 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     heard(message) {
       if (message.type === 'ask') {
         gate.ask(message);
-      } else if (message.type === 'cancel') {
+      } else {
         gate.cancel(message.id);
       }
-      // `selftest`: nobody in a browser that runs asks for one.
     },
   });
 
@@ -186,9 +193,11 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     }
   }
 
-  /** The host runs while the feature is on and there is a model that could be kept here. */
+  /** The host runs while the feature is on and there is a model that could be kept here, and for a probe. */
   function follow(): void {
-    supervisor.want(!closed && !unusable && files !== null && deps.enabled.get());
+    supervisor.want(
+      !closed && !unusable && (probing > 0 || (files !== null && deps.enabled.get())),
+    );
   }
 
   supervisor.subscribe((state) => {
@@ -217,6 +226,32 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     cancel: () => files?.cancel(),
     remove: () => files?.remove(),
     restart: () => supervisor.restart(),
+
+    probe() {
+      return new Promise<string | null>((resolve) => {
+        let settled = false;
+        let stop = (): void => undefined;
+        const look = (state: HostState): void => {
+          // An engine that cannot run here is known by `unusable`: its host is not wanted from then on, and
+          // the supervisor says `off` for it.
+          const over = state.kind === 'ready' || state.kind === 'stopped' || unusable;
+          // Off or starting: the answer is still to come, unless the browser is quitting.
+          if (settled || !(over || closed)) {
+            return;
+          }
+          settled = true;
+          stop();
+          probing -= 1;
+          // The host goes again unless the feature keeps it.
+          follow();
+          resolve(state.kind === 'ready' ? state.device : null);
+        };
+        probing += 1;
+        stop = supervisor.subscribe(look);
+        follow();
+        look(supervisor.get());
+      });
+    },
 
     attach(profile) {
       sessions.add(profile.session);

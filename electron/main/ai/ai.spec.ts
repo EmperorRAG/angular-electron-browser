@@ -487,6 +487,64 @@ describe('an engine in trouble', () => {
   });
 });
 
+describe('a probe of the engine', () => {
+  it('starts the host with the feature off, says what the engine computes on, and ends the host again', async () => {
+    const { ai, hosts, up } = setup({ enabled: false });
+    expect(hosts).toHaveLength(0);
+    const probe = ai.probe();
+    expect(hosts).toHaveLength(1);
+    const host = await up();
+    await expect(probe).resolves.toBe('metal');
+    expect(host.killed).toBe(true);
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('needs no model: a computer that is offered none is probed all the same', async () => {
+    const { ai, hosts, up } = setup({ memory: 1000 });
+    expect(ai.get().model).toBeNull();
+    const probe = ai.probe();
+    await up();
+    await expect(probe).resolves.toBe('metal');
+    expect(hosts[0]?.killed).toBe(true);
+  });
+
+  it('says no when the engine’s own code cannot run here, and from then on at once', async () => {
+    const { ai, hosts } = setup({ enabled: false });
+    const probe = ai.probe();
+    hosts[0]?.say({ type: 'ready' });
+    hosts[0]?.say({ type: 'engine', state: 'failed', problem: 'native' });
+    await expect(probe).resolves.toBeNull();
+    expect(hosts[0]?.killed).toBe(true);
+    await expect(ai.probe()).resolves.toBeNull();
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('leaves the host that the feature keeps', async () => {
+    const { ai, hosts, up } = setup();
+    const host = await up();
+    await expect(ai.probe()).resolves.toBe('metal');
+    expect(host.killed).toBe(false);
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('answers every probe that waits, and keeps the host until the last of them is answered', async () => {
+    const { ai, hosts, up } = setup({ enabled: false });
+    const probes = [ai.probe(), ai.probe()];
+    expect(hosts).toHaveLength(1);
+    await up();
+    await expect(Promise.all(probes)).resolves.toEqual(['metal', 'metal']);
+    expect(hosts[0]?.killed).toBe(true);
+  });
+
+  it('is answered with no when the browser quits first', async () => {
+    const { ai, hosts } = setup({ enabled: false });
+    const probe = ai.probe();
+    ai.close();
+    await expect(probe).resolves.toBeNull();
+    expect(hosts[0]?.killed).toBe(true);
+  });
+});
+
 describe('quitting', () => {
   it('ends the host, sends its pages to nobody and lets go of the file', async () => {
     const { ai, up, files, registered, enabled, hosts } = setup({ file: { kind: 'ready' } });

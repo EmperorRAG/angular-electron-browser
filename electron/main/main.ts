@@ -23,11 +23,16 @@ import { createWindowManager, type WindowManager } from './windows/window-manage
 const platform: OrielPlatform =
   process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux';
 /**
- * `ORIEL_SMOKE=1` is the packaging check: start, wait for the window UI's first render, say so and quit.
- * It proves that the packaged files, the `oriel:` protocol, the preload and the bridge all work together.
+ * `ORIEL_SMOKE=1` is the packaging check: start, wait for the window UI's first render, say so, start the
+ * engine that runs the language model, say how that went, and quit. It proves that the packaged files, the
+ * `oriel:` protocol, the preload and the bridge all work together, and that the engine's native files load
+ * from where the package put them.
  */
 const smoke = process.env['ORIEL_SMOKE'] === '1';
-const SMOKE_TIMEOUT_MS = 20_000;
+/** Long enough for a system that looks native files over the first time they are loaded: a quarter of a minute. */
+const SMOKE_TIMEOUT_MS = 60_000;
+/** What an engine may be said to compute on, in the smoke start's own line. */
+const DEVICE = /^[a-z0-9-]{1,32}$/;
 
 // `oriel:` behaves like https: real origins, relative addresses, a secure context. It gets no way round the
 // content security policy, no service workers and no cross-origin access.
@@ -99,7 +104,14 @@ async function start(): Promise<void> {
     onUiReady() {
       if (smoke) {
         console.log('oriel:smoke:ok');
-        app.quit();
+        void services.ai.probe().then((device) => {
+          console.log(
+            device === null
+              ? 'oriel:smoke:ai-failed'
+              : `oriel:smoke:ai-ok ${DEVICE.test(device) ? device : 'unknown'}`,
+          );
+          app.quit();
+        });
       }
     },
   });

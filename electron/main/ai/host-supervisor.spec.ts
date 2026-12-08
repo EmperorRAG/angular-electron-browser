@@ -183,8 +183,7 @@ describe('the host’s supervisor', () => {
     hosts[0]?.say({ type: 'ready' });
     hosts[0]?.say(ask);
     hosts[0]?.say({ type: 'cancel', id: 1 });
-    hosts[0]?.say({ type: 'selftest', ok: true });
-    expect(heard).toEqual([ask, { type: 'cancel', id: 1 }, { type: 'selftest', ok: true }]);
+    expect(heard).toEqual([ask, { type: 'cancel', id: 1 }]);
   });
 
   it('drops what is no message of a host’s', () => {

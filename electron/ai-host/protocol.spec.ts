@@ -26,7 +26,6 @@ const FROM_HOST: readonly FromHost[] = [
   { type: 'cancel', id: 41 },
   { type: 'busy', origin: 'https://notes.example' },
   { type: 'idle' },
-  { type: 'selftest', ok: true },
 ];
 
 const MODEL = { path: '/data/oriel/models/small.gguf', format: 'gemma4', contextTokens: 8192 };
@@ -39,7 +38,6 @@ const FROM_MAIN: readonly FromMain[] = [
   { type: 'revoke', origin: 'https://notes.example', webContentsIds: [] },
   { type: 'revoke', origin: 'https://notes.example', webContentsIds: [7, 9] },
   { type: 'unload' },
-  { type: 'selftest' },
 ];
 
 /** Things that are no message at all, whoever sends them. */
@@ -67,11 +65,9 @@ describe('isFromHost', () => {
   });
 
   it('takes nothing that is no message, and nothing that is main’s to send', () => {
-    for (const value of [...NONSENSE, ...FROM_MAIN.filter((each) => each.type !== 'selftest')]) {
+    for (const value of [...NONSENSE, ...FROM_MAIN]) {
       expect(isFromHost(value), JSON.stringify(value)).toBe(false);
     }
-    // `selftest` goes both ways, as a question and as its answer: the question is not the answer.
-    expect(isFromHost({ type: 'selftest' })).toBe(false);
   });
 
   it('takes no message that carries more than it should', () => {
@@ -117,7 +113,6 @@ describe('isFromHost', () => {
       { type: 'busy' },
       { type: 'busy', origin: 7 },
       { type: 'busy', origin: 'x'.repeat(MAX_ORIGIN_LENGTH + 1) },
-      { type: 'selftest', ok: 'yes' },
     ];
     for (const value of refused) {
       expect(isFromHost(value), JSON.stringify(value)).toBe(false);

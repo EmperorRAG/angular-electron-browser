@@ -111,16 +111,6 @@ export function createHost(deps: HostDeps): Host {
     after: deps.after,
   });
 
-  async function selftest(): Promise<void> {
-    let ok = true;
-    try {
-      await engine.start();
-    } catch {
-      ok = false;
-    }
-    deps.post({ type: 'selftest', ok });
-  }
-
   return {
     modelFor(details) {
       const caller = callerOf(details);
@@ -147,9 +137,6 @@ export function createHost(deps: HostDeps): Host {
           break;
         case 'unload':
           void sessions.unload().catch(() => undefined);
-          break;
-        case 'selftest':
-          void selftest();
           break;
       }
     },

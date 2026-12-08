@@ -271,18 +271,11 @@ describe('the host', () => {
     await expect(PageModel?.availability({})).resolves.toBe('unavailable');
   });
 
-  it('lets go of the model when main says so, and tests its engine when main asks', async () => {
+  it('lets go of the model when main says so, and says nothing for it', async () => {
     const made = await running();
     made.host.receive({ type: 'unload' });
-    made.host.receive({ type: 'selftest' });
     await settle();
-    expect(made.posted).toEqual([{ type: 'selftest', ok: true }]);
-
-    const scripted = createScriptedEngine();
-    const broken = setup({ ...scripted, start: () => Promise.reject(new Error('no binary')) });
-    broken.host.receive({ type: 'selftest' });
-    await settle();
-    expect(broken.posted).toEqual([{ type: 'selftest', ok: false }]);
+    expect(made.posted).toEqual([]);
   });
 
   it('tells main when the model’s file cannot be loaded', async () => {
