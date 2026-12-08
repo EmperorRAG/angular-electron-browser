@@ -54,6 +54,7 @@ import {
   getCurrentFuseWire,
 } from '@electron/fuses';
 import { packager } from '@electron/packager';
+import { ICO_PNG_SIZE, isPng, PNG_SIZE, readIco } from './app-icon.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -175,11 +176,32 @@ const MODELS_FOLDER = 'models';
 const NOTICE_NAME = /^(LICEN[CS]E|NOTICE|COPYING)([-_.][\w.-]*)?$/i;
 
 const PRODUCT_NAME = 'Oriel';
-// Placeholders: the owner replaces both before the first real release.
-const BUNDLE_ID = 'dev.oriel.browser';
+/**
+ * Oriel's id to macOS, under the address of the repository's owner on GitHub. The profile folder goes by the
+ * product's name, not by this id.
+ */
+const BUNDLE_ID = 'io.github.emperorrag.oriel';
+// A placeholder: the owner replaces it before the first real release.
 const COMPANY_NAME = 'Oriel';
 /** Where Finder files a web browser; Safari declares the same category. */
 const MAC_CATEGORY = 'public.app-category.productivity';
+/**
+ * Oriel's icon, as `npm run app-icon` made it. The packager puts the .icns into the bundle on macOS and the
+ * .ico into the program's file on Windows. A program on Linux has no place for an icon: there the app gives
+ * each window the picture, which it reads from the archive (electron/main/windows/app-icon.ts).
+ */
+const ICON = {
+  mac: 'electron/icons/oriel.icns',
+  windows: 'electron/icons/oriel.ico',
+  linux: 'electron/icons/oriel.png',
+};
+/** The picture for the windows on Linux: where the build puts it, and where it lies in the archive. */
+const WINDOW_ICON = 'electron/icons/oriel.png';
+/**
+ * On macOS the packager first looks beside the icon for one made with Apple's Icon Composer, and warns when
+ * there is none. Oriel has none yet, so that one line is not passed on.
+ */
+const NO_COMPOSER_ICON = /^WARNING: Could not find icon "[^"]*" with extension "\.icon"/;
 
 const MAC = process.platform === 'darwin';
 const WINDOWS = process.platform === 'win32';
@@ -222,6 +244,11 @@ const SMOKE_MODELS = /^oriel:smoke:models (\d+)(?: (\S+) ([a-z]+))?$/;
  * say that the host can read it.
  */
 const SMOKE_MODEL_OK = /^oriel:smoke:model-ok (\S+)$/;
+/**
+ * The icon the app shows itself, where the system has none for it, and how large the picture it read is:
+ * `oriel:smoke:icon window 512x512`. A packaged Oriel says so on Linux alone.
+ */
+const SMOKE_ICON = /^oriel:smoke:icon (window|dock) (\d+)x(\d+)$/;
 /** The app gives up by itself after 60 seconds (electron/main/main.ts). This catches one that hangs. */
 const SMOKE_GUARD_MS = 90_000;
 
@@ -280,7 +307,11 @@ function checkDisplay() {
 
 /** The production build must be there, and it must not be what `npm start` leaves behind. */
 function checkBuild() {
-  const needed = [`${UI_BUILD}/index.html`, ...BUNDLES.map((name) => `${ELECTRON_BUILD}/${name}`)];
+  const needed = [
+    `${UI_BUILD}/index.html`,
+    ...BUNDLES.map((name) => `${ELECTRON_BUILD}/${name}`),
+    ...(LINUX ? [`dist/${WINDOW_ICON}`] : []),
+  ];
   const missing = needed.filter((file) => !fs.existsSync(file));
   if (missing.length) {
     fail(`${missing.join(', ')} not found. Run \`npm run build\` first.`);
@@ -643,6 +674,10 @@ function stage(manifest, shipped) {
     recursive: true,
     filter: (source) => !OS_CLUTTER.has(path.basename(source)),
   });
+  if (LINUX) {
+    fs.mkdirSync(path.dirname(`${STAGE}/${WINDOW_ICON}`), { recursive: true });
+    fs.copyFileSync(`dist/${WINDOW_ICON}`, `${STAGE}/${WINDOW_ICON}`);
+  }
   const packages = enginePackages();
   packages.forEach(stagePackage);
   const patched = patchEngine();
@@ -701,6 +736,12 @@ function checkStaged(staged) {
 
 /** Returns the folder the app was written to: release/Oriel-<platform>-<arch>. */
 async function pack(manifest, electronVersion) {
+  const warn = console.warn;
+  console.warn = (...args) => {
+    if (!NO_COMPOSER_ICON.test(String(args[0]))) {
+      warn(...args);
+    }
+  };
   const [folder] = await packager({
     dir: STAGE,
     out: OUT,
@@ -722,10 +763,15 @@ async function pack(manifest, electronVersion) {
     },
     appBundleId: BUNDLE_ID,
     appCategoryType: MAC_CATEGORY,
+    ...(MAC ? { icon: ICON.mac } : WINDOWS ? { icon: ICON.windows } : {}),
     // On Windows, without a company name, the packager looks for an `author` in every package.json from
     // dist/app up to the root of the disk, and fails when it finds none.
     win32metadata: { CompanyName: COMPANY_NAME },
-  }).catch((error) => fail(`@electron/packager could not package ${STAGE}. ${reason(error)}`));
+  })
+    .catch((error) => fail(`@electron/packager could not package ${STAGE}. ${reason(error)}`))
+    .finally(() => {
+      console.warn = warn;
+    });
   if (!folder) {
     fail(`@electron/packager built nothing for ${process.platform} ${process.arch}.`);
   }
@@ -894,6 +940,53 @@ function checkModels(target, shipped) {
 }
 
 /**
+ * Oriel's icon must be in the package where the system looks for one, as `npm run app-icon` made it: on macOS
+ * the file the bundle names as its icon; on Windows inside the program's file; on Linux inside the archive,
+ * where the app reads the picture it gives its windows. Returns what it found, in the words of the summary.
+ */
+function checkIcon(target, staged) {
+  if (MAC) {
+    const args = ['-extract', 'CFBundleIconFile', 'raw', '-o', '-', target.plist];
+    const plutil = spawnSync('/usr/bin/plutil', args, { encoding: 'utf8' });
+    const name = plutil.status === 0 ? plutil.stdout.trim() : '';
+    const file = path.join(target.resources, name);
+    if (!name || path.basename(name) !== name || !fs.existsSync(file)) {
+      fail(`${target.plist} names no icon file that lies in ${target.resources}.`);
+    }
+    if (!fs.readFileSync(file).equals(fs.readFileSync(ICON.mac))) {
+      fail(`${file} is not ${ICON.mac}: the package has another icon than Oriel's.`);
+    }
+    return `${ICON.mac}, the bundle's ${name}`;
+  }
+  if (WINDOWS) {
+    // The program's file keeps each picture of the .ico file as a resource of its own. The largest one is a
+    // PNG file, which is kept byte for byte: the program has Oriel's icon if it holds those bytes.
+    const largest = readIco(fs.readFileSync(ICON.windows)).find(
+      ({ width, data }) => width === ICO_PNG_SIZE && isPng(data),
+    );
+    if (!largest) {
+      fail(
+        `${ICON.windows} holds no PNG picture of ${ICO_PNG_SIZE} pixels. Run \`npm run app-icon\`.`,
+      );
+    }
+    if (!fs.readFileSync(target.binary).includes(largest.data)) {
+      fail(`${target.binary} does not hold the pictures of ${ICON.windows}: it has another icon.`);
+    }
+    return `${ICON.windows}, inside ${path.basename(target.binary)}`;
+  }
+  if (!staged.has(WINDOW_ICON)) {
+    fail(`${WINDOW_ICON} was not staged: the app would have no icon to give its windows.`);
+  }
+  if (!staged.get(WINDOW_ICON).equals(fs.readFileSync(ICON.linux))) {
+    fail(
+      `dist/${WINDOW_ICON} is not ${ICON.linux}: the build is older than the icon. ` +
+        'Run \`npm run build\` again.',
+    );
+  }
+  return `${ICON.linux}, inside the archive for the windows`;
+}
+
+/**
  * Whether the packager recorded the hash of the archive's header where Electron looks for it: in Info.plist on
  * macOS, in a resource of the executable on Windows. With the integrity fuse on, Electron compares the archive
  * with that record at start-up, and an app without a matching record does not start.
@@ -983,7 +1076,8 @@ function checkSignature(app) {
  * `oriel:smoke:ok` once the window UI has rendered for the first time, then starts the AI host, prints
  * `oriel:smoke:ai-ok` and what the engine computes on once the engine's native files are loaded, says with
  * `oriel:smoke:models` what it made of the models that came with it (`shipped`, or none), has the engine load
- * the one this computer is offered and says `oriel:smoke:model-ok` for it, and quits.
+ * the one this computer is offered and says `oriel:smoke:model-ok` for it, and quits. On Linux it also says with
+ * `oriel:smoke:icon` that it read the picture it gives its windows.
  */
 function smokeStart(binary, shipped) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oriel-package-'));
@@ -1008,11 +1102,15 @@ function smokeStart(binary, shipped) {
   const engine = lines.map((line) => SMOKE_AI_OK.exec(line)?.[1]).find(Boolean);
   const models = lines.map((line) => SMOKE_MODELS.exec(line)).find(Boolean);
   const loaded = lines.map((line) => SMOKE_MODEL_OK.exec(line)?.[1]).find(Boolean);
+  const icon = lines.map((line) => SMOKE_ICON.exec(line)).find(Boolean) ?? null;
   const saidAll = run.status === 0 && lines.includes(SMOKE_OK) && engine && models;
-  const problem = saidAll ? modelsProblem(models, loaded, shipped) : smokeFailure(run, seconds);
+  const problem = saidAll
+    ? (iconProblem(icon) ?? modelsProblem(models, loaded, shipped))
+    : smokeFailure(run, seconds);
   if (!problem) {
     const model = models[2] ? `, the model ${models[2]} ${models[3]} and loaded by the host` : '';
-    return `${SMOKE_OK}, the engine on ${engine}${model}, after ${seconds} s`;
+    const windows = icon ? ", the windows' icon read from the archive" : '';
+    return `${SMOKE_OK}${windows}, the engine on ${engine}${model}, after ${seconds} s`;
   }
   const output = [stdout, run.stderr ?? '']
     .map((stream) => stream.trim().slice(-2000))
@@ -1021,6 +1119,29 @@ function smokeStart(binary, shipped) {
     `the packaged app did not pass its smoke start: ${problem}.` +
       (output.length ? `\n${output.join('\n')}` : ' It printed nothing.'),
   );
+}
+
+/**
+ * What is wrong with what the app said of its icon, or nothing. On Linux it must have read the picture for its
+ * windows, whole. On macOS and Windows the system shows the icon the package carries, and the app must not put
+ * one of its own in its place.
+ */
+function iconProblem(icon) {
+  const [, where, width, height] = icon ?? [];
+  if (!LINUX) {
+    return icon
+      ? `it gave its ${where} an icon of its own, where the package's icon belongs ` +
+          '(electron/main/windows/app-icon.ts)'
+      : null;
+  }
+  const whole = `${PNG_SIZE}x${PNG_SIZE}`;
+  if (where !== 'window' || `${width}x${height}` !== whole) {
+    return (
+      `it read no picture of ${whole} for its windows from the archive (${WINDOW_ICON}): ` +
+      (icon ? `oriel:smoke:icon ${where} ${width}x${height}` : 'no oriel:smoke:icon')
+    );
+  }
+  return null;
 }
 
 /**
@@ -1083,6 +1204,7 @@ function smokeFailure(run, seconds) {
 
 function printSummary(result) {
   const { manifest, electronVersion, target, archive, outside, shipped, fuses, smoke } = result;
+  const { icon } = result;
   const row = (label, value) => console.log(`  ${label.padEnd(13)}${value}`);
   const widest = Math.max(...fuses.map((fuse) => fuse.name.length));
   console.log(
@@ -1097,6 +1219,7 @@ function printSummary(result) {
   (shipped?.models ?? [{}]).forEach((model, index) => {
     row(index ? '' : 'Models', model.id ? `${model.name}, ${mib(model.sizeBytes)}` : 'none');
   });
+  row('Icon', icon);
   row('Signature', MAC ? 'ad hoc, accepted by codesign --verify --deep --strict' : 'none');
   fuses.forEach(({ name, on, note }, index) => {
     const state = `${name.padEnd(widest)}  ${on ? 'on' : 'off'}`;
@@ -1131,6 +1254,7 @@ const target = layout(await pack(manifest, electronVersion));
 const archive = readArchive(target.archive);
 checkArchive(archive, staged, target.archive);
 checkOutside(target, staged);
+const icon = checkIcon(target, staged);
 // Electron validates the archive on macOS and Windows only; there, the packager must have recorded its hash.
 const integrity = !LINUX;
 if (integrity && !integrityIsRecorded(target, archive.headerHash)) {
@@ -1161,4 +1285,4 @@ if (shipped) {
 console.log(`Flipped and read back ${fuses.length} fuses${MAC ? ', signed ad hoc' : ''}.`);
 
 const smoke = options.smoke ? smokeStart(target.binary, shipped) : 'skipped (--no-smoke)';
-printSummary({ manifest, electronVersion, target, archive, outside, shipped, fuses, smoke });
+printSummary({ manifest, electronVersion, target, archive, outside, shipped, fuses, smoke, icon });

@@ -72,4 +72,7 @@ Oriel speaks rarely, and briefly. A browser's own words should never compete wit
 
 ## Logo
 
-Oriel has no logo yet. Set the name in Google Sans Flex where a mark would go, and do not draw one.
+Oriel's mark is its application icon: a jade tile on which the active tab stands out of the tab strip as an oriel stands out of a wall, a bay with three lights, the middle one lit in amber. Its colours are the theme's own: the jade seed and `primary` on the tile, `primary-container` and `inverse-primary` inside the bay, the amber seed for the lit light.
+
+- The drawing is one SVG in the repository, `tools/app-icon/oriel.svg`, and `npm run app-icon` draws the icon files of every system from it (`electron/icons/`). Take the mark from there. Do not redraw it, recolour it or set it on another shape.
+- The mark is the app's icon on the desktop. Inside the browser there is still no logo: set the name in Google Sans Flex where a mark would go.

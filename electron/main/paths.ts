@@ -14,6 +14,12 @@ export const SHIPPED_MODELS_LIST = path.join(__dirname, 'ai-models.json');
 /** Where a package puts the files of those models: beside the archive, in `<resources>/models`. */
 export const shippedModelsFolder = (): string => path.join(process.resourcesPath, 'models');
 
+/**
+ * Oriel's icon files, for a run that shows one itself (`windows/app-icon.ts`). The build puts them beside
+ * main.js, and a package keeps the one its system needs in the same place inside the archive.
+ */
+export const ICONS_FOLDER = path.join(__dirname, 'icons');
+
 /** The archive a packaged Oriel runs from, as it ends the path of the app's root. */
 const ARCHIVE = /\.asar$/;
 /** The app's root, which main.js lies under in `electron/`: `dist/` in a checkout, the archive in a package. */

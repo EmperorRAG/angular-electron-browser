@@ -73,6 +73,7 @@ BaseWindow                         one per browser window
 | `electron/main/` | The main process: windows and views, tabs, sessions and the address policy, commands and menus, downloads, permissions, history, bookmarks, settings, session restore, and its side of the language model (`ai/`): who may use it, its download and its host. |
 | `electron/ai-host/` | The AI host: the utility process that runs the language model. |
 | `electron/preload/` | The window UI's preload: one file that exposes the bridge. |
+| `electron/icons/` | The application icon's files, drawn by `npm run app-icon` from `tools/app-icon/oriel.svg` and never edited by hand. |
 | `contract/` | What both sides share: channels, state, commands, guards and pure logic. No Electron, Angular or Node in it. |
 | `projects/browser/` | The window UI: an Angular app made of `oriel-ui` components. Its `tsconfig.json` is for editors only: it gives every file a project, so the Angular and TypeScript language services work in a file opened first. No build, test or gate reads it. |
 | `projects/oriel-ui/` | The design-system library: components, standalone directives, pipes, `provideOriel()` and the Sass theme. |
@@ -101,12 +102,13 @@ BaseWindow                         one per browser window
 | `npm run check:a11y` | axe-core on every design-system preview in four themes, again with overlays open, plus keyboard contracts. |
 | `npm run typecheck` | TypeScript on the contract, the main process, the preload, the AI host and the Node-side specs. |
 | `npm run check:rules` | Fails on what the project rules out: constructors, legacy decorators and directives, `any`, zone.js. |
-| `npm test` | Unit tests: the contract, the main process, the AI host and the build's chunk gate (Vitest), the window UI and the library (`ng test`). |
+| `npm test` | Unit tests: the contract, the main process, the AI host, the build's chunk gate and the icon tool with the icon files (Vitest), the window UI and the library (`ng test`). |
 | `npm run test:node`, `npm run test:ui`, `npm run test:lib` | The three parts of `npm test`, one at a time: Vitest on what runs in Node, `ng test browser`, and `ng test oriel-ui`. |
 | `npm run check:a11y:browser` | axe-core on the window UI in four themes: the shell, every open state and every Oriel page, plus keyboard contracts. |
 | `npm run e2e` | End-to-end tests of the real app. Run `npm run build` first. |
 | `npm run gallery` | Builds the preview bundle and serves all previews in four themes. |
 | `npm run theme`, `npm run icons` | Regenerate the colour theme and the icon set. |
+| `npm run app-icon` | Draws the application icon's files in `electron/icons/` from `tools/app-icon/oriel.svg`. Run it after changing the SVG, and commit what it writes. |
 | `npm run bundle` | Builds the bundle files the design-system page loads, into `dist/design-system/components/`. |
 | `npm run start:preview`, `npm run build:preview`, `npm run watch` | The previews app in `src/` by itself: served, built into `dist/oriel`, and rebuilt on every change. It renders nothing by itself; `npm run gallery` and `npm run bundle` are what use it. |
 
@@ -126,6 +128,7 @@ This repo is the source. The page is the published view, and it doesn't update f
 
 ## Licences
 
+- Oriel's own code, and its icon: the MIT licence, in `LICENSE`. Copyright (c) 2026 EmperorRAG.
 - Google Sans Flex and Google Sans Code: SIL Open Font License 1.1, in `design-system/fonts/`.
 - Material Symbols: Apache License 2.0, in `design-system/assets/Icons/LICENSE-MaterialSymbols.txt`.
 - `node-llama-cpp` and llama.cpp, which run the language model: MIT. The library's compiled files carry no licence text of llama.cpp, so `tools/notices/llama.cpp.txt` holds it, with those of the code llama.cpp compiles in, and every package carries that file.

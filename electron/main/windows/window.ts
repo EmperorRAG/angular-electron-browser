@@ -1,4 +1,11 @@
-import { BaseWindow, dialog, type Input, nativeTheme, WebContentsView } from 'electron';
+import {
+  BaseWindow,
+  dialog,
+  type Input,
+  type NativeImage,
+  nativeTheme,
+  WebContentsView,
+} from 'electron';
 import {
   type BookmarksState,
   type CommandId,
@@ -60,6 +67,8 @@ export interface WindowDeps {
   readonly services: Services;
   readonly profile: Profile;
   readonly platform: OrielPlatform;
+  /** The window's icon, where the system has none for it (`app-icon.ts`). */
+  readonly icon: NativeImage | null;
   readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
   /** Opens another window, for an address a page's menu sends there. */
   readonly openWindow: (options: WindowOptions & { readonly private: boolean }) => void;
@@ -136,6 +145,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     minHeight: 360,
     show: false,
     title: 'Oriel',
+    ...(deps.icon ? { icon: deps.icon } : {}),
     backgroundColor: chrome.color,
     titleBarStyle: 'hidden',
     ...(mac

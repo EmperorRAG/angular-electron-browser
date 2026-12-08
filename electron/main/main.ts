@@ -3,7 +3,7 @@
  * intents back. Start-up order matters and is fixed here: scheme privileges, sandbox and paths before the app
  * is ready; services, guards and the first window after.
  */
-import { app, nativeTheme, protocol, screen } from 'electron';
+import { app, type NativeImage, nativeImage, nativeTheme, protocol, screen } from 'electron';
 import { mkdirSync, watch } from 'node:fs';
 import path from 'node:path';
 import { type AiState, ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
@@ -11,7 +11,7 @@ import { createQuitHold } from './app/quit-hold';
 import { createServices, shippedModels } from './app/services';
 import { installAppMenu } from './commands/app-menu';
 import { createCommandRunner } from './commands/run-command';
-import { isPackaged, UI_ROOT } from './paths';
+import { ICONS_FOLDER, isPackaged, UI_ROOT } from './paths';
 import { openStorage } from './persistence/storage';
 import { watchSignIn } from './prompts/sign-in';
 import { guardClientCertificates } from './security/client-certificates';
@@ -19,17 +19,19 @@ import { guardAllWebContents } from './security/web-contents-guard';
 import type { Services } from './services';
 import { createSessionKeeper, type SessionKeeper } from './session-restore/session-keeper';
 import { browserUserAgent } from './sessions/user-agent';
+import { appIcons } from './windows/app-icon';
 import { createWindowManager, type WindowManager } from './windows/window-manager';
 
 const platform: OrielPlatform =
   process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux';
 /**
- * `ORIEL_SMOKE=1` is the packaging check: start, wait for the window UI's first render, say so, start the
- * engine that runs the language model, say how that went and what became of the models that came with the
- * package, have the engine load the one this computer is offered, and quit. It proves that the packaged files,
- * the `oriel:` protocol, the preload and the bridge all work together, that the engine's native files load
- * from where the package put them, and that a model the package was given is found, is the file that was
- * listed, and is one the engine reads from where the package keeps it.
+ * `ORIEL_SMOKE=1` is the packaging check: start, wait for the window UI's first render, say so, say which icon
+ * this run shows itself, start the engine that runs the language model, say how that went and what became of
+ * the models that came with the package, have the engine load the one this computer is offered, and quit. It
+ * proves that the packaged files, the `oriel:` protocol, the preload and the bridge all work together, that an
+ * icon file is read from where the package keeps it, that the engine's native files load from where the
+ * package put them, and that a model the package was given is found, is the file that was listed, and is one
+ * the engine reads from where the package keeps it.
  */
 const smoke = process.env['ORIEL_SMOKE'] === '1';
 /** Long enough for a system that looks native files over the first time they are loaded: a quarter of a minute. */
@@ -129,6 +131,19 @@ async function smokeEngine(ai: Services['ai']): Promise<void> {
   }
 }
 
+/**
+ * The icon this run shows itself, as a picture: the system has Oriel's icon wherever a package can carry it,
+ * and a run fills in the rest (`windows/app-icon.ts`). A file that is missing or is no picture gives an empty
+ * one, and Electron's own icon stays where it is.
+ */
+function ownIcon(): { readonly where: 'window' | 'dock'; readonly image: NativeImage } | null {
+  const { window, dock } = appIcons(platform, isPackaged(app.isPackaged));
+  const [where, name] = window !== null ? (['window', window] as const) : (['dock', dock] as const);
+  return name === null
+    ? null
+    : { where, image: nativeImage.createFromPath(path.join(ICONS_FOLDER, name)) };
+}
+
 async function start(): Promise<void> {
   await app.whenReady();
   if (smoke) {
@@ -137,11 +152,17 @@ async function start(): Promise<void> {
       app.exit(1);
     }, SMOKE_TIMEOUT_MS);
   }
+  const icon = ownIcon();
+  const shown = icon !== null && !icon.image.isEmpty();
+  if (shown && icon.where === 'dock') {
+    app.dock?.setIcon(icon.image);
+  }
 
   // The services, the saved session and the windows need each other: the windows are made first, and look the
   // others up late.
   const windows: WindowManager = createWindowManager({
     platform,
+    icon: shown && icon.where === 'window' ? icon.image : null,
     services: () => services,
     session: () => session,
     workAreas: () => screen.getAllDisplays().map((display) => display.workArea),
@@ -149,6 +170,11 @@ async function start(): Promise<void> {
     onUiReady() {
       if (smoke) {
         console.log('oriel:smoke:ok');
+        if (icon !== null) {
+          // `0x0`: the file was not there, or was no picture.
+          const { width, height } = icon.image.getSize();
+          console.log(`oriel:smoke:icon ${icon.where} ${width}x${height}`);
+        }
         void smokeEngine(services.ai).then(() => app.quit());
       }
     },

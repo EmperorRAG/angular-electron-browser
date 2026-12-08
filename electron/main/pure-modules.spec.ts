@@ -91,6 +91,7 @@ describe('module boundaries', () => {
       'electron/main/sessions/ui-protocol.ts',
       'electron/main/sessions/url-policy.ts',
       'electron/main/sessions/user-agent.ts',
+      'electron/main/windows/app-icon.ts',
       'electron/main/windows/layout.ts',
       'electron/main/windows/page-area.ts',
       'electron/main/ipc/publisher.ts',

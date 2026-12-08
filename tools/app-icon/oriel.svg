@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!--
+    Oriel's mark, on its tile. The tab strip is a wall, and the active tab stands out of it as an oriel does:
+    a bay with three lights, the middle one lit.
+
+    `npm run app-icon` draws every icon file from this one (tools/app-icon.mjs). This file is the tile alone,
+    edge to edge: the margin and the shadow that macOS wants round an icon are added there.
+
+    The colours are the design system's: the jade seed and `primary` on the tile, `primary-container` and
+    `inverse-primary` inside the bay, `primary` for the dark lights and the amber seed for the lit one.
+  -->
+  <title>Oriel</title>
+  <style>
+    /* Up to 40 pixels, three lights run into one smudge: there the bay has the lit one alone, and wider. */
+    .few {
+      display: none;
+    }
+    @media (max-width: 40px) {
+      .many {
+        display: none;
+      }
+      .few {
+        display: inline;
+      }
+    }
+  </style>
+  <defs>
+    <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2e7d6b" />
+      <stop offset="1" stop-color="#005142" />
+    </linearGradient>
+    <linearGradient id="room" gradientUnits="userSpaceOnUse" x1="0" y1="330" x2="0" y2="1024">
+      <stop offset="0" stop-color="#a4f2db" />
+      <stop offset="1" stop-color="#88d5c0" />
+    </linearGradient>
+    <clipPath id="tile">
+      <rect width="1024" height="1024" rx="230" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="1024" height="1024" fill="url(#wall)" />
+    <!-- The room, with its bay: what is under the strip, and the tab that is part of it. -->
+    <path
+      fill="url(#room)"
+      d="M-40 600H196.89A64 64 0 0 0 258 555.01L314 374.99A64 64 0 0 1 375.11 330H648.89A64 64 0 0 1 710 374.99L766 555.01A64 64 0 0 0 827.11 600H1064V1064H-40Z"
+    />
+    <g class="many">
+      <path fill="#005142" d="M358 600V446a38 38 0 0 1 76 0V600Z" />
+      <path fill="#b5651d" d="M474 600V446a38 38 0 0 1 76 0V600Z" />
+      <path fill="#005142" d="M590 600V446a38 38 0 0 1 76 0V600Z" />
+    </g>
+    <path class="few" fill="#b5651d" d="M456 600V460a56 56 0 0 1 112 0V600Z" />
+  </g>
+</svg>
