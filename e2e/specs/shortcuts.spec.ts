@@ -5,6 +5,7 @@ import {
   giveFocus,
   hasFocus,
   invoke,
+  launchApp,
   MOD,
   pageByUrl,
   pressKey,
@@ -13,6 +14,7 @@ import {
   stackTop,
   test,
   UI,
+  uiOf,
   writeAddress,
 } from '../support/app';
 
@@ -34,6 +36,15 @@ const tabCount = async (ui: Page): Promise<number> => (await slice(ui, 'tabs')).
 const activeUrl = async (ui: Page): Promise<string | undefined> => {
   const { tabs, activeId } = await slice(ui, 'tabs');
   return tabs.find((tab) => tab.id === activeId)?.url;
+};
+/**
+ * For a step the browser may not live to answer, because the step is what ends it: the test waits for the end
+ * next. That the step found nothing to act on is still a failure.
+ */
+const unlessGone = (error: unknown): void => {
+  if (/No page at|has no item/.test(String(error))) {
+    throw error;
+  }
 };
 /** The pane of the window UI that holds keyboard focus. */
 const focusedPane = (ui: Page): Promise<string | null> =>
@@ -202,5 +213,58 @@ test.describe('shortcuts', () => {
     await pressKey(app, KEYS, 'F5');
     await expect(keys).toHaveTitle('key:F5');
     expect(await marked(keys)).toBe(true);
+  });
+
+  test('a page that keeps every key cannot keep the way out of the browser', async ({
+    app,
+    ui,
+    profile,
+  }) => {
+    const page = await show(app, ui, KEYS);
+    await pressKey(app, KEYS, 'A');
+    await expect(page).toHaveTitle('key:a');
+
+    if (process.platform === 'win32') {
+      // Windows has no shortcut for leaving the browser: there the key is the page's, and the browser stays.
+      await pressKey(app, KEYS, 'Q', MOD);
+      await expect(page).toHaveTitle('key:Control+q');
+      expect(await tabCount(ui)).toBe(1);
+      return;
+    }
+
+    // Asked for now: once the browser has gone, there is nothing left to ask.
+    const running = app.process();
+    const left = app.waitForEvent('close', { timeout: 20_000 });
+    await pressKey(app, KEYS, 'Q', MOD).catch(unlessGone);
+    await left;
+    // It ended by itself, and not by falling over.
+    expect(running.exitCode).toBe(0);
+
+    // It left as a person leaves it, with what is to be kept written first: the next start has the page again.
+    const again = await launchApp(profile);
+    try {
+      const restored = await uiOf(again);
+      await expect.poll(() => activeUrl(restored)).toBe(KEYS);
+    } finally {
+      await again.close();
+    }
+  });
+
+  test('the way out in the application menu works while a menu of the window UI has the keyboard', async ({
+    app,
+    ui,
+  }) => {
+    await show(app, ui, HELLO);
+    await ui.getByRole('tab', { name: 'Hello fixture' }).click({ button: 'right' });
+    await expect(ui.getByRole('menu')).toBeVisible();
+    await expect.poll(() => stackTop(app)).toMatch(UI);
+    // Every other shortcut of the application menu waits for the menu of the window UI to close.
+    await chooseMenuItem(app, 'tab.new', true);
+    await invoke(ui, 'state:get');
+    expect(await tabCount(ui)).toBe(1);
+
+    const left = app.waitForEvent('close', { timeout: 20_000 });
+    await chooseMenuItem(app, 'app.quit', true).catch(unlessGone);
+    await left;
   });
 });

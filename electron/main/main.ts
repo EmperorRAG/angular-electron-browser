@@ -160,7 +160,9 @@ async function start(): Promise<void> {
   });
   // "Continue where you left off" may have been turned on or off: the tabs are kept from now on, or dropped.
   services.settings.subscribe(() => session.changed());
-  const runCommand = createCommandRunner({ services, windows });
+  // Leaving the browser goes the long way round: `before-quit`, below, writes what is to be kept first.
+  const quit = (): void => app.quit();
+  const runCommand = createCommandRunner({ services, windows, quit });
   watchSignIn({ prompts: services.prompts, ownerOf: (contents) => windows.ownerOf(contents) });
 
   // Light, dark or as the system has it. Electron applies the choice to every page too: a site that follows
@@ -177,6 +179,7 @@ async function start(): Promise<void> {
     windows,
     settings: services.settings,
     runCommand,
+    quit,
   });
 
   // "Continue where you left off": each window of the last run, where it was, with its tabs. The one used last

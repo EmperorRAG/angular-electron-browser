@@ -30,6 +30,8 @@ export interface AppMenuDeps {
     subscribe(listener: (value: Settings) => void): () => void;
   };
   readonly runCommand: CommandRunner;
+  /** Ends the browser. */
+  readonly quit: () => void;
 }
 
 /** The Oriel page a command opens, for when there is no window to open it in. */
@@ -57,6 +59,11 @@ export function installAppMenu(deps: AppMenuDeps): () => void {
   }
 
   function run(id: CommandId, focused: BaseWindow | undefined, event: KeyboardEvent): void {
+    if (id === 'app.quit') {
+      // Whatever has the keyboard, and with no window at all: nothing stands between a person and the way out.
+      deps.quit();
+      return;
+    }
     const closes = id === 'tab.close' || id === 'window.close';
     if (!focused && closes) {
       // Developer tools in a window of their own have the keyboard: closing means closing them.

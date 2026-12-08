@@ -20,7 +20,7 @@ describe('menuGroups', () => {
 
   it.each(PLATFORMS)('registers every shortcut of every command exactly once on %s', (platform) => {
     const wanted = COMMAND_IDS.flatMap((id) =>
-      commandKeys(id, platform === 'mac')
+      commandKeys(id, platform)
         .split(' ')
         .filter(Boolean)
         .map((keys) => `${id} ${toAccelerator(keys)}`),
@@ -69,6 +69,17 @@ describe('menuGroups', () => {
     expect(groups.at(-1)?.role).toBe('window');
   });
 
+  it('ends the app’s own menu on macOS with the way out, under the app’s name', () => {
+    const own = menuGroups('mac', { appName: 'Oriel Nightly', bookmarksBarShown: false })[0];
+    expect(own?.label).toBe('Oriel Nightly');
+    expect(own?.entries.at(-1)).toEqual({
+      kind: 'command',
+      id: 'app.quit',
+      label: 'Quit Oriel Nightly',
+      accelerator: 'CommandOrControl+Q',
+    });
+  });
+
   it('puts the settings and the way out in File on Windows and Linux', () => {
     for (const platform of ['windows', 'linux'] as const) {
       const groups = menuGroups(platform, STATE);
@@ -82,8 +93,33 @@ describe('menuGroups', () => {
       ]);
       const file = groups[0]?.entries ?? [];
       expect(file.some((e) => e.kind === 'command' && e.id === 'open.settings')).toBe(true);
-      expect(file.at(-1)).toEqual({ kind: 'role', role: 'quit' });
+      expect(file.at(-1)).toMatchObject({ kind: 'command', id: 'app.quit' });
     }
+  });
+
+  it('names the way out as each system does, and gives it no shortcut on Windows', () => {
+    const last = (platform: OrielPlatform): MenuEntry | undefined =>
+      menuGroups(platform, STATE)[0]?.entries.at(-1);
+    expect(last('windows')).toEqual({
+      kind: 'command',
+      id: 'app.quit',
+      label: 'Exit',
+      accelerator: null,
+    });
+    expect(last('linux')).toEqual({
+      kind: 'command',
+      id: 'app.quit',
+      label: 'Quit',
+      accelerator: 'CommandOrControl+Q',
+    });
+  });
+
+  it.each(PLATFORMS)('leaves the way out to no role of Electron’s on %s', (platform) => {
+    // A role's shortcut is Electron's own: it reaches the menu only after the page, which may keep the key.
+    const roles = menuGroups(platform, STATE)
+      .flatMap((group) => group.entries)
+      .flatMap((entry) => (entry.kind === 'role' ? [entry.role as string] : []));
+    expect(roles).not.toContain('quit');
   });
 
   it('ticks the bookmarks bar item while the bar is shown', () => {

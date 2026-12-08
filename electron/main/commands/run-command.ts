@@ -6,6 +6,8 @@ import type { WindowManager } from '../windows/window-manager';
 export interface CommandRunnerDeps {
   readonly services: Services;
   readonly windows: WindowManager;
+  /** Ends the browser. */
+  readonly quit: () => void;
 }
 
 export type CommandRunner = (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
@@ -85,6 +87,9 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
         break;
       case 'window.close':
         window.base.close();
+        break;
+      case 'app.quit':
+        deps.quit();
         break;
       case 'nav.back':
         onActive((tabId) => tabs.back(tabId));

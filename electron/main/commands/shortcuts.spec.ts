@@ -35,6 +35,19 @@ describe('createReservedMatcher', () => {
     expect(match(press('9', 'Digit9', 'meta'))).toBe('tab.selectLast');
   });
 
+  it('knows the way out of the browser where it has a shortcut: not on Windows', () => {
+    expect(createReservedMatcher('mac')(press('q', 'KeyQ', 'meta'))).toBe('app.quit');
+    expect(createReservedMatcher('linux')(press('q', 'KeyQ', 'control'))).toBe('app.quit');
+    // Control+Q on macOS and Command+Q elsewhere are no shortcut of the browser's.
+    expect(createReservedMatcher('mac')(press('q', 'KeyQ', 'control'))).toBeUndefined();
+    expect(createReservedMatcher('linux')(press('q', 'KeyQ', 'meta'))).toBeUndefined();
+    // Windows gives the page the key: there a browser ends with its last window.
+    const windows = createReservedMatcher('windows');
+    expect(windows(press('q', 'KeyQ', 'control'))).toBeUndefined();
+    expect(windows(press('q', 'KeyQ', 'meta'))).toBeUndefined();
+    expect(windows(press('q', 'KeyQ'))).toBeUndefined();
+  });
+
   it('leaves everything else to the page: reload, find, plain typing', () => {
     const match = createReservedMatcher('linux');
     expect(match(press('r', 'KeyR', 'control'))).toBeUndefined();

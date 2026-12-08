@@ -256,24 +256,26 @@ describe('toAccelerator', () => {
 
   describe('for the shortcuts of every command', () => {
     const shortcuts = COMMAND_IDS.flatMap((id) =>
-      (['other', 'mac'] as const).flatMap((platform) =>
-        commandKeys(id, platform === 'mac')
+      (['windows', 'linux', 'mac'] as const).flatMap((system) =>
+        commandKeys(id, system)
           .split(/\s+/)
           .filter(Boolean)
-          .map((combo) => [id, platform, combo] as const),
+          .map((combo) => [id, system, combo] as const),
       ),
     );
 
-    it('has shortcuts to check on both platforms', () => {
-      expect(shortcuts.filter(([, platform]) => platform === 'other').length).toBeGreaterThan(0);
-      expect(shortcuts.filter(([, platform]) => platform === 'mac').length).toBeGreaterThan(0);
+    it('has shortcuts to check on every system', () => {
+      for (const system of ['windows', 'linux', 'mac']) {
+        expect(shortcuts.filter(([, on]) => on === system).length).toBeGreaterThan(0);
+      }
     });
 
-    it.each(shortcuts)('%s on %s: %s is an accelerator Electron reads', (_, platform, combo) => {
+    it.each(shortcuts)('%s on %s: %s is an accelerator Electron reads', (_, system, combo) => {
       const accelerator = toAccelerator(combo);
       expect(accelerator).not.toBeNull();
       expect(isElectronAccelerator(accelerator ?? '')).toBe(true);
       // The menu must ask for the very modifiers the window's own matcher asks for.
+      const platform = system === 'mac' ? 'mac' : 'other';
       const parsed = parseShortcut(combo, platform);
       expect(modifiersOf(accelerator ?? '', platform)).toEqual({
         ctrl: parsed.ctrl,

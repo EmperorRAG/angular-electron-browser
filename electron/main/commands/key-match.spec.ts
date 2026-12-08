@@ -4,6 +4,7 @@ import {
   commandKeys,
   type CommandId,
   type CommandSpec,
+  type OrielPlatform,
 } from '@oriel/contract';
 import { describe, expect, it } from 'vitest';
 
@@ -28,21 +29,30 @@ const press = (key: string, code: string, ...held: readonly Modifier[]): KeyInpu
 });
 
 const PLATFORMS = ['other', 'mac'] as const;
+/** The systems the command table knows. */
+const SYSTEMS = ['windows', 'linux', 'mac'] as const satisfies readonly OrielPlatform[];
+/** How a system reads `Mod`: Command on macOS, Control on the other two. */
+const modOf = (system: OrielPlatform): OriPlatform => (system === 'mac' ? 'mac' : 'other');
 const isReserved = (id: CommandId): boolean => (COMMANDS[id] as CommandSpec).reserved === true;
 const commandMatcher = (
-  platform: OriPlatform,
+  system: OrielPlatform,
   ids: readonly CommandId[] = COMMAND_IDS,
 ): ((input: KeyInput) => CommandId | undefined) =>
   createKeyMatcher(
-    ids.map((id) => ({ keys: commandKeys(id, platform === 'mac'), value: id })),
-    platform,
+    ids.map((id) => ({ keys: commandKeys(id, system), value: id })),
+    modOf(system),
   );
+
+/** Where a row of `RESERVED` holds. `other` is Windows and Linux, which share every shortcut but one. */
+type HeldOn = OriPlatform | 'linux';
+const holdsOn = (on: HeldOn, system: OrielPlatform): boolean =>
+  on === system || (on === 'other' && system !== 'mac');
 
 /**
  * What Chromium reports for each reserved shortcut on a US keyboard, written out by hand. With Command held,
  * macOS reports the letter in lower case even when Shift is down.
  */
-const RESERVED: readonly (readonly [CommandId, OriPlatform, string, KeyInput])[] = [
+const RESERVED: readonly (readonly [CommandId, HeldOn, string, KeyInput])[] = [
   ['tab.new', 'other', 'Mod+T', press('t', 'KeyT', 'control')],
   ['tab.close', 'other', 'Mod+W', press('w', 'KeyW', 'control')],
   ['tab.reopen', 'other', 'Mod+Shift+T', press('T', 'KeyT', 'control', 'shift')],
@@ -53,6 +63,8 @@ const RESERVED: readonly (readonly [CommandId, OriPlatform, string, KeyInput])[]
   ['window.new', 'other', 'Mod+N', press('n', 'KeyN', 'control')],
   ['window.newPrivate', 'other', 'Mod+Shift+N', press('N', 'KeyN', 'control', 'shift')],
   ['window.close', 'other', 'Mod+Shift+W', press('W', 'KeyW', 'control', 'shift')],
+  // Windows has no shortcut for leaving the browser.
+  ['app.quit', 'linux', 'Mod+Q', press('q', 'KeyQ', 'control')],
   ['address.focus', 'other', 'Mod+L', press('l', 'KeyL', 'control')],
   ['address.focus', 'other', 'Alt+D', press('d', 'KeyD', 'alt')],
   ['pane.next', 'other', 'F6', press('F6', 'F6')],
@@ -67,6 +79,7 @@ const RESERVED: readonly (readonly [CommandId, OriPlatform, string, KeyInput])[]
   ['window.new', 'mac', 'Mod+N', press('n', 'KeyN', 'meta')],
   ['window.newPrivate', 'mac', 'Mod+Shift+N', press('n', 'KeyN', 'meta', 'shift')],
   ['window.close', 'mac', 'Mod+Shift+W', press('w', 'KeyW', 'meta', 'shift')],
+  ['app.quit', 'mac', 'Mod+Q', press('q', 'KeyQ', 'meta')],
   ['address.focus', 'mac', 'Mod+L', press('l', 'KeyL', 'meta')],
   ['pane.next', 'mac', 'F6', press('F6', 'F6')],
   ['pane.previous', 'mac', 'Shift+F6', press('F6', 'F6', 'shift')],
@@ -238,16 +251,16 @@ describe('movesFocus', () => {
 });
 
 describe('createKeyMatcher', () => {
-  describe.each(PLATFORMS)('with the reserved commands on %s', (platform) => {
-    const reserved = commandMatcher(platform, COMMAND_IDS.filter(isReserved));
-    const all = commandMatcher(platform);
-    const rows = RESERVED.filter(([, on]) => on === platform);
+  describe.each(SYSTEMS)('with the reserved commands on %s', (system) => {
+    const reserved = commandMatcher(system, COMMAND_IDS.filter(isReserved));
+    const all = commandMatcher(system);
+    const rows = RESERVED.filter(([, on]) => holdsOn(on, system));
 
     it('has a hand-written key press for every reserved shortcut', () => {
       const written = rows.map(([id, , combo]) => `${id} ${combo}`).sort();
       const wanted = COMMAND_IDS.filter(isReserved)
         .flatMap((id) =>
-          commandKeys(id, platform === 'mac')
+          commandKeys(id, system)
             .split(/\s+/)
             .filter(Boolean)
             .map((combo) => `${id} ${combo}`),
@@ -260,7 +273,7 @@ describe('createKeyMatcher', () => {
       expect(reserved(input)).toBe(id);
       // The other commands bind other keys: none of them gets in the way.
       expect(all(input)).toBe(id);
-      expect(matchesInput(input, parseShortcut(combo, platform))).toBe(true);
+      expect(matchesInput(input, parseShortcut(combo, modOf(system)))).toBe(true);
     });
 
     it.each(rows)(
@@ -271,9 +284,7 @@ describe('createKeyMatcher', () => {
           if (!input[modifier]) {
             const more = { ...input, [modifier]: true };
             // One modifier more is another shortcut or none: never this one by the same binding.
-            const other = RESERVED.find(
-              ([, on, , known]) => on === platform && sameInput(known, more),
-            );
+            const other = rows.find(([, , , known]) => sameInput(known, more));
             expect(reserved(more)).toBe(other?.[0]);
           }
         }
@@ -281,10 +292,10 @@ describe('createKeyMatcher', () => {
     );
   });
 
-  it.each(PLATFORMS)('finds no two commands on one shortcut on %s', (platform) => {
+  it.each(SYSTEMS)('finds no two commands on one shortcut on %s', (system) => {
     const seen = new Map<string, CommandId>();
     for (const id of COMMAND_IDS) {
-      for (const shortcut of parseShortcuts(commandKeys(id, platform === 'mac'), platform)) {
+      for (const shortcut of parseShortcuts(commandKeys(id, system), modOf(system))) {
         const key = JSON.stringify(shortcut);
         expect(seen.get(key), `${id} and ${seen.get(key)} share a shortcut`).toBeUndefined();
         seen.set(key, id);
@@ -323,7 +334,7 @@ describe('createKeyMatcher', () => {
   });
 
   it('gives every command of the real table its key on Dvorak', () => {
-    const other = commandMatcher('other');
+    const other = commandMatcher('linux');
     expect(other(press(',', 'KeyW', 'control'))).toBe('open.settings');
     expect(other(press('w', 'Comma', 'control'))).toBe('tab.close');
     expect(other(press('=', 'BracketRight', 'control'))).toBe('zoom.in');
@@ -335,7 +346,7 @@ describe('createKeyMatcher', () => {
   });
 
   it('matches the commands of the real table on other layouts', () => {
-    const other = commandMatcher('other');
+    const other = commandMatcher('linux');
     expect(other(press('е', 'KeyT', 'control'))).toBe('tab.new');
     expect(other(press('Е', 'KeyT', 'control', 'shift'))).toBe('tab.reopen');
     expect(other(press('à', 'Digit0', 'control'))).toBe('zoom.reset');

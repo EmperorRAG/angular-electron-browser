@@ -24,7 +24,6 @@ export type MenuRole =
   | 'hide'
   | 'hideOthers'
   | 'unhide'
-  | 'quit'
   | 'minimize'
   | 'zoom'
   | 'front';
@@ -65,9 +64,12 @@ export function menuGroups(platform: OrielPlatform, state: MenuState): readonly 
   const mac = platform === 'mac';
 
   /** A command's item, followed by one unseen item for each further shortcut it has. */
-  const command = (id: CommandId, options: { readonly checked?: boolean } = {}): MenuEntry[] => {
-    const [first, ...others] = commandKeys(id, mac).split(' ').filter(Boolean);
-    const label = commandSpec(id).label;
+  const command = (
+    id: CommandId,
+    options: { readonly checked?: boolean; readonly label?: string } = {},
+  ): MenuEntry[] => {
+    const [first, ...others] = commandKeys(id, platform).split(' ').filter(Boolean);
+    const label = options.label ?? commandSpec(id).label;
     return [
       {
         kind: 'command',
@@ -85,6 +87,14 @@ export function menuGroups(platform: OrielPlatform, state: MenuState): readonly 
       })),
     ];
   };
+  /**
+   * The way out of the browser, named as each system names it. It is a command of the table like the others,
+   * and reserved there: a page that keeps every key still cannot keep this one. Windows gives it no shortcut.
+   */
+  const quit = (): MenuEntry[] =>
+    command('app.quit', {
+      label: mac ? `Quit ${state.appName}` : platform === 'windows' ? 'Exit' : 'Quit',
+    });
   /** Items that are in the menu only so that their shortcut works when no page and no part of the UI has focus. */
   const unseen = (...ids: readonly CommandId[]): MenuEntry[] =>
     ids.flatMap((id) => command(id).map((entry) => ({ ...entry, hidden: true as const })));
@@ -104,7 +114,7 @@ export function menuGroups(platform: OrielPlatform, state: MenuState): readonly 
         ...command('window.close'),
         SEPARATOR,
         ...command('page.print'),
-        ...(mac ? [] : [SEPARATOR, ...command('open.settings'), SEPARATOR, role('quit')]),
+        ...(mac ? [] : [SEPARATOR, ...command('open.settings'), SEPARATOR, ...quit()]),
       ],
     },
     {
@@ -197,7 +207,7 @@ export function menuGroups(platform: OrielPlatform, state: MenuState): readonly 
         role('hideOthers'),
         role('unhide'),
         SEPARATOR,
-        role('quit'),
+        ...quit(),
       ],
     },
     ...groups,

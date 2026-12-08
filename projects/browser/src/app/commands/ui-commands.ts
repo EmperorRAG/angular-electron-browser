@@ -1,4 +1,4 @@
-import { computed, DestroyRef, inject, Service } from '@angular/core';
+import { DestroyRef, inject, Service } from '@angular/core';
 import { type CommandId, primaryCommandKeys } from '@oriel/contract';
 import { ORIEL_BRIDGE } from '../bridge/bridge';
 import { BrowserState } from '../state/browser-state';
@@ -14,7 +14,6 @@ export class UiCommands {
   private readonly bridge = inject(ORIEL_BRIDGE);
   private readonly state = inject(BrowserState);
   private readonly handlers = new Map<CommandId, Set<Handler>>();
-  private readonly mac = computed(() => this.state.window().platform === 'mac');
 
   private readonly listening = this.bridge.on('command', ({ id, from }) => {
     for (const handler of [...(this.handlers.get(id) ?? [])]) {
@@ -44,6 +43,6 @@ export class UiCommands {
    * and announces shortcuts, the main process is what listens for them.
    */
   keys(id: CommandId): string {
-    return primaryCommandKeys(id, this.mac());
+    return primaryCommandKeys(id, this.state.window().platform);
   }
 }

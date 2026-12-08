@@ -5,12 +5,16 @@
  * Shortcuts use the design system's grammar (`projects/oriel-ui/src/lib/shortcut/keys.ts`): `Mod` is Command on
  * macOS and Control elsewhere. Alternatives are separated by a space; the first one is the one people are shown.
  */
+import type { OrielPlatform } from './state';
+
 export interface CommandSpec {
   /** Menu and tooltip text. Sentence case, verb first. */
   readonly label: string;
   readonly keys?: string;
-  /** Replaces `keys` on macOS. */
+  /** Replaces `keys` on macOS. `''`: the command has no shortcut there. */
   readonly macKeys?: string;
+  /** Replaces `keys` on Windows. `''`: the command has no shortcut there. */
+  readonly windowsKeys?: string;
   /**
    * Reserved shortcuts are handled before the page sees the key, so a page cannot take them. Everything else goes
    * to the page first and reaches the browser only if the page leaves it alone.
@@ -61,6 +65,9 @@ export const COMMANDS = {
     handler: 'main',
   },
   'window.close': { label: 'Close window', keys: 'Mod+Shift+W', reserved: true, handler: 'main' },
+  // Reserved, so that no page can keep someone from leaving the browser. Windows has no shortcut for it:
+  // there a browser ends when its last window is closed.
+  'app.quit': { label: 'Quit', keys: 'Mod+Q', windowsKeys: '', reserved: true, handler: 'main' },
   'address.focus': {
     label: 'Go to the address bar',
     keys: 'Mod+L Alt+D',
@@ -141,14 +148,16 @@ export function commandSpec(id: CommandId): CommandSpec {
 }
 
 /** The shortcut alternatives of a command on one platform, or `''` when it has none there. */
-export function commandKeys(id: CommandId, mac: boolean): string {
+export function commandKeys(id: CommandId, platform: OrielPlatform): string {
   const spec: CommandSpec = COMMANDS[id];
-  return (mac ? (spec.macKeys ?? spec.keys) : spec.keys) ?? '';
+  const own =
+    platform === 'mac' ? spec.macKeys : platform === 'windows' ? spec.windowsKeys : undefined;
+  return own ?? spec.keys ?? '';
 }
 
 /** The one shortcut to show for a command: the first alternative. */
-export function primaryCommandKeys(id: CommandId, mac: boolean): string {
-  return commandKeys(id, mac).split(' ')[0] ?? '';
+export function primaryCommandKeys(id: CommandId, platform: OrielPlatform): string {
+  return commandKeys(id, platform).split(' ')[0] ?? '';
 }
 
 export function isCommandId(value: unknown): value is CommandId {
