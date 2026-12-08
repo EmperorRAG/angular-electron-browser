@@ -3,7 +3,7 @@
  * is on the disk of it, and how the engine that runs it is doing. Pure.
  */
 import type { AiDownloadFailure, AiState, AiStatus } from '@oriel/contract';
-import { type CatalogueModel, describeModel } from './catalogue';
+import { describeModel, isShipped, type OfferedModel } from './catalogue';
 
 /** What is on the disk of the model's file. */
 export type FileState =
@@ -29,9 +29,7 @@ export type EngineState = 'ok' | 'stopped' | 'unusable';
 
 export interface AiParts {
   /** `null`: the computer has too little memory for any model. */
-  readonly model: CatalogueModel | null;
-  /** The model's file came with this copy of Oriel. */
-  readonly shipped: boolean;
+  readonly model: OfferedModel | null;
   readonly file: FileState;
   readonly engine: EngineState;
 }
@@ -43,10 +41,20 @@ function within(bytes: number, sizeBytes: number): number {
   return Number.isFinite(bytes) ? Math.min(Math.max(0, Math.trunc(bytes)), sizeBytes) : 0;
 }
 
-function statusOf(file: FileState, engine: EngineState, sizeBytes: number): AiStatus {
+function statusOf(
+  file: FileState,
+  engine: EngineState,
+  sizeBytes: number,
+  shipped: boolean,
+): AiStatus {
   // An engine that cannot run here is said first: there is then no use in fetching five gigabytes.
   if (engine === 'unusable') {
     return { kind: 'unusable' };
+  }
+  // A file that came with Oriel is never fetched, so nothing can be said of a download. When it is not there,
+  // or not the file the package listed, the model does not work, and asking again looks at the file again.
+  if (shipped && (file.kind === 'absent' || file.kind === 'failed')) {
+    return { kind: 'stopped' };
   }
   switch (file.kind) {
     case 'absent':
@@ -68,12 +76,12 @@ function statusOf(file: FileState, engine: EngineState, sizeBytes: number): AiSt
 }
 
 /** What the window UI is told about the model on this computer. */
-export function aiStateOf({ model, shipped, file, engine }: AiParts): AiState {
+export function aiStateOf({ model, file, engine }: AiParts): AiState {
   if (!model) {
     return { model: null, status: { kind: 'absent' } };
   }
   return {
-    model: describeModel(model, shipped),
-    status: statusOf(file, engine, model.sizeBytes),
+    model: describeModel(model),
+    status: statusOf(file, engine, model.sizeBytes, isShipped(model)),
   };
 }

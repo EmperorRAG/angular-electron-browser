@@ -6,7 +6,7 @@ import { type AiService, createAi } from './ai';
 import type { CallingPage, GatePermissions } from './ai-gate';
 import { RESTART_DELAYS_MS } from './ai-policy';
 import type { FileState } from './ai-state';
-import type { CatalogueModel } from './catalogue';
+import type { CatalogueModel, OfferedModel, ShippedModel } from './catalogue';
 import type { HostProcess } from './host-supervisor';
 import type { ModelStore } from './model-store';
 
@@ -35,10 +35,10 @@ const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve,
 function fakeFiles(initial: FileState = { kind: 'absent' }) {
   const state = createStore<FileState>(initial);
   const asked: string[] = [];
-  const made: CatalogueModel[] = [];
+  const made: OfferedModel[] = [];
   /** What the file is found to be when it is looked at. */
   const disk = { unchanged: true, confirm: (): Promise<boolean> => Promise.resolve(true) };
-  const make = (model: CatalogueModel): ModelStore => {
+  const make = (model: OfferedModel): ModelStore => {
     made.push(model);
     return {
       model,
@@ -123,9 +123,13 @@ function setup(
     readonly enabled?: boolean;
     readonly memory?: number;
     readonly files?: 'none' | 'broken';
+    /** The models that came with this copy, and where the file of the offered one stands. */
+    readonly shipped?: readonly ShippedModel[];
+    readonly shippedFile?: FileState;
   } = {},
 ) {
   const files = fakeFiles(options.file);
+  const shipped = fakeFiles(options.shippedFile ?? { kind: 'checking' });
   const enabled = createStore(options.enabled ?? true);
   const hosts: FakeProcess[] = [];
   /** Which host each session's pages are sent to, as it was said, oldest first. */
@@ -142,6 +146,7 @@ function setup(
     totalMemory: options.memory ?? 4000,
     catalogue: [MODEL],
     files: options.files === 'none' ? null : options.files === 'broken' ? brokenFiles : files.make,
+    ...(options.shipped ? { shipped: { models: options.shipped, files: shipped.make } } : {}),
     enabled,
     host: {
       fork: () => {
@@ -168,6 +173,7 @@ function setup(
   return {
     ai,
     files,
+    shipped,
     enabled,
     hosts,
     registered,
@@ -239,6 +245,78 @@ describe('createAi', () => {
       expect(ai.get().status).toEqual({ kind: 'absent' });
       expect(hosts).toEqual([]);
     }
+  });
+});
+
+describe('a model that came with Oriel', () => {
+  const { url: _fetched, ...rest } = MODEL;
+  const SHIPPED: ShippedModel = {
+    ...rest,
+    id: 'fieldwork-shipped',
+    file: 'fieldwork-shipped.gguf',
+  };
+  const NOT_THE_FILE: FileState = { kind: 'failed', reason: 'mismatch', receivedBytes: 0 };
+
+  it('is offered before one that would have to be fetched, and names no source', () => {
+    const { ai, files, shipped } = setup({ shipped: [SHIPPED] });
+    expect(shipped.made).toEqual([SHIPPED]);
+    expect(files.made).toEqual([]);
+    expect(ai.get()).toEqual({
+      model: {
+        id: 'fieldwork-shipped',
+        name: 'Fieldwork Small',
+        publisher: 'Fieldwork',
+        licence: 'Apache License 2.0',
+        sizeBytes: 1000,
+        source: null,
+      },
+      status: { kind: 'checking' },
+    });
+    shipped.state.set({ kind: 'ready' });
+    expect(ai.get().status).toEqual({ kind: 'ready' });
+  });
+
+  it('leaves a computer too small for it the model it can fetch', () => {
+    const { ai, files, shipped } = setup({ shipped: [{ ...SHIPPED, minMemoryBytes: 8000 }] });
+    expect(shipped.made).toEqual([]);
+    expect(files.made).toEqual([MODEL]);
+    expect(ai.get().model?.source).toBe('models.example');
+  });
+
+  it('is offered where nothing could be fetched', () => {
+    const { ai, hosts } = setup({
+      shipped: [SHIPPED],
+      shippedFile: { kind: 'ready' },
+      files: 'none',
+    });
+    expect(ai.get().status).toEqual({ kind: 'ready' });
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('answers pages from its file once that is checked, and not before', async () => {
+    const { shipped, up } = setup({ shipped: [SHIPPED] });
+    const host = await up();
+    expect(host.posted).toEqual([{ type: 'config', model: null }]);
+    shipped.state.set({ kind: 'ready' });
+    await settle();
+    expect(host.posted.at(-1)).toEqual({ type: 'config', model: named });
+  });
+
+  it('is said to have stopped when its file is not the listed one, and asking again looks at the file', () => {
+    const { ai, shipped } = setup({ shipped: [SHIPPED], shippedFile: NOT_THE_FILE });
+    expect(ai.get().status).toEqual({ kind: 'stopped' });
+    ai.restart();
+    expect(shipped.asked).toEqual(['download']);
+    shipped.state.set({ kind: 'checking' });
+    expect(ai.get().status).toEqual({ kind: 'checking' });
+    shipped.state.set({ kind: 'ready' });
+    expect(ai.get().status).toEqual({ kind: 'ready' });
+  });
+
+  it('is the only kind whose file is looked at when the model is started again', () => {
+    const { ai, files } = setup({ file: { kind: 'ready' } });
+    ai.restart();
+    expect(files.asked).not.toContain('download');
   });
 });
 

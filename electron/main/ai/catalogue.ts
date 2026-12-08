@@ -36,6 +36,20 @@ export interface CatalogueModel {
   readonly contextTokens: number;
 }
 
+/**
+ * A model whose file came with this copy of Oriel: all that a catalogue says of one, but for an address. It
+ * is never fetched. The package wrote its size and hash into the archive (`tools/package.mjs --models`).
+ */
+export type ShippedModel = Omit<CatalogueModel, 'url'>;
+
+/** A model a computer may be offered: one to fetch, or one that came with Oriel. */
+export type OfferedModel = CatalogueModel | ShippedModel;
+
+/** Whether a model is one to fetch: it has an address. */
+export const isFetched = (model: OfferedModel): model is CatalogueModel => 'url' in model;
+/** Whether a model's file came with this copy of Oriel. */
+export const isShipped = (model: OfferedModel): boolean => !isFetched(model);
+
 const GIB = 1024 ** 3;
 
 /**
@@ -76,17 +90,20 @@ export const CATALOGUE: readonly CatalogueModel[] = [
 ];
 
 /**
- * The model a computer with this much memory is offered: the largest it has room for, or `null` when it has
- * room for none. A memory size that is no number offers nothing.
+ * The model a computer with this much memory is offered: the first it has room for, or `null` when it has
+ * room for none. A memory size that is no number offers nothing. What came with Oriel goes before the
+ * catalogue: a file that is there already need not be fetched.
  */
 export function pickModel(
   totalMemoryBytes: number,
   catalogue: readonly CatalogueModel[] = CATALOGUE,
-): CatalogueModel | null {
+  shipped: readonly ShippedModel[] = [],
+): OfferedModel | null {
   if (!Number.isFinite(totalMemoryBytes)) {
     return null;
   }
-  return catalogue.find((model) => totalMemoryBytes >= model.minMemoryBytes) ?? null;
+  const models: readonly OfferedModel[] = [...shipped, ...catalogue];
+  return models.find((model) => totalMemoryBytes >= model.minMemoryBytes) ?? null;
 }
 
 /** A model's id: what names it in the catalogue and in the record of what was checked. */
@@ -117,6 +134,7 @@ const FIELDS: readonly (keyof CatalogueModel)[] = [
   'format',
   'contextTokens',
 ];
+const SHIPPED_FIELDS = FIELDS.filter((field) => field !== 'url');
 
 const isText = (value: unknown): value is string =>
   typeof value === 'string' &&
@@ -140,16 +158,24 @@ function isFileAddress(value: unknown): value is string {
   );
 }
 
-function readModel(value: unknown): CatalogueModel | null {
+/** `value` when it is an object with exactly these fields, whatever they hold. */
+function entryWith(
+  value: unknown,
+  fields: readonly string[],
+): Readonly<Record<string, unknown>> | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return null;
   }
   const entry = value as Readonly<Record<string, unknown>>;
-  const keys = Object.keys(entry);
-  if (keys.length !== FIELDS.length || !FIELDS.every((field) => Object.hasOwn(entry, field))) {
-    return null;
-  }
-  const { id, name, publisher, licence, file, sizeBytes, sha256, url } = entry;
+  return Object.keys(entry).length === fields.length &&
+    fields.every((field) => Object.hasOwn(entry, field))
+    ? entry
+    : null;
+}
+
+/** What an entry says of a model besides where it is fetched from, or `null` when a field is not as it should be. */
+function readFields(entry: Readonly<Record<string, unknown>>): ShippedModel | null {
+  const { id, name, publisher, licence, file, sizeBytes, sha256 } = entry;
   const { minMemoryBytes, format, contextTokens } = entry;
   const chatFormat = CHAT_FORMATS.find((each) => each === format);
   if (
@@ -163,7 +189,6 @@ function readModel(value: unknown): CatalogueModel | null {
     !isCount(sizeBytes, 1) ||
     typeof sha256 !== 'string' ||
     !/^[0-9a-f]{64}$/.test(sha256) ||
-    !isFileAddress(url) ||
     !isCount(minMemoryBytes, 0) ||
     !chatFormat ||
     !isCount(contextTokens, 1, MAX_CONTEXT_TOKENS)
@@ -178,25 +203,35 @@ function readModel(value: unknown): CatalogueModel | null {
     file,
     sizeBytes,
     sha256,
-    url,
     minMemoryBytes,
     format: chatFormat,
     contextTokens,
   };
 }
 
-/**
- * A catalogue given as JSON (parsed, so `unknown`): a list of models, each with every field of `CatalogueModel`
- * and nothing more, in the order `pickModel` reads them. `null` when anything in it is not as it should be, or
- * two models share an id or a file. Whether its addresses may be fetched is the download's rule to decide.
- */
-export function readCatalogue(value: unknown): CatalogueModel[] | null {
+function readModel(value: unknown): CatalogueModel | null {
+  const entry = entryWith(value, FIELDS);
+  const model = entry && readFields(entry);
+  const url = entry?.['url'];
+  return model && isFileAddress(url) ? { ...model, url } : null;
+}
+
+function readShippedModel(value: unknown): ShippedModel | null {
+  const entry = entryWith(value, SHIPPED_FIELDS);
+  return entry && readFields(entry);
+}
+
+/** A list of models, each read by `read`: `null` for one that is not as it should be, or two with one id or file. */
+function readList<M extends ShippedModel>(
+  value: unknown,
+  read: (raw: unknown) => M | null,
+): M[] | null {
   if (!Array.isArray(value) || value.length > MAX_MODELS) {
     return null;
   }
-  const models: CatalogueModel[] = [];
+  const models: M[] = [];
   for (const raw of value as readonly unknown[]) {
-    const model = readModel(raw);
+    const model = read(raw);
     if (!model || models.some((other) => other.id === model.id || other.file === model.file)) {
       return null;
     }
@@ -205,14 +240,31 @@ export function readCatalogue(value: unknown): CatalogueModel[] | null {
   return models;
 }
 
-/** A model as the window UI describes it. `shipped`: its file came with this copy of Oriel, and is not fetched. */
-export function describeModel(model: CatalogueModel, shipped: boolean): AiModel {
+/**
+ * A catalogue given as JSON (parsed, so `unknown`): a list of models, each with every field of `CatalogueModel`
+ * and nothing more, in the order `pickModel` reads them. `null` when anything in it is not as it should be, or
+ * two models share an id or a file. Whether its addresses may be fetched is the download's rule to decide.
+ */
+export function readCatalogue(value: unknown): CatalogueModel[] | null {
+  return readList(value, readModel);
+}
+
+/**
+ * The list of the models that came with a package, given as JSON: as a catalogue, with every field of
+ * `ShippedModel` and nothing more, so without an address. `null` when anything in it is not as it should be.
+ */
+export function readShipped(value: unknown): ShippedModel[] | null {
+  return readList(value, readShippedModel);
+}
+
+/** A model as the window UI describes it. One that came with this copy of Oriel has no source: it is not fetched. */
+export function describeModel(model: OfferedModel): AiModel {
   return {
     id: model.id,
     name: model.name,
     publisher: model.publisher,
     licence: model.licence,
     sizeBytes: model.sizeBytes,
-    source: shipped ? null : new URL(model.url).host,
+    source: isFetched(model) ? new URL(model.url).host : null,
   };
 }

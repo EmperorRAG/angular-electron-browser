@@ -6,8 +6,8 @@
 import { app, nativeTheme, protocol, screen } from 'electron';
 import { mkdirSync, watch } from 'node:fs';
 import path from 'node:path';
-import { ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
-import { createServices } from './app/services';
+import { type AiState, ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
+import { createServices, shippedModels } from './app/services';
 import { installAppMenu } from './commands/app-menu';
 import { createCommandRunner } from './commands/run-command';
 import { UI_ROOT } from './paths';
@@ -24,9 +24,10 @@ const platform: OrielPlatform =
   process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux';
 /**
  * `ORIEL_SMOKE=1` is the packaging check: start, wait for the window UI's first render, say so, start the
- * engine that runs the language model, say how that went, and quit. It proves that the packaged files, the
- * `oriel:` protocol, the preload and the bridge all work together, and that the engine's native files load
- * from where the package put them.
+ * engine that runs the language model, say how that went and what became of the models that came with the
+ * package, and quit. It proves that the packaged files, the `oriel:` protocol, the preload and the bridge all
+ * work together, that the engine's native files load from where the package put them, and that a model the
+ * package was given is found and is the file that was listed.
  */
 const smoke = process.env['ORIEL_SMOKE'] === '1';
 /** Long enough for a system that looks native files over the first time they are loaded: a quarter of a minute. */
@@ -84,6 +85,43 @@ function reloadUiWhenRebuilt(windows: WindowManager): void {
   });
 }
 
+/** The `ai` slice once nothing is hashing the model's file any more. */
+function settledAi(ai: Services['ai']): Promise<AiState> {
+  return new Promise((resolve) => {
+    let stop = (): void => undefined;
+    const look = (state: AiState): void => {
+      if (state.status.kind !== 'checking') {
+        stop();
+        resolve(state);
+      }
+    };
+    stop = ai.subscribe(look);
+    look(ai.get());
+  });
+}
+
+/**
+ * The second half of the smoke start: whether the engine starts, and what became of the models the package was
+ * given. `oriel:smoke:models 1 stories-260k ready` says that one model came with this copy, that this computer
+ * is offered it, and that its file hashed to what the package listed. `oriel:smoke:models 0`: none came with it.
+ */
+async function smokeEngine(ai: Services['ai']): Promise<void> {
+  const device = await ai.probe();
+  console.log(
+    device === null
+      ? 'oriel:smoke:ai-failed'
+      : `oriel:smoke:ai-ok ${DEVICE.test(device) ? device : 'unknown'}`,
+  );
+  const { model, status } = await settledAi(ai);
+  const count = shippedModels().length;
+  // A model without a source is one that came with Oriel. Its id is one the list's rules let through.
+  console.log(
+    model?.source === null
+      ? `oriel:smoke:models ${count} ${model.id} ${status.kind}`
+      : `oriel:smoke:models ${count}`,
+  );
+}
+
 async function start(): Promise<void> {
   await app.whenReady();
   if (smoke) {
@@ -104,14 +142,7 @@ async function start(): Promise<void> {
     onUiReady() {
       if (smoke) {
         console.log('oriel:smoke:ok');
-        void services.ai.probe().then((device) => {
-          console.log(
-            device === null
-              ? 'oriel:smoke:ai-failed'
-              : `oriel:smoke:ai-ok ${DEVICE.test(device) ? device : 'unknown'}`,
-          );
-          app.quit();
-        });
+        void smokeEngine(services.ai).then(() => app.quit());
       }
     },
   });

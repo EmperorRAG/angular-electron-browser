@@ -16,7 +16,14 @@ import type { Caller, HostModel } from '../../ai-host/protocol';
 import { createStore, type Store } from '../store';
 import { type CallingPage, createAiGate, type GatePermissions } from './ai-gate';
 import { aiStateOf, type EngineState, NO_FILE } from './ai-state';
-import { CATALOGUE, type CatalogueModel, pickModel } from './catalogue';
+import {
+  CATALOGUE,
+  type CatalogueModel,
+  isFetched,
+  type OfferedModel,
+  pickModel,
+  type ShippedModel,
+} from './catalogue';
 import { createHostSupervisor, type HostProcess, type HostState } from './host-supervisor';
 import type { ModelStore } from './model-store';
 
@@ -42,6 +49,14 @@ export interface AiDeps<S, P extends HostProcess> {
   readonly catalogue?: readonly CatalogueModel[];
   /** Keeps the offered model's file (`model-store.ts`). `null`: there is nowhere to keep it, so none is fetched. */
   readonly files: ((model: CatalogueModel) => ModelStore) | null;
+  /**
+   * The models that came with this copy of Oriel, and what looks after the file of one (`shipped-store.ts`).
+   * They are offered before the catalogue's: a file that is there already need not be fetched.
+   */
+  readonly shipped?: {
+    readonly models: readonly ShippedModel[];
+    readonly files: (model: ShippedModel) => ModelStore;
+  };
   /** Whether the person has switched the feature on. */
   readonly enabled: Store<boolean>;
   readonly host: AiHostParts<S, P>;
@@ -72,8 +87,8 @@ export interface AiService<S> extends Store<AiState> {
 
 export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiService<S> {
   const { host } = deps;
-  const model = pickModel(deps.totalMemory, deps.catalogue ?? CATALOGUE);
-  const files = model && deps.files ? keeper(deps.files, model) : null;
+  const model = pickModel(deps.totalMemory, deps.catalogue ?? CATALOGUE, deps.shipped?.models);
+  const files = model ? keeper(deps, model) : null;
 
   /** The sessions whose pages may reach the model. */
   const sessions = new Set<S>();
@@ -183,7 +198,7 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     return supervisor.get().kind === 'stopped' ? 'stopped' : 'ok';
   }
   const stateNow = (): AiState =>
-    aiStateOf({ model, shipped: false, file: files?.get() ?? NO_FILE, engine: engine() });
+    aiStateOf({ model, file: files?.get() ?? NO_FILE, engine: engine() });
   const store = createStore<AiState>(stateNow());
   /** Publishes the slice when it says something else than it did. */
   function publish(): void {
@@ -225,7 +240,14 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     download: () => files?.download(),
     cancel: () => files?.cancel(),
     remove: () => files?.remove(),
-    restart: () => supervisor.restart(),
+    restart() {
+      // A model that came with Oriel is said to have stopped when its file is not the one the package listed.
+      // Asking again looks at that file again; nothing is ever fetched for it.
+      if (model && !isFetched(model)) {
+        files?.download();
+      }
+      supervisor.restart();
+    },
 
     probe() {
       return new Promise<string | null>((resolve) => {
@@ -278,13 +300,19 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
   };
 }
 
-/** The store of the model's file, or `null` when it cannot be made: the browser starts without a model then. */
-function keeper(
-  make: (model: CatalogueModel) => ModelStore,
-  model: CatalogueModel,
+/**
+ * What looks after the offered model's file, or `null` when there is nothing that could (no folder to fetch
+ * into) or it cannot be made: the browser starts without a model then.
+ */
+function keeper<S, P extends HostProcess>(
+  deps: AiDeps<S, P>,
+  model: OfferedModel,
 ): ModelStore | null {
   try {
-    return make(model);
+    if (isFetched(model)) {
+      return deps.files?.(model) ?? null;
+    }
+    return deps.shipped?.files(model) ?? null;
   } catch {
     console.error("Oriel: the model's file has no place on the disk.");
     return null;

@@ -1,19 +1,27 @@
 import { app, type Session, shell, type WebContents } from 'electron';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
 import { createAi } from '../ai/ai';
-import { CATALOGUE, type CatalogueModel, readCatalogue } from '../ai/catalogue';
+import {
+  CATALOGUE,
+  type CatalogueModel,
+  readCatalogue,
+  readShipped,
+  type ShippedModel,
+} from '../ai/catalogue';
 import { createHostParts } from '../ai/host-parts';
 import { createModelStore } from '../ai/model-store';
 import { createNetHop } from '../ai/net-hop';
+import { createShippedStore } from '../ai/shipped-store';
 import { createBookmarksStore } from '../bookmarks/bookmarks-store';
 import { createDownloads } from '../downloads/downloads';
 import { existingFolder, fileExists, freeBytes, markAsDownloaded } from '../downloads/files';
 import { createFavicons, type Favicons } from '../favicons/favicons';
 import { createNoHistory } from '../history/history-store';
 import { openHistory } from '../history/open-history';
+import { SHIPPED_MODELS_LIST, shippedModelsFolder } from '../paths';
 import { createPermissions } from '../permissions/permissions';
 import { createExternalOpener } from '../prompts/external';
 import { createPromptQueue } from '../prompts/prompt-queue';
@@ -78,6 +86,29 @@ function modelCatalogue(): { readonly models: readonly CatalogueModel[]; readonl
   return { models: [], test: true };
 }
 
+/**
+ * The models that came with this copy of Oriel, in the order the package listed them. Only a package has any:
+ * the list is as good as the archive it is read from, and Electron checks the archive of a packaged app alone.
+ * A list that cannot be read offers none of its models; the catalogue's are still there to fetch.
+ */
+export function shippedModels(): readonly ShippedModel[] {
+  if (!app.isPackaged || !existsSync(SHIPPED_MODELS_LIST)) {
+    return [];
+  }
+  try {
+    if (statSync(SHIPPED_MODELS_LIST).size <= MAX_CATALOGUE_BYTES) {
+      const models = readShipped(JSON.parse(readFileSync(SHIPPED_MODELS_LIST, 'utf8')));
+      if (models) {
+        return models;
+      }
+    }
+  } catch {
+    // Not JSON: no list either way.
+  }
+  console.error('Oriel: the list of the models that came with it cannot be read. None is offered.');
+  return [];
+}
+
 /** Call once, after the app is ready. */
 export function createServices(deps: ServicesDeps): Services {
   const { storage } = deps;
@@ -110,6 +141,15 @@ export function createServices(deps: ServicesDeps): Services {
               rule: { loopbackHttp: catalogue.test },
               freeBytes,
             }),
+    shipped: {
+      models: shippedModels(),
+      files: (model) =>
+        createShippedStore({
+          model,
+          folder: shippedModelsFolder(),
+          record: storage.file('ai'),
+        }),
+    },
     enabled: {
       get: () => settings.get().onDeviceAi,
       subscribe: (listener) => settings.subscribe((value) => listener(value.onDeviceAi)),

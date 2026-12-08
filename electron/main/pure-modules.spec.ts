@@ -85,6 +85,7 @@ describe('module boundaries', () => {
       'electron/main/ai/model-files.ts',
       'electron/main/ai/model-download.ts',
       'electron/main/ai/model-store.ts',
+      'electron/main/ai/shipped-store.ts',
     ];
     for (const file of pure) {
       expect(importsElectron(path.join(ROOT, file)), file).toBe(false);

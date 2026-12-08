@@ -3,10 +3,14 @@ import {
   CATALOGUE,
   type CatalogueModel,
   describeModel,
+  isFetched,
   isModelId,
   isPlainFileName,
+  isShipped,
   pickModel,
   readCatalogue,
+  readShipped,
+  type ShippedModel,
 } from './catalogue';
 
 const GIB = 1024 ** 3;
@@ -25,6 +29,12 @@ function model(id: string, minMemoryBytes: number): CatalogueModel {
     format: 'gemma4',
     contextTokens: 2048,
   };
+}
+
+/** The same model as one that came with Oriel: everything but an address. */
+function shipped(id: string, minMemoryBytes: number): ShippedModel {
+  const { url: _fetched, ...rest } = model(id, minMemoryBytes);
+  return rest;
 }
 
 describe('the catalogue', () => {
@@ -82,6 +92,20 @@ describe('pickModel', () => {
     expect(pickModel(48 * GIB, [])).toBeNull();
   });
 
+  it('offers what came with Oriel before anything that would have to be fetched', () => {
+    const heavy = shipped('shipped-heavy', 13 * GIB);
+    const light = shipped('shipped-light', 7 * GIB);
+    expect(pickModel(48 * GIB, list, [heavy, light])).toBe(heavy);
+    // In the order the package listed them, whichever is the larger.
+    expect(pickModel(48 * GIB, list, [light, heavy])).toBe(light);
+    expect(pickModel(8 * GIB, list, [heavy, light])).toBe(light);
+    // A computer too small for what came with Oriel is still offered a model it can fetch.
+    expect(pickModel(8 * GIB, list, [heavy])).toBe(small);
+    expect(pickModel(4 * GIB, list, [heavy, light])).toBeNull();
+    expect(pickModel(Number.NaN, list, [light])).toBeNull();
+    expect(pickModel(8 * GIB, [], [light])).toBe(light);
+  });
+
   it('offers the models Oriel is built with to the computers they are meant for', () => {
     // What the system reports for a computer sold with 16 GB, with 8 GB, and with 4 GB.
     expect(pickModel(16 * GIB)?.id).toBe('gemma-4-e4b');
@@ -94,7 +118,7 @@ describe('pickModel', () => {
 
 describe('describeModel', () => {
   it('says where a model is fetched from by its host, and nothing more of its address', () => {
-    expect(describeModel(model('large', GIB), false)).toEqual({
+    expect(describeModel(model('large', GIB))).toEqual({
       id: 'large',
       name: 'large',
       publisher: 'Fieldwork',
@@ -105,7 +129,21 @@ describe('describeModel', () => {
   });
 
   it('names no source for a model that came with Oriel', () => {
-    expect(describeModel(model('large', GIB), true).source).toBeNull();
+    expect(describeModel(shipped('large', GIB))).toEqual({
+      id: 'large',
+      name: 'large',
+      publisher: 'Fieldwork',
+      licence: 'Apache License 2.0',
+      sizeBytes: 1024,
+      source: null,
+    });
+  });
+
+  it('tells a model to fetch from one that came with Oriel by its address alone', () => {
+    expect(isFetched(model('large', GIB))).toBe(true);
+    expect(isShipped(model('large', GIB))).toBe(false);
+    expect(isFetched(shipped('large', GIB))).toBe(false);
+    expect(isShipped(shipped('large', GIB))).toBe(true);
   });
 });
 
@@ -186,6 +224,65 @@ describe('readCatalogue', () => {
   it('refuses two models with one id or one file', () => {
     expect(readCatalogue([entry(), entry({ file: 'other.gguf' })])).toBeNull();
     expect(readCatalogue([entry(), entry({ id: 'other' })])).toBeNull();
+  });
+});
+
+describe('readShipped', () => {
+  const entry = (change: Record<string, unknown> = {}): Record<string, unknown> => ({
+    ...shipped('stories-260k', 1),
+    ...change,
+  });
+
+  it('reads the list a package wrote, in its order', () => {
+    const list = [entry(), entry({ id: 'other', file: 'other.gguf', format: 'plain' })];
+    expect(readShipped(JSON.parse(JSON.stringify(list)))).toEqual(list);
+    expect(readShipped([])).toEqual([]);
+  });
+
+  it('takes no model with an address: what came with Oriel is not fetched', () => {
+    expect(readShipped([model('stories-260k', 1)])).toBeNull();
+    expect(readShipped([entry({ url: undefined })])).toBeNull();
+    // And a catalogue takes none without one.
+    expect(readCatalogue([entry()])).toBeNull();
+  });
+
+  it('holds every field to the rules of a catalogue', () => {
+    const wrong: readonly Record<string, unknown>[] = [
+      { id: 'Stories' },
+      { id: '../stories' },
+      { name: '' },
+      { publisher: 'A\u0007' },
+      { licence: 7 },
+      { file: '../stories.gguf' },
+      { file: 'stories.bin' },
+      { file: 'models/stories.gguf' },
+      { sizeBytes: 0 },
+      { sizeBytes: 1.5 },
+      { sha256: 'A'.repeat(64) },
+      { sha256: 'a'.repeat(63) },
+      { minMemoryBytes: -1 },
+      { format: 'chatml' },
+      { contextTokens: 0 },
+      { extra: true },
+    ];
+    for (const change of wrong) {
+      expect(readShipped([entry(change)]), JSON.stringify(change)).toBeNull();
+    }
+    const { sha256: _dropped, ...missing } = entry();
+    expect(readShipped([missing])).toBeNull();
+  });
+
+  it('reads nothing that is not a list, and no list with one id or one file twice', () => {
+    for (const value of [null, undefined, 'models', 42, {}, { models: [entry()] }]) {
+      expect(readShipped(value), JSON.stringify(value)).toBeNull();
+    }
+    expect(readShipped([entry(), entry({ file: 'other.gguf' })])).toBeNull();
+    expect(readShipped([entry(), entry({ id: 'other' })])).toBeNull();
+    const many = Array.from({ length: 17 }, (_, at) =>
+      entry({ id: `model-${at}`, file: `model-${at}.gguf` }),
+    );
+    expect(readShipped(many)).toBeNull();
+    expect(readShipped(many.slice(0, 16))).toHaveLength(16);
   });
 });
 

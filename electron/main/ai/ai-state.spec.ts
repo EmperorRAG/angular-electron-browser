@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type AiParts, aiStateOf, type FileState, NO_FILE } from './ai-state';
-import type { CatalogueModel } from './catalogue';
+import type { CatalogueModel, ShippedModel } from './catalogue';
 
 const MODEL: CatalogueModel = {
   id: 'fieldwork-small',
@@ -16,9 +16,12 @@ const MODEL: CatalogueModel = {
   contextTokens: 2048,
 };
 
+/** The same model as one that came with Oriel. */
+const { url: _fetched, ...SHIPPED_FIELDS } = MODEL;
+const SHIPPED: ShippedModel = SHIPPED_FIELDS;
+
 const parts = (change: Partial<AiParts> = {}): AiParts => ({
   model: MODEL,
-  shipped: false,
   file: NO_FILE,
   engine: 'ok',
   ...change,
@@ -42,7 +45,7 @@ describe('aiStateOf', () => {
       sizeBytes: 1000,
       source: 'models.example',
     });
-    expect(aiStateOf(parts({ shipped: true })).model?.source).toBeNull();
+    expect(aiStateOf(parts({ model: SHIPPED })).model?.source).toBeNull();
   });
 
   it('tells what is on the disk', () => {
@@ -91,6 +94,24 @@ describe('aiStateOf', () => {
       aiStateOf(parts({ file: { kind: 'downloading', receivedBytes: 1 }, engine: 'stopped' }))
         .status,
     ).toEqual({ kind: 'downloading', receivedBytes: 1 });
+  });
+
+  it('says of a model that came with Oriel only what can be true of a file nobody fetches', () => {
+    const says = (file: FileState, engine: AiParts['engine'] = 'ok'): unknown =>
+      aiStateOf(parts({ model: SHIPPED, file, engine })).status;
+    expect(says({ kind: 'checking' })).toEqual({ kind: 'checking' });
+    expect(says({ kind: 'ready' })).toEqual({ kind: 'ready' });
+    expect(says({ kind: 'ready' }, 'stopped')).toEqual({ kind: 'stopped' });
+    // Not the file the package listed, unreadable, or nothing to look after it: the model does not work, and
+    // no download is spoken of.
+    expect(says({ kind: 'failed', reason: 'mismatch', receivedBytes: 0 })).toEqual({
+      kind: 'stopped',
+    });
+    expect(says({ kind: 'failed', reason: 'disk', receivedBytes: 0 })).toEqual({ kind: 'stopped' });
+    expect(says(NO_FILE)).toEqual({ kind: 'stopped' });
+    expect(says({ kind: 'failed', reason: 'mismatch', receivedBytes: 0 }, 'unusable')).toEqual({
+      kind: 'unusable',
+    });
   });
 
   it('says first that the engine cannot run here, before anything is fetched for it', () => {

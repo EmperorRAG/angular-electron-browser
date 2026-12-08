@@ -15,7 +15,7 @@ import { createThrottle, type Timers } from '../ipc/throttle';
 import type { JsonFile } from '../services';
 import { createStore, type Store } from '../store';
 import type { FileState } from './ai-state';
-import type { CatalogueModel } from './catalogue';
+import type { CatalogueModel, OfferedModel } from './catalogue';
 import type { AddressRule } from './download-rules';
 import { downloadModel, type Hop } from './model-download';
 import { createModelFiles, type Found } from './model-files';
@@ -37,9 +37,12 @@ export interface ModelStoreDeps {
 }
 
 export interface ModelStore extends Store<FileState> {
-  /** The catalogue entry whose file this is: its `format` and `contextTokens` are what the engine needs. */
-  readonly model: CatalogueModel;
-  /** Fetches the file, or goes on with what has arrived. Only from `absent`, `partial` or `failed`. */
+  /** The model whose file this is: its `format` and `contextTokens` are what the engine needs. */
+  readonly model: OfferedModel;
+  /**
+   * Fetches the file, or goes on with what has arrived. Only from `absent`, `partial` or `failed`. A file that
+   * came with Oriel is never fetched: for one that `failed`, this looks at it again (`shipped-store.ts`).
+   */
   download(): void;
   /** Stops the download. What has arrived is kept: `partial`, or `absent` when nothing had. */
   cancel(): void;

@@ -84,6 +84,44 @@ function savedChecked(checked: ReadonlyMap<string, Checked>): unknown {
   return checked.size ? { checked: Object.fromEntries(checked) } : undefined;
 }
 
+/** What the document `ai` holds of one model's file: what it was when it last hashed to the model's pin. */
+export interface CheckedRecord {
+  /** Whether `stats` are those of the file when it hashed to the pin. */
+  holds(stats: Stats): boolean;
+  keep(checked: Checked): void;
+  forget(): void;
+}
+
+/** The record of `model`'s file in `document`. It is read anew each time: the document may have other writers. */
+export function checkedRecord(
+  document: JsonFile,
+  model: Pick<CatalogueModel, 'id' | 'sha256'>,
+): CheckedRecord {
+  const records = (): Map<string, Checked> => readChecked(document.read());
+  return {
+    holds(stats) {
+      const record = records().get(model.id);
+      return (
+        record !== undefined &&
+        record.sha256 === model.sha256 &&
+        record.size === stats.size &&
+        record.mtimeMs === stats.mtimeMs
+      );
+    },
+    keep(checked) {
+      const all = records();
+      all.set(model.id, checked);
+      document.write(savedChecked(all));
+    },
+    forget() {
+      const all = records();
+      if (all.delete(model.id)) {
+        document.write(savedChecked(all));
+      }
+    },
+  };
+}
+
 /** What is on the disk of a model, found without hashing anything. */
 export type Found =
   | { readonly kind: 'none' }
@@ -146,7 +184,7 @@ function codeOf(error: unknown): unknown {
 }
 
 /** What is at `file`, without following a link, or `undefined` when nothing is (or the disk will not say). */
-function entryAt(file: string): Stats | undefined {
+export function entryAt(file: string): Stats | undefined {
   try {
     return lstatSync(file, { throwIfNoEntry: false });
   } catch {
@@ -167,7 +205,11 @@ function removeQuietly(file: string): void {
  * Hashes `file` when it is a file of `size` bytes, or `null` when it is not, or stops being one while it is read.
  * Rejects when `signal` aborts, and when the disk fails.
  */
-async function hashFile(file: string, size: number, signal: AbortSignal): Promise<Checked | null> {
+export async function hashFile(
+  file: string,
+  size: number,
+  signal: AbortSignal,
+): Promise<Checked | null> {
   signal.throwIfAborted();
   let handle: FileHandle;
   try {
@@ -249,32 +291,9 @@ export function createModelFiles(deps: ModelFilesDeps): ModelFiles {
   const folder = path.resolve(deps.folder);
   const file = path.join(folder, model.file);
   const part = `${file}.part`;
-
-  const records = (): Map<string, Checked> => readChecked(deps.record.read());
-
-  function keep(checked: Checked): void {
-    const all = records();
-    all.set(model.id, checked);
-    deps.record.write(savedChecked(all));
-  }
-
-  function forget(): void {
-    const all = records();
-    if (all.delete(model.id)) {
-      deps.record.write(savedChecked(all));
-    }
-  }
-
-  /** Whether `stats` are those of the file when it hashed to the pin. */
-  function asRecorded(stats: Stats): boolean {
-    const record = records().get(model.id);
-    return (
-      record !== undefined &&
-      record.sha256 === model.sha256 &&
-      record.size === stats.size &&
-      record.mtimeMs === stats.mtimeMs
-    );
-  }
+  const record = checkedRecord(deps.record, model);
+  const { keep, forget } = record;
+  const asRecorded = (stats: Stats): boolean => record.holds(stats);
 
   function partBytes(): number {
     const found = entryAt(part);
