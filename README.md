@@ -32,7 +32,7 @@ npm run build && npm run package   # an unsigned app in release/, for testing
 ## What the browser does
 
 - Tabs: open, close, reorder, pin, mute, duplicate and reopen; several windows; private windows that keep nothing.
-- An address bar that tells an address from a search, with suggestions from history, bookmarks and open tabs, and a choice of search engines.
+- An address bar that tells an address from a search, with suggestions from history and bookmarks, and a choice of search engines.
 - History, bookmarks (a bar, a page and an editor), downloads, and a new tab page of the sites visited most.
 - Find in page, zoom, print, full screen, developer tools and a page context menu.
 - Questions a site may ask: permissions (remembered per site and shown in the site information popup), HTTP sign-in, opening another app, and leaving a page with unsaved changes.
@@ -87,24 +87,28 @@ BaseWindow                         one per browser window
 
 | Command | What it does |
 | --- | --- |
+| `npm run setup` | Once after `npm ci`: Electron's binary, and Playwright's Chromium for the accessibility gates. |
 | `npm start` | The browser in development: watch builds of the UI, the main process, the preload and the AI host. |
 | `npm run start:ui` | The window UI alone at http://localhost:4200, against the mock bridge. |
 | `npm run build` | The production build: the UI into `dist/browser`; the main process, the preload and the AI host into `dist/electron`. It fails when one of Oriel's own pages is in the code the window UI starts with. |
+| `npm run build:browser`, `npm run build:electron` | The two halves of `npm run build`, one at a time: the window UI with its chunk gate, and the bundles of the main process, the preload and the AI host. |
 | `npm run package` | Packages that build as an unsigned app in `release/` with the model engine's library, hardens its Electron fuses and starts it once. `npm run package -- --models <folder>` ships language models inside it. |
 | `npm run check:package` | The same, with the tests' small model shipped inside: the packaged engine must start, and the model must be found and checked. CI runs this one. |
 | `npm run check` | Every gate below, in order. |
-| `npm run format:check` | Prettier on the browser's code. |
+| `npm run format:check`, `npm run format` | Prettier on the browser's code: the check, and the rewrite. |
 | `npm run build:lib` | Builds `oriel-ui` into `dist/oriel-ui` (full AOT, strict templates). |
 | `npm run check:contrast` | Checks every colour pair of the four themes against its WCAG target. |
 | `npm run check:a11y` | axe-core on every design-system preview in four themes, again with overlays open, plus keyboard contracts. |
 | `npm run typecheck` | TypeScript on the contract, the main process, the preload, the AI host and the Node-side specs. |
 | `npm run check:rules` | Fails on what the project rules out: constructors, legacy decorators and directives, `any`, zone.js. |
 | `npm test` | Unit tests: the contract, the main process, the AI host and the build's chunk gate (Vitest), the window UI and the library (`ng test`). |
+| `npm run test:node`, `npm run test:ui`, `npm run test:lib` | The three parts of `npm test`, one at a time: Vitest on what runs in Node, `ng test browser`, and `ng test oriel-ui`. |
 | `npm run check:a11y:browser` | axe-core on the window UI in four themes: the shell, every open state and every Oriel page, plus keyboard contracts. |
 | `npm run e2e` | End-to-end tests of the real app. Run `npm run build` first. |
 | `npm run gallery` | Builds the preview bundle and serves all previews in four themes. |
 | `npm run theme`, `npm run icons` | Regenerate the colour theme and the icon set. |
 | `npm run bundle` | Builds the bundle files the design-system page loads, into `dist/design-system/components/`. |
+| `npm run start:preview`, `npm run build:preview`, `npm run watch` | The previews app in `src/` by itself: served, built into `dist/oriel`, and rebuilt on every change. It renders nothing by itself; `npm run gallery` and `npm run bundle` are what use it. |
 
 The end-to-end tests need a display. The ones that depend on which window has the keyboard also need a screen that is not locked: on your own machine they skip when the system gives the app no keyboard focus, and on CI they always run. A test that drives the window UI also fails if the UI breaks its Trusted Types policy. `tools/README.md` describes each gate.
 

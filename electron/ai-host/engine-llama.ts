@@ -3,9 +3,13 @@
  *
  * What this file holds to:
  * - Page text reaches the model as plain strings in the library's own turns, never as text the library reads
- *   markers in: a page cannot write one of the model's control tokens. (A model of the `plain` kind has none.
- *   Its turns are headed by words, which a page can write as well as anybody; that gives a page nothing, since
- *   it may write every turn of its own conversation anyway.)
+ *   markers in: a page cannot write one of the model's control tokens, so it cannot write a turn. (A model of
+ *   the `plain` kind has none. Its turns are headed by words, which a page can write as well as anybody; that
+ *   gives a page nothing, since it may write every turn of its own conversation anyway.) Not every marker is a
+ *   control token: six of Gemma 4's are "user-defined" to llama.cpp, which reads those in any text
+ *   (`<|tool_call>`, `<tool_call|>`, `<tool_response|>`, `<|"|>`, `<|channel>`, `<channel|>`). A page gains
+ *   nothing by them while the model has no tools and its thinking is off. Before either changes, that is to
+ *   be settled.
  * - One context with one sequence. It holds the turns of one conversation at a time, and is emptied before
  *   another conversation is answered: how long an answer takes says nothing about what another page sent.
  * - The library shortens a conversation by itself when the context runs full, without a word. The host has

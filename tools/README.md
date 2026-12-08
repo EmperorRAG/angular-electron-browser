@@ -37,7 +37,7 @@ With unchanged seeds, every generated file comes out byte for byte the same. Aft
 
 - axe-core 4.14 (tags `wcag2a`, `wcag2aa`, `wcag2aaa`, `wcag21a`, `wcag21aa`, `wcag22aa`, `best-practice`) on all 20 previews in light, dark, light-hc and dark-hc: 80 runs.
 - axe again with states open: omnibox suggestions, app menu, tab context menu, dialog, snack bar, focused tooltip and form errors, in all four themes: 28 runs.
-- The keyboard contracts of the tab strip (one tab stop, arrow keys, Enter, Ctrl+Shift+PageDown, Delete, and ARIA 1.2's rule that a tab list holds only tabs) and of the toolbar.
+- The keyboard contracts of the tab strip (one tab stop, arrow keys, Enter, Ctrl+Shift+PageDown and Ctrl+Shift+PageUp with the focus staying on the tab that moved, Delete, and ARIA 1.2's rule that a tab list holds only tabs) and of the toolbar: 12 checks.
 - Any page error, console error or failed request.
 
 A preview is a fragment of a page, so the page-level rules `page-has-heading-one`, `region` and `landmark-one-main` are skipped. Automated checks find only part of what matters. They don't replace testing with VoiceOver and NVDA.
@@ -63,7 +63,7 @@ It runs, in Chromium:
 
 - A theme check for each of light, dark, light-hc and dark-hc. The app follows the system, so the gate opens each theme with Playwright's media emulation (`prefers-color-scheme`, `prefers-contrast`). The page must see that media, its text and four colour tokens must compute to that theme's values in `design-system/tokens.json`, and no two themes may compute the same colours: 4 checks.
 - axe-core, with the tags above, in every state of every table in `a11y-states/`, in all four themes.
-- The keyboard contracts of the tab strip and of the toolbar, in the light theme: the same 11 checks as the previews gate. A check the shell cannot pass yet goes in the `PENDING` table in `a11y-browser.mjs` with the reason. It still runs, the gate lists it, and once it passes it must leave the table.
+- The keyboard contracts of the tab strip and of the toolbar, in the light theme: the same 12 checks as the previews gate. A check the shell cannot pass yet goes in the `PENDING` table in `a11y-browser.mjs` with the reason. It still runs, the gate lists it, and once it passes it must leave the table.
 - Any page error, console error or failed request.
 
 It prints `Accessibility (browser): N state runs, M theme checks, K keyboard checks.`, then the problems or `No problems found.`
@@ -74,18 +74,20 @@ A table is a file in `tools/a11y-states/` that exports `STATES`. The gate loads 
 
 ```js
 // tools/a11y-states/tab-menu.mjs
+/** A web page shows, so this document has no <main> and no <h1>, and the menu is an overlay outside every landmark. */
+const OVER_WEB_PAGE = ['landmark-one-main', 'page-has-heading-one', 'region'];
+
 export const STATES = [
   {
     name: 'tab menu open over a web page',
-    // A web page shows, so this document has no <main> and no <h1>, and the menu is an overlay outside every landmark.
-    skip: ['landmark-one-main', 'page-has-heading-one', 'region'],
+    skip: OVER_WEB_PAGE,
     viewport: { width: 1024, height: 640 },
     steps: async (page, mock) => {
-      await mock.set('settings', { ...(await mock.slice('settings')), showBookmarksBar: true });
       await mock.invoke('tab:activate', { id: 'mock-2' });
-      await page.getByRole('tab', { name: 'radio.example' }).click({ button: 'right' });
+      await page.getByRole('tab', { name: 'radio.example', exact: true }).click({ button: 'right' });
     },
-    proof: '[role=menu]',
+    // The tab's own menu, for the last tab: it cannot move right.
+    proof: '.ori-tab-menu[role=menu] >> role=menuitem[name="Move tab right"][disabled]',
   },
 ];
 ```
