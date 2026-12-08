@@ -216,5 +216,9 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
   'ai:remove': nothing,
   'ai:restart': nothing,
 
+  'licences:list': nothing,
+  'licences:text': itemRef,
+  'licences:credits': nothing,
+
   'command:run': shape({ id: isCommandId }),
 };

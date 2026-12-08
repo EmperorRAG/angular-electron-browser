@@ -9,6 +9,7 @@ import { LoadError } from '../../states/load-error/load-error';
 import { BookmarksPage } from '../bookmarks/bookmarks-page';
 import { DownloadsPage } from '../downloads/downloads-page';
 import { HistoryPage } from '../history/history-page';
+import { LicencesPage } from '../licences/licences-page';
 import { NewTabPage } from '../new-tab/new-tab-page';
 import { SettingsPage } from '../settings/settings-page';
 
@@ -40,6 +41,7 @@ function shownAs(content: TabContent): string {
     BookmarksPage,
     DownloadsPage,
     SettingsPage,
+    LicencesPage,
     LoadError,
     CertificateError,
     Crashed,

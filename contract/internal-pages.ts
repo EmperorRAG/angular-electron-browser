@@ -8,7 +8,14 @@ export const UI_HOST = 'chrome';
 export const UI_ORIGIN = `${ORIEL_SCHEME}://${UI_HOST}`;
 export const SHELL_URL = `${UI_ORIGIN}/`;
 
-export const INTERNAL_PAGES = ['newtab', 'history', 'bookmarks', 'downloads', 'settings'] as const;
+export const INTERNAL_PAGES = [
+  'newtab',
+  'history',
+  'bookmarks',
+  'downloads',
+  'settings',
+  'licences',
+] as const;
 export type InternalPage = (typeof INTERNAL_PAGES)[number];
 
 /** Tab titles of the Oriel pages. Sentence case, as the voice rules ask. */
@@ -18,6 +25,7 @@ export const INTERNAL_PAGE_TITLES: Readonly<Record<InternalPage, string>> = {
   bookmarks: 'Bookmarks',
   downloads: 'Downloads',
   settings: 'Settings',
+  licences: 'Licences',
 };
 
 export const NEW_TAB_URL = internalUrl('newtab');

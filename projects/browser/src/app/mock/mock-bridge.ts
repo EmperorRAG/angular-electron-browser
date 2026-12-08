@@ -48,6 +48,7 @@ import {
   type WindowState,
 } from '@oriel/contract';
 import { ORIEL_BRIDGE } from '../bridge/bridge';
+import { MOCK_CREDITS_URL, MOCK_LICENCES, mockLicenceText } from './mock-licences';
 
 export interface MockCall {
   readonly channel: InvokeChannel;
@@ -671,6 +672,15 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       if (status.kind === 'stopped') {
         set('ai', { model, status: { kind: 'ready' } });
       }
+    },
+
+    'licences:list': () => MOCK_LICENCES,
+    'licences:text': ({ id }) => mockLicenceText(id),
+    // As the main process does: a new tab right after the page that asks, at an address the UI never names.
+    'licences:credits': () => {
+      const id = openTab(MOCK_CREDITS_URL, false, slices.tabs.activeId ?? undefined);
+      patchTab(id, { title: 'Credits' });
+      return true;
     },
 
     'command:run': ({ id }) => runCommand(id),

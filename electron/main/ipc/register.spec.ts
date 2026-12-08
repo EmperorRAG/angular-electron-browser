@@ -75,6 +75,9 @@ const VALID: { readonly [K in InvokeChannel]: InvokeArg<K> } = {
   'ai:cancel': undefined,
   'ai:remove': undefined,
   'ai:restart': undefined,
+  'licences:list': undefined,
+  'licences:text': { id: 'engine-12' },
+  'licences:credits': undefined,
   'command:run': { id: 'tab.new' },
 };
 

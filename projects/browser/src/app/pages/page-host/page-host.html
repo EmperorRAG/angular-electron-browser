@@ -35,6 +35,11 @@
               <ori-settings-page [tab]="tab" [path]="tab.content.path" />
             }
           }
+          @case ('licences') {
+            @defer {
+              <ori-licences-page [tab]="tab" [path]="tab.content.path" />
+            }
+          }
         }
       }
       @case ('error') {

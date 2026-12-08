@@ -2,6 +2,7 @@ import { app, type Session, shell, type WebContents } from 'electron';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { NoticeEvent } from '@oriel/contract';
 import { createAi } from '../ai/ai';
 import {
@@ -22,7 +23,14 @@ import { existingFolder, fileExists, freeBytes, markAsDownloaded } from '../down
 import { createFavicons, type Favicons } from '../favicons/favicons';
 import { createNoHistory } from '../history/history-store';
 import { openHistory } from '../history/open-history';
-import { isPackaged, SHIPPED_MODELS_LIST, shippedModelsFolder } from '../paths';
+import { createLicences } from '../licences/licences';
+import {
+  isPackaged,
+  LICENCES_CREDITS,
+  LICENCES_LIST,
+  SHIPPED_MODELS_LIST,
+  shippedModelsFolder,
+} from '../paths';
 import { createPermissions } from '../permissions/permissions';
 import { createExternalOpener } from '../prompts/external';
 import { createPromptQueue } from '../prompts/prompt-queue';
@@ -110,6 +118,24 @@ export function shippedModels(): readonly ShippedModel[] {
   return [];
 }
 
+/** The largest list of licences read: every text of every part comes to a few hundred kilobytes. */
+const MAX_LICENCES_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The list of licences as the build wrote it, parsed and nothing more: `licences/licences.ts` decides what of it
+ * is a list. `undefined` when there is none to read, as in a checkout that was never built.
+ */
+function licencesFile(): unknown {
+  try {
+    if (statSync(LICENCES_LIST).size <= MAX_LICENCES_BYTES) {
+      return JSON.parse(readFileSync(LICENCES_LIST, 'utf8')) as unknown;
+    }
+  } catch {
+    // Not there, not JSON: no list either way.
+  }
+  return undefined;
+}
+
 /** Call once, after the app is ready. */
 export function createServices(deps: ServicesDeps): Services {
   const { storage } = deps;
@@ -166,6 +192,10 @@ export function createServices(deps: ServicesDeps): Services {
         isPackaged(app.isPackaged) ? undefined : process.env['ORIEL_AI_PING_MS'],
       ),
     }),
+  });
+  const licences = createLicences({
+    read: licencesFile,
+    creditsUrl: () => (existsSync(LICENCES_CREDITS) ? pathToFileURL(LICENCES_CREDITS).href : null),
   });
   let normal: Profile | undefined;
   let privateProfile: Profile | undefined;
@@ -227,6 +257,7 @@ export function createServices(deps: ServicesDeps): Services {
     prompts,
     ai,
     favicons,
+    licences,
     storage,
     uiSession,
     notify: deps.notify,

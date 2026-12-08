@@ -5,6 +5,7 @@ export * from './guards';
 export * from './history';
 export * from './internal-pages';
 export * from './kinds';
+export * from './licences';
 export * from './navigation';
 export * from './quoting';
 export * from './settings';

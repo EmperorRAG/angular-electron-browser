@@ -142,6 +142,19 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     'ai:remove': () => services.ai.remove(),
     'ai:restart': () => services.ai.restart(),
 
+    'licences:list': () => services.licences.list(),
+    'licences:text': ({ id }) => services.licences.text(id),
+    // The address is the main process's own: the UI names none, and is told only whether a tab has the credits.
+    'licences:credits': () => {
+      const url = services.licences.creditsUrl();
+      if (url === null) {
+        return false;
+      }
+      // The page that asks is the one on show: the credits open right after it.
+      tabs.open(url, { afterId: tabs.activeId() ?? undefined });
+      return true;
+    },
+
     'command:run': ({ id }) => deps.runCommand(id),
   };
 }

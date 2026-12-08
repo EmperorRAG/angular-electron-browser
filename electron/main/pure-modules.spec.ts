@@ -147,6 +147,7 @@ describe('module boundaries', () => {
       'electron/main/ai/model-download.ts',
       'electron/main/ai/model-store.ts',
       'electron/main/ai/shipped-store.ts',
+      'electron/main/licences/licences.ts',
     ];
     for (const file of pure) {
       expect(asksForElectron(readFileSync(path.join(ROOT, file), 'utf8')), file).toBe(false);

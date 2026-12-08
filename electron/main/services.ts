@@ -12,6 +12,7 @@ import type {
   HistoryIndexEntry,
   HistoryPage,
   HistoryQuery,
+  LicenceList,
   NewBookmark,
   NewBookmarkFolder,
   NoticeEvent,
@@ -208,6 +209,19 @@ export interface Ai extends Store<AiState> {
   close(): void;
 }
 
+/** What Oriel is made of and ships with, and the licence each part comes under: what the licences page shows. */
+export interface Licences {
+  /** The parts by group, without their texts. An Oriel whose list cannot be read has an empty one. */
+  list(): LicenceList;
+  /** The licence text of one part, by the id the list gives the part. `null`: the list has no such part. */
+  text(id: string): string | null;
+  /**
+   * The address of this Oriel's own copy of Chromium's credits, for a tab to load. `null`: it has none. The
+   * address stays in the main process: the window UI asks for the credits and is told whether a tab has them.
+   */
+  creditsUrl(): string | null;
+}
+
 /** A page wants to open an address that belongs to another app: `mailto:`, `tel:`, an app's own scheme. */
 export interface ExternalRequest {
   readonly tabId: string;
@@ -244,6 +258,7 @@ export interface Services {
   readonly ai: Ai;
   /** The normal profile's site icons. Bookmarks show them in every window, a private one too. */
   readonly favicons: Favicons;
+  readonly licences: Licences;
   readonly storage: Storage;
   /** The window UI's own session. */
   readonly uiSession: Session;

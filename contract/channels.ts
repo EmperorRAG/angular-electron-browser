@@ -9,6 +9,7 @@ import type {
 } from '../projects/oriel-ui/src/lib/models';
 import type { CommandId } from './commands';
 import type { HistoryIndexEntry, HistoryPage, HistoryQuery } from './history';
+import type { LicenceList } from './licences';
 import type { Settings } from './settings';
 import type { PageInsets, PermissionSetting, Snapshot, StateEvent } from './state';
 
@@ -234,6 +235,16 @@ export interface Invokes {
   /** Starts the model again after it stopped working (`AiStatus` `stopped`). */
   'ai:restart': [undefined, void];
 
+  /** Everything Oriel is made of and ships with, by group, without the licences' texts. */
+  'licences:list': [undefined, LicenceList];
+  /** The licence text of one part of that list, as plain text. `null`: the list has no such part. */
+  'licences:text': [ItemRef, string | null];
+  /**
+   * Opens Chromium's own credits in a new tab of this window: one long document that the browser loads itself,
+   * so the UI is handed no address and no text. `false`: this Oriel has none to open.
+   */
+  'licences:credits': [undefined, boolean];
+
   /** Runs a command from the table in `commands.ts`, as if its shortcut had been pressed. */
   'command:run': [{ readonly id: CommandId }, void];
 }
@@ -362,6 +373,9 @@ export const INVOKE_CHANNELS = [
   'ai:cancel',
   'ai:remove',
   'ai:restart',
+  'licences:list',
+  'licences:text',
+  'licences:credits',
   'command:run',
 ] as const satisfies readonly InvokeChannel[];
 
