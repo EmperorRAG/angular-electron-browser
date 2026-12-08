@@ -41,6 +41,11 @@
   "config": {
     "nodeLlamaCppPostinstall": "skip"
   },
+  "overrides": {
+    "cmake-js": {
+      "tar": "8.1.5"
+    }
+  },
   "dependencies": {
     "@angular/aria": "^22.3.2",
     "@angular/cdk": "^22.3.2",

@@ -9,8 +9,10 @@
 //   1. Stages dist/app/: the three Electron bundles, the window UI and a generated package.json. main.js and
 //      preload.js require only `electron`. The AI host loads one library, `node-llama-cpp` (llama.cpp), so the
 //      packages that library needs to run are staged under node_modules, as package-lock.json names them, with
-//      the native files of this system only. A list of those native files, each with its SHA-256, is written
-//      beside the host (electron/ai-native.json), and the licences of llama.cpp go in as licences/llama.cpp.txt.
+//      the native files of this system only. Each must be a folder of its own in node_modules that came from
+//      the npm registry under a hash: a link, or a package from anywhere else, stops the packaging. A list of
+//      the native files, each with its SHA-256, is written beside the host (electron/ai-native.json), and the
+//      licences of llama.cpp go in as licences/llama.cpp.txt.
 //   2. Stops if a staged file contains zone.js or the mock bridge, is a source map, or is native code that is
 //      not the engine's, and if one of Oriel's own files links a source map.
 //   3. Packages dist/app/ as an asar archive with @electron/packager, from the Electron zip that
@@ -111,6 +113,21 @@ const NOT_STAGED = new RegExp(
  * with them, and Oriel fetches models itself.
  */
 const NOT_STAGED_PACKAGES = /^node_modules\/@reflink\/reflink-/;
+/**
+ * How package-lock.json names an installed package: `node_modules/<name>`, and that once more for each package
+ * nested in another. A name begins with a letter or a digit, after its scope's `@` when it has one, so no part
+ * of such a path is `.` or `..`: it names a folder inside node_modules and nowhere else.
+ */
+const PACKAGE_NAME = '(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*';
+const PACKAGE_PLACE = new RegExp(
+  `^node_modules/${PACKAGE_NAME}(?:/node_modules/${PACKAGE_NAME})*$`,
+);
+/**
+ * Where every package of the engine comes from. Its entry in package-lock.json says so, with the SHA-512 of
+ * the tarball it was unpacked from.
+ */
+const REGISTRY = 'https://registry.npmjs.org/';
+const INTEGRITY = /^sha512-[A-Za-z0-9+/]{86}==$/;
 /** How native code begins: ELF, Mach-O (either byte order and width, one system or several) and Windows' MZ. */
 const NATIVE_MAGIC = /^(7f454c46|feedfac[ef]|c[ef]faedfe|cafebab[ef]|4d5a)/;
 const NATIVE_NAME = /\.(node|dylib|so|dll|exe)$/;
@@ -170,6 +187,13 @@ const LINUX = process.platform === 'linux';
 
 /** Files an operating system drops into folders. They are not part of the build. */
 const OS_CLUTTER = new Set(['.DS_Store', 'Thumbs.db']);
+/**
+ * Whether a folder's entry is such a file. Finder writes its `.DS_Store` into a folder while the folder is being
+ * filled, the staging folder too: a file like that was not staged, so it is not listed as staged.
+ * @electron/packager leaves these files out by itself, and should one get into a package after all, the checks
+ * of the package find a file that was not staged.
+ */
+const isClutter = (entry) => OS_CLUTTER.has(entry.name);
 /** The marker tools/bundle.mjs looks for: zoneless is enforced. */
 const ZONE_JS = /__zone_symbol__|Zone\.__symbol__/;
 /** Set by projects/browser/src/main.mock.ts: the UI built to run without Electron. */
@@ -279,10 +303,16 @@ function walk(dir, visit) {
   }
 }
 
-/** Every file under `dir`: its path from `dir`, with forward slashes, and its bytes. */
-function readFiles(dir) {
+/**
+ * Every file under `dir`: its path from `dir`, with forward slashes, and its bytes. `skip` says which entries
+ * to leave out.
+ */
+function readFiles(dir, skip = () => false) {
   const files = new Map();
   walk(dir, (file, entry) => {
+    if (skip(entry)) {
+      return;
+    }
     if (!entry.isFile()) {
       fail(`${file} is neither a file nor a folder. Only plain files are packaged.`);
     }
@@ -417,10 +447,41 @@ function readModels(folder) {
 }
 
 /**
+ * What is wrong with an entry of package-lock.json as the name of something to copy into the app, or `null`.
+ * The lock file decides which folders are staged, and a change to it is long and easily waved through. So an
+ * entry is read as a stranger's: a place that could lead out of node_modules, a link to a folder elsewhere, and
+ * a package that did not come from the registry under a hash each stop the packaging.
+ */
+function lockProblem(at, entry) {
+  if (!PACKAGE_PLACE.test(at)) {
+    return `${JSON.stringify(at)} is no package's place in node_modules`;
+  }
+  if (entry.link) {
+    return `${at} is a link to another folder in package-lock.json`;
+  }
+  if (typeof entry.resolved !== 'string' || !entry.resolved.startsWith(REGISTRY)) {
+    return `${at} does not come from ${REGISTRY} in package-lock.json`;
+  }
+  if (typeof entry.integrity !== 'string' || !INTEGRITY.test(entry.integrity)) {
+    return `${at} has no SHA-512 in package-lock.json`;
+  }
+  return null;
+}
+
+/**
+ * Whether an installed package's folder is the folder its path names, with no link anywhere on the way to it
+ * from the workspace: what a link leads to is not what package-lock.json vouches for.
+ */
+function isOwnFolder(at) {
+  return fs.realpathSync(at) === path.join(fs.realpathSync('.'), at);
+}
+
+/**
  * The packages the engine's library needs to run, itself included, as paths in node_modules: what
  * package-lock.json says it depends on, and they on others, found the way Node finds a package. Of the
  * library's native builds only this system's is kept. A package that is optional and not installed here is for
- * another system; any other package that is missing stops the packaging.
+ * another system; any other package that is missing stops the packaging, and so does an entry of the lock file
+ * that `lockProblem` finds fault with.
  */
 function enginePackages() {
   if (!ENGINE_BUILD) {
@@ -450,10 +511,19 @@ function enginePackages() {
       return;
     }
     const entry = packages[at];
+    const wrong = lockProblem(at, entry);
+    if (wrong) {
+      problems.push(wrong);
+      return;
+    }
     if (!fs.existsSync(`${at}/package.json`)) {
       if (!optional && !entry.optional) {
         problems.push(`${at} is not installed`);
       }
+      return;
+    }
+    if (!isOwnFolder(at)) {
+      problems.push(`${at} is reached through a link`);
       return;
     }
     if (entry.dev) {
@@ -538,9 +608,9 @@ function patchEngine() {
  */
 function listNativeFiles() {
   const files = {};
-  walk(`${STAGE}/${ENGINE_BUILDS}`, (file) => {
+  walk(`${STAGE}/${ENGINE_BUILDS}`, (file, entry) => {
     const name = path.relative(STAGE, file).split(path.sep).join('/');
-    if (isNative(name)) {
+    if (isNative(name) && !isClutter(entry)) {
       files[name] = sha256(fs.readFileSync(file));
     }
   });
@@ -557,7 +627,8 @@ function listNativeFiles() {
  * and whether the library was patched.
  */
 function stage(manifest, shipped) {
-  fs.rmSync(STAGE, { recursive: true, force: true });
+  // Tried again when the folder will not go: Finder may put a file of its own into a folder that is being emptied.
+  fs.rmSync(STAGE, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   fs.mkdirSync(`${STAGE}/electron`, { recursive: true });
   for (const name of BUNDLES) {
     fs.copyFileSync(`${ELECTRON_BUILD}/${name}`, `${STAGE}/electron/${name}`);
@@ -585,7 +656,7 @@ function stage(manifest, shipped) {
     main: 'electron/main.js',
   };
   fs.writeFileSync(`${STAGE}/package.json`, `${JSON.stringify(appManifest, null, 2)}\n`);
-  return { files: readFiles(STAGE), packages, patched };
+  return { files: readFiles(STAGE, isClutter), packages, patched };
 }
 
 /** Whether these bytes are native code, by how they begin or by the file's name. */
