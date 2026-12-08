@@ -28,23 +28,28 @@ export async function switchOn(ui: Page): Promise<void> {
 /** A page, or a frame in one. */
 export type Surface = Page | FrameLocator;
 
-/** Asks the page whether the model is there, and returns what it was told. */
-export async function availability(page: Surface): Promise<string> {
+/**
+ * Asks the page whether the model is there, and returns what it was told. `timeout`: how long the answer may
+ * take, where the usual time is too short.
+ */
+export async function availability(page: Surface, timeout?: number): Promise<string> {
   const told = page.locator('#model');
   await told.evaluate((output) => {
     output.textContent = '';
   });
   await page.getByRole('button', { name: 'Check the model' }).click();
-  await expect(told).not.toHaveText(/^(checking)?$/);
+  await expect(told).not.toHaveText(/^(checking)?$/, timeout === undefined ? {} : { timeout });
   return (await told.textContent()) ?? '';
 }
 
 /**
- * Waits until the page is told that the model is there. The host takes a moment to start, and the engine's
- * native files a quarter of a minute where the system looks them over first.
+ * Waits until the page is told that the model is there. The host takes a moment to start. While it loads the
+ * engine's native files it answers nobody, so the page's first question waits for as long as that takes: a
+ * blink as a rule, half a minute where the system looks the files over first or has to set up the graphics.
+ * Each question is therefore given the whole time.
  */
 export async function available(page: Surface, timeout = 20_000): Promise<void> {
-  await expect.poll(() => availability(page), { timeout }).toBe('available');
+  await expect.poll(() => availability(page, timeout), { timeout }).toBe('available');
 }
 
 export const conversation = (page: Surface) => page.locator('#conversation');

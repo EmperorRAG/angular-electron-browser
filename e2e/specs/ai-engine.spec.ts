@@ -26,9 +26,10 @@ import { catalogueFor, modelStatus, newRun, runApp, tinyCatalogueFor } from '../
 
 /**
  * How long the engine may take to start and to put the model in memory. Where the system looks native files
- * over the first time they are loaded, that alone is a quarter of a minute.
+ * over the first time they are loaded, or sets up the graphics for them, that alone is half a minute: GitHub's
+ * macOS runner takes 25 seconds over the engine's first start.
  */
-const ENGINE = 60_000;
+const ENGINE = 90_000;
 
 const test = base.extend({
   app: async ({ profile }, use) => {
@@ -39,7 +40,7 @@ const test = base.extend({
 });
 
 test.describe('the engine', () => {
-  test.describe.configure({ timeout: 120_000 });
+  test.describe.configure({ timeout: 240_000 });
 
   test('a model that was fetched and checked answers a site in its own words', async ({
     app,
@@ -98,7 +99,7 @@ test.describe('the engine', () => {
 });
 
 test.describe('the engine and a file that is no model', () => {
-  test.describe.configure({ timeout: 120_000 });
+  test.describe.configure({ timeout: 240_000 });
 
   test('a checked file the engine cannot read answers nobody, until the person asks again', async ({
     profile,
