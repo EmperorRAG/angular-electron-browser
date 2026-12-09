@@ -1,46 +1,82 @@
 /**
- * The translation engine's view: Electron's parts of it. One `WebContentsView` that is never added to a window,
- * sandboxed, without Node, with the engine's preload, in the engine's own session (`createEngineSession`). It
- * loads `oriel://engines/engine.html`, goes nowhere else and opens nothing. Main hands it one end of a message
- * port, and from then on the port is all there is between them: what the view says goes, unread, to the
- * client (`engine-client.ts`), which reads it through `isFromEngine`.
+ * The hidden views: Electron's parts of them. Two kinds, made by one function: the translation engine's view
+ * and the picture reader's. Each is one `WebContentsView` that is never added to a window, sandboxed, without
+ * Node, with the engine's preload, in a session of its own kind (`createEngineSession`, `createReaderSession`):
+ * the engine's loads `oriel://engines/engine.html`, the reader's `oriel://reader/reader.html`, and neither goes
+ * anywhere else or opens anything. Main hands the view one end of a message port, and from then on the port is
+ * all there is between them: what the view says goes, unread, to its client (`engine-client.ts`,
+ * `pictures/reader-client.ts`), which reads it through its guard.
  *
  * The rules (which names are served, the policy, the channel) are in `sessions/engine-files.ts`.
  *
  * Nothing of Electron's holds a view that no window holds: unheld, a collection destroys its web contents
  * under the link. So each view is held here, with its contents and main's end of the port, from the moment it
- * is made until its link ends or its process is gone (`heldEngineViews`).
+ * is made until its link ends or its process is gone (`heldEngineViews`, `heldReaderViews`).
  */
 import {
   type MessagePortMain,
   MessageChannelMain,
+  type Session,
   type WebContents,
   WebContentsView,
 } from 'electron';
 import type { ToEngine } from '../../engines/engine-protocol';
+import type { ToReader } from '../../engines/reader-protocol';
 import { ENGINE_PRELOAD_PATH } from '../paths';
-import { ENGINE_PAGE_URL, ENGINE_PORT_CHANNEL } from '../sessions/engine-files';
-import { createEngineSession } from '../sessions/sessions';
+import { ENGINE_PAGE_URL, ENGINE_PORT_CHANNEL, READER_PAGE_URL } from '../sessions/engine-files';
+import { createEngineSession, createReaderSession } from '../sessions/sessions';
+import type { ReaderLink } from './pictures/types';
 import type { EngineLink } from './types';
 
-/** What one engine view needs kept alive. The engine's session is held by `createEngineSession` itself. */
+/** What one hidden view needs kept alive. Its session is held by the function that made it. */
 interface HeldView {
   readonly view: WebContentsView;
   readonly contents: WebContents;
   readonly port: MessagePortMain;
 }
 
-/** The engine views open now. */
-const held = new Set<HeldView>();
+/** One kind of hidden view: its session, its page, and the views of it open now. */
+interface ViewKind {
+  session(): Session;
+  readonly url: string;
+  readonly held: Set<HeldView>;
+}
+
+/** A link to a hidden view, whose messages are `M`. */
+interface Link<M> {
+  post(message: M): void;
+  listen(heard: (data: unknown) => void): void;
+  readonly gone: Promise<void>;
+  end(): void;
+}
+
+const ENGINE: ViewKind = { session: createEngineSession, url: ENGINE_PAGE_URL, held: new Set() };
+const READER: ViewKind = { session: createReaderSession, url: READER_PAGE_URL, held: new Set() };
 
 /** How many engine views are held now: one for each link that has not ended and whose view is not gone. */
-export const heldEngineViews = (): number => held.size;
+export const heldEngineViews = (): number => ENGINE.held.size;
+
+/** How many reader views are held now, counted as the engine's are. */
+export const heldReaderViews = (): number => READER.held.size;
 
 /** Opens a new engine view and its port. Rejects when the page does not load; the view is then closed. */
-export async function openEngineView(): Promise<EngineLink> {
+export function openEngineView(): Promise<EngineLink> {
+  return openView<ToEngine>(ENGINE);
+}
+
+/**
+ * Opens a new picture reader view and its port, as an engine view is opened but in the reader's own session
+ * and at its own page. Rejects when the page does not load; the view is then closed.
+ */
+export function openReaderView(): Promise<ReaderLink> {
+  return openView<ToReader>(READER);
+}
+
+/** Opens a hidden view of `kind` and its port. Rejects when the page does not load; the view is then closed. */
+async function openView<M>(kind: ViewKind): Promise<Link<M>> {
   const view = new WebContentsView({
     webPreferences: {
-      session: createEngineSession(),
+      session: kind.session(),
       preload: ENGINE_PRELOAD_PATH,
       sandbox: true,
       contextIsolation: true,
@@ -82,6 +118,7 @@ export async function openEngineView(): Promise<EngineLink> {
     }
   };
 
+  const { held } = kind;
   const { port1: port, port2: theirs } = new MessageChannelMain();
   const kept: HeldView = { view, contents, port };
   held.add(kept);
@@ -104,7 +141,7 @@ export async function openEngineView(): Promise<EngineLink> {
   });
 
   try {
-    await contents.loadURL(ENGINE_PAGE_URL);
+    await contents.loadURL(kind.url);
   } catch (error) {
     held.delete(kept);
     port.close();
@@ -118,7 +155,7 @@ export async function openEngineView(): Promise<EngineLink> {
 
   let listening = false;
   return {
-    post(message: ToEngine) {
+    post(message: M) {
       port.postMessage(message);
     },
     listen(heard) {

@@ -56,13 +56,13 @@ describe('the reader that answers by rule', () => {
     });
   });
 
-  it('orders two regions that begin on the same row from the left', () => {
+  it('orders regions side by side from the right, as the real reader does', () => {
     const image = picture(50, 20, [
       { x: 30, y: 2, w: 5, h: 5, colour: RED },
       { x: 3, y: 2, w: 5, h: 9, colour: BLUE },
     ]);
     const answer = scriptedRead(image);
-    expect(answer.ok && answer.lines.map((line) => line.text)).toEqual(['猫', 'こんにちは']);
+    expect(answer.ok && answer.lines.map((line) => line.text)).toEqual(['こんにちは', '猫']);
   });
 
   it('takes a channel as on above 250 and off under 6, and nothing in between', () => {

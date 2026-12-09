@@ -121,9 +121,11 @@ function cut(text: string, max: number): string {
 }
 
 /**
- * The lines as the port takes them: each box made whole numbers and held inside `width` by `height`, each side
- * at least 1; each text without white space at its ends and `MAX_READ_LINE_LENGTH` characters at most; a line
- * without a box or a text left out; `MAX_READ_LINES` at most, the first in their order.
+ * The lines as the port takes them, whatever the backend gave: each box made whole numbers outward, each side at
+ * least 1, then clipped into `width` by `height`; each text without white space at its ends and
+ * `MAX_READ_LINE_LENGTH` characters at most. A line whose box is not four finite numbers, has a negative side,
+ * or is nothing once clipped, and a line whose text is empty, is left out. `MAX_READ_LINES` at most, the first
+ * in their order.
  */
 export function fitLines(
   lines: readonly ReadLine[],
@@ -136,13 +138,14 @@ export function fitLines(
       break;
     }
     const { x, y, w, h } = line;
-    if (![x, y, w, h].every(Number.isFinite) || typeof line.text !== 'string') {
+    if (![x, y, w, h].every(Number.isFinite) || w < 0 || h < 0 || typeof line.text !== 'string') {
       continue;
     }
-    const left = Math.min(Math.max(Math.floor(x), 0), width);
-    const top = Math.min(Math.max(Math.floor(y), 0), height);
-    const right = Math.min(Math.max(Math.ceil(x + w), 0), width);
-    const bottom = Math.min(Math.max(Math.ceil(y + h), 0), height);
+    const clip = (value: number, side: number): number => Math.min(Math.max(value, 0), side);
+    const left = clip(Math.floor(x), width);
+    const top = clip(Math.floor(y), height);
+    const right = clip(Math.max(Math.ceil(x + w), Math.floor(x) + 1), width);
+    const bottom = clip(Math.max(Math.ceil(y + h), Math.floor(y) + 1), height);
     const text = cut(line.text.trim(), MAX_READ_LINE_LENGTH).trim();
     if (right - left < 1 || bottom - top < 1 || text === '') {
       continue;

@@ -402,22 +402,8 @@ describe('the reader page’s core', () => {
     expect(await posted(1)).toEqual([{ type: 'failed', what: 'read', id: 2, from: 'ja' }]);
   });
 
-  it('holds the backend’s lines to the port’s limits', async () => {
-    const lines: ReadLine[] = [
-      { x: -5.5, y: 2.4, w: 10.2, h: 3, text: '  一  ' },
-      { x: 38, y: 28, w: 100, h: 100, text: '端' },
-      { x: 40, y: 0, w: 5, h: 5, text: '外' },
-      { x: 3, y: 3, w: 0.2, h: 2, text: '細' },
-      { x: 3, y: 3, w: Number.NaN, h: 2, text: '数' },
-      { x: 1, y: 1, w: 2, h: 2, text: ' \n ' },
-      ...Array.from({ length: MAX_READ_LINES + 3 }, (_v, i) => ({
-        x: 0,
-        y: 0,
-        w: 1,
-        h: 1,
-        text: `${i}`,
-      })),
-    ];
+  /** What the core posts for a 40 by 30 picture whose backend answers `lines`; it must pass the guard. */
+  async function answerFor(lines: readonly ReadLine[]): Promise<readonly ReadLine[]> {
     const backend = fakeBackend({ read: vi.fn(() => Promise.resolve(lines)) });
     const { core, posted } = setUp({ backend });
     core.heard({ type: 'start', wasm: new Uint8Array(1) });
@@ -425,13 +411,105 @@ describe('the reader page’s core', () => {
     core.heard(read(1));
     const answer = (await posted(3))[2];
     expect(isFromReader(answer)).toBe(true);
-    expect(answer?.type === 'read' && answer.lines.slice(0, 4)).toEqual([
-      { x: 0, y: 2, w: 5, h: 4, text: '一' },
-      { x: 38, y: 28, w: 2, h: 2, text: '端' },
-      { x: 3, y: 3, w: 1, h: 2, text: '細' },
-      { x: 0, y: 0, w: 1, h: 1, text: '0' },
-    ]);
-    expect(answer?.type === 'read' && answer.lines).toHaveLength(MAX_READ_LINES);
+    return answer?.type === 'read' ? answer.lines : [];
+  }
+
+  describe('holds the backend’s lines to the port’s limits', () => {
+    it('makes a box four whole numbers, outward', async () => {
+      expect(await answerFor([{ x: 2.6, y: 2.4, w: 10.2, h: 3.1, text: '一' }])).toEqual([
+        { x: 2, y: 2, w: 11, h: 4, text: '一' },
+      ]);
+    });
+
+    it('clips a box into the picture', async () => {
+      expect(
+        await answerFor([
+          { x: -5, y: -3, w: 10, h: 8, text: '左' },
+          { x: 38, y: 28, w: 100, h: 100, text: '端' },
+        ]),
+      ).toEqual([
+        { x: 0, y: 0, w: 5, h: 5, text: '左' },
+        { x: 38, y: 28, w: 2, h: 2, text: '端' },
+      ]);
+    });
+
+    it('gives a thin box a side of 1', async () => {
+      expect(
+        await answerFor([
+          { x: 3, y: 3, w: 0.2, h: 0, text: '細' },
+          { x: 5, y: 6, w: 0, h: 0.3, text: '線' },
+        ]),
+      ).toEqual([
+        { x: 3, y: 3, w: 1, h: 1, text: '細' },
+        { x: 5, y: 6, w: 1, h: 1, text: '線' },
+      ]);
+    });
+
+    it('drops a box that is nothing after clipping, or no box, with its text', async () => {
+      expect(
+        await answerFor([
+          { x: 40, y: 0, w: 5, h: 5, text: '外' },
+          { x: 0, y: 30, w: 5, h: 5, text: '下' },
+          { x: -9, y: 0, w: 4, h: 5, text: '前' },
+          { x: 3, y: 3, w: Number.NaN, h: 2, text: '数' },
+          { x: 3, y: 3, w: 2, h: Number.POSITIVE_INFINITY, text: '無' },
+          { x: 3, y: 3, w: -2, h: 2, text: '負' },
+          { x: 1, y: 1, w: 2, h: 2, text: '残' },
+        ]),
+      ).toEqual([{ x: 1, y: 1, w: 2, h: 2, text: '残' }]);
+    });
+
+    it('trims a text', async () => {
+      expect(await answerFor([{ x: 0, y: 0, w: 1, h: 1, text: ' \n 一\t ' }])).toEqual([
+        { x: 0, y: 0, w: 1, h: 1, text: '一' },
+      ]);
+    });
+
+    it('cuts a text to the longest a line may be', async () => {
+      const [line] = await answerFor([
+        { x: 0, y: 0, w: 1, h: 1, text: 'い'.repeat(MAX_READ_LINE_LENGTH + 5) },
+      ]);
+      expect(line?.text).toBe('い'.repeat(MAX_READ_LINE_LENGTH));
+    });
+
+    it('drops an empty text with its box', async () => {
+      expect(
+        await answerFor([
+          { x: 0, y: 0, w: 1, h: 1, text: '' },
+          { x: 1, y: 1, w: 2, h: 2, text: ' \n ' },
+          { x: 2, y: 2, w: 2, h: 2, text: '残' },
+        ]),
+      ).toEqual([{ x: 2, y: 2, w: 2, h: 2, text: '残' }]);
+    });
+
+    it('sends the first lines up to the most one answer holds', async () => {
+      const lines = await answerFor(
+        Array.from({ length: MAX_READ_LINES + 3 }, (_v, i) => ({
+          x: 0,
+          y: 0,
+          w: 1,
+          h: 1,
+          text: `${i}`,
+        })),
+      );
+      expect(lines.map((line) => line.text)).toEqual(
+        Array.from({ length: MAX_READ_LINES }, (_v, i) => `${i}`),
+      );
+    });
+
+    it('counts only the lines it keeps toward that most', async () => {
+      const lines = await answerFor([
+        { x: 50, y: 0, w: 1, h: 1, text: '外' },
+        ...Array.from({ length: MAX_READ_LINES }, (_v, i) => ({
+          x: 0,
+          y: 0,
+          w: 1,
+          h: 1,
+          text: `${i}`,
+        })),
+      ]);
+      expect(lines).toHaveLength(MAX_READ_LINES);
+    });
   });
 
   it('sends nothing that main’s guard would refuse', async () => {

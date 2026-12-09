@@ -15,12 +15,13 @@
  * | cyan | `猫`, and the whole answer takes 1.5 seconds |
  * | magenta | the picture's read fails |
  *
- * The regions come in reading order: from the top, and from the left where two begin on the same row. It takes
- * any files as a reader's.
+ * The regions come in the reading order the real reader gives them (`orderRegions`): bands from the top, and
+ * right to left inside a band. It takes any files as a reader's.
  *
  * Pure: the wait is passed in.
  */
 import type { ReaderBackend, ReaderImage } from './reader-backend';
+import { orderRegions } from './reader-pipeline';
 import type { ReadLine } from './reader-protocol';
 
 /** How long an answer takes when the picture holds cyan. */
@@ -109,8 +110,7 @@ export function scriptedRead(image: ReaderImage): ScriptedRead {
       });
     }
   }
-  lines.sort((a, b) => a.y - b.y || a.x - b.x);
-  return { ok: true, lines, slow: boxes.has(SLOW) };
+  return { ok: true, lines: orderRegions(lines), slow: boxes.has(SLOW) };
 }
 
 /** The reader that answers by rule, as the page's core drives it. */
