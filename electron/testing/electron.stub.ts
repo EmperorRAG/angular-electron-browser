@@ -10,3 +10,4 @@ export const nativeTheme = {};
 export const Menu = {};
 export const BaseWindow = undefined;
 export const WebContentsView = undefined;
+export const MessageChannelMain = undefined;
