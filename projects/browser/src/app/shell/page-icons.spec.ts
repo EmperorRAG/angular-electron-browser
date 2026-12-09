@@ -1,4 +1,10 @@
-import { INTERNAL_PAGES, NO_TRANSLATION, type TabContent, type TabState } from '@oriel/contract';
+import {
+  INTERNAL_PAGES,
+  NO_PICTURES,
+  NO_TRANSLATION,
+  type TabContent,
+  type TabState,
+} from '@oriel/contract';
 import { ORI_FAVICON_FALLBACK, ORI_ICONS } from 'oriel-ui';
 import { PAGE_ICONS, withPageIcons } from './page-icons';
 
@@ -20,6 +26,7 @@ function tab(id: string, content: TabContent, favicon: string | null = null): Ta
     find: null,
     blockedPopups: 0,
     translation: NO_TRANSLATION,
+    pictures: NO_PICTURES,
   };
 }
 

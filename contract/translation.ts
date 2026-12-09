@@ -2,6 +2,7 @@
  * Page translation, as the window UI and the main process both see it: what a tab's translation is doing, and
  * which languages' files are on the computer. The engine, the files and a page's text stay in main.
  */
+import type { PictureReader } from './pictures';
 
 /** A language by its primary subtag, in lower case: `de`, `ja`, `en`. */
 export const isLanguageCode = (value: unknown): value is string =>
@@ -73,6 +74,8 @@ export interface LanguagePair {
 
 export interface LanguagesState {
   readonly pairs: readonly LanguagePair[];
+  /** The picture readers Oriel offers, one for each language it reads in pictures, and where their files stand. */
+  readonly readers: readonly PictureReader[];
   /** Files may be fetched and removed, and "always" changed, from this window. `false` in a private one. */
   readonly canChange: boolean;
 }

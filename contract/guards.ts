@@ -161,6 +161,7 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
 
   'translation:translate': shape({ id, from: isLanguageCode }),
   'translation:show-original': tabRef,
+  'pictures:translate': shape({ id, from: isLanguageCode }),
 
   'bookmarks:add': shape({
     title: text(),
@@ -229,6 +230,10 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
   'languages:cancel': languageRef,
   'languages:remove': languageRef,
   'languages:always': shape({ from: isLanguageCode, always: flag }),
+
+  'readers:download': languageRef,
+  'readers:cancel': languageRef,
+  'readers:remove': languageRef,
 
   'licences:list': nothing,
   'licences:text': itemRef,

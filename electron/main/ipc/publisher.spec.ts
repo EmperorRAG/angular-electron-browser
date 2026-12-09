@@ -29,7 +29,7 @@ const INITIAL: Slices = {
   settings: DEFAULT_SETTINGS,
   sitePermissions: { sites: [] },
   ai: { models: [], chosen: null, picked: null, active: null, canAdd: false },
-  languages: { pairs: [], canChange: false },
+  languages: { pairs: [], readers: [], canChange: false },
 };
 
 /** Another value for every slice. */
@@ -57,6 +57,7 @@ const CHANGED: Slices = {
     pairs: [
       { from: 'de', to: 'en', sizeBytes: 24_000_000, files: { kind: 'absent' }, always: false },
     ],
+    readers: [{ from: 'ja', sizeBytes: 160_458_632, files: { kind: 'absent' } }],
     canChange: true,
   },
 };
