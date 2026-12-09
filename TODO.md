@@ -21,6 +21,7 @@ Written by Claude Code, last on 9 December 2026, with pull request <<OPEN: the n
 - **Pull request <<OPEN: number>>** (`feat/translation`) is a draft: page translation, a first version, as you asked for it on 9 December ("in a non-perfect manner which can be refined at a latter stage"), with the model's check in it ("Both, check off by default"). You approved its plan at 19:14.
   - German and Japanese pages translated into English on the computer, by Bergamot, the engine Firefox translates with, in a view of its own that no window shows. The text is replaced where it stands, and "Show original" puts it back.
   - The language files come from Mozilla's server, only when you ask for one, each pinned twice. "Always translate" uses files that are there and fetches nothing.
+  - **Downloads of the language files from Mozilla's server fail in the real app**: the server answers HTTP 406 to Oriel's requests. Nothing works round it, and where the files come from is yours to decide (section 6, the first decision). Translation itself was shown working in the real app with Mozilla's files put in place by hand.
   - "Translate page…" and "Show original" in the View menu, in the Oriel menu and in a web page's own right-click menu.
   - Settings, Translation: "Offer to translate pages", the two languages, and "Check translations with the model on this computer", off at first: with it on, Gemma 4 E4B or E2B reads sentences that look wrong and may correct them.
   - Five changes to the browser's architecture, each with its sentences in `CLAUDE.md`. The pull request's description says what stands against each one's risk.
@@ -67,6 +68,15 @@ Written by Claude Code, last on 9 December 2026, with pull request <<OPEN: the n
 
     In Settings, "E4B Heretic" then reads "Download stopped." Press **Continue**, and choose it once it is ready. I ran this on 9 December in a profile of its own: the last 2 MiB came from igorls's repository, the whole file hashed to its pin, the model answered, and Remove deleted the file.
 - [ ] **New with pull request <<OPEN: number>>**, page translation. Until it is merged, run it from `feat/translation`.
+  - **The download fails today** (section 6, the first decision). Until that is settled, put Mozilla's files from the hand-over folder in place, with Oriel closed:
+
+    ```bash
+    mkdir -p ~/Library/Application\ Support/Oriel/oriel/translation
+    cp -c ~/.claude/projects/-Users-mjb-Projects-angular-electron-browser/handover/translation/*/*.zst \
+          ~/Library/Application\ Support/Oriel/oriel/translation/
+    ```
+
+    At the next start Oriel hashes them against their pins, and Settings, Translation reads "On this computer" for both languages.
   - Open a page in German or Japanese. A Translate action comes into the toolbar, and its popup says "This page is in German." The first time it offers "Download German (24 MB) and translate" (Japanese is 46 MB), then "Translate", and "Always translate German".
   - While it works, the popup counts the blocks it has written ("Translating…" and so many of so many) and offers "Show original". Once it is done it says "Translated from German."
   - On a page whose language Oriel cannot tell, "Translate page…" in the View menu, in the Oriel menu or in the page's right-click menu opens the same popup with "Translate from German" and "Translate from Japanese". While a page is translated, its right-click menu also has "Show original".
@@ -110,6 +120,12 @@ In this order. Nothing of it is dropped.
 
 **Still open, and yours:**
 
+- **Where the language files come from: Mozilla's server refuses Oriel's downloads.** Every download of a language through Oriel fails today. Mozilla's server answers HTTP 406 to Oriel's download session, which names the browser as Chrome does; a helper's probes of the same files got 206, the bytes asked for, with Firefox's user agent and with curl's. After 31 to 61 seconds Settings says "Download failed. The connection was lost.", which misleads: a 406 is tried again as a lost connection is, and then given up. No test can see it, since the tests fetch from the fixture site. The pins and the hash were proven with Mozilla's whole files put in place by hand (section 2). I did not work round it. Three ways:
+  - **A mirror in your GitHub releases**, which I recommend: the six files as they are, the constant `MOZILLA` in `electron/main/translation/language-catalogue.ts` changes, and the pins stay. MPL 2.0 allows it. Your account, 70 MB up.
+  - **A user agent of Oriel's own for these fetches.** Mozilla may refuse Chrome-like clients on purpose, and I found no terms of Mozilla's for other programs fetching from it.
+  - **Leave it**, and translation works only with files put in place by hand.
+
+  Whichever way, a 406 should get words of its own (section 7).
 - **7, `disclaim` for the AI host on a Mac.** In, on trial, until the check of section 3.
 - **11, Greek and Hebrew keyboards.** A spike ended this one. Nothing tells Greek's key at Q from Programmer Dvorak's semicolon, and Chromium's layout map describes the first installed layout that types a to z, not the one in use. So the key matching stays as it is. What a person meets: on macOS nothing, since its Greek and Hebrew layouts type the Latin letter with Command. On Linux, Hebrew's Q and W reach their commands through the menu, and Greek's key at Q runs none. Windows is untried. Leave it, or tell me to look for another way.
 - **12, six of Gemma 4's markers.** Settled in pull request <<OPEN: number>> for the model's check of a translation, and for nothing else. Before the model sees a check, the host reads its turn with the model's own tokenizer and refuses it when any token is a control token or a user-defined one: that takes the six markers and every marker's own token. What that cannot see, a longer token of an ordinary kind that holds a marker's text, Gemma 4 E4B's vocabulary does not have: read on 9 December from the pinned file and from the source of the llama.cpp that `node-llama-cpp` 3.22.4 bundles, and tried on 40,022 texts. E2B's tokenizer is E4B's byte for byte, so the check takes both. That proof is of these two files under this one version of the library: after an upgrade of `node-llama-cpp` it is to be run again (its script: <<OPEN: where C0's proof script is kept>>), and any other model's vocabulary read before it may check. Still open, and to be settled for each before it is built: a tool for the model, its thinking, and any other work for Oriel (`CLAUDE.md`). What #3 did stands as well: the engine asks a model's own tokenizer before it answers with it, and the longer token that holds a marker and the text after it (`<|im_start|>user` and a line break) is read in the library's source, not tried.
@@ -119,7 +135,7 @@ In this order. Nothing of it is dropped.
   | Choice | My default, built | The other way |
   | --- | --- | --- |
   | What "automatic" means | Offered in the toolbar; translated by itself only in a language marked "Always translate" | Every page in a language that is on the computer |
-  | Where language files come from | Mozilla's server, pinned. I found no terms of Mozilla's for other programs fetching from it | A mirror in your GitHub releases, which MPL 2.0 allows: your account, 70 MB up |
+  | Where language files come from | Mozilla's server, pinned, which refuses Oriel's downloads today (the first decision above) | A mirror in your GitHub releases, which MPL 2.0 allows: your account, 70 MB up |
   | The engine's files | In the repository, about 5 MB | Fetched by `npm run setup` under their pins |
   | The check in a private window | None | As in a normal window |
   | A correction on screen | Takes the first wording's place, and the popup counts | Corrected sentences are marked |
@@ -170,14 +186,16 @@ In this order. Nothing of it is dropped.
 | Text that appears after a page was translated stays as it was; Show original, then Translate once more, takes it | Watching the page, later |
 | A page's language is what it declares, and Japanese is told by its kana; German and Japanese only, into English only | A detector (`eld`) and more languages, later |
 | A page is translated from its top down, not what is on screen first; one engine view for every tab, on one thread | Later |
+| Downloading a language from Mozilla's server fails (HTTP 406), and Settings says "The connection was lost.", which misleads | Yours to decide (section 6, the first decision); a 406 gets words of its own |
 | A sentence whose links come back in another order is translated piece by piece, which reads worse | By design: Oriel moves no element |
+| A block that goes text by text reads badly: each piece goes as a sentence of its own, so it can gain a capital or lose its verb, and the pieces of a Japanese block are joined without spaces. A block goes that way when Bergamot's HTML mode repeats a link's text | Page translation refined (section 5): the block's whole text once as plain text, or the pieces joined with spaces |
 | No "never translate" list, and a corrected sentence is not marked | Later; the marking is yours to decide (section 6) |
 | The application menu's "Show original" is always enabled; for a tab that is not translated it does nothing. The Oriel menu's row follows the tab | The application menu follows no tab's state today |
-| "Show original" shows the page as not translated at once, and asks the page to put its text back three times; a page that answers none of them stays translated | Rare: a page whose script has stopped answering |
+| "Show original" shows the page as not translated at once, and asks the page to put its text back three times, 300 ms apart; a run that fails asks the same. A page that answers none of them stays translated, and "Try again" then says "This page could not be translated." | Rare: a page whose script has stopped answering |
 | The popup's count can end below its total: blocks that were blank, left out or changed by the page meanwhile are counted in the total alone. Once a page is translated the popup shows no count | Words of its own, later |
 | One engine view serves every tab, a private window's too: a fault inside the engine could bring one tab's text into another tab's translation | Yours to decide (section 6) |
 | A correction of the model's can turn a sentence's meaning round, and words of somebody else's that share a run of text with the site's own can steer its rewrite | Yours to decide (section 6) |
-| A failure of the engine counts against the site whose text it held at that moment, whatever caused it | Later |
+| A failure of the engine counts against the site whose work it held at that moment, whatever caused it, and against the site of a tab that waited through two failures | Later |
 | A language that was removed stays loaded in the engine until the engine has been idle for five minutes | Later: main sends the engine's `drop` |
 | "Offer to translate pages" takes effect from the next page that loads; "Translate page…" from the application menu does nothing in a tab without a web page | Later |
 | A kept language file that cannot be read: the popup says it could not be downloaded, Settings says it is on this computer, and "Try again" repeats it | Remove it and download it again; words of their own later |
@@ -185,6 +203,8 @@ In this order. Nothing of it is dropped.
 | Not tried: a translated page that Back brings out of the back-forward cache may keep its translation while Oriel offers nothing for it | Reload it; a test later |
 | "This page is longer than Oriel reads" is said too when one block of more than 6,000 characters was left as it was | Words of its own, later |
 | The model's check: only Gemma 4 E4B or E2B as the catalogue pins them; none in a private window or on an `http:` page from another computer; one sentence at a time, twelve a page at most, and a sentence the page changed meanwhile still takes one of the twelve | By design, in this version |
+| A sentence that would be checked while the AI host is still starting is not checked: a check is asked only of a host that is ready, and is not asked again | Later |
+| Whether the check helps is not shown. On a trial with the real E4B, the doubtful rules missed Bergamot's four real errors in 27 German sentences and sent correct ones, and the check changed nothing | Measuring it is a refinement |
 | Tests with real language files ran on this Mac only; CI runs the real engine on files that are no model | By design: no test fetches from outside |
 
 ## 8. Clean-up (all optional)
@@ -194,7 +214,7 @@ In this order. Nothing of it is dropped.
   - `pr1-description.md`, `pr1-notes.md` and `pictures/` are on GitHub now and can go.
   - `helper-branches.bundle` (1.1 MB) holds the 25 helper branches of the first build. Ten of them carry unfinished commits that exist nowhere else. Nothing in `main` needs it.
   - `models/gemma-4-E4B_q4_0-it.gguf` (5.2 GB): section 2. `models/heretic-igorls/` holds the Heretic build for pull request C (5.15 GB).
-  - `translation/` (169 MB): the German and the Japanese language files as they were fetched from Mozilla's server on 9 December, with `fetch.log`. Oriel fetches its own when you press Download, so they are only for trying, and can go.
+  - `translation/` (169 MB): the German and the Japanese language files as they were fetched from Mozilla's server on 9 December, with `fetch.log`. Keep them while Mozilla's server refuses Oriel's downloads (section 6): they are how to try translation now (section 2).
   - `spikes/`: the notes and scripts of the spikes of pull request C (`c-model-choice.md`, `scripts/`). <<OPEN: whether the spikes of page translation and C0's proof script join them>>
 - [ ] The helpers' working copies of page translation, in my scratch folder outside the workspace, are mine to remove at the end. <<OPEN: removed>>
 - [ ] `release/` and `dist/` are build output that git ignores. `npm run build` and `npm run package` make them again.
