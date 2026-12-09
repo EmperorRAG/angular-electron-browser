@@ -572,6 +572,24 @@ export function createTranslation(deps: TranslationDeps): Translation {
       restorePage(tab, token);
     },
 
+    pageOf(tabId) {
+      const tab = tabs.get(tabId);
+      const token = tab?.token ?? null;
+      if (closed || !tab || token === null) {
+        return null;
+      }
+      return {
+        facts: tab.facts,
+        door: tab.door,
+        token,
+        // In the tab's turn, and only while the tab is still in the document that holds `token`.
+        call: <T>(signal: AbortSignal, work: () => Promise<T>): Promise<T | null> =>
+          pageCall<T | null>(tab, signal, () =>
+            current(tab) && tab.token === token ? work() : Promise.resolve(null),
+          ),
+      };
+    },
+
     languages,
     writable: deps.packs.writable,
 

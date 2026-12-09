@@ -9,6 +9,7 @@ import type { Applied, Collected, Probe, Write } from '../../page-script/page-sh
 import type { Check, Doubtful } from '../ai/check-types';
 import type { Timers } from '../ipc/throttle';
 import type { Store } from '../store';
+import type { TabPage } from './pictures/types';
 
 export type { Applied, Collected, Part, Probe, Unit, Write } from '../../page-script/page-shapes';
 
@@ -37,6 +38,11 @@ export interface Translation {
   onChange(listener: (tabId: string) => void): () => void;
   translate(tabId: string, from: string): void;
   showOriginal(tabId: string): void;
+  /**
+   * The tab's page in the document it shows now, for the pictures service: its calls go through the tab's
+   * own turn, after the translation's. `null` when the tab is not known, or its document has no token yet.
+   */
+  pageOf(tabId: string): TabPage | null;
   readonly languages: Store<readonly LanguagePair[]>;
   /**
    * `false` where Oriel keeps nothing on disk: no language is fetched or removed there, and "always"
