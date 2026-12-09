@@ -268,7 +268,12 @@ describe('acceptBetter', () => {
   });
 
   it('refuses a correction no check may carry, and texts and languages a check cannot name', () => {
-    expect(take('The train leaves\nat 7 o’clock.')).toBe(false);
+    // Each would pass every other rule, white space being one space to them.
+    expect(take('The train departs\nat 7 o’clock.')).toBe(false);
+    expect(take(`The train departs${String.fromCodePoint(0x85)}at 7 o’clock.`)).toBe(false);
+    const long = `The train leaves at 7 o’clock ${'and on time '.repeat(47)}.`;
+    expect(long.length).toBeLessThanOrEqual(600);
+    expect(take(`${long.slice(0, -1)} again and again.`, FAIR.source, long)).toBe(false);
     expect(take(`The train leaves at 7 o’clock.${'!'.repeat(600)}`)).toBe(false);
     expect(take('The train departs at 7 o’clock.', 'Der Zug\nfährt um 7 Uhr ab.')).toBe(false);
     expect(take('The train departs at 7 o’clock.', FAIR.source, '')).toBe(false);

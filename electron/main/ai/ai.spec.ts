@@ -2658,6 +2658,21 @@ describe('a check of a translated sentence', () => {
     expect(host.killed).toBe(true);
   });
 
+  it('takes back every check when On-device AI goes off while the host is kept for something else', async () => {
+    const { ai, host, enabled } = await ready();
+    // Warming the model keeps the host whatever the setting says, until the host answers.
+    const warmed = ai.warm();
+    await settle();
+    const verdict = ai.check(request(), signal());
+    expect(tasks(host)).toHaveLength(1);
+    enabled.set(false);
+    expect(host.killed).toBe(false);
+    await expect(verdict).resolves.toBeNull();
+    expect(drops(host)).toEqual([[1]]);
+    host.say({ type: 'warmed', ok: true });
+    await warmed;
+  });
+
   it('ends every check when the host ends, and a new host’s ids go on from the old ones', async () => {
     const { ai, host, up, wait } = await ready();
     const verdict = ai.check(request(), signal());

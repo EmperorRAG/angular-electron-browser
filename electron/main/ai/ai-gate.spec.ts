@@ -885,17 +885,48 @@ describe('the gate’s word on a check', () => {
     }
   });
 
-  it('refuses with no word on the check’s switch or the model', () => {
-    const made = createAiGate<Profile>({
+  it('refuses with no word on the check’s switch, or none on the model', () => {
+    const base = {
       enabled: () => true,
       ready: () => true,
       struck: () => false,
       pageOf: () => undefined,
       contentsOf: () => [],
       send: () => true,
+    };
+    for (const said of [{}, { checkModel: () => true }, { checking: () => true }]) {
+      const made = createAiGate<Profile>({ ...base, ...said });
+      made.attach({ key: 'normal', permissions: fakePermissions() });
+      expect(made.mayCheck(tab()), Object.keys(said).join()).toBeNull();
+    }
+    // With both, it checks.
+    const both = createAiGate<Profile>({ ...base, checking: () => true, checkModel: () => true });
+    both.attach({ key: 'normal', permissions: fakePermissions() });
+    expect(both.mayCheck(tab())).toBe(TIDES);
+  });
+
+  it('asks neither whether the model is ready nor whether it checks while the feature is off', () => {
+    let modelAsked = 0;
+    let readyAsked = 0;
+    const made = createAiGate<Profile>({
+      enabled: () => false,
+      ready: () => {
+        readyAsked += 1;
+        return true;
+      },
+      struck: () => false,
+      pageOf: () => undefined,
+      contentsOf: () => [],
+      send: () => true,
+      checking: () => true,
+      checkModel: () => {
+        modelAsked += 1;
+        return true;
+      },
     });
     made.attach({ key: 'normal', permissions: fakePermissions() });
     expect(made.mayCheck(tab())).toBeNull();
+    expect([readyAsked, modelAsked]).toEqual([0, 0]);
   });
 
   it('refuses a private window, a site the host died for, a file and a site no permission fits', () => {

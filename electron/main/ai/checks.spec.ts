@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type FromMain, MAX_CHECKS } from '../../ai-host/protocol';
+import { type FromMain, MAX_CHECKS, MAX_ORIGIN_LENGTH } from '../../ai-host/protocol';
 import type { CheckVerdict } from './check-types';
 import { CHECK_LIMIT_MS, type CheckJob, type Checks, createChecks, MAX_TAB_CHECKS } from './checks';
 
@@ -173,6 +173,7 @@ describe('the checks', () => {
   });
 
   it('waits a minute at most, and then takes the check back', async () => {
+    expect(CHECK_LIMIT_MS).toBe(60_000);
     const made = setup();
     const verdict = watch(made.checks.run(job(), signal()));
     expect(made.timers.map((timer) => timer.ms)).toEqual([CHECK_LIMIT_MS]);
@@ -207,6 +208,7 @@ describe('the checks', () => {
   });
 
   it('lets four checks wait for one tab, and refuses one more at once', async () => {
+    expect(MAX_TAB_CHECKS).toBe(4);
     const made = setup();
     for (let at = 0; at < MAX_TAB_CHECKS; at += 1) {
       void made.checks.run(job(), signal());
@@ -299,6 +301,7 @@ describe('the checks', () => {
       job({ from: 'Deutsch' }),
       job({ to: '' }),
       job({ origin: '' }),
+      job({ origin: `https://${'a'.repeat(MAX_ORIGIN_LENGTH)}.example` }),
       job({ tab: Number.NaN }),
     ]) {
       await expect(made.checks.run(bad, signal())).resolves.toBeNull();
