@@ -4,15 +4,19 @@
  * Pure: the view comes in as an `EngineLink` (`engine-view.ts`), the binary and a pair's files as functions.
  *
  * - A link is opened at the first translation, within `ENGINE_START_MS`: `start` with the checked binary,
- *   then `ready` within `ENGINE_START_MS` again. A pair is loaded at its first use on that link: its files, `load`, then `loaded` within
- *   `ENGINE_LOAD_MS`.
+ *   then `ready` within `ENGINE_START_MS` again. A pair is loaded at its first use on that link: its files,
+ *   `load`, then `loaded` within `ENGINE_LOAD_MS`.
  * - One batch at a time, in the order they were asked for, under an id that only grows. A batch that breaks a
  *   limit of `engine-protocol.ts` is refused before anything is sent.
  * - The view is hostile. Every message goes through `isFromEngine`, and at any moment exactly one message is
  *   awaited: `ready`, a pair's `loaded`, or the `translated` of the one batch out, which must carry as many
  *   texts as were sent, each within `maxAnswerLength` of its source. Anything else, a `failed`, a time limit
- *   passed or the view's process gone ends the link: every call waiting then answers `engine`, and the next
- *   call opens a new link.
+ *   passed or the view's process gone ends the link.
+ * - A view that fails answers `engine` to one call alone: the one whose start, load or batch was out. The
+ *   calls that only waited are not answered; they go to the next view, in their order, each with limits of
+ *   its own. A call is given to `MAX_VIEWS_PER_CALL` views at most, and then answers `engine`, so that a view
+ *   that can never start holds no call for ever.
+ * - Only the bytes that were meant cross the port: a view into a larger buffer is copied (`exactBytes`).
  * - An aborted signal answers `stopped` at once. A batch already out is still waited for, so that one batch at
  *   a time holds, and its answer is dropped.
  * - A link with nothing to do for `ENGINE_IDLE_MS` is ended. `close()` ends everything.
@@ -30,6 +34,25 @@ import {
   type ToEngine,
 } from '../../engines/engine-protocol';
 import type { EngineAnswer, EngineClient, EngineClientDeps, EngineLink, PairFiles } from './types';
+
+/**
+ * How many views a call is given to: the one it starts on, and one more after a view has failed under it
+ * while it waited. After that it answers `engine`.
+ */
+export const MAX_VIEWS_PER_CALL = 2;
+
+/**
+ * `bytes` as a view of a buffer of exactly its own size. A typed array crosses a port with the whole buffer it
+ * looks into, and a small Node `Buffer` looks into a shared pool: such a view is copied, so that nothing of
+ * main's but these bytes is sent.
+ */
+export function exactBytes(bytes: Uint8Array): Uint8Array {
+  return bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+    ? bytes
+    : new Uint8Array(bytes);
+}
 
 const ENGINE: EngineAnswer = { ok: false, why: 'engine' };
 const FILES: EngineAnswer = { ok: false, why: 'files' };
@@ -49,35 +72,56 @@ interface Awaiting {
   readonly wanted: (message: FromEngine) => boolean;
   readonly settle: (message: FromEngine | null) => void;
   readonly timer: unknown;
+  /** The call this start, load or batch was sent for. */
+  readonly call: Call;
 }
 
-interface Job {
+/** One `translate`, from the moment it is asked until it is answered. */
+interface Call {
   readonly from: string;
   readonly to: string;
   readonly pair: string;
   readonly texts: readonly string[];
   readonly html: boolean;
-  readonly signal: AbortSignal;
-  /** How many links had failed when the call was made. */
-  readonly failures: number;
+  /** Views that failed while the call waited, under another call's work or between its own steps. */
+  failedUnder: number;
+  answered: boolean;
+  answer(value: EngineAnswer): void;
 }
 
 export function createEngineClient(deps: EngineClientDeps): EngineClient {
   const { timers } = deps;
   let live: Live | null = null;
-  /** Grows each time a link fails: a call made before then answers `engine`. */
-  let failures = 0;
   let nextId = 1;
   let queue: Promise<void> = Promise.resolve();
   /** Calls asked and not yet run to their end. */
   let pending = 0;
   let idle: unknown = null;
   let closed = false;
-  /** The answer functions of the calls not yet answered, for `close()`. */
-  const unanswered = new Set<(answer: EngineAnswer) => void>();
+  /** The calls not yet answered. */
+  const unanswered = new Set<Call>();
 
-  /** Ends `target`. `failed`: it broke the rules or died, and the calls waiting on it answer `engine`. */
-  function end(target: Live, failed: boolean): void {
+  /**
+   * A view failed with the work of `owner` out, or of nobody. Every other call has waited through one more
+   * failed view; one that has had its share answers `engine` now.
+   */
+  function viewFailed(owner: Call | null): void {
+    for (const call of [...unanswered]) {
+      if (call === owner) {
+        continue;
+      }
+      call.failedUnder += 1;
+      if (call.failedUnder >= MAX_VIEWS_PER_CALL) {
+        call.answer(ENGINE);
+      }
+    }
+  }
+
+  /**
+   * Ends `target`. `failed`: it broke the rules or died, which is held against the call whose work was out
+   * (`owner`, or else the one awaiting an answer) and against nobody else.
+   */
+  function end(target: Live, failed: boolean, owner: Call | null = null): void {
     if (target.ended) {
       return;
     }
@@ -85,11 +129,11 @@ export function createEngineClient(deps: EngineClientDeps): EngineClient {
     if (live === target) {
       live = null;
     }
-    if (failed) {
-      failures += 1;
-    }
     const awaiting = target.awaiting;
     target.awaiting = null;
+    if (failed) {
+      viewFailed(owner ?? awaiting?.call ?? null);
+    }
     if (awaiting !== null) {
       timers.clearTimeout(awaiting.timer);
       awaiting.settle(null);
@@ -115,12 +159,16 @@ export function createEngineClient(deps: EngineClientDeps): EngineClient {
     awaiting.settle(data);
   }
 
-  /** Sends `message` and waits for the one answer `wanted` takes, for `ms` at most. `null`: the link ended. */
+  /**
+   * Sends `message` for `call` and waits for the one answer `wanted` takes, for `ms` at most. `null`: the link
+   * ended.
+   */
   function ask(
     target: Live,
     message: ToEngine,
     wanted: (answer: FromEngine) => boolean,
     ms: number,
+    call: Call,
   ): Promise<FromEngine | null> {
     return new Promise((settle) => {
       if (target.ended) {
@@ -130,7 +178,7 @@ export function createEngineClient(deps: EngineClientDeps): EngineClient {
       const timer = timers.setTimeout(() => {
         end(target, true);
       }, ms);
-      target.awaiting = { wanted, settle, timer };
+      target.awaiting = { wanted, settle, timer, call };
       try {
         target.link.post(message);
       } catch {
@@ -173,18 +221,21 @@ export function createEngineClient(deps: EngineClientDeps): EngineClient {
     });
   }
 
-  /** A new link with the engine started on it, or `null`. Every way it fails counts as a failed link. */
-  async function open(): Promise<Live | null> {
+  /**
+   * A new link with the engine started on it, for `call`, or `null`. Every way it fails is a failed view, held
+   * against `call` alone.
+   */
+  async function open(call: Call): Promise<Live | null> {
     let wasm: Uint8Array | null;
     try {
       wasm = await deps.wasm();
     } catch {
-      failures += 1;
+      viewFailed(call);
       return null;
     }
     const link = await openView();
     if (link === null) {
-      failures += 1;
+      viewFailed(call);
       return null;
     }
     const target: Live = { link, loaded: new Set(), ended: false, awaiting: null };
@@ -201,92 +252,107 @@ export function createEngineClient(deps: EngineClientDeps): EngineClient {
     });
     const ready = await ask(
       target,
-      { type: 'start', wasm },
+      { type: 'start', wasm: wasm === null ? null : exactBytes(wasm) },
       (answer) => answer.type === 'ready',
       ENGINE_START_MS,
+      call,
     );
     return ready === null ? null : target;
   }
 
-  async function run(job: Job): Promise<EngineAnswer> {
-    /** What the call answers when it may not go on: closed, its link failed, or its signal aborted. */
-    const halted = (): EngineAnswer | null =>
-      closed ? STOPPED : job.failures !== failures ? ENGINE : job.signal.aborted ? STOPPED : null;
-
-    let halt = halted();
-    if (halt !== null) {
-      return halt;
-    }
-    let files: PairFiles | null = null;
-    if (live === null || !live.loaded.has(job.pair)) {
-      try {
-        files = await deps.files(job.from);
-      } catch {
-        files = null;
+  /**
+   * Takes `call` through a view: the pair's files, a view started for it if none is open, the pair loaded if
+   * the view lacks it, and its batch. A call that was answered meanwhile (its signal, `close()`, or its share
+   * of failed views) goes no further, and what this answers for it is dropped.
+   */
+  async function run(call: Call): Promise<EngineAnswer> {
+    // Each round past the first follows a view that failed under the call, which counts towards its share:
+    // there are never more rounds than that.
+    for (let round = 0; round <= MAX_VIEWS_PER_CALL; round += 1) {
+      if (call.answered) {
+        return STOPPED;
       }
-      halt = halted();
-      if (halt !== null) {
-        return halt;
+      let files: PairFiles | null = null;
+      if (live === null || !live.loaded.has(call.pair)) {
+        try {
+          files = await deps.files(call.from);
+        } catch {
+          files = null;
+        }
+        if (call.answered) {
+          return STOPPED;
+        }
+        if (files === null) {
+          return FILES;
+        }
       }
-      if (files === null) {
-        return FILES;
+      const target = live ?? (await open(call));
+      if (call.answered) {
+        return STOPPED;
       }
-    }
-    const target = live ?? (await open());
-    halt = halted();
-    if (halt !== null) {
-      return halt;
-    }
-    if (target === null || target.ended) {
-      return ENGINE;
-    }
-    if (!target.loaded.has(job.pair)) {
-      if (files === null) {
+      if (target === null) {
+        // Its own start failed.
         return ENGINE;
       }
-      const loaded = await ask(
+      if (target.ended) {
+        // The view failed under it, between its steps: the next view.
+        continue;
+      }
+      if (!target.loaded.has(call.pair)) {
+        if (files === null) {
+          continue;
+        }
+        const loaded = await ask(
+          target,
+          {
+            type: 'load',
+            pair: call.pair,
+            from: call.from,
+            to: call.to,
+            model: exactBytes(files.model),
+            lex: exactBytes(files.lex),
+            vocab: exactBytes(files.vocab),
+          },
+          (answer) => answer.type === 'loaded' && answer.pair === call.pair,
+          ENGINE_LOAD_MS,
+          call,
+        );
+        if (loaded === null) {
+          // Its own load failed.
+          return ENGINE;
+        }
+        target.loaded.add(call.pair);
+        if (call.answered) {
+          return STOPPED;
+        }
+        if (target.ended) {
+          continue;
+        }
+      }
+      const id = nextId;
+      nextId += 1;
+      const answer = await ask(
         target,
-        {
-          type: 'load',
-          pair: job.pair,
-          from: job.from,
-          to: job.to,
-          model: files.model,
-          lex: files.lex,
-          vocab: files.vocab,
-        },
-        (answer) => answer.type === 'loaded' && answer.pair === job.pair,
-        ENGINE_LOAD_MS,
+        { type: 'translate', id, pair: call.pair, html: call.html, texts: call.texts },
+        (message) => message.type === 'translated' && message.id === id,
+        ENGINE_BATCH_MS,
+        call,
       );
-      if (loaded === null) {
+      if (answer === null || answer.type !== 'translated') {
+        // Its own batch was out when the view failed.
         return ENGINE;
       }
-      target.loaded.add(job.pair);
-      halt = halted();
-      if (halt !== null) {
-        return halt;
+      const { texts } = answer;
+      const held =
+        texts.length === call.texts.length &&
+        texts.every((text, i) => text.length <= maxAnswerLength(call.texts[i]?.length ?? 0));
+      if (!held) {
+        end(target, true, call);
+        return ENGINE;
       }
+      return { ok: true, texts };
     }
-    const id = nextId;
-    nextId += 1;
-    const answer = await ask(
-      target,
-      { type: 'translate', id, pair: job.pair, html: job.html, texts: job.texts },
-      (message) => message.type === 'translated' && message.id === id,
-      ENGINE_BATCH_MS,
-    );
-    if (answer === null || answer.type !== 'translated') {
-      return ENGINE;
-    }
-    const { texts } = answer;
-    const held =
-      texts.length === job.texts.length &&
-      texts.every((text, i) => text.length <= maxAnswerLength(job.texts[i]?.length ?? 0));
-    if (!held) {
-      end(target, true);
-      return ENGINE;
-    }
-    return { ok: true, texts };
+    return ENGINE;
   }
 
   function clearIdle(): void {
@@ -325,29 +391,36 @@ export function createEngineClient(deps: EngineClientDeps): EngineClient {
         return Promise.resolve({ ok: true, texts: [] });
       }
       return new Promise<EngineAnswer>((resolve) => {
-        let answered = false;
-        const answer = (value: EngineAnswer): void => {
-          if (answered) {
-            return;
-          }
-          answered = true;
-          unanswered.delete(answer);
-          signal.removeEventListener('abort', aborted);
-          resolve(value);
-        };
         const aborted = (): void => {
-          answer(STOPPED);
+          call.answer(STOPPED);
+        };
+        const call: Call = {
+          from,
+          to,
+          pair,
+          texts: copy,
+          html,
+          failedUnder: 0,
+          answered: false,
+          answer(value) {
+            if (call.answered) {
+              return;
+            }
+            call.answered = true;
+            unanswered.delete(call);
+            signal.removeEventListener('abort', aborted);
+            resolve(value);
+          },
         };
         signal.addEventListener('abort', aborted, { once: true });
-        unanswered.add(answer);
-        const job: Job = { from, to, pair, texts: copy, html, signal, failures };
+        unanswered.add(call);
         pending += 1;
         clearIdle();
         queue = queue
-          .then(() => run(job))
+          .then(() => run(call))
           .catch(() => ENGINE)
           .then((value) => {
-            answer(value);
+            call.answer(value);
             pending -= 1;
             if (pending === 0) {
               armIdle();
@@ -365,8 +438,8 @@ export function createEngineClient(deps: EngineClientDeps): EngineClient {
       if (live !== null) {
         end(live, false);
       }
-      for (const answer of [...unanswered]) {
-        answer(STOPPED);
+      for (const call of [...unanswered]) {
+        call.answer(STOPPED);
       }
     },
   };
