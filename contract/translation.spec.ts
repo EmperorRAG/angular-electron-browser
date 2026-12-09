@@ -100,6 +100,7 @@ describe('the translation in the state', () => {
           always: false,
         },
       ],
+      readers: [{ from: 'ja', sizeBytes: 160_458_632, files: { kind: 'absent' } }],
       canChange: true,
     } satisfies LanguagesState;
     expect(structuredClone(languages)).toEqual(languages);
