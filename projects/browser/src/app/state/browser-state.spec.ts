@@ -11,7 +11,13 @@ import {
 } from '@oriel/contract';
 import { mockBridge } from '../../testing/mock';
 import { ORIEL_BRIDGE } from '../bridge/bridge';
-import { createMockBridge, mockAi, type MockOptions, provideMockBridge } from '../mock/mock-bridge';
+import {
+  createMockBridge,
+  mockAi,
+  MOCK_LANGUAGES,
+  type MockOptions,
+  provideMockBridge,
+} from '../mock/mock-bridge';
 import { BrowserState } from './browser-state';
 
 const TIDES = 'https://tides.example/za/hout-bay';
@@ -47,6 +53,12 @@ const WINDOW_WITH_EVERYTHING: MockOptions = {
     settings: { ...DEFAULT_SETTINGS, restoreTabs: !DEFAULT_SETTINGS.restoreTabs },
     sitePermissions: { sites: [{ origin: 'https://meet.example', grants: { camera: 'allow' } }] },
     ai: mockAi({ kind: 'unusable' }),
+    languages: {
+      pairs: MOCK_LANGUAGES.pairs.map((pair, index) =>
+        index === 0 ? { ...pair, files: { kind: 'ready' }, always: true } : pair,
+      ),
+      canChange: true,
+    },
   },
 };
 
@@ -72,6 +84,7 @@ function readAll(state: BrowserState) {
     searchTemplate: state.searchTemplate(),
     sitePermissions: state.sitePermissions(),
     ai: state.ai(),
+    languages: state.languages(),
     prompts: state.prompts(),
     activePrompt: state.activePrompt(),
   };
@@ -144,6 +157,7 @@ describe('BrowserState', () => {
       expect(state.activeTab()).toBeUndefined();
       expect(state.prompts()).toEqual([]);
       expect(state.ai()).toEqual(mockAi({ kind: 'absent' }, null));
+      expect(state.languages()).toEqual({ pairs: [], canChange: false });
     });
 
     it('shows the snapshot once it has loaded: every slice, as the main process sent it', async () => {
@@ -166,6 +180,13 @@ describe('BrowserState', () => {
       expect(state.sitePermissions().map((site) => site.origin)).toEqual(['https://meet.example']);
       expect(state.ai()).toBe(bridge.slice('ai'));
       expect(state.ai().models.map((each) => each.status.kind)).toEqual(['unusable']);
+      expect(state.languages()).toBe(bridge.slice('languages'));
+      expect(
+        state.languages().pairs.map((pair) => [pair.from, pair.files.kind, pair.always]),
+      ).toEqual([
+        ['de', 'ready', true],
+        ['ja', 'absent', false],
+      ]);
       expect(state.prompts()).toBe(bridge.slice('prompts').prompts);
       expect(state.prompts().map((prompt) => prompt.id)).toEqual(['p1', 'p2']);
     });
@@ -227,6 +248,10 @@ describe('BrowserState', () => {
       bridge.emit('state', { slice: 'ai', rev: 2, value: ai });
 
       expect(state.ai()).toBe(ai);
+
+      const languages = { ...bridge.slice('languages'), canChange: false };
+      bridge.emit('state', { slice: 'languages', rev: 2, value: languages });
+      expect(state.languages()).toBe(languages);
     });
 
     it('ignores an event for a slice it does not know, without an error', async () => {
@@ -314,6 +339,7 @@ describe('BrowserState', () => {
       expect(state.window()).toBe(base.window.value);
       expect(state.settings()).toBe(base.settings.value);
       expect(state.ai()).toBe(base.ai.value);
+      expect(state.languages()).toBe(base.languages.value);
       expect(state.prompts()).toBe(base.prompts.value.prompts);
     });
 

@@ -135,3 +135,8 @@
     font-family: var(--ori-font-mono);
   }
 }
+
+// A switch under a list of the section's own (the languages): the rule that parts the rows of a list.
+.settings__after-list {
+  border-top: 1px solid var(--mat-sys-outline-variant);
+}

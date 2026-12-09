@@ -13,25 +13,37 @@
  *
  * Nothing starts a download but `download()`. No path, address or server text goes into the state or the log:
  * a failure is one of the contract's codes.
+ *
+ * A language's files for translation are looked after the same way, one store for each file
+ * (`translation/pack-store.ts`), in lines of their own: none waits behind a model of gigabytes.
  */
 import type { AiDownloadFailure } from '@oriel/contract';
 import { createThrottle, type Timers } from '../ipc/throttle';
 import type { JsonFile } from '../services';
 import { createStore, type Store } from '../store';
+import type { CheckedRecord } from './ai-document';
 import type { FileState } from './ai-state';
 import type { CatalogueModel, KnownModel } from './catalogue';
-import type { AddressRule } from './download-rules';
+import type { AddressRule, PinnedFile } from './download-rules';
 import { createFileJobs, whenFree } from './file-jobs';
 import { createModelLines, type ModelLines } from './job-line';
 import { downloadModel, type Hop } from './model-download';
 import { createModelFiles, type Found } from './model-files';
 
-export interface ModelStoreDeps {
-  readonly model: CatalogueModel;
+/** `M`: the file this store looks after. A catalogue's model, or another pinned file (a language's). */
+export interface ModelStoreDeps<M extends PinnedFile = CatalogueModel> {
+  readonly model: M;
   /** The folder models are kept in, as an absolute path: `<userData>/oriel/models`. */
   readonly folder: string;
-  /** The document `ai`, where what was hashed is recorded. */
-  readonly record: JsonFile;
+  /**
+   * The document `ai`, where what was hashed is recorded; or for a file that is no model, its own record in a
+   * document of another kind.
+   */
+  readonly record: JsonFile | CheckedRecord;
+  /** Whether a name is one the file may have. Without it, a model's (`.gguf`): see `ModelFilesDeps`. */
+  readonly isFileName?: (name: string) => boolean;
+  /** What the log calls the file, by its kind and never by its name: "the model's file" without it. */
+  readonly noun?: string;
   /** Makes one request and follows nothing (`net-hop.ts`). */
   readonly hop: Hop;
   readonly rule: AddressRule;
@@ -47,9 +59,9 @@ export interface ModelStoreDeps {
   readonly stallMs?: number;
 }
 
-export interface ModelStore extends Store<FileState> {
+export interface ModelStore<M = KnownModel> extends Store<FileState> {
   /** The model whose file this is: its `format` and `contextTokens` are what the engine needs. */
-  readonly model: KnownModel;
+  readonly model: M;
   /**
    * Fetches the file, or goes on with what has arrived. Only from `absent`, `partial` or `failed`. While
    * another model's file is being fetched it is `waiting` first. A file that came with Oriel is never fetched:
@@ -125,13 +137,18 @@ function codeOf(error: unknown): string {
     : 'no code';
 }
 
-/** Says in the log why the download stopped, by its code. Nothing of the file, its address or its server. */
-function logFailure(reason: AiDownloadFailure): void {
-  console.error(`Oriel: the model's download stopped (${reason}).`);
-}
-
-export function createModelStore(deps: ModelStoreDeps): ModelStore {
-  const files = createModelFiles({ folder: deps.folder, model: deps.model, record: deps.record });
+export function createModelStore<M extends PinnedFile>(deps: ModelStoreDeps<M>): ModelStore<M> {
+  const files = createModelFiles({
+    folder: deps.folder,
+    model: deps.model,
+    record: deps.record,
+    isFileName: deps.isFileName,
+  });
+  const noun = deps.noun ?? "the model's file";
+  /** Says in the log why the download stopped, by its code. Nothing of the file, its address or its server. */
+  const logFailure = (reason: AiDownloadFailure): void => {
+    console.error(`Oriel: the download of ${noun} stopped (${reason}).`);
+  };
   const lines = deps.lines ?? createModelLines();
   const found = files.look();
   const store = createStore<FileState>(stateOf(found));
@@ -140,7 +157,7 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
   let epoch = 0;
   /** What runs for this model's file, one thing after another. */
   const { enqueue, enqueueLong, enqueueAlways, stopAll } = createFileJobs((error) =>
-    console.error("Oriel: the model's file:", codeOf(error)),
+    console.error(`Oriel: ${noun}:`, codeOf(error)),
   );
   /** The bytes the running download has written, as it last said. */
   let latest = 0;
@@ -183,7 +200,7 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
       ok = await files.check(signal);
     } catch (error) {
       if (!signal.aborted && mine === epoch) {
-        console.error("Oriel: the model's file could not be checked:", codeOf(error));
+        console.error(`Oriel: ${noun} could not be checked:`, codeOf(error));
         settle({ kind: 'failed', reason: 'disk', receivedBytes: 0 });
       }
       return false;
@@ -275,7 +292,7 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
       ok = await files.finish(signal);
     } catch (error) {
       if (!signal.aborted && mine === epoch) {
-        console.error("Oriel: the model's file could not be checked:", codeOf(error));
+        console.error(`Oriel: ${noun} could not be checked:`, codeOf(error));
         settle({ kind: 'failed', reason: 'disk', receivedBytes: await keptBytes() });
       }
       return;
@@ -346,7 +363,7 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
         await whenFree(free);
         if (!(await files.removeAll()) && mine === epoch) {
           // Whatever stayed is said as it is: a file that is in use, for one, is still the checked file.
-          console.error("Oriel: the model's file could not all be deleted.");
+          console.error(`Oriel: ${noun} could not all be deleted.`);
           fromDisk(files.look());
         }
       }).finally(() => {

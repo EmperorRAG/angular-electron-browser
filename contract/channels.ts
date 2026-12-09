@@ -169,6 +169,15 @@ export interface Invokes {
   /** Opens the newest window a tab's page was stopped from opening. */
   'popup:open': [TabRef, void];
 
+  /**
+   * Translates a tab's page from this language into English (`TabState.translation`). The language's files
+   * must be here, or be fetched first when this window may fetch them (`LanguagesState.canChange`): main
+   * fetches them then, and how that goes is in the `languages` slice. A page can start none of this.
+   */
+  'translation:translate': [{ readonly id: string; readonly from: string }, void];
+  /** Puts back every text of a translated page, exactly as it was. */
+  'translation:show-original': [TabRef, void];
+
   /** Each resolves the new item's id. */
   'bookmarks:add': [NewBookmark, string];
   'bookmarks:add-folder': [NewBookmarkFolder, string];
@@ -256,6 +265,18 @@ export interface Invokes {
    * Only while `AiState.canAdd`.
    */
   'ai:add-file': [undefined, AiAddResult];
+
+  /**
+   * Fetches the files for translating from this language (`LanguagesState.pairs`), or goes on with a download
+   * that stopped. How it goes is in the `languages` slice. Only while `LanguagesState.canChange`.
+   */
+  'languages:download': [{ readonly from: string }, void];
+  /** Stops the language's download. */
+  'languages:cancel': [{ readonly from: string }, void];
+  /** Deletes the language's files, or what has arrived of them. */
+  'languages:remove': [{ readonly from: string }, void];
+  /** "Always translate" this language: its pages are translated without being asked, once its files are here. */
+  'languages:always': [{ readonly from: string; readonly always: boolean }, void];
 
   /** Everything Oriel is made of and ships with, by group, without the licences' texts. */
   'licences:list': [undefined, LicenceList];
@@ -365,6 +386,8 @@ export const INVOKE_CHANNELS = [
   'find:step',
   'find:close',
   'popup:open',
+  'translation:translate',
+  'translation:show-original',
   'bookmarks:add',
   'bookmarks:add-folder',
   'bookmarks:update',
@@ -397,6 +420,10 @@ export const INVOKE_CHANNELS = [
   'ai:remove',
   'ai:restart',
   'ai:add-file',
+  'languages:download',
+  'languages:cancel',
+  'languages:remove',
+  'languages:always',
   'licences:list',
   'licences:text',
   'licences:credits',

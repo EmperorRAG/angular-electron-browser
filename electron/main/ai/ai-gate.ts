@@ -14,6 +14,12 @@
  *
  * When an answer the person had kept changes, the conversations it allowed are ended (`revoke`).
  *
+ * It also says whether a sentence of a tab's translated page may go to the model to be checked (`mayCheck`),
+ * which is work of Oriel's own that no page asks for: the tab and its window are looked up by main
+ * (`host-parts.ts`), and `planCheck` decides. No question is put to anybody for it. A site the person blocked
+ * for the model, whether they kept the answer or gave it once, is refused, and whoever gives the checks is told
+ * when a site is blocked (`blocked`), so that the checks that wait for it can be taken back.
+ *
  * Pure: the pages, the profiles and the line to the host are handed in. `K` is whatever tells one profile from
  * another (its session), which nothing in here looks into.
  */
@@ -27,7 +33,7 @@ import {
 } from '../../ai-host/protocol';
 import { permissionOrigin } from '../permissions/origin';
 import { settingOf } from '../permissions/site-permissions';
-import { AI_PERMISSION, planAi, revokedSites } from './ai-policy';
+import { AI_PERMISSION, planAi, planCheck, revokedSites } from './ai-policy';
 
 /** How many answers that were given once are kept. The oldest goes first: its page is asked again. */
 export const MAX_ONCE = 1024;
@@ -37,6 +43,11 @@ export const MAX_ONCE = 1024;
  * ask and stop waiting; the ones past this number ask again.
  */
 export const MAX_ASKING_DOCUMENTS = 64;
+/**
+ * How many sites a profile keeps as blocked once in this run, for the checks. A profile that would block more
+ * has every check refused from then on, until it is over: a block is never let go to make room.
+ */
+export const MAX_ONCE_BLOCKS = 1024;
 
 export type HostAsk = Extract<FromHost, { readonly type: 'ask' }>;
 
@@ -52,6 +63,17 @@ export interface CallingPage<K> {
    * more).
    */
   readonly frameOrigin: unknown;
+}
+
+/** The tab a check of a sentence is for, as main itself finds it from the page's web contents. */
+export interface CheckTab<K> {
+  /** The profile the tab's page is shown in. */
+  readonly profile: K;
+  readonly tabId: string;
+  /** The address the tab shows. */
+  readonly url: string;
+  /** The tab is in a private window. */
+  readonly private: boolean;
 }
 
 /** A profile's site permissions, as far as the gate uses them. */
@@ -87,6 +109,15 @@ export interface GateDeps<K> {
   readonly contentsOf: (profile: K) => readonly number[];
   /** Sends the host a message. `false` when no host listens. */
   readonly send: (message: FromMain) => boolean;
+  /** The person has switched the check of translations on. Left out: it is off. */
+  readonly checking?: () => boolean;
+  /** The model in use is one that checks (`isCheckModel`). Left out: it is not. */
+  readonly checkModel?: () => boolean;
+  /**
+   * The person has blocked a site for the model in a profile, whether they kept the answer or gave it once.
+   * Whatever waits to be checked for the site is to be taken back.
+   */
+  readonly blocked?: (profile: K, origin: string) => void;
 }
 
 export interface AiGate<K> {
@@ -100,6 +131,13 @@ export interface AiGate<K> {
   detach(key: K): void;
   /** The host is gone: what it asked is nobody's question any more. */
   reset(): void;
+  /**
+   * The site that a check of a sentence of this tab names to the host, or `null` when no check may run for it
+   * now (`planCheck`). `undefined`: the page is in none of Oriel's tabs.
+   */
+  mayCheck(tab: CheckTab<K> | undefined): string | null;
+  /** Whether the person blocked the site for the model in this profile without asking to keep the answer. */
+  blockedOnce(profile: K, origin: string): boolean;
 }
 
 /** An answer the person gave without asking to keep it. */
@@ -107,6 +145,17 @@ interface Once<K> {
   readonly profile: K;
   readonly origin: string;
   readonly setting: PermissionSetting;
+}
+
+/**
+ * The sites the person blocked in a profile without asking to keep the answer. A check asks nobody, so such a
+ * block must hold for as long as the answer does, which the documents' answers given once (that make room for
+ * newer ones) do not.
+ */
+interface OnceBlocks {
+  readonly origins: Set<string>;
+  /** A block could not be kept for want of room: every check of the profile is refused. */
+  full: boolean;
 }
 
 /** A question that only the person can answer. */
@@ -136,6 +185,8 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
   const profiles = new Map<K, { readonly profile: GateProfile<K>; readonly stop: () => void }>();
   /** The answers given once, by document, oldest first. */
   const once = new Map<string, Once<K>>();
+  /** The sites blocked once, by profile. */
+  const onceBlocks = new Map<K, OnceBlocks>();
   /** The questions that are with the person: for each profile, by tab and site. */
   const open = new Map<GateProfile<K>, Map<string, Open>>();
   /** The question each of the host's waiting questions waits in, by the host's id for it. */
@@ -206,10 +257,61 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
     }
   }
 
+  function blockedOnce(profile: K, origin: string): boolean {
+    const blocks = onceBlocks.get(profile);
+    return blocks !== undefined && (blocks.full || blocks.origins.has(origin));
+  }
+
+  /** The person's latest answer given once for a site: a block is kept, and any other takes one back. */
+  function answeredOnce(profile: K, origin: string, setting: PermissionSetting): void {
+    const blocks = onceBlocks.get(profile) ?? { origins: new Set<string>(), full: false };
+    onceBlocks.set(profile, blocks);
+    if (setting !== 'block') {
+      blocks.origins.delete(origin);
+    } else if (blocks.origins.has(origin) || blocks.origins.size < MAX_ONCE_BLOCKS) {
+      blocks.origins.add(origin);
+    } else {
+      blocks.full = true;
+    }
+  }
+
+  /** `planCheck` over what main knows of the tab and its site. */
+  function mayCheck(tab: CheckTab<K> | undefined): string | null {
+    const profile = tab && profiles.get(tab.profile)?.profile;
+    // A profile that is not attached has no pages that may reach the model.
+    if (!tab || !profile) {
+      return null;
+    }
+    const origin = permissionOrigin(tab.url);
+    const enabled = deps.enabled();
+    return planCheck({
+      checking: deps.checking?.() ?? false,
+      enabled,
+      checkModel: enabled && (deps.checkModel?.() ?? false),
+      ready: enabled && deps.ready(),
+      tabUrl: tab.url,
+      private: tab.private,
+      struck: origin !== null && deps.struck(origin),
+      remembered:
+        origin === null ? undefined : settingOf(profile.permissions.get(), origin, AI_PERMISSION),
+      blockedOnce: origin !== null && blockedOnce(tab.profile, origin),
+    });
+  }
+
+  /** Tells whoever gives the checks that a site was blocked, whatever goes wrong there. */
+  function block(profile: K, origin: string): void {
+    try {
+      deps.blocked?.(profile, origin);
+    } catch {
+      // Whoever listens has gone with the browser.
+    }
+  }
+
   function detach(key: K): void {
     profiles.get(key)?.stop();
     profiles.delete(key);
     forget((answer) => answer.profile === key);
+    onceBlocks.delete(key);
   }
 
   /** The host's question waits no longer. The question to the person it waited in stays with the person. */
@@ -240,6 +342,10 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
         for (const { document } of question.asks.values()) {
           keep(document, answer);
         }
+        answeredOnce(profile.key, origin, setting);
+      }
+      if (setting === 'block') {
+        block(profile.key, origin);
       }
       for (const [id, { message }] of question.asks) {
         waiting.delete(id);
@@ -301,6 +407,14 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
         }
         // A yes that was given once is over with the kept answer: the site asks again.
         forget((answer) => answer.profile === profile.key && origins.includes(answer.origin));
+        for (const origin of origins) {
+          onceBlocks.get(profile.key)?.origins.delete(origin);
+        }
+        for (const origin of origins) {
+          if (settingOf(next, origin, AI_PERMISSION) === 'block') {
+            block(profile.key, origin);
+          }
+        }
         const ids = deps.contentsOf(profile.key);
         for (const origin of origins) {
           for (let at = 0; at < ids.length; at += MAX_REVOKED) {
@@ -312,6 +426,17 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
     },
 
     detach,
+
+    mayCheck(tab) {
+      try {
+        return mayCheck(tab);
+      } catch {
+        // Whatever goes wrong while the tab's site is looked up is a no.
+        return null;
+      }
+    },
+
+    blockedOnce,
 
     reset() {
       // The ids of one host's questions mean nothing to the next. The questions that are with the person stay

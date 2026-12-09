@@ -889,7 +889,17 @@ test.describe('the page menu', () => {
     await page.evaluate(() => getSelection()?.removeAllRanges());
     await rightClickNothing(page);
     const onPage = await menus.next();
-    expect(onPage.labels).toEqual(['Back', 'Forward', 'Reload', '-', 'Print', '-', 'Inspect']);
+    expect(onPage.labels).toEqual([
+      'Back',
+      'Forward',
+      'Reload',
+      '-',
+      'Print',
+      '-',
+      'Translate page…',
+      '-',
+      'Inspect',
+    ]);
     expect(onPage.disabled).toEqual(['Forward']);
 
     // No menu shows a shortcut: the application menu does that.

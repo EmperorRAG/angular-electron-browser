@@ -96,6 +96,10 @@ function button(fixture: Page, name: string): HTMLButtonElement {
   return found;
 }
 
+/** The versions under About Oriel: the languages above have lists of their own. */
+const versionList = (fixture: Page): HTMLElement | null | undefined =>
+  heading(fixture, 'About Oriel').closest('section')?.querySelector('dl');
+
 function heading(fixture: Page, text: string): HTMLElement {
   const found = [...host(fixture).querySelectorAll<HTMLElement>('h2')].find(
     (each) => each.textContent?.trim() === text,
@@ -232,6 +236,7 @@ describe('SettingsPage', () => {
         'Appearance',
         'Privacy',
         'On-device AI',
+        'Translation',
         'Site permissions',
         'About Oriel',
         'Reset',
@@ -301,7 +306,7 @@ describe('SettingsPage', () => {
       publish({ restoreTabs: false });
       await settled(fixture);
 
-      const versions = [...host(fixture).querySelectorAll('dl > div')].map((row) =>
+      const versions = [...(versionList(fixture)?.querySelectorAll('dl > div') ?? [])].map((row) =>
         [...row.children].map((each) => each.textContent?.trim()),
       );
       expect(versions).toEqual([
@@ -326,7 +331,7 @@ describe('SettingsPage', () => {
       await settled(fixture);
 
       expect(bridge.calls.filter((call) => call.channel === 'app:info')).toHaveLength(1);
-      expect(host(fixture).querySelector('dl')?.textContent).toContain('Chromium');
+      expect(versionList(fixture)?.textContent).toContain('Chromium');
     });
 
     it('says so when the versions cannot be read, and reads them again when asked', async () => {
@@ -334,7 +339,7 @@ describe('SettingsPage', () => {
       const fixture = await render();
       const about = heading(fixture, 'About Oriel');
 
-      expect(host(fixture).querySelector('dl')).toBeNull();
+      expect(versionList(fixture)).toBeNull();
       expect(about.nextElementSibling?.querySelector('p')?.textContent?.trim()).toBe(
         'The versions could not be read',
       );
@@ -345,7 +350,7 @@ describe('SettingsPage', () => {
 
       // The button has gone with the problem; focus waits on the heading, right above the versions.
       expect(document.activeElement).toBe(about);
-      expect(host(fixture).querySelector('dl')?.textContent).toContain('Chromium');
+      expect(versionList(fixture)?.textContent).toContain('Chromium');
       expect(host(fixture).textContent).not.toContain('Try again');
     });
 
@@ -703,7 +708,7 @@ describe('SettingsPage', () => {
         {
           title: 'Reset settings?',
           message:
-            'Start-up, home, search, appearance, privacy and on-device AI settings go back to their defaults. Site permissions and the files of AI models are not changed.',
+            'Start-up, home, search, appearance, privacy, on-device AI and translation settings go back to their defaults. Site permissions, the files of AI models and of languages, and the languages you always translate are not changed.',
           confirm: 'Reset',
           destructive: true,
         },
@@ -886,6 +891,67 @@ describe('SettingsPage', () => {
     });
   });
 
+  describe('translation', () => {
+    const OFFER = 'Offer to translate pages';
+    const CHECK = 'Check translations with the model on this computer';
+
+    it('offers to translate pages and checks nothing at first, and says what the check does', async () => {
+      const fixture = await render();
+      const section = heading(fixture, 'Translation').nextElementSibling;
+      const check = toggle(fixture, CHECK);
+
+      expect(section?.getAttribute('role')).toBe('group');
+      expect(section && referenced(section, 'aria-labelledby')).toBe('Translation');
+      expect(section?.contains(toggle(fixture, OFFER))).toBe(true);
+      expect(section?.contains(check)).toBe(true);
+      expect(section?.querySelector('ori-translation-languages')).not.toBeNull();
+      expect(toggle(fixture, OFFER).getAttribute('aria-checked')).toBe('true');
+      expect(check.getAttribute('aria-checked')).toBe('false');
+      expect(referenced(check, 'aria-describedby')).toBe(
+        'The model reads sentences that look wrong and may correct them. Text of the pages you translate then goes to the model on this computer, also on sites you have not allowed to use it. It needs On-device AI with Google’s Gemma 4 E4B or E2B.',
+      );
+    });
+
+    it('saves each switch the moment it changes', async () => {
+      const fixture = await render();
+
+      toggle(fixture, OFFER).click();
+      await settled(fixture);
+      toggle(fixture, CHECK).click();
+      await settled(fixture);
+
+      expect(saves()).toEqual([{ translationOffer: false }, { translationCheck: true }]);
+      expect(mockBridge().slice('settings')).toMatchObject({
+        translationOffer: false,
+        translationCheck: true,
+      });
+      expect(toggle(fixture, OFFER).getAttribute('aria-checked')).toBe('false');
+      expect(toggle(fixture, CHECK).getAttribute('aria-checked')).toBe('true');
+    });
+
+    it('follows the switches as the main process holds them', async () => {
+      const fixture = await render();
+
+      publish({ translationOffer: false, translationCheck: true });
+      await settled(fixture);
+
+      expect(toggle(fixture, OFFER).getAttribute('aria-checked')).toBe('false');
+      expect(toggle(fixture, CHECK).getAttribute('aria-checked')).toBe('true');
+      expect(saves()).toEqual([]);
+    });
+
+    it('turns both back to their defaults on reset', async () => {
+      publish({ translationOffer: false, translationCheck: true });
+      const fixture = await render();
+
+      button(fixture, 'Reset settings').click();
+      await settled(fixture);
+
+      expect(toggle(fixture, OFFER).getAttribute('aria-checked')).toBe('true');
+      expect(toggle(fixture, CHECK).getAttribute('aria-checked')).toBe('false');
+    });
+  });
+
   describe('a section named by the address', () => {
     it('brings the section into view and puts focus on its heading', async () => {
       const fixture = await render({ path: '/privacy' });
@@ -917,6 +983,7 @@ describe('SettingsPage', () => {
         '/appearance': 'Appearance',
         '/privacy': 'Privacy',
         '/ai': 'On-device AI',
+        '/translation': 'Translation',
         '/permissions': 'Site permissions',
         '/about': 'About Oriel',
       };

@@ -4,7 +4,8 @@
  * every computer in seconds, and nothing has to be downloaded for it. Main starts the host with this engine only
  * in an app that is not packaged.
  *
- * What it writes, going by the page's last message:
+ * What it writes, going by the last message of the user's. A command is that message's first line, when the
+ * message starts with `/`:
  * - `/words 40`: forty words, `word 1` to `word 40`.
  * - `/system`: the conversation's system prompt, or `(none)`.
  * - `/turns`: how many turns the conversation holds as the engine was given it, the system prompt included.
@@ -13,8 +14,18 @@
  * - `/fail`: one word, then an error.
  * - `/stall`: nothing, until it is stopped. The engine gets no further, and its process still hears.
  * - `/hang`: nothing, ever. The engine keeps the one thread of its process, which hears nothing more.
+ * - `/json <text>`: the text, as it is: JSON or not, whatever the schema says.
  * - anything else: `Echo: ` and the message itself, exactly as it came.
- * With a schema, it writes the plainest JSON that follows it.
+ * With a schema, it obeys `/json`, `/fail`, `/stall` and `/hang`, and otherwise writes the plainest JSON that
+ * follows the schema.
+ *
+ * With the form of a check (`checks.ts`), it reads the last line of the user's turn, which is the translation:
+ * - a line that begins with `/json `: the text after it;
+ * - `/hang`, `/stall` or `/fail` in it: that;
+ * - the word `falsch` in it: `{"ok":false,"better":…}`, with the line for the better sentence and `falsch` in
+ *   it made `wrong`;
+ * - anything else: `{"ok":true}`.
+ * Its screen (`ordinary`) refuses a text with `<|` or `|>` in it.
  *
  * A model whose file's name ends in `never-loads.gguf` is never loaded: the engine sets about it and does not
  * come back, as native code may over a file. Its process still hears.
@@ -22,8 +33,9 @@
  * A token is a word, in what it reads and in what it writes. A turn costs two tokens more than its words, and
  * a conversation one more than its turns.
  *
- * Pure: this file imports types only.
+ * Pure: this file imports types, and the form of a check.
  */
+import { CHECK_SCHEMA } from './checks';
 import type { Engine, Generated, Turn } from './engine';
 import type { HostModel } from './protocol';
 import type {
@@ -170,12 +182,72 @@ interface Script {
   readonly end?: 'fails' | 'stalls' | 'hangs';
 }
 
+/** The command of a message: its first line, cut at its first space, when the message starts with `/`. */
+function commandOf(message: string): { readonly name: string; readonly argument: string } {
+  if (!message.startsWith('/')) {
+    return { name: '', argument: '' };
+  }
+  const [line = ''] = message.split('\n', 1);
+  const space = line.indexOf(' ');
+  return space < 0
+    ? { name: line, argument: '' }
+    : { name: line.slice(0, space), argument: line.slice(space + 1) };
+}
+
+/** What every command but those of plain text does, the same with a schema and without: `null` for the others. */
+function obeyed(name: string, argument: string): Script | null {
+  switch (name) {
+    case '/json':
+      return { pieces: piecesOf(argument) };
+    case '/fail':
+      return { pieces: ['Almost'], end: 'fails' };
+    case '/stall':
+      return { pieces: [], end: 'stalls' };
+    case '/hang':
+      return { pieces: [], end: 'hangs' };
+    default:
+      return null;
+  }
+}
+
+/** The verdict on a check, by the translation: the last line of the user's turn. */
+function verdict(turns: readonly Turn[]): Script {
+  const last = turns.findLast((turn) => turn.role === 'user')?.text ?? '';
+  const line = last.slice(last.lastIndexOf('\n') + 1);
+  if (line.startsWith('/json ')) {
+    return { pieces: piecesOf(line.slice('/json '.length)) };
+  }
+  for (const name of ['/hang', '/stall', '/fail']) {
+    if (line.includes(name)) {
+      return obeyed(name, '') ?? { pieces: [] };
+    }
+  }
+  const wrong = /\bfalsch\b/g;
+  if (wrong.test(line)) {
+    return { pieces: [JSON.stringify({ ok: false, better: line.replace(wrong, 'wrong') })] };
+  }
+  return { pieces: [JSON.stringify({ ok: true })] };
+}
+
+/** What the engine does under a schema: a command it obeys, or the plainest JSON. */
+function scriptUnder(schema: Schema, turns: readonly Turn[]): Script {
+  if (schema === CHECK_SCHEMA) {
+    return verdict(turns);
+  }
+  const { name, argument } = commandOf(turns.findLast((turn) => turn.role === 'user')?.text ?? '');
+  return obeyed(name, argument) ?? { pieces: piecesOf(JSON.stringify(sampleOf(schema), null, 1)) };
+}
+
 function script(turns: readonly Turn[], model: HostModel): Script {
   const last = turns.findLast((turn) => turn.role === 'user')?.text ?? '';
-  const [command, argument] = wordsOf(last);
+  const { name: command, argument } = commandOf(last);
+  const done = obeyed(command, argument);
+  if (done) {
+    return done;
+  }
   switch (command) {
     case '/words': {
-      const count = Math.min(Math.max(Number.parseInt(argument ?? '', 10) || 0, 0), 100_000);
+      const count = Math.min(Math.max(Number.parseInt(argument, 10) || 0, 0), 100_000);
       return {
         pieces: Array.from({ length: count }, (_, at) => `${at ? ' ' : ''}word ${at + 1}`),
       };
@@ -186,12 +258,6 @@ function script(turns: readonly Turn[], model: HostModel): Script {
       return { pieces: [String(turns.length)] };
     case '/model':
       return { pieces: piecesOf(`${model.format} ${model.contextTokens}`) };
-    case '/fail':
-      return { pieces: ['Almost'], end: 'fails' };
-    case '/stall':
-      return { pieces: [], end: 'stalls' };
-    case '/hang':
-      return { pieces: [], end: 'hangs' };
     default:
       return { pieces: piecesOf(`Echo: ${last}`) };
   }
@@ -250,11 +316,14 @@ export function createScriptedEngine(options: ScriptedOptions = {}): Engine {
       needsModel();
       return scriptedCount(turns);
     },
+    async ordinary(text) {
+      needsModel();
+      // What stands for a model's markers here: the brackets that begin and end Gemma's and ChatML's.
+      return !text.includes('<|') && !text.includes('|>');
+    },
     async generate(turns, { signal, schema, maxTokens, onText }): Promise<Generated> {
       const model = needsModel();
-      const { pieces, end }: Script = schema
-        ? { pieces: piecesOf(JSON.stringify(sampleOf(schema), null, 1)) }
-        : script(turns, model);
+      const { pieces, end }: Script = schema ? scriptUnder(schema, turns) : script(turns, model);
       steps += scriptedCount(turns);
       if (end === 'hangs') {
         hang();

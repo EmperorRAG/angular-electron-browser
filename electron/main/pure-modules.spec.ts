@@ -159,6 +159,27 @@ describe('module boundaries', () => {
       'electron/main/ai/shipped-store.ts',
       'electron/main/licences/licences.ts',
       'electron/main/licences/credits.ts',
+      'electron/main/ai/check-rules.ts',
+      'electron/main/ai/check-types.ts',
+      'electron/main/ai/checks.ts',
+      'electron/main/sessions/engine-files.ts',
+      'electron/main/windows/languages-slice.ts',
+      'electron/main/translation/detect.ts',
+      'electron/main/translation/engine-client.ts',
+      'electron/main/translation/engine-pin.ts',
+      'electron/main/translation/inline-markup.ts',
+      'electron/main/translation/language-catalogue.ts',
+      'electron/main/translation/pack-state.ts',
+      'electron/main/translation/pack-store.ts',
+      'electron/main/translation/page-answers.ts',
+      'electron/main/translation/page-runner.ts',
+      'electron/main/translation/page-source.ts',
+      'electron/main/translation/tab-job.ts',
+      'electron/main/translation/translation-document.ts',
+      'electron/main/translation/translation-smoke.ts',
+      'electron/main/translation/translation.ts',
+      'electron/main/translation/types.ts',
+      'electron/main/translation/unpack.ts',
     ];
     for (const file of pure) {
       expect(asksForElectron(readFileSync(path.join(ROOT, file), 'utf8')), file).toBe(false);
@@ -172,6 +193,38 @@ describe('module boundaries', () => {
         imports.filter((name) => name !== 'electron' && name !== '@oriel/contract'),
         relative(file),
       ).toEqual([]);
+    }
+  });
+
+  // The engine's page runs in the engine view and the page script in a web page's own document. Neither
+  // place has Electron or Node, and neither may pull in a module of the main process: each is built to one
+  // script out of its own folder. Main takes two files of theirs, the engine's protocol and the page's shapes.
+  // The pattern also takes a property named `from` for an import. What it finds after one begins like no
+  // module's name, and is left out here.
+  it('lets what runs in a page import nothing from outside its own folder', () => {
+    const outside = (name: string): boolean =>
+      /^[@#\w./]/.test(name) && (!name.startsWith('./') || name.includes('..'));
+    for (const name of [
+      'electron',
+      'node:fs',
+      'fs',
+      '../main/paths',
+      './../main/paths',
+      '@oriel/contract',
+    ]) {
+      expect(outside(name), name).toBe(true);
+    }
+    for (const name of ['./engine-protocol', './text', ', ', '] === ']) {
+      expect(outside(name), name).toBe(false);
+    }
+    for (const folder of ['engines', 'page-script']) {
+      const files = sources(path.join(ROOT, 'electron', folder));
+      expect(files.length, folder).toBeGreaterThan(0);
+      for (const file of files) {
+        expect(modulesAskedFor(readFileSync(file, 'utf8')).filter(outside), relative(file)).toEqual(
+          [],
+        );
+      }
     }
   });
 });

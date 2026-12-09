@@ -1,6 +1,7 @@
 /**
- * Fetches one model into its part (`model-files.ts`) with the rules of `download-rules.ts`, through a function
- * that makes one request and follows nothing: `net-hop.ts` in the browser, a script in the tests.
+ * Fetches one pinned file (a model's, or one of a language's) into its part (`model-files.ts`) with the rules of
+ * `download-rules.ts`, through a function that makes one request and follows nothing: `net-hop.ts` in the
+ * browser, a script in the tests.
  *
  * Each try starts at the pinned address, follows the redirects itself (every hop held to the address rule), and
  * asks for the rest of the file once part of it is on the disk. A dropped connection, a silent one and an
@@ -9,7 +10,6 @@
  */
 import type { AiDownloadFailure } from '@oriel/contract';
 import type { Timers } from '../ipc/throttle';
-import type { CatalogueModel } from './catalogue';
 import {
   type AddressRule,
   allowedAddress,
@@ -17,6 +17,7 @@ import {
   enoughSpace,
   judge,
   nextWait,
+  type PinnedFile,
   rangeHeader,
 } from './download-rules';
 import type { ModelFiles, PartFile } from './model-files';
@@ -45,7 +46,8 @@ export interface HopRequest {
 export type Hop = (url: string, request: HopRequest) => Promise<HopAnswer>;
 
 export interface ModelDownloadDeps {
-  readonly model: CatalogueModel;
+  /** The file to fetch: a catalogue's model, or any other pinned file. Only its address, size and hash are read. */
+  readonly model: Pick<PinnedFile, 'url' | 'sizeBytes' | 'sha256'>;
   readonly files: ModelFiles;
   readonly hop: Hop;
   readonly rule: AddressRule;
@@ -165,7 +167,7 @@ function sleep(ms: number, signal: AbortSignal, timers: Timers): Promise<void> {
   });
 }
 
-/** Fetches the model into its part, and resolves with how that ended. Never rejects. */
+/** Fetches the file into its part, and resolves with how that ended. Never rejects. */
 export async function downloadModel(deps: ModelDownloadDeps): Promise<DownloadEnd> {
   const { model, files, signal } = deps;
   const timers = deps.timers ?? GLOBAL_TIMERS;
@@ -352,7 +354,7 @@ export async function downloadModel(deps: ModelDownloadDeps): Promise<DownloadEn
     return await fetchInto(part, pinned);
   } catch (error) {
     // Nothing above throws on purpose. Should something, the part is kept and the download says so.
-    console.error('Oriel: the model download stopped unexpectedly.', codeOf(error) ?? 'no code');
+    console.error('Oriel: a download stopped unexpectedly.', codeOf(error) ?? 'no code');
     return signal.aborted ? STOPPED : failed('network');
   } finally {
     await part.close().catch(() => undefined);

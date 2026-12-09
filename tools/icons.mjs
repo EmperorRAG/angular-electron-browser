@@ -8,6 +8,7 @@ const ICONS = {
   bookmark: 'Bookmark suggestion', folder: 'Bookmark folder', folder_open: 'Open bookmark folder', extension: 'Extensions', account_circle: 'Profile',
   download: 'Downloads', tab: 'Tab / Switch to tab suggestion', open_in_new: 'Open in new tab', content_copy: 'Duplicate', keep: 'Pin tab', keep_off: 'Unpin tab',
   volume_up: 'Tab playing audio', volume_off: 'Tab muted', keyboard_arrow_up: 'Previous match', keyboard_arrow_down: 'Next match',
+  translate: 'Translate this page',
   // site security & permissions
   lock: 'Secure connection', warning: 'Not secure / warning', info: 'Site information', tune: 'Site settings',
   videocam: 'Camera permission', mic: 'Microphone permission', location_on: 'Location permission', notifications: 'Notifications permission', content_paste: 'Clipboard permission', neurology: 'On-device AI permission',

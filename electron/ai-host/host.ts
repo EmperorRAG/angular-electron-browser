@@ -5,7 +5,9 @@
  *
  * Main owns every decision: the host asks it before a page is told that the model is there, before a
  * conversation starts and before the engine reads the model's file, and takes from it which model to load and
- * whose conversations are over. The host tells main how the engine fares and whose text it is about to read,
+ * whose conversations are over. Main also gives the host work of Oriel's own, the check of a translated
+ * sentence (`task`), and takes back what it no longer wants (`drop`): every task is answered once, with
+ * `done` or `failed`. The host tells main how the engine fares and whose text it is about to read,
  * and waits until main has heard that. Each side checks what the other sends (`protocol.ts`), and a message
  * that is not the right shape is dropped without a word.
  *
@@ -17,13 +19,15 @@ import {
   isCaller,
   isFromMain,
   MAX_ASKS,
+  MAX_CHECKS,
   type AskOp,
   type Caller,
   type EnginePhase,
   type FromHost,
+  type FromMain,
   type HostModel,
 } from './protocol';
-import { createSessions } from './sessions';
+import { createSessions, type CheckResult } from './sessions';
 
 /**
  * How many questions of one site's pages may be with main at a time: what eight of its documents can ask at
@@ -94,6 +98,7 @@ export function phasedEngine(engine: Engine, post: (message: FromHost) => void):
     load: (model) => during('load', () => engine.load(model)),
     unload: () => during('unload', () => engine.unload()),
     count: (turns) => engine.count(turns),
+    ordinary: (text) => engine.ordinary(text),
     generate: (turns, options) => engine.generate(turns, options),
     progress: () => engine.progress(),
   };
@@ -109,6 +114,8 @@ export function createHost(deps: HostDeps): Host {
   /** The model main wants answers from. It is used once the engine's own code has loaded. */
   let wanted: HostModel | null = null;
   let started = false;
+  /** The checks main has given that are not answered yet, by id: what stops each. `MAX_CHECKS` at most. */
+  const checks = new Map<number, AbortController>();
 
   /**
    * Puts a question to main and resolves with the answer. `site`: the origin of the page that asks, which
@@ -194,6 +201,40 @@ export function createHost(deps: HostDeps): Host {
     after: deps.after,
   });
 
+  /** Tells main how a check ended: its verdict, or why it has none. Never a text but the better sentence. */
+  function answerCheck(id: number, result: CheckResult): void {
+    if ('failure' in result) {
+      deps.post({ type: 'failed', id, why: result.failure });
+    } else if (result.verdict.ok) {
+      deps.post({ type: 'done', id, ok: true });
+    } else {
+      deps.post({ type: 'done', id, ok: false, better: result.verdict.better });
+    }
+  }
+
+  /**
+   * Takes a check of main's. One more than `MAX_CHECKS`, or one whose id is taken, is answered `busy` at once;
+   * every other is answered once it ends, however it ends.
+   */
+  function takeCheck(task: Extract<FromMain, { type: 'task' }>): void {
+    const { id } = task;
+    if (checks.size >= MAX_CHECKS || checks.has(id)) {
+      deps.post({ type: 'failed', id, why: 'busy' });
+      return;
+    }
+    const stop = new AbortController();
+    checks.set(id, stop);
+    void sessions
+      .check(task, stop.signal)
+      // `check` never rejects: it ends every error in a code itself. Should that ever change, the task is still
+      // answered, and once, and its place given back.
+      .catch((): CheckResult => ({ failure: 'failed' }))
+      .then((result) => {
+        checks.delete(id);
+        answerCheck(id, result);
+      });
+  }
+
   return {
     modelFor(details) {
       const caller = callerOf(details);
@@ -223,6 +264,15 @@ export function createHost(deps: HostDeps): Host {
           break;
         case 'warm':
           void sessions.warm().then((ok) => deps.post({ type: 'warmed', ok }));
+          break;
+        case 'task':
+          takeCheck(data);
+          break;
+        case 'drop':
+          // Each is still answered, with `stopped`, unless it had its answer already.
+          for (const id of data.ids) {
+            checks.get(id)?.abort();
+          }
           break;
       }
     },

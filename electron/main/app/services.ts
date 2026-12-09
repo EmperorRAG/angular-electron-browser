@@ -4,7 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
-import { createAi, type OwnModelParts } from '../ai/ai';
+import { type AiService, createAi, type OwnModelParts } from '../ai/ai';
 import { addedRecords } from '../ai/ai-document';
 import {
   CATALOGUE,
@@ -14,6 +14,7 @@ import {
   type ShippedModel,
 } from '../ai/catalogue';
 import { createHostParts } from '../ai/host-parts';
+import { pickDoubtful } from '../ai/check-rules';
 import { loadLimitOf, pingEveryOf } from '../ai/host-supervisor';
 import { createModelLines } from '../ai/job-line';
 import { createModelStore } from '../ai/model-store';
@@ -27,6 +28,7 @@ import { existingFolder, fileExists, freeBytes, markAsDownloaded } from '../down
 import { createFavicons, type Favicons } from '../favicons/favicons';
 import { createNoHistory } from '../history/history-store';
 import { openHistory } from '../history/open-history';
+import { GLOBAL_TIMERS } from '../ipc/throttle';
 import { createCredits } from '../licences/credits';
 import { createLicences } from '../licences/licences';
 import { isPackaged, licenceFilesFor, SHIPPED_MODELS_LIST, shippedModelsFolder } from '../paths';
@@ -37,6 +39,15 @@ import type { Ai, Profile, Services, Storage, TabOwner } from '../services';
 import { watchCookiePolicy } from '../sessions/cookie-policy';
 import { createBrowsingSession, createUiSession } from '../sessions/sessions';
 import { createSettingsStore } from '../settings/settings-store';
+import { createEngineClient } from '../translation/engine-client';
+import { readEngineBinary, scriptedEngineAsked } from '../translation/engine-pin';
+import { openEngineView } from '../translation/engine-view';
+import { languageCatalogue } from '../translation/language-source';
+import { createPacks } from '../translation/pack-store';
+import { createPageScript } from '../translation/page-runner';
+import { createPageSource } from '../translation/page-source';
+import { createTranslation } from '../translation/translation';
+import { alwaysTranslate } from '../translation/translation-document';
 
 export interface ServicesDeps {
   /** Where everything that outlives a run is kept. */
@@ -168,7 +179,8 @@ export function createServices(deps: ServicesDeps): Services {
       chance: () => randomBytes(4),
     };
   };
-  const ai: Ai = createAi({
+  // The translation service asks the model to check sentences: it is handed `check`, which `Ai` does not show.
+  const ai: Ai & Pick<AiService<Session>, 'check'> = createAi({
     totalMemory: totalmem(),
     catalogue: catalogue.models,
     // Without a folder on the disk there is nowhere to keep gigabytes: no model is fetched.
@@ -206,6 +218,7 @@ export function createServices(deps: ServicesDeps): Services {
       get: () => settings.get().onDeviceAi,
       subscribe: (listener) => settings.subscribe((value) => listener(value.onDeviceAi)),
     },
+    checking: () => settings.get().translationCheck,
     host: createHostParts({
       ownerOf: deps.ownerOf,
       // The engine that answers by rule is for the end-to-end tests. A packaged Oriel never asks for it: whoever
@@ -231,6 +244,40 @@ export function createServices(deps: ServicesDeps): Services {
   const licences = createLicences({
     read: () => licencesFile(licenceFiles.list),
     creditsUrl: createCredits(licenceFiles).url,
+  });
+  // Page translation. Languages' files are fetched only where Oriel keeps things on disk, and only when the
+  // person asks; the engine that answers by rule is for the end-to-end tests, and a packaged Oriel never takes
+  // it (`scriptedEngineAsked`).
+  const languages = languageCatalogue();
+  const translationFile = storage.file('translation');
+  const packs = createPacks({
+    pairs: languages.pairs,
+    folder: storageFolder === null ? null : path.join(storageFolder, 'translation'),
+    record: translationFile,
+    hop: createNetHop(),
+    rule: { loopbackHttp: languages.test },
+    freeBytes,
+  });
+  const scripted = scriptedEngineAsked(isPackaged(app.isPackaged), process.env);
+  const translation = createTranslation({
+    settings: {
+      offer: () => settings.get().translationOffer,
+      check: () => settings.get().translationCheck,
+    },
+    packs,
+    engine: createEngineClient({
+      open: openEngineView,
+      wasm: () => readEngineBinary({ scripted }),
+      files: (from) => packs.files(from),
+      timers: GLOBAL_TIMERS,
+    }),
+    script: createPageScript({ source: createPageSource(), timers: GLOBAL_TIMERS }),
+    check: ai.check,
+    doubtful: pickDoubtful,
+    always: alwaysTranslate(translationFile),
+    timers: GLOBAL_TIMERS,
+    // A document's token: unguessable, and never the same twice.
+    token: () => randomBytes(16).toString('hex'),
   });
   let normal: Profile | undefined;
   let privateProfile: Profile | undefined;
@@ -291,6 +338,7 @@ export function createServices(deps: ServicesDeps): Services {
     bookmarks,
     prompts,
     ai,
+    translation,
     favicons,
     licences,
     storage,
@@ -323,6 +371,9 @@ export function createServices(deps: ServicesDeps): Services {
       }
     },
     close() {
+      // Every translation stops first, so that none asks the model or the engine for anything more; then the
+      // engine's view ends, and a language file's download stops.
+      translation.close();
       // A download in progress stops; what has arrived stays for the next run to go on from. The process that
       // runs the model ends.
       ai.close();

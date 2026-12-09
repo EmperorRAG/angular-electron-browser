@@ -12,3 +12,4 @@ export * from './settings';
 export * from './state';
 export * from './suggest';
 export * from './tab-list';
+export * from './translation';

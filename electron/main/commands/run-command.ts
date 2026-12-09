@@ -121,6 +121,10 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
       case 'page.print':
         onActive((tabId) => tabs.print(tabId));
         break;
+      case 'page.showOriginal':
+        // The service does nothing for a tab it has not translated.
+        onActive((tabId) => services.translation.showOriginal(tabId));
+        break;
       case 'view.fullscreen':
         window.toggleFullscreen();
         break;

@@ -1,4 +1,5 @@
-/* The UI view's preload. It runs sandboxed: it may import `electron` and nothing from Node. */
+/* The preloads: the UI view's and the translation engine view's. */
+/* Each runs sandboxed: it may import `electron` and nothing from Node. */
 /* esbuild enforces that (platform "browser"); this config only type-checks. */
 {
   "extends": "../tsconfig.json",
