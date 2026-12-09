@@ -10,6 +10,7 @@ import { isCommandId } from './commands';
 import { MAX_HISTORY_PAGE, MAX_HISTORY_QUERY_LENGTH } from './history';
 import { CLEAR_DATA_RANGES, PERMISSION_KINDS } from './kinds';
 import { DEFAULT_SETTINGS, type SettingName, SETTING_NAMES } from './settings';
+import { isLanguageCode } from './translation';
 
 /** Chromium refuses longer addresses. */
 export const MAX_URL_LENGTH = 2 * 1024 * 1024;
@@ -121,6 +122,7 @@ const settingsPatch: Guard = (value) =>
 
 const tabRef = shape({ id });
 const itemRef = shape({ id });
+const languageRef = shape({ from: isLanguageCode });
 
 export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
   'state:get': nothing,
@@ -156,6 +158,9 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
   'find:close': tabRef,
 
   'popup:open': tabRef,
+
+  'translation:translate': shape({ id, from: isLanguageCode }),
+  'translation:show-original': tabRef,
 
   'bookmarks:add': shape({
     title: text(),
@@ -219,6 +224,11 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
   'ai:remove': itemRef,
   'ai:restart': itemRef,
   'ai:add-file': nothing,
+
+  'languages:download': languageRef,
+  'languages:cancel': languageRef,
+  'languages:remove': languageRef,
+  'languages:always': shape({ from: isLanguageCode, always: flag }),
 
   'licences:list': nothing,
   'licences:text': itemRef,

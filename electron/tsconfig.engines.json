@@ -1,0 +1,15 @@
+/* The translation engine's page (oriel://engines/) and the script main runs in a web page's isolated world. */
+/* Both run in a browser without Node; tools/electron-build.mjs bundles each as one script. Type-check only. */
+/* The engine view's preload is in preload/, and tsconfig.preload.json checks it. */
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "importHelpers": false,
+    "experimentalDecorators": false,
+    "lib": ["ES2023", "DOM"],
+    "types": []
+  },
+  "include": ["engines/**/*.ts", "page-script/**/*.ts"],
+  "exclude": ["**/*.spec.ts"]
+}
