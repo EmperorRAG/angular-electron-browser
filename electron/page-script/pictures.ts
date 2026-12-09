@@ -271,8 +271,7 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
   const watched = new Map<Element, number>();
 
   /** In this document's own tree: not out of it, in another document, or in a shadow tree. */
-  const inPage = (element: Element): boolean =>
-    element.isConnected && element.ownerDocument === document && element.getRootNode() === document;
+  const inPage = (element: Element): boolean => element.getRootNode() === document;
 
   /** The picture is still in the page and shows what it showed when it was listed. */
   const isSame = (picture: Listed): boolean =>
@@ -575,7 +574,7 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
   }
 
   function clear(): true {
-    for (const id of [...overlays.keys()]) {
+    for (const id of overlays.keys()) {
       remove(id);
     }
     stopWatching();

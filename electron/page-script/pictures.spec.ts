@@ -272,7 +272,7 @@ describe('pictures', () => {
   it('leaves out what is not translated, what is editable, and what is inside SVG', () => {
     page(
       `<div translate="no">${img('no')}<div translate="yes">${img('yes')}</div>` +
-        `<div translate="maybe">${img('maybe')}</div></div>` +
+        `<div translate="maybe">${img('maybe')}</div><div translate="">${img('emptyyes')}</div></div>` +
         `<div class="notranslate">${img('notranslate')}<div translate="yes">${img('stillnot')}</div></div>` +
         `<div contenteditable="true">${img('editable')}<span contenteditable="false">${img('island')}</span></div>` +
         `<div contenteditable="">${img('empty')}</div>` +
@@ -280,7 +280,13 @@ describe('pictures', () => {
         `<svg><foreignObject>${img('svg')}</foreignObject></svg>` +
         img('plain'),
     );
-    expect(names(list(script()))).toEqual(['yes', 'island', 'fixed', 'plain']);
+    expect(names(list(script()))).toEqual(['yes', 'emptyyes', 'island', 'fixed', 'plain']);
+  });
+
+  it('leaves out what the browser calls editable without the attribute, as under designMode', () => {
+    page(`${img('a')}${img('b')}`);
+    Object.defineProperty(document.images[0], 'isContentEditable', { value: true });
+    expect(names(list(script()))).toEqual(['b']);
   });
 
   it('skips frames, shadow trees, templates and elements of other namespaces', () => {
@@ -289,8 +295,15 @@ describe('pictures', () => {
     host
       ?.attachShadow({ mode: 'open' })
       .append(Object.assign(document.createElement('img'), { src: '/shadow.png' }));
-    const foreign = document.createElementNS('urn:other', 'img');
-    foreign.setAttribute('src', '/foreign.png');
+    // An element of another namespace named img, that otherwise looks like a loaded picture.
+    const foreign = Object.assign(document.createElementNS('urn:other', 'img'), {
+      complete: true,
+      naturalWidth: 800,
+      naturalHeight: 800,
+      currentSrc: address('foreign'),
+      width: 800,
+      height: 800,
+    });
     document.body.append(foreign);
     const frame = document.createElement('iframe');
     document.body.append(frame);
@@ -302,12 +315,16 @@ describe('pictures', () => {
     const long = `https://pictures.example/${'x'.repeat(PICTURE_LIMITS.urlLength)}.png`;
     const longest = `https://pictures.example/${'x'.repeat(PICTURE_LIMITS.urlLength - 29)}.png`;
     expect(longest.length).toBe(PICTURE_LIMITS.urlLength);
+    // Short enough as written, longer than the limit once the parser has escaped its spaces.
+    const escaped = `https://pictures.example/${' '.repeat(PICTURE_LIMITS.urlLength - 29)}.png`;
+    expect(escaped.length).toBe(PICTURE_LIMITS.urlLength);
     page(
       img('a', 800, 800, 'data-current="data:image/png;base64,AAAA"') +
         img('b', 800, 800, 'data-current="blob:https://pictures.example/1"') +
         img('c', 800, 800, 'data-current="ftp://pictures.example/c.png"') +
         img('d', 800, 800, `data-current="${long}"`) +
         img('e', 800, 800, `data-current="${longest}"`) +
+        img('g', 800, 800, `data-current="${escaped}"`) +
         img('f', 800, 800, 'data-current="http://pictures.example/f.png"'),
     );
     expect(list(script()).pictures.map((picture) => picture.url)).toEqual([
@@ -316,6 +333,7 @@ describe('pictures', () => {
       null,
       null,
       longest,
+      null,
       'http://pictures.example/f.png',
     ]);
   });
@@ -656,6 +674,7 @@ describe('overlay', () => {
       { ...good, lang: 'en US' },
       { ...good, lang: 'e' },
       { ...good, lang: `en-${'a'.repeat(40)}` },
+      { ...good, lang: 'en-aaaaaaaa-aaaaaaaa-aaaaaaaa-aaaaaaaa' },
       { ...good, lines: 'Hello' },
       { ...good, lines: lines(PICTURE_LIMITS.lines + 1) },
       { ...good, lines: [line('x'.repeat(PICTURE_LIMITS.lineLength + 1))] },
