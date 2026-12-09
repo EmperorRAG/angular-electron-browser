@@ -494,6 +494,22 @@ describe('the licences tool', () => {
       expect(back).toBe(original);
     });
 
+    it('are the same copy whichever way the document ends its lines: Electron’s Windows build ends them as Windows does', () => {
+      const unix = credits();
+      const windows = unix.replaceAll('\n', '\r\n');
+      expect(windows).not.toBe(unix);
+      expect(windows.split('\r\n').length).toBe(unix.split('\n').length);
+      const copy = creditsCopy(unix);
+      expect(creditsCopy(windows)).toEqual(copy);
+      expect(copy.html).not.toContain('\r');
+      // An old Mac's line ends are no lines of another kind either.
+      expect(creditsCopy(unix.replaceAll('\n', '\r'))).toEqual(copy);
+      // What is wrong with a document is still found in one with Windows line ends.
+      expect(() => creditsCopy(windows.replace('<html>', '<html dir="ltr">'))).toThrow(
+        '<html> on a line of its own',
+      );
+    });
+
     it('stop the build when they are not the document the tool knows', () => {
       const stops = [
         [credits().replace('<html>', '<html dir="ltr">'), '<html> on a line of its own'],
