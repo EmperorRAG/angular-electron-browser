@@ -73,3 +73,171 @@ export type FromReader =
       readonly id: number | null;
       readonly from: string | null;
     };
+
+// ---------------------------------------------------------------------------------------------------------
+// The guards. Each end reads a message through one of these before it reads a field: a message is exactly one
+// of the shapes above, every key present and no other, every size within its limit, or it is dropped. They
+// are made as the engine's are (`engine-protocol.ts`); this file imports nothing, so it holds its own.
+
+/** A language: a primary subtag in lower case. */
+const LANGUAGE = /^[a-z]{2,3}$/;
+
+const MIMES: ReadonlySet<unknown> = new Set<PictureMime>([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+
+const FAILED_WHAT: ReadonlySet<unknown> = new Set(['start', 'load', 'read']);
+
+/**
+ * An object to read keys of. Refusing an array here decides nothing on its own: `hasOnly` refuses every array
+ * as well, by the own `length` no array can be without. It stays so that no key of an array is ever read as a
+ * message's.
+ */
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Exactly these keys, each present: a message carries nothing that is not named here. */
+function hasOnly(value: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean {
+  const own = Reflect.ownKeys(value);
+  return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
+/** A whole number from `min` to `max`, both included, that a double holds exactly. */
+function isWhole(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+/** An id: a whole number that is not negative. */
+function isId(value: unknown): value is number {
+  return isWhole(value, 0, Number.MAX_SAFE_INTEGER);
+}
+
+function isLanguage(value: unknown): value is string {
+  return typeof value === 'string' && LANGUAGE.test(value);
+}
+
+/**
+ * Bytes: a `Uint8Array` (a Node `Buffer` is one), not a look-alike, an array of numbers or another view, of at
+ * most `max` bytes.
+ */
+function isBytes(value: unknown, max: number): value is Uint8Array {
+  return value instanceof Uint8Array && value.byteLength <= max;
+}
+
+/**
+ * One line of an answer: a box of four whole numbers inside `width` by `height`, each side at least 1, and a
+ * string of at most `MAX_READ_LINE_LENGTH` characters. The page cuts a longer text before it sends it.
+ */
+function isLine(value: unknown, width: number, height: number): value is ReadLine {
+  if (!isRecord(value) || !hasOnly(value, ['x', 'y', 'w', 'h', 'text'])) {
+    return false;
+  }
+  const { x, y, w, h, text } = value;
+  return (
+    isWhole(x, 0, width - 1) &&
+    isWhole(y, 0, height - 1) &&
+    isWhole(w, 1, width - x) &&
+    isWhole(h, 1, height - y) &&
+    typeof text === 'string' &&
+    text.length <= MAX_READ_LINE_LENGTH
+  );
+}
+
+/**
+ * A plain array of at most `MAX_READ_LINES` lines inside `width` by `height`: no hole, and nothing on it but
+ * its elements.
+ */
+function isLines(value: unknown, width: number, height: number): value is readonly ReadLine[] {
+  if (!Array.isArray(value) || value.length > MAX_READ_LINES) {
+    return false;
+  }
+  if (Reflect.ownKeys(value).length !== value.length + 1) {
+    // An array's own keys are its indices and `length`: anything else rides on it.
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    if (!Object.hasOwn(value, i) || !isLine(value[i], width, height)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Whether `value` is a message main may send to the reader. The reader reads nothing of one that is not. */
+export function isToReader(value: unknown): value is ToReader {
+  if (!isRecord(value)) {
+    return false;
+  }
+  switch (value['type']) {
+    case 'start':
+      return (
+        hasOnly(value, ['type', 'wasm']) &&
+        (value['wasm'] === null || isBytes(value['wasm'], MAX_READER_BINARY_BYTES))
+      );
+    case 'load':
+      return (
+        hasOnly(value, ['type', 'from', 'detector', 'encoder', 'decoder', 'vocab']) &&
+        isLanguage(value['from']) &&
+        isBytes(value['detector'], MAX_READER_FILE_BYTES) &&
+        isBytes(value['encoder'], MAX_READER_FILE_BYTES) &&
+        isBytes(value['decoder'], MAX_READER_FILE_BYTES) &&
+        isBytes(value['vocab'], MAX_READER_FILE_BYTES)
+      );
+    case 'read':
+      return (
+        hasOnly(value, ['type', 'id', 'from', 'mime', 'bytes']) &&
+        isId(value['id']) &&
+        isLanguage(value['from']) &&
+        MIMES.has(value['mime']) &&
+        isBytes(value['bytes'], MAX_PICTURE_BYTES)
+      );
+    case 'drop':
+      return hasOnly(value, ['type', 'from']) && isLanguage(value['from']);
+    default:
+      return false;
+  }
+}
+
+/**
+ * Whether `value` is a message the reader may send to main. Main reads nothing of one that is not. A `read`
+ * is held here to the limits every answer keeps: its sides `READER_SIDE` at most, its boxes inside them; the
+ * client holds it to its own request.
+ */
+export function isFromReader(value: unknown): value is FromReader {
+  if (!isRecord(value)) {
+    return false;
+  }
+  switch (value['type']) {
+    case 'ready':
+      return hasOnly(value, ['type']);
+    case 'loaded':
+      return hasOnly(value, ['type', 'from']) && isLanguage(value['from']);
+    case 'read': {
+      if (!hasOnly(value, ['type', 'id', 'width', 'height', 'lines'])) {
+        return false;
+      }
+      const { id, width, height, lines } = value;
+      return (
+        isId(id) &&
+        isWhole(width, 1, READER_SIDE) &&
+        isWhole(height, 1, READER_SIDE) &&
+        isLines(lines, width, height)
+      );
+    }
+    case 'unreadable':
+      return hasOnly(value, ['type', 'id']) && isId(value['id']);
+    case 'failed':
+      return (
+        hasOnly(value, ['type', 'what', 'id', 'from']) &&
+        FAILED_WHAT.has(value['what']) &&
+        (value['id'] === null || isId(value['id'])) &&
+        (value['from'] === null || isLanguage(value['from']))
+      );
+    default:
+      return false;
+  }
+}

@@ -28,6 +28,7 @@ import { isFaviconSource } from '../favicons/favicon-rules';
 import type { Favicons } from '../favicons/favicons';
 import type { ExternalRequest, HistoryStore, TabOwner } from '../services';
 import { type NavigationVerdict, navigationVerdict } from '../sessions/url-policy';
+import type { Pictures } from '../translation/pictures/types';
 import type { PageDoor, Translation } from '../translation/types';
 import type { PageArea } from '../windows/page-area';
 import {
@@ -79,6 +80,11 @@ export interface TabControllerDeps {
    * each page a tab has left; each tab's state comes from it.
    */
   readonly translation: Pick<Translation, 'stateOf' | 'pageReady' | 'pageGone' | 'onChange'>;
+  /**
+   * The text in pictures, read and translated. It reaches a page through the translation service, and is told
+   * here of each page a tab has left; each tab's `pictures` come from it.
+   */
+  readonly pictures: Pick<Pictures, 'stateOf' | 'pageGone' | 'onChange'>;
   /**
    * A key went down or up in a page, and the page has not seen it yet. `true`: the browser has used the key
    * (a reserved shortcut) and the page must not get it.
@@ -374,12 +380,15 @@ export function createTabController(deps: TabControllerDeps): TabController {
     },
   });
   const pinnedCount = (): number => tabs.filter((tab) => tab.pinned).length;
-  // A tab's translation has moved on: the tabs go out again. Another window's tab is that window's to publish.
-  const stopTranslation = deps.translation.onChange((tabId) => {
+  // A tab's translation, or its pictures', has moved on: the tabs go out again. Another window's tab is that
+  // window's to publish.
+  const ownTabChanged = (tabId: string): void => {
     if (find(tabId)) {
       changed();
     }
-  });
+  };
+  const stopTranslation = deps.translation.onChange(ownTabChanged);
+  const stopPictures = deps.pictures.onChange(ownTabChanged);
 
   function snapshot(tab: Tab): TabState {
     const contents = tab.view.webContents;
@@ -403,6 +412,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       find: tab.find,
       blockedPopups: tab.blockedPopups.length,
       translation: deps.translation.stateOf(tab.id),
+      pictures: deps.pictures.stateOf(tab.id),
     };
   }
 
@@ -612,11 +622,12 @@ export function createTabController(deps: TabControllerDeps): TabController {
 
   /**
    * The tab's document is no longer the one that was ready: it went to another, it crashed, or it closed. Told
-   * first, before anything could have the service look at what comes next. Saying it twice does no harm.
+   * first, before anything could have a service look at what comes next. Saying it twice does no harm.
    */
   function pageGone(tab: Tab): void {
     tab.documents += 1;
     deps.translation.pageGone(tab.id);
+    deps.pictures.pageGone(tab.id);
   }
 
   function watch(tab: Tab): void {
@@ -1266,6 +1277,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
     dispose() {
       disposed = true;
       stopTranslation();
+      stopPictures();
       const all = tabs;
       tabs = [];
       activeId = null;
