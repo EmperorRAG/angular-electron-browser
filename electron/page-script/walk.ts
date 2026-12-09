@@ -158,8 +158,20 @@ function frameOf(options: WalkOptions, element: Element, parent: Frame): Frame {
     declares = primary === options.from ? element : null;
   }
   // A chain that has reached `MAX_CHAIN` stays as it is: its unit is read text by text anyway.
-  const chain = !inline ? [] : parent.chain.length < MAX_CHAIN ? [...parent.chain, element] : parent.chain;
-  return { element, inline, closed: untranslated || foreign, untranslated, foreign, declares, chain };
+  const chain = !inline
+    ? []
+    : parent.chain.length < MAX_CHAIN
+      ? [...parent.chain, element]
+      : parent.chain;
+  return {
+    element,
+    inline,
+    closed: untranslated || foreign,
+    untranslated,
+    foreign,
+    declares,
+    chain,
+  };
 }
 
 /** The node is in the document, and not in a shadow tree or another document. */

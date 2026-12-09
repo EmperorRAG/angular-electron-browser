@@ -82,6 +82,8 @@ interface Reading {
   singles: boolean;
   done: boolean;
   partial: boolean;
+  /** A limit of the document stopped the walk: a later pass gives nothing more. */
+  full: boolean;
   units: number;
   chars: number;
   steps: number;
@@ -93,6 +95,7 @@ const freshReading = (from: string): Reading => ({
   singles: false,
   done: false,
   partial: false,
+  full: false,
   units: 0,
   chars: 0,
   steps: 0,
@@ -181,22 +184,32 @@ export function createPageScript(deps: PageScriptDeps): PageScript {
   function collectFrom(read: Reading): Collected {
     const units: Unit[] = [];
     if (read.done) {
-      return { units, done: true, partial: read.partial };
+      if (read.full) {
+        return { units, done: true, partial: read.partial };
+      }
+      // Asked again after the end: a new pass from the top, which gives only what no pass has given, such
+      // as text the page has added since.
+      read.done = false;
+      read.saved = null;
+      read.singles = false;
     }
-    const cursor: Cursor = openCursor(
-      { document, layout, from: read.from, given },
-      read.saved,
-    );
+    const cursor: Cursor = openCursor({ document, layout, from: read.from, given }, read.saved);
     if (cursor.broken) {
       read.done = true;
+      read.full = true;
       read.partial = true;
       return { units, done: true, partial: true };
     }
     let callChars = 0;
     let gathering: Gathering = gather();
     /** Where the walk goes on from if it stops before the block being read is given. */
-    let commit: { place: Place; singles: boolean } = { place: cursor.place(), singles: read.singles };
+    let commit: { place: Place; singles: boolean } = {
+      place: cursor.place(),
+      singles: read.singles,
+    };
+    /** A boundary past the call's start was committed: going back to it is still progress. */
     let committed = false;
+    const start = commit.place;
     const started = now();
     let steps = 0;
 
@@ -206,6 +219,7 @@ export function createPageScript(deps: PageScriptDeps): PageScript {
       read.steps += steps;
       if (read.steps > budget.stepsADocument) {
         read.done = true;
+        read.full = true;
         read.partial = true;
       }
       if (done) {
@@ -225,9 +239,13 @@ export function createPageScript(deps: PageScriptDeps): PageScript {
         read.chars + built.chars > PAGE_LIMITS.charsADocument
       ) {
         read.partial = true;
+        read.full = true;
         return 'document';
       }
-      if (units.length + 1 > PAGE_LIMITS.unitsACall || callChars + built.chars > PAGE_LIMITS.charsACall) {
+      if (
+        units.length + 1 > PAGE_LIMITS.unitsACall ||
+        callChars + built.chars > PAGE_LIMITS.charsACall
+      ) {
         return 'call';
       }
       const id = nextId;
@@ -324,11 +342,13 @@ export function createPageScript(deps: PageScriptDeps): PageScript {
         if (step.kind === 'end') {
           if (cursor.broken) {
             read.partial = true;
+            read.full = true;
           }
           return stop(cursor.place(), false, true);
         }
         commit = { place: before, singles: false };
-        committed = true;
+        // The boundary a call starts at is the one it went back to: committing it again is no progress.
+        committed ||= before.node !== start.node || before.leaving !== start.leaving;
       }
     }
   }
@@ -392,7 +412,8 @@ export function createPageScript(deps: PageScriptDeps): PageScript {
       }
       const last = nodes.length - 1;
       nodes.forEach((node, index) => {
-        const text = (index === 0 ? lead : '') + (write.texts[index] ?? '') + (index === last ? trail : '');
+        const text =
+          (index === 0 ? lead : '') + (write.texts[index] ?? '') + (index === last ? trail : '');
         const before = unit.expect[index] ?? '';
         node.nodeValue = text;
         const now = node.nodeValue ?? '';

@@ -50,7 +50,11 @@ const texts = (unit: Unit): string[] =>
   unit.parts.filter((part): part is string => typeof part === 'string');
 
 /** Every unit until `done`, with a limit on the calls. */
-function collectAll(oriel: PageScript, token = 't', from = 'de'): { units: Unit[]; last: Collected } {
+function collectAll(
+  oriel: PageScript,
+  token = 't',
+  from = 'de',
+): { units: Unit[]; last: Collected } {
   const units: Unit[] = [];
   for (let call = 0; call < 500; call += 1) {
     const answer = oriel.collect(token, from);
@@ -66,7 +70,10 @@ function collectAll(oriel: PageScript, token = 't', from = 'de'): { units: Unit[
 }
 
 /** Writes each unit's texts in upper case. */
-const shout = (unit: Unit) => ({ id: unit.id, texts: texts(unit).map((text) => text.toUpperCase()) });
+const shout = (unit: Unit) => ({
+  id: unit.id,
+  texts: texts(unit).map((text) => text.toUpperCase()),
+});
 
 const FIXTURE = `
   <h1>Hallo Welt</h1>
@@ -120,7 +127,15 @@ describe('probe', () => {
     page(FIXTURE);
     const { sample } = script().probe('t') ?? { sample: '' };
     expect(sample).toContain('Hallo Welt Das ist ein Haus. Die Katze ist klein.');
-    for (const unread of ['Feld', 'npm', 'Markenname', 'Versteckt', 'Skript', 'Editierbar', 'Nicht']) {
+    for (const unread of [
+      'Feld',
+      'npm',
+      'Markenname',
+      'Versteckt',
+      'Skript',
+      'Editierbar',
+      'Nicht',
+    ]) {
       expect(sample).not.toContain(unread);
     }
     page(`<p>${'Wort '.repeat(1000)}</p>`);
@@ -162,7 +177,9 @@ describe('collect', () => {
   });
 
   it('reads translate="yes" inside translate="no", and a source language inside another one', () => {
-    page('<div translate="no">Nein <p translate="yes">Ja</p></div><div lang="fr">Non <p lang="de">Doch</p></div>');
+    page(
+      '<div translate="no">Nein <p translate="yes">Ja</p></div><div lang="fr">Non <p lang="de">Doch</p></div>',
+    );
     const oriel = script();
     oriel.probe('t');
     expect(collectAll(oriel).units.map((unit) => unit.parts)).toEqual([['Ja'], ['Doch']]);
@@ -255,7 +272,11 @@ describe('collect', () => {
   });
 
   it('walks a bounded number of steps a call, and keeps its place', () => {
-    page(Array.from({ length: 40 }, (_, index) => `<p><span></span><span></span>S${index}</p>`).join(''));
+    page(
+      Array.from({ length: 40 }, (_, index) => `<p><span></span><span></span>S${index}</p>`).join(
+        '',
+      ),
+    );
     const oriel = script({ ...BUDGET, stepsACall: 25 });
     oriel.probe('t');
     const first = oriel.collect('t', 'de');
@@ -268,7 +289,11 @@ describe('collect', () => {
   });
 
   it('stops by the clock too, after it has walked some way', () => {
-    page(Array.from({ length: 200 }, (_, index) => `<p><span></span><span></span>S${index}</p>`).join(''));
+    page(
+      Array.from({ length: 200 }, (_, index) => `<p><span></span><span></span>S${index}</p>`).join(
+        '',
+      ),
+    );
     let calls = 0;
     const timed = createPageScript({
       document,
@@ -338,9 +363,9 @@ describe('apply and restore', () => {
     expect(link?.textContent).toBe('KATZE');
     expect(document.querySelector('p:nth-of-type(2)')?.textContent).toBe('DIE KATZE IST KLEIN.');
     expect(document.documentElement.getAttribute('lang')).toBe('en');
-    expect(document.querySelector('[lang="de-AT"], [lang="en"]:not(html)')?.getAttribute('lang')).toBe(
-      'en',
-    );
+    expect(
+      document.querySelector('[lang="de-AT"], [lang="en"]:not(html)')?.getAttribute('lang'),
+    ).toBe('en');
     expect((document.querySelector('input') as HTMLInputElement).value).toBe('Feld');
     expect(document.querySelector('code')?.textContent).toBe('npm');
     expect(oriel.restore('t')).toBe(true);
@@ -365,7 +390,11 @@ describe('apply and restore', () => {
     const bold = document.querySelector('b')?.firstChild as Text;
     bold.nodeValue = 'geändert';
     document.querySelectorAll('p')[2]?.firstChild?.remove();
-    const answer = oriel.apply('t', [shout(one as Unit), shout(three as Unit), shout(four as Unit)]);
+    const answer = oriel.apply('t', [
+      shout(one as Unit),
+      shout(three as Unit),
+      shout(four as Unit),
+    ]);
     expect(answer).toEqual({ written: 1, lost: 2 });
     expect(document.querySelector('p')?.textContent).toBe('Eins geändert');
     expect(document.querySelectorAll('p')[1]?.textContent).toBe('DREI');
@@ -424,7 +453,10 @@ describe('apply and restore', () => {
     (document.querySelector('p')?.firstChild as Text).nodeValue = 'Seite';
     document.documentElement.setAttribute('lang', 'fr');
     expect(oriel.restore('t')).toBe(true);
-    expect([...document.querySelectorAll('p')].map((p) => p.textContent)).toEqual(['Seite', 'Zwei']);
+    expect([...document.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+      'Seite',
+      'Zwei',
+    ]);
     expect(document.documentElement.getAttribute('lang')).toBe('fr');
     const again = collectAll(oriel).units;
     expect(again.map(texts)).toEqual([['Seite'], ['Zwei']]);
@@ -463,5 +495,51 @@ describe('parts', () => {
     for (const part of parts) {
       expect(typeof part === 'string' || (Number.isInteger(part) && part !== 0)).toBe(true);
     }
+  });
+});
+
+describe('passes and places', () => {
+  it('gives, when asked again after the end, only the text the page added since', () => {
+    page('<p>Eins</p>');
+    const oriel = script();
+    oriel.probe('t');
+    expect(collectAll(oriel).units.map(texts)).toEqual([['Eins']]);
+    const added = document.createElement('p');
+    added.textContent = 'Neu';
+    document.body.append(added);
+    expect(collectAll(oriel).units.map(texts)).toEqual([['Neu']]);
+  });
+
+  it('gives nothing more after a limit of the document', () => {
+    page(Array.from({ length: PAGE_LIMITS.unitsADocument + 1 }, () => '<p>x</p>').join(''));
+    const oriel = script();
+    oriel.probe('t');
+    collectAll(oriel);
+    document.body.insertAdjacentHTML('afterbegin', '<p>Neu</p>');
+    expect(oriel.collect('t', 'de')).toEqual({ units: [], done: true, partial: true });
+  });
+
+  it('goes on after a part the page has made one that is not read', () => {
+    page(
+      `<section>${Array.from({ length: 70 }, (_, index) => `<p>S${index}</p>`).join('')}</section>`,
+    );
+    const oriel = script();
+    oriel.probe('t');
+    expect(oriel.collect('t', 'de')?.units).toHaveLength(60);
+    document.querySelector('section')?.classList.add('notranslate');
+    document.body.insertAdjacentHTML('beforeend', '<p>Danach</p>');
+    expect(collectAll(oriel).units.map(texts)).toEqual([['Danach']]);
+  });
+
+  it('leaves a block that takes a whole call without a boundary, and goes on after it', () => {
+    const empty = '<span></span>'.repeat(40);
+    page(`<p>Anfang${empty} Ende</p><p>Weiter</p>`);
+    const oriel = script({ ...BUDGET, stepsACall: 50 });
+    oriel.probe('t');
+    const { units, last } = collectAll(oriel);
+    const read = units.map(texts).flat();
+    expect(read).not.toContain('Anfang');
+    expect(read).toContain('Weiter');
+    expect(last.partial).toBe(true);
   });
 });
