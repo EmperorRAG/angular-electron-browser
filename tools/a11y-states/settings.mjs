@@ -126,10 +126,15 @@ const language = (from, files, always = false) => ({
 
 /**
  * Opens Settings at its Translation section (oriel://settings/translation) with German's and Japanese's files
- * where they are given, and the settings changed as given. The address brings the section into view, in the
- * smallest window too.
+ * where they are given, and the settings changed as given. `isPrivate`: the window is a private one. The address
+ * brings the section into view, in the smallest window too.
  */
-async function openTranslation(page, mock, { de, ja, canChange = true, settings = {} }) {
+async function openTranslation(
+  page,
+  mock,
+  { de, ja, canChange = true, isPrivate = false, settings = {} },
+) {
+  await mock.set('window', { ...(await mock.slice('window')), private: isPrivate });
   await mock.set('languages', { pairs: [de, ja], canChange });
   await mock.set('settings', { ...(await mock.slice('settings')), ...settings });
   await mock.invoke('tab:new', { url: 'oriel://settings/translation' });
@@ -590,8 +595,19 @@ export const STATES = [
       de: language('de', { kind: 'ready' }, true),
       ja: language('ja', { kind: 'failed', reason: 'network' }),
       canChange: false,
+      isPrivate: true,
     },
     `${TRANSLATION} >> text="Languages cannot be changed from a private window."`,
+  ),
+  // Oriel keeps nothing on disk in this run: an ordinary window cannot change the languages either.
+  translation(
+    'in a window that cannot save files',
+    {
+      de: language('de', { kind: 'absent' }),
+      ja: language('ja', { kind: 'absent' }, true),
+      canChange: false,
+    },
+    `${TRANSLATION} >> text="Languages cannot be changed now. Oriel cannot save files on this computer."`,
   ),
   translation(
     'both switches on',

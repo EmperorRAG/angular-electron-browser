@@ -1,6 +1,9 @@
 import type { LanguageFiles, LanguagePair, LanguagesState } from '@oriel/contract';
 import {
+  alwaysChoices,
   LANGUAGE_ACTIONS,
+  lockedNote,
+  sameChoices,
   languagesNews,
   languagesPhase,
   languagesView,
@@ -216,5 +219,42 @@ describe('removeQuestion', () => {
       confirm: 'Remove',
       destructive: true,
     });
+  });
+});
+
+describe('lockedNote', () => {
+  it('says nothing where the languages can be changed', () => {
+    expect(lockedNote(true, false)).toBeNull();
+    expect(lockedNote(true, true)).toBeNull();
+  });
+
+  it('says that a private window cannot change them', () => {
+    expect(lockedNote(false, true)).toBe('Languages cannot be changed from a private window.');
+  });
+
+  it('says why another window cannot change them', () => {
+    expect(lockedNote(false, false)).toBe(
+      'Languages cannot be changed now. Oriel cannot save files on this computer.',
+    );
+  });
+});
+
+describe('alwaysChoices', () => {
+  it('holds "always" for each language by its code', () => {
+    const state = languages(
+      pair({ kind: 'ready' }, { always: true }),
+      pair({ kind: 'absent' }, { from: 'ja' }),
+    );
+
+    expect(alwaysChoices(state)).toEqual({ de: true, ja: false });
+  });
+
+  it('is the same while only the files move on', () => {
+    const before = alwaysChoices(languages(pair({ kind: 'downloading', receivedBytes: 1 })));
+    const after = alwaysChoices(languages(pair({ kind: 'ready' })));
+
+    expect(sameChoices(before, after)).toBe(true);
+    expect(sameChoices(before, { de: true })).toBe(false);
+    expect(sameChoices(before, { de: false, ja: false })).toBe(false);
   });
 });
