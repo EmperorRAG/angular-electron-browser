@@ -104,6 +104,10 @@
   "use": "Next match"
  },
  {
+  "name": "translate",
+  "use": "Translate this page"
+ },
+ {
   "name": "lock",
   "use": "Secure connection"
  },

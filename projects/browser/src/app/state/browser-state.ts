@@ -32,6 +32,7 @@ const EMPTY: Slices = {
   settings: DEFAULT_SETTINGS,
   sitePermissions: { sites: [] },
   ai: { models: [], chosen: null, picked: null, active: null, canAdd: false },
+  languages: { pairs: [], canChange: false },
 };
 
 type SliceSignals = { readonly [K in SliceName]: WritableSignal<Revisioned<Slices[K]>> };
@@ -65,6 +66,8 @@ export class BrowserState {
   readonly sitePermissions = computed(() => this.slices.sitePermissions().value.sites);
   /** The language model on this computer: which one, and where it stands. */
   readonly ai = computed(() => this.slices.ai().value);
+  /** The languages Oriel translates, where their files stand, and whether this window may change them. */
+  readonly languages = computed(() => this.slices.languages().value);
   readonly prompts = computed(() => this.slices.prompts().value.prompts);
   /** The oldest question the active tab's page is waiting on. */
   readonly activePrompt = computed<Prompt | undefined>(() => {
