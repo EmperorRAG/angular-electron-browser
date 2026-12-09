@@ -8,11 +8,16 @@ import { launchApp, SITE, slice, uiOf } from './app';
  * A small model for the tests, offered through a catalogue that an unpackaged Oriel reads from the file named in
  * ORIEL_AI_CATALOGUE and fetched from the fixture site's `/models/` routes. No test fetches a model from
  * anywhere else. Most tests use 3 MiB of made bytes, which no engine could run; `tinyCatalogueFor` offers the
- * real one of `e2e/fixtures/models/`.
+ * real one of `e2e/fixtures/models/`, and `catalogueOfTwo` offers the made one twice, as two models.
  */
 
 export const MODEL_ID = 'fixture-small';
 export const MODEL_FILE = 'fixture-small.gguf';
+/** The second model of `catalogueOfTwo`: one that only the person picks. */
+export const SECOND_ID = 'fixture-second';
+export const SECOND_FILE = 'fixture-second.gguf';
+/** What the catalogue of two says of its second model, for Settings to show. */
+export const SECOND_NOTE = 'A copy of Fixture Small that somebody changed.';
 /** Long enough for 3 MiB at 640 KiB a second, and a wait between tries. */
 export const DOWNLOAD = { timeout: 30_000 };
 
@@ -30,17 +35,29 @@ export async function modelInfo(): Promise<ModelInfo> {
 export const newRun = (): string =>
   `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
-/** Writes a catalogue of one model into the profile and returns the environment that names it. */
-function writeCatalogue(
-  profile: string,
-  entry: Readonly<Record<string, string | number>>,
-): Record<string, string> {
+type Entry = Readonly<Record<string, string | number>>;
+
+/** Writes a catalogue into the profile, its models in this order, and returns the environment that names it. */
+function writeCatalogue(profile: string, entries: readonly Entry[]): Record<string, string> {
   const file = path.join(profile, 'catalogue.json');
-  writeFileSync(
-    file,
-    JSON.stringify([{ id: MODEL_ID, file: MODEL_FILE, minMemoryBytes: 1, ...entry }]),
-  );
+  writeFileSync(file, JSON.stringify(entries.map((entry) => ({ minMemoryBytes: 1, ...entry }))));
   return { ORIEL_AI_CATALOGUE: file };
+}
+
+/** The made model as a catalogue's entry: pinned to the fixture's bytes, fetched from `name` in run `run`. */
+function smallModel(info: ModelInfo, run: string, name: string): Entry {
+  return {
+    id: MODEL_ID,
+    file: MODEL_FILE,
+    name: 'Fixture Small',
+    publisher: 'Fieldwork',
+    licence: 'Apache License 2.0',
+    sizeBytes: info.sizeBytes,
+    sha256: info.sha256,
+    url: `${SITE}/models/${run}/pinned/${name}`,
+    format: 'gemma4',
+    contextTokens: 2048,
+  };
 }
 
 /**
@@ -53,17 +70,37 @@ export async function catalogueFor(
   run: string,
   name: string,
 ): Promise<Record<string, string>> {
+  return writeCatalogue(profile, [smallModel(await modelInfo(), run, name)]);
+}
+
+/**
+ * Writes a catalogue of two small models and returns the environment that names it. Both are pinned to the
+ * fixture's made model, each under a file name of its own. The second one is listed first, is the person's
+ * alone to pick, and has a note: so the one Oriel picks is the other, `MODEL_ID`. `names` says which of the
+ * fixture's files each is fetched from in run `run`. The two differ in how their conversations are written and
+ * in how long one may be, which is how a test tells which of them the engine was given (`/model`, to the
+ * engine that answers by rule): `gemma4 2048` for the first and `plain 4096` for the second.
+ */
+export async function catalogueOfTwo(
+  profile: string,
+  run: string,
+  names: { readonly first: string; readonly second: string },
+): Promise<Record<string, string>> {
   const info = await modelInfo();
-  return writeCatalogue(profile, {
-    name: 'Fixture Small',
-    publisher: 'Fieldwork',
-    licence: 'Apache License 2.0',
-    sizeBytes: info.sizeBytes,
-    sha256: info.sha256,
-    url: `${SITE}/models/${run}/pinned/${name}`,
-    format: 'gemma4',
-    contextTokens: 2048,
-  });
+  return writeCatalogue(profile, [
+    {
+      ...smallModel(info, run, names.second),
+      id: SECOND_ID,
+      file: SECOND_FILE,
+      name: 'Fixture Second',
+      publisher: 'Somebody',
+      format: 'plain',
+      contextTokens: 4096,
+      pick: 'chosen',
+      note: SECOND_NOTE,
+    },
+    smallModel(info, run, names.first),
+  ]);
 }
 
 /**
@@ -78,15 +115,19 @@ export const TINY_MODEL: ModelInfo = {
 
 /** Writes a catalogue of the real small model, fetched from tiny.gguf in run `run`. */
 export function tinyCatalogueFor(profile: string, run: string): Record<string, string> {
-  return writeCatalogue(profile, {
-    name: 'Stories 260K',
-    publisher: 'Andrej Karpathy',
-    licence: 'MIT License',
-    ...TINY_MODEL,
-    url: `${SITE}/models/${run}/pinned/tiny.gguf`,
-    format: 'plain',
-    contextTokens: 2048,
-  });
+  return writeCatalogue(profile, [
+    {
+      id: MODEL_ID,
+      file: MODEL_FILE,
+      name: 'Stories 260K',
+      publisher: 'Andrej Karpathy',
+      licence: 'MIT License',
+      ...TINY_MODEL,
+      url: `${SITE}/models/${run}/pinned/tiny.gguf`,
+      format: 'plain',
+      contextTokens: 2048,
+    },
+  ]);
 }
 
 /** The model in use and where it stands, as the main process says it now. `undefined`: no model is in use. */
@@ -95,9 +136,14 @@ export async function modelInUse(ui: Page): Promise<AiModelState | undefined> {
   return state.models.find(({ model }) => model.id === state.active);
 }
 
-/** Where the model in use stands. A test's catalogue lists one model, which is then the one Oriel picks. */
+/** Where the model in use stands. In a catalogue of one model, that is the model. */
 export const modelStatus = async (ui: Page): Promise<AiStatus | undefined> =>
   (await modelInUse(ui))?.status;
+
+/** Where the model with this id stands. `undefined`: this computer is not offered it. */
+export async function statusOf(ui: Page, id: string): Promise<AiStatus | undefined> {
+  return (await slice(ui, 'ai')).models.find(({ model }) => model.id === id)?.status;
+}
 
 /** Starts the browser on `profile`, hands its window UI to `work`, and quits it as a person does. */
 export async function runApp<T>(

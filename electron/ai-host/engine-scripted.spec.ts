@@ -119,6 +119,22 @@ describe('the scripted engine', () => {
     ).resolves.toMatchObject({ text: '4' });
   });
 
+  it('says which model it was given: how its turns are written and how long a conversation may be', async () => {
+    const engine = await loaded();
+    const given = options();
+    await expect(engine.generate([user('/model')], given)).resolves.toMatchObject({
+      text: 'gemma4 8192',
+    });
+    // In pieces that are the answer, and with nothing of where the file is.
+    expect(given.heard.join('')).toBe('gemma4 8192');
+
+    // Another model is loaded in its place: the answer is about that one.
+    await engine.load({ path: '/models/other.gguf', format: 'plain', contextTokens: 1024 });
+    await expect(engine.generate([user('/model')], options())).resolves.toMatchObject({
+      text: 'plain 1024',
+    });
+  });
+
   it('says how far it has got: the tokens it has read and the pieces it has written', async () => {
     const engine = await loaded();
     expect(engine.progress()).toBe(0);
