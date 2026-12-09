@@ -231,9 +231,12 @@ export function createTranslation(deps: TranslationDeps): Translation {
       timers: deps.timers,
       signal,
       progress,
-    }).then(end, () => {
-      end({ kind: 'failed', problem: 'engine' });
-    });
+    })
+      .then(end, () => {
+        end({ kind: 'failed', problem: 'engine' });
+      })
+      // A listener that throws while it is told must not leave a rejection that nobody handles.
+      .catch(() => undefined);
   };
 
   /** Whether the engine has stopped twice for the tab's site in this run of Oriel. */

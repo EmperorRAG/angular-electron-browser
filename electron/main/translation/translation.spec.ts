@@ -976,6 +976,25 @@ describe('the check', () => {
   });
 });
 
+describe('a page whose calls reject', () => {
+  it('throws nothing and leaves no rejection unhandled', async () => {
+    const t = setup();
+    const tab = await t.open();
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    // The document is gone: every call through its door rejects from now on.
+    const gone = (): Promise<never> => Promise.reject(new Error('WebFrame was removed'));
+    Object.assign(t.script.script, { probe: gone, collect: gone, apply: gone, restore: gone });
+    t.translation.showOriginal(tab.id);
+    t.translation.pageReady(tab.facts, tab.door);
+    await t.drain();
+    expect(t.state(tab.id)).toEqual(offered('de'));
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.state(tab.id)).toMatchObject({ phase: 'failed', problem: 'page' });
+  });
+});
+
 describe('the service', () => {
   it('knows nothing of a tab it was not told of', () => {
     expect(setup().translation.stateOf('nobody')).toEqual(NO_TRANSLATION);
