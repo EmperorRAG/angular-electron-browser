@@ -119,19 +119,22 @@ export class TranslateAction {
 
   private readonly onCommand = this.commands.handle('page.translate', () => this.openFromCommand());
 
-  /** The phase, where it was seen last: a change of it on the same page is news to a screen reader. */
-  private readonly news = linkedSignal<TranslationSeen, string | null>({
+  /**
+   * The phase, where it was seen last: a change of it on the same page is news to a screen reader. Each look is
+   * a news of its own, so that the same words are said again when they are news again.
+   */
+  private readonly news = linkedSignal<TranslationSeen, { readonly words: string | null }>({
     source: () => {
       const { id, url, translation } = this.tab();
       return { tabId: id, url, phase: translation.phase, from: translation.from };
     },
-    computation: (now, before) => translationNews(before?.source, now),
+    computation: (now, before) => ({ words: translationNews(before?.source, now) }),
   });
 
   private readonly tell = effect(() => {
-    const news = this.news();
-    if (news) {
-      void this.announcer.announce(news);
+    const { words } = this.news();
+    if (words) {
+      void this.announcer.announce(words);
     }
   });
 
