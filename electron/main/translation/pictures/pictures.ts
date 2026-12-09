@@ -1,21 +1,407 @@
-/** A stand-in until the pictures service is built. It offers nothing, so that main can be wired to it. */
-import { NO_PICTURES, type PictureReader } from '@oriel/contract';
+/**
+ * Picture translation in the main process: for each tab, whether its pictures are being read, have been, or
+ * failed, and the picture readers' files. It sits beside the translation service, not inside it: a tab's page
+ * comes from that service (`pageOf`), so every call to a page goes through the tab's one turn and its
+ * document's token, and a picture's lines are translated by the same engine as a page's text.
+ *
+ * - **Never by itself.** Pictures are read only when the person asks (`translate`), and the reader's or the
+ *   language's files are fetched only then, never in a private tab nor where Oriel keeps nothing on disk.
+ * - **A tab waits for its downloads** and goes on by itself when both the reader and the language are here; a
+ *   cancelled download sends it back to where it was, a failed one to `failed` with `files`.
+ * - **Lines add up** over the runs of one document. A run that fails takes away every box of the document, as
+ *   Show original does: a failed tab offers no Show original, and keeps nothing on the page.
+ * - **The reader stops twice for one site**, and that site's pictures are not read again until Oriel starts
+ *   anew.
+ *
+ * Nothing a page or a picture says is trusted or logged. Pure: no Electron, no Node.
+ */
+import { NO_PICTURES, type PictureReader, type TabPictures } from '@oriel/contract';
 
-import { createStore } from '../../store';
-import type { Pictures } from './types';
+import { permissionOrigin } from '../../permissions/origin';
+import { TARGET } from '../translation';
+import { runPictureJob } from './picture-job';
+import type { PictureCounts, PictureJobEnd, Pictures, PicturesDeps, TabPage } from './types';
 
-export function createPictures(): Pictures {
+/** One run of a tab: its stop, and the language it reads. */
+interface Run {
+  readonly controller: AbortController;
+  readonly from: string;
+}
+
+/** What the service knows of a tab whose pictures were asked for, in the document its page names. */
+interface Tab {
+  readonly id: string;
+  page: TabPage;
+  state: TabPictures;
+  /** The run, until it ends, is stopped or fails. */
+  run: Run | null;
+  /** The language whose files the tab waits for. */
+  waiting: string | null;
+  /** Where a cancelled download goes back to. */
+  before: TabPictures;
+  /** Lines shown in this document by the runs that ended. */
+  lines: number;
+}
+
+type Problem = NonNullable<TabPictures['problem']>;
+
+function sameState(one: TabPictures, other: TabPictures): boolean {
+  return (
+    one.phase === other.phase &&
+    one.from === other.from &&
+    one.done === other.done &&
+    one.total === other.total &&
+    one.lines === other.lines &&
+    one.skipped === other.skipped &&
+    one.more === other.more &&
+    one.problem === other.problem
+  );
+}
+
+/** The site a run's failures are counted for: the origin of the tab's address, or the address itself. */
+const siteOf = (url: string): string => permissionOrigin(url) ?? url;
+
+/** The counts of a run that has counted nothing. */
+const NO_COUNTS: PictureCounts = { done: 0, total: 0, lines: 0, skipped: 0, more: false };
+
+/** A signal that is never aborted: for a call that must go whatever became of the run. */
+const ALWAYS = new AbortController().signal;
+
+export function createPictures(deps: PicturesDeps): Pictures {
+  const tabs = new Map<string, Tab>();
+  const listeners = new Set<(tabId: string) => void>();
+  /** Reader failures by site, in this run of Oriel. */
+  const failures = new Map<string, number>();
+  let closed = false;
+
+  // ---------------------------------------------------------------------------------------------------------
+  // The files.
+
+  const readerFiles = (from: string): string | undefined =>
+    deps.readers.get().find((reader) => reader.from === from)?.files.kind;
+  const pairFiles = (from: string): string | undefined =>
+    deps.packs.get().find((pack) => pack.from === from)?.files.kind;
+
+  // ---------------------------------------------------------------------------------------------------------
+  // State.
+
+  const tell = (tabId: string): void => {
+    for (const listener of [...listeners]) {
+      listener(tabId);
+    }
+  };
+
+  const setState = (tab: Tab, next: TabPictures): void => {
+    if (sameState(tab.state, next)) {
+      return;
+    }
+    tab.state = next;
+    tell(tab.id);
+  };
+
+  /** Whether `tab` is still what the service knows of its tab, and not a document it has forgotten. */
+  const current = (tab: Tab): boolean => !closed && tabs.get(tab.id) === tab;
+
+  const stopRun = (tab: Tab): void => {
+    tab.run?.controller.abort();
+    tab.run = null;
+    tab.waiting = null;
+  };
+
+  /** Takes every box of the tab's document away, after the calls to the page that went before. */
+  const clearPage = (tab: Tab): void => {
+    const { page } = tab;
+    void page.call(ALWAYS, () => deps.script.clear(page.door, page.token)).catch(() => undefined);
+  };
+
+  /** The tab has failed: it stops, and its document keeps no box. */
+  const fail = (tab: Tab, from: string, problem: Problem): void => {
+    const boxes = tab.lines > 0 || tab.run !== null;
+    stopRun(tab);
+    tab.lines = 0;
+    setState(tab, { ...NO_PICTURES, phase: 'failed', from, problem });
+    if (boxes) {
+      clearPage(tab);
+    }
+  };
+
+  /** Whether the reader has stopped twice for the tab's site in this run of Oriel. */
+  const siteBlocked = (tab: Tab): boolean => (failures.get(siteOf(tab.page.facts.url)) ?? 0) >= 2;
+
+  // ---------------------------------------------------------------------------------------------------------
+  // A run.
+
+  const startRun = (tab: Tab, from: string): void => {
+    stopRun(tab);
+    const controller = new AbortController();
+    const run: Run = { controller, from };
+    const { signal } = controller;
+    const { page } = tab;
+    const { door, token } = page;
+    const base = tab.lines;
+    tab.run = run;
+    setState(tab, { ...NO_PICTURES, phase: 'working', from, lines: base });
+
+    const progress = (counts: PictureCounts): void => {
+      if (!current(tab) || tab.run !== run) {
+        return;
+      }
+      setState(tab, { ...tab.state, ...counts, lines: base + counts.lines });
+    };
+    const end = (ended: PictureJobEnd): void => {
+      if (!current(tab) || tab.run !== run) {
+        return;
+      }
+      if (ended.ok) {
+        tab.run = null;
+        tab.lines = base + ended.counts.lines;
+        setState(tab, {
+          ...NO_PICTURES,
+          phase: 'done',
+          from,
+          ...ended.counts,
+          lines: tab.lines,
+        });
+        return;
+      }
+      if (ended.why === 'stopped') {
+        // Whoever stopped the run says what comes next.
+        return;
+      }
+      let problem: Problem = ended.why;
+      if (ended.why === 'reader') {
+        const site = siteOf(page.facts.url);
+        const count = (failures.get(site) ?? 0) + 1;
+        failures.set(site, count);
+        if (count >= 2) {
+          problem = 'site';
+        }
+      }
+      fail(tab, from, problem);
+    };
+
+    void runPictureJob({
+      page: {
+        pictures: () => page.call(signal, () => deps.script.pictures(door, token)),
+        pixels: (id) => page.call(signal, () => deps.script.pixels(door, token, id)),
+        overlay: (shown) => page.call(signal, () => deps.script.overlay(door, token, shown)),
+      },
+      from,
+      to: TARGET,
+      // No referrer: a picture host that answers only to one is skipped.
+      referrer: null,
+      fetch: deps.fetch,
+      reader: deps.reader,
+      engine: deps.engine,
+      timers: deps.timers,
+      signal,
+      progress,
+    })
+      .then(end, () => {
+        end({ ok: false, why: 'reader', counts: NO_COUNTS });
+      })
+      // A listener that throws while it is told must not leave a rejection that nobody handles.
+      .catch(() => undefined);
+  };
+
+  /** Where a tab that waits for `from`'s files stands now. `first`: the downloads were asked for just now. */
+  const look = (tab: Tab, from: string, first: boolean): void => {
+    const reader = readerFiles(from);
+    const pair = pairFiles(from);
+    if (reader === 'ready' && pair === 'ready') {
+      tab.waiting = null;
+      startRun(tab, from);
+      return;
+    }
+    if (reader === 'failed' || pair === 'failed') {
+      fail(tab, from, 'files');
+      return;
+    }
+    const going = (files: string | undefined): boolean =>
+      files === 'ready' || files === 'downloading';
+    if (going(reader) && going(pair)) {
+      return;
+    }
+    if (first) {
+      // Nothing was started.
+      fail(tab, from, 'files');
+      return;
+    }
+    // Cancelled, or the reader or the pair is gone.
+    tab.waiting = null;
+    setState(tab, tab.before);
+  };
+
+  /** What the tab does about a reader or a language whose files are not ready. */
+  const fetchFor = (tab: Tab, from: string): void => {
+    const readerHere = readerFiles(from) === 'ready';
+    const pairHere = pairFiles(from) === 'ready';
+    if (
+      tab.page.facts.private ||
+      (!readerHere && !deps.readers.writable) ||
+      (!pairHere && !deps.packs.writable)
+    ) {
+      fail(tab, from, 'files');
+      return;
+    }
+    tab.before = tab.state;
+    const fetching: TabPictures = { ...NO_PICTURES, phase: 'fetching', from, lines: tab.lines };
+    setState(tab, fetching);
+    // The tab waits only once both downloads are asked for: a store that tells at once of the first must not
+    // find the second absent.
+    if (!readerHere && readerFiles(from) !== 'downloading') {
+      deps.readers.download(from);
+    }
+    if (!pairHere && pairFiles(from) !== 'downloading') {
+      deps.packs.download(from);
+    }
+    if (!current(tab) || tab.state !== fetching || tab.run !== null) {
+      // The tab moved on while the stores were told.
+      return;
+    }
+    tab.waiting = from;
+    look(tab, from, true);
+  };
+
+  /** The tabs that wait for a download, told where it stands. */
+  const downloadsMoved = (): void => {
+    if (closed) {
+      return;
+    }
+    for (const tab of [...tabs.values()]) {
+      const from = tab.waiting;
+      if (from !== null && current(tab)) {
+        look(tab, from, false);
+      }
+    }
+  };
+
+  const stopReaders = deps.readers.subscribe(downloadsMoved);
+  const stopPacks = deps.packs.subscribe(downloadsMoved);
+
+  // ---------------------------------------------------------------------------------------------------------
+
   return {
-    stateOf: () => NO_PICTURES,
-    pageGone: () => undefined,
-    onChange: () => () => undefined,
-    translate: () => undefined,
-    showOriginal: () => undefined,
-    readers: createStore<readonly PictureReader[]>([]),
-    writable: false,
-    download: () => undefined,
-    cancel: () => undefined,
-    remove: () => undefined,
-    close: () => undefined,
+    stateOf: (tabId) => tabs.get(tabId)?.state ?? NO_PICTURES,
+
+    pageGone(tabId) {
+      const tab = tabs.get(tabId);
+      if (!tab) {
+        return;
+      }
+      stopRun(tab);
+      tabs.delete(tabId);
+      if (!sameState(tab.state, NO_PICTURES)) {
+        tell(tabId);
+      }
+    },
+
+    onChange(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    translate(tabId, from) {
+      if (closed || !deps.readers.has(from) || !deps.packs.has(from)) {
+        return;
+      }
+      const page = deps.pageOf(tabId);
+      if (page === null) {
+        return;
+      }
+      let tab = tabs.get(tabId);
+      if (tab && tab.page.token !== page.token) {
+        // Another document: what the tab had is forgotten.
+        stopRun(tab);
+        tabs.delete(tabId);
+        tab = undefined;
+      }
+      if (tab) {
+        // The same document, perhaps through a newer door.
+        tab.page = page;
+      } else {
+        tab = {
+          id: tabId,
+          page,
+          state: NO_PICTURES,
+          run: null,
+          waiting: null,
+          before: NO_PICTURES,
+          lines: 0,
+        };
+        tabs.set(tabId, tab);
+      }
+      const { phase, problem } = tab.state;
+      if (phase !== 'none' && phase !== 'done' && phase !== 'failed') {
+        return;
+      }
+      if (phase === 'failed' && problem === 'site') {
+        return;
+      }
+      if (siteBlocked(tab)) {
+        fail(tab, from, 'site');
+        return;
+      }
+      if (readerFiles(from) === 'ready' && pairFiles(from) === 'ready') {
+        startRun(tab, from);
+      } else {
+        fetchFor(tab, from);
+      }
+    },
+
+    showOriginal(tabId) {
+      const tab = tabs.get(tabId);
+      if (closed || !tab) {
+        return;
+      }
+      const boxes = tab.lines > 0 || tab.run !== null;
+      stopRun(tab);
+      tab.lines = 0;
+      setState(tab, NO_PICTURES);
+      if (boxes) {
+        clearPage(tab);
+      }
+    },
+
+    readers: {
+      get: () => deps.readers.get(),
+      subscribe: (listener: (value: readonly PictureReader[]) => void) =>
+        deps.readers.subscribe(listener),
+    },
+    writable: deps.readers.writable,
+
+    download(from) {
+      if (!closed && deps.readers.writable && deps.readers.has(from)) {
+        deps.readers.download(from);
+      }
+    },
+
+    cancel(from) {
+      if (!closed && deps.readers.writable && deps.readers.has(from)) {
+        deps.readers.cancel(from);
+      }
+    },
+
+    remove(from) {
+      if (!closed && deps.readers.writable && deps.readers.has(from)) {
+        deps.readers.remove(from);
+      }
+    },
+
+    close() {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      stopReaders();
+      stopPacks();
+      for (const tab of tabs.values()) {
+        stopRun(tab);
+      }
+      deps.reader.close();
+      deps.readers.close();
+    },
   };
 }
