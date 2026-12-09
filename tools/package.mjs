@@ -1536,7 +1536,8 @@ console.log(
   `Staged ${staged.size} files in ${STAGE}: ${own} of Oriel's own and ${staged.size - own} of the ` +
     `${packages.length} packages the engine needs` +
     `${patched ? ', one of them patched' : ''}, and the list of ${licences.parts} licences. ` +
-    "No zone.js, no mock bridge, no source maps of Oriel's, and Bergamot's two files as they are pinned.",
+    "No zone.js, no mock bridge, no source maps of Oriel's, and Bergamot's two files and ONNX " +
+    "Runtime's two as they are pinned.",
 );
 
 const target = layout(await pack(manifest, electronVersion));
