@@ -12,6 +12,7 @@
  *   run's call, a restore lands after the last write, and a call of a run that was stopped is never sent.
  * - **Oriel never fetches a language unasked.** A page is translated by itself only in a language marked
  *   "always" whose files are here; a private tab and a profile that keeps nothing fetch nothing.
+ * - **A run that fails** puts the page back as it was, and the next run starts with a restore of its own.
  * - **The engine stops twice for one site**, and that site is not translated again until Oriel starts anew.
  *
  * Nothing a page says is trusted or logged. Pure: no Electron, no Node.
@@ -22,7 +23,7 @@ import { MAX_PAGE_CHECKS } from '../ai/check-types';
 import { permissionOrigin } from '../permissions/origin';
 import { createStore } from '../store';
 import { detect } from './detect';
-import { type JobCounts, type JobEnd, PAGE_TRIES, runTabJob } from './tab-job';
+import { type JobCounts, type JobEnd, PAGE_RETRY_MS, PAGE_TRIES, runTabJob } from './tab-job';
 import type { PageDoor, PackState, Probe, TabFacts, Translation, TranslationDeps } from './types';
 
 /** The language every page is translated into, in this version. */
@@ -54,6 +55,8 @@ interface Tab {
   state: TabTranslation;
   /** The tab's calls to its page, one after the other. */
   queue: Promise<unknown>;
+  /** The tab failed in this document: its next run begins with a restore. */
+  restoreFirst: boolean;
 }
 
 /** A state of one tab. */
@@ -163,6 +166,33 @@ export function createTranslation(deps: TranslationDeps): Translation {
   const pageCall = <T>(tab: Tab, signal: AbortSignal, work: () => Promise<T>): Promise<T | null> =>
     enqueue(tab, () => (signal.aborted ? Promise.resolve(null) : settled(work)));
 
+  /** Resolves after `ms`. */
+  const pause = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      deps.timers.setTimeout(resolve, ms);
+    });
+
+  /**
+   * Asks the page, in the tab's turn, to put back what was written under `token`: `PAGE_TRIES` times at most,
+   * `PAGE_RETRY_MS` apart, until it says it did, and while the tab is still in that document.
+   */
+  const restorePage = (tab: Tab, token: string): void => {
+    void enqueue(tab, async () => {
+      for (let tries = 0; tries < PAGE_TRIES; tries += 1) {
+        if (tries > 0) {
+          await pause(PAGE_RETRY_MS);
+        }
+        if (!current(tab) || tab.token !== token) {
+          return;
+        }
+        const door = tab.door;
+        if ((await settled(() => deps.script.restore(door, token))) === true) {
+          return;
+        }
+      }
+    });
+  };
+
   // ---------------------------------------------------------------------------------------------------------
   // A run.
 
@@ -176,6 +206,8 @@ export function createTranslation(deps: TranslationDeps): Translation {
     const run: Run = { controller, from };
     const { signal } = controller;
     const door = tab.door;
+    const restoreFirst = tab.restoreFirst;
+    tab.restoreFirst = false;
     tab.run = run;
     setState(tab, stateOf('working', { from }));
 
@@ -206,7 +238,9 @@ export function createTranslation(deps: TranslationDeps): Translation {
           problem = 'site';
         }
       }
-      setState(tab, { ...tab.state, phase: 'failed', problem });
+      // The page goes back to what it was, and the counts to nothing.
+      setState(tab, stateOf('failed', { from, problem }));
+      restorePage(tab, token);
     };
 
     void runTabJob({
@@ -217,7 +251,10 @@ export function createTranslation(deps: TranslationDeps): Translation {
       page: {
         collect: () => pageCall(tab, signal, () => deps.script.collect(door, token, from)),
         apply: (writes) => pageCall(tab, signal, () => deps.script.apply(door, token, writes)),
+        restore: async () =>
+          (await pageCall(tab, signal, () => deps.script.restore(door, token))) === true,
       },
+      restoreFirst,
       engine: deps.engine,
       check: deps.check,
       checkOn: () => deps.settings.check(),
@@ -301,6 +338,7 @@ export function createTranslation(deps: TranslationDeps): Translation {
     tab.token = token;
     tab.offered = null;
     tab.checks = 0;
+    tab.restoreFirst = false;
     const found = detect(
       probe,
       deps.packs.get().map((pack) => pack.from),
@@ -417,6 +455,7 @@ export function createTranslation(deps: TranslationDeps): Translation {
           waiting: null,
           state: NO_TRANSLATION,
           queue: Promise.resolve(),
+          restoreFirst: false,
         };
         tabs.set(facts.id, tab);
       }
@@ -459,6 +498,10 @@ export function createTranslation(deps: TranslationDeps): Translation {
         setState(tab, stateOf('failed', { from, problem: 'site' }));
         return;
       }
+      if (phase === 'failed') {
+        // Whatever the failure's own restore did, the next run reads the page from its top.
+        tab.restoreFirst = true;
+      }
       if (filesReady(from)) {
         startRun(tab, from);
       } else {
@@ -473,19 +516,17 @@ export function createTranslation(deps: TranslationDeps): Translation {
         return;
       }
       const { phase } = tab.state;
+      if (phase === 'failed') {
+        // The failure asked for the original already: ask once more, and the phase stays.
+        restorePage(tab, token);
+        return;
+      }
       if (phase !== 'working' && phase !== 'translated') {
         return;
       }
       stopRun(tab);
       setState(tab, resting(tab));
-      const door = tab.door;
-      void enqueue(tab, async () => {
-        for (let tries = 0; tries < PAGE_TRIES && current(tab); tries += 1) {
-          if ((await settled(() => deps.script.restore(door, token))) === true) {
-            return;
-          }
-        }
-      });
+      restorePage(tab, token);
     },
 
     languages,
