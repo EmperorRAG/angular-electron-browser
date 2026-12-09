@@ -6,8 +6,12 @@
  * hold, how much of the engine's time it gets, and whether main lets it in at all. A conversation is plain data
  * (turns of text and their token counts), so it outlives the model in memory and costs nothing while it rests.
  *
- * Nothing a page sent, and nothing the model wrote, is ever logged or put in an error: every error that leaves
- * this module says which rule was broken and no more.
+ * The checks of translated sentences that main gives (`check`, `checks.ts`) take the same single line to the
+ * engine, in a place of their own, and are held to the same: main hears whose text it is before the engine
+ * reads it. A check keeps nothing once it is answered.
+ *
+ * Nothing a page sent, nothing main gave to check, and nothing the model wrote, is ever logged or put in an
+ * error: every error that leaves this module says which rule was broken and no more.
  *
  * Pure: the engine, the line to main and the clock are handed in.
  */
