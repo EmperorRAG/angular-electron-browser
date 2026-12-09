@@ -5,6 +5,11 @@
  * a call with the document's own token. Like the text's calls, each one checks what it finds, does a bounded
  * amount of work and answers plain data.
  *
+ * `pictures` lists, in document order, the pictures that have no overlay and that were not gone through: a
+ * picture is gone through once `pixels` was asked for it, whatever it answered, until `clear`. So each run
+ * reads the next ones. For an `<img>` the mark holds for the address it was listed with: one that shows
+ * another address since (a lazy page swaps its placeholder for the picture) is listed again, under its id.
+ *
  * What it makes:
  * - for each `pixels`, a canvas of its own, which never joins the page and is emptied afterwards;
  * - for each `overlay`, one host element after the picture (after its `<picture>` when it has one) with an
@@ -265,6 +270,12 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
   const ids = new WeakMap<Element, number>();
   const listed = new Map<number, Listed>();
   const overlays = new Map<number, Overlay>();
+  /**
+   * The pictures gone through since the last `clear`: each one `pixels` was asked for, whatever it answered,
+   * with the `currentSrc` it was listed with. A picture that was skipped, or read and found without text, has
+   * no overlay, and without this mark every call would list the same first ones again.
+   */
+  let goneThrough = new WeakMap<Element, string>();
   let sheet: CSSStyleSheet | null = null;
   let watch: SizeWatch | null = null;
   /** How many overlays watch each element. */
@@ -349,7 +360,7 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
         continue;
       }
       const id = ids.get(element);
-      if (id !== undefined && overlays.has(id)) {
+      if ((id !== undefined && overlays.has(id)) || goneThrough.get(element) === srcOf(element)) {
         continue;
       }
       const own = listable(element);
@@ -399,7 +410,11 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
       return null;
     }
     const picture = listed.get(id);
-    if (picture === undefined || !isSame(picture)) {
+    if (picture === undefined) {
+      return GONE;
+    }
+    goneThrough.set(picture.element, picture.src);
+    if (!isSame(picture)) {
       return GONE;
     }
     const own = ownSize(picture.element);
@@ -577,6 +592,7 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     for (const id of overlays.keys()) {
       remove(id);
     }
+    goneThrough = new WeakMap();
     stopWatching();
     return true;
   }

@@ -376,6 +376,74 @@ describe('pictures', () => {
     expect(second.more).toBe(false);
   });
 
+  it('lists the next pictures once the first ones were gone through, and all again after clear', () => {
+    page(Array.from({ length: 30 }, (_, index) => img(`p${index}`)).join(''));
+    const oriel = script();
+    const first = list(oriel);
+    expect(first.more).toBe(true);
+    for (const picture of first.pictures) {
+      oriel.pixels('t', picture.id);
+    }
+    const second = list(oriel);
+    expect(names(second)).toEqual(Array.from({ length: 6 }, (_, index) => `p${index + 24}`));
+    expect(second.more).toBe(false);
+    for (const picture of second.pictures) {
+      oriel.pixels('t', picture.id);
+    }
+    expect(list(oriel)).toEqual({ pictures: [], more: false });
+    expect(oriel.clear('t')).toBe(true);
+    expect(list(oriel)).toEqual(first);
+  });
+
+  it('does not list again a picture whose pixels were tainted, gone or empty', () => {
+    page(`${img('foreign', 800, 800, 'data-foreign')}${img('gone')}${img('empty')}${img('other')}`);
+    const oriel = script();
+    expect(names(list(oriel))).toEqual(['foreign', 'gone', 'empty', 'other']);
+    const [, gone, empty] = [...document.images];
+    gone?.remove();
+    empty?.setAttribute('data-loading', '');
+    expect([1, 2, 3].map((id) => oriel.pixels('t', id))).toEqual([
+      { ok: false, why: 'tainted' },
+      { ok: false, why: 'gone' },
+      { ok: false, why: 'empty' },
+    ]);
+    if (gone !== undefined) {
+      document.body.append(gone);
+    }
+    empty?.removeAttribute('data-loading');
+    expect(names(list(oriel))).toEqual(['other']);
+    // Ids that are no id, or that were never listed, mark nothing.
+    expect(oriel.pixels('t', '4')).toBeNull();
+    expect(oriel.pixels('t', 99)).toEqual({ ok: false, why: 'gone' });
+    expect(names(list(oriel))).toEqual(['other']);
+  });
+
+  it('lists again, under its id, an <img> that shows another address since it was gone through', () => {
+    page(`${img('placeholder')}${img('next')}`);
+    const oriel = script();
+    list(oriel);
+    expect(oriel.pixels('t', 1)).toMatchObject({ ok: true });
+    expect(list(oriel).pictures.map((picture) => picture.id)).toEqual([2]);
+    document.images[0]?.setAttribute('data-current', address('real'));
+    expect(list(oriel).pictures.map((picture) => [picture.id, picture.url])).toEqual([
+      [1, address('real')],
+      [2, address('next')],
+    ]);
+    expect(oriel.pixels('t', 1)).toMatchObject({ ok: true });
+    expect(list(oriel).pictures.map((picture) => picture.id)).toEqual([2]);
+  });
+
+  it('marks a listed <img> whose address changed before pixels with the address it was listed with', () => {
+    page(img('a'));
+    const oriel = script();
+    list(oriel);
+    document.images[0]?.setAttribute('data-current', address('b'));
+    expect(oriel.pixels('t', 1)).toEqual({ ok: false, why: 'gone' });
+    expect(list(oriel).pictures).toMatchObject([{ id: 1, url: address('b') }]);
+    document.images[0]?.setAttribute('data-current', address('a'));
+    expect(list(oriel).pictures).toEqual([]);
+  });
+
   it('says there may be more when its time is up, and asks the clock only now and then', () => {
     page(Array.from({ length: 200 }, () => img('small', 800, 800, 'data-shown="50x50"')).join(''));
     const asked: number[] = [];
