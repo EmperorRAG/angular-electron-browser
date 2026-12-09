@@ -29,6 +29,17 @@ const READER = {
   })),
 };
 
+/** The tests' catalogue with the byte 0xff in the detector's address, where no UTF-8 text can have it. */
+function notUtf8(): Uint8Array {
+  const [detector, ...others] = READER.parts;
+  const text = JSON.stringify([
+    { ...READER, parts: [{ ...detector, url: `${detector?.url ?? ''}-@` }, ...others] },
+  ]);
+  const bytes = new TextEncoder().encode(text);
+  bytes[text.indexOf('-@') + 1] = 0xff;
+  return bytes;
+}
+
 function written(name: string, text: string | Uint8Array): string {
   const file = path.join(root, name);
   writeFileSync(file, text);
@@ -56,11 +67,9 @@ describe('readerCatalogueFrom', () => {
       written('not-json.json', '[{'),
       written('wrong.json', JSON.stringify([{ ...READER, from: 'JA' }])),
       written('large.json', JSON.stringify([READER]).padEnd(64 * 1024 + 1, ' ')),
-      // Not UTF-8: a byte that begins no character.
-      written(
-        'not-utf8.json',
-        new Uint8Array([...new TextEncoder().encode(JSON.stringify([READER])), 0x20, 0xff]),
-      ),
+      // Not UTF-8: a byte that begins no character, in an address that would be taken with a character
+      // put in its place.
+      written('not-utf8.json', notUtf8()),
       written('empty.json', ''),
       root,
     ];

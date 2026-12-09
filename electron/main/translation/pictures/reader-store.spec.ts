@@ -196,17 +196,24 @@ let count = 0;
 const open: Readers[] = [];
 /**
  * Runs once, the next time the record of what was hashed is read: a file's record is read after its stats are
- * taken and before it is opened, so this is the instant between Oriel's look at a file and its use of it.
+ * taken and before it is opened, so this is the instant between Oriel's look at a file and its use of it. With
+ * `passing`, that many reads go by first: `files` looks at the reader's files one by one, in their order.
  */
 let between: (() => void) | null = null;
+let passing = 0;
 
 beforeEach(() => {
   folder = path.join(root, `case-${++count}`, 'pictures');
   const inner = createMemoryStorage().file('pictures');
   between = null;
+  passing = 0;
   record = {
     read() {
       const value = inner.read();
+      if (between && passing > 0) {
+        passing -= 1;
+        return value;
+      }
       const run = between;
       between = null;
       run?.();
@@ -723,6 +730,16 @@ describe('close', () => {
     const readers = await downloaded();
     readers.close();
     expect(await readers.files('ja')).toBeNull();
+    expect(JAPANESE.every((each) => existsSync(fileOf(each.part)))).toBe(true);
+  });
+
+  it('gives no files when it comes while the last of them is read', async () => {
+    const readers = await downloaded();
+    // The vocabulary's look is the fourth: the other three have been read by then.
+    passing = 3;
+    between = () => readers.close();
+    expect(await readers.files('ja')).toBeNull();
+    expect(between).toBeNull();
     expect(JAPANESE.every((each) => existsSync(fileOf(each.part)))).toBe(true);
   });
 });

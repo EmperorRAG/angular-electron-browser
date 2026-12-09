@@ -94,6 +94,9 @@ export function sameReader(one: PictureReader, other: PictureReader): boolean {
 /**
  * The whole of a kept file, when it is a file of the part's size and no link, and its bytes hash to the part's
  * pin. `null` when it cannot be read so; `'wrong'` when it was read whole and is not the pinned file.
+ *
+ * The hash is what holds the bytes to the pin: whatever happens to the file while it is read, what is handed on
+ * is what hashed. The look at its size only spares reading a file that cannot be the pinned one.
  */
 async function readPinned(file: string, part: ReaderPart): Promise<Uint8Array | 'wrong' | null> {
   let handle: FileHandle;
@@ -114,10 +117,6 @@ async function readPinned(file: string, part: ReaderPart): Promise<Uint8Array | 
         return null;
       }
       at += bytesRead;
-    }
-    // Grown while it was read: these may not be the file's whole bytes.
-    if ((await handle.stat()).size !== part.sizeBytes) {
-      return null;
     }
     return createHash('sha256').update(bytes).digest('hex') === part.sha256 ? bytes : 'wrong';
   } catch {
