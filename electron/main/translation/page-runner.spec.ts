@@ -172,6 +172,54 @@ describe('probe', () => {
   });
 });
 
+describe('find', () => {
+  it('sends the call alone, without the script, and answers what passes the guard', async () => {
+    const { script, reads } = setup();
+    const { door, codes } = fakeDoor(() => ({ fresh: false, lang: 'de', sample: 'Hallo' }));
+    expect(await script.find(door, 'tok')).toEqual({ fresh: false, lang: 'de', sample: 'Hallo' });
+    expect(codes).toEqual([callCode('probe', ['tok'])]);
+    expect(codes[0]).not.toContain(SOURCE);
+    // It does not even read the script's text.
+    expect(reads()).toBe(0);
+  });
+
+  it('puts no script into a document that has none, and answers null there', async () => {
+    const { script } = setup();
+    const globals: Record<string, unknown> = {};
+    const door: PageDoor = { run: (code) => Promise.resolve(runInWorld(code, globals)) };
+    expect(await script.find(door, 'tok')).toBeNull();
+    expect(globals['__oriel']).toBeUndefined();
+  });
+
+  it('reads an answer that says fresh as null: no document took a token from it', async () => {
+    const { script } = setup();
+    expect(
+      await script.find(fakeDoor(() => ({ fresh: true, lang: 'de', sample: '' })).door, 'tok'),
+    ).toBeNull();
+  });
+
+  it('answers null for another document, for what fails the guard, and for a door that rejects', async () => {
+    const { script } = setup();
+    expect(await script.find(fakeDoor(() => null).door, 'tok')).toBeNull();
+    expect(
+      await script.find(
+        fakeDoor(() => ({ fresh: false, lang: 'de', sample: '', x: 1 })).door,
+        'tok',
+      ),
+    ).toBeNull();
+    expect(await script.find({ run: () => Promise.reject(new Error('gone')) }, 'tok')).toBeNull();
+  });
+
+  it('answers null after the call time', async () => {
+    const { script, clock } = setup();
+    const find = script.find({ run: () => new Promise(() => undefined) }, 'tok');
+    await settle();
+    expect(clock.delays()).toEqual([PAGE_LIMITS.callMs]);
+    clock.fire();
+    expect(await find).toBeNull();
+  });
+});
+
 describe('a call that does not come back', () => {
   it('answers null after the call time, and drops a late answer', async () => {
     const { script, clock } = setup();
