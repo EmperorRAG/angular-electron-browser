@@ -2,8 +2,17 @@ import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 
 import { PAGE_LIMITS } from '../../page-script/page-shapes';
+import { PICTURE_LIMITS, type Shown, type ShownLine } from '../../page-script/picture-shapes';
 import type { Timers } from '../ipc/throttle';
-import { callCode, createPageScript, DOCUMENTS_KEPT, probeCode } from './page-runner';
+import { PNG_DATA_URL } from './page-answers';
+import {
+  callCode,
+  createPageScript,
+  createPictureCalls,
+  DOCUMENTS_KEPT,
+  probeCode,
+  shownToSend,
+} from './page-runner';
 import type { PageDoor, Unit, Write } from './types';
 
 /** Timers that run when they are told to. */
@@ -627,5 +636,337 @@ describe('a door into a document that has gone', () => {
       process.off('unhandledRejection', note);
     }
     expect(unhandled).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------
+// Pictures.
+
+function pictureSetup() {
+  const clock = fakeTimers();
+  return { calls: createPictureCalls({ timers: clock.timers }), clock };
+}
+
+/** A PNG's first bytes, which say `width` by `height`, as a data URL. */
+function pngData(
+  width: number,
+  height: number,
+): { readonly data: string; readonly bytes: Uint8Array } {
+  const head = Buffer.alloc(36);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(head, 0);
+  head.writeUInt32BE(13, 8);
+  head.write('IHDR', 12, 'ascii');
+  head.writeUInt32BE(width, 16);
+  head.writeUInt32BE(height, 20);
+  return { data: PNG_DATA_URL + head.toString('base64'), bytes: new Uint8Array(head) };
+}
+
+const line = (x: number, y: number, text: string, w = 10, h = 10): ShownLine => ({
+  x,
+  y,
+  w,
+  h,
+  text,
+});
+const shown = (lines: readonly ShownLine[], over: Partial<Shown> = {}): Shown => ({
+  id: 4,
+  width: 100,
+  height: 200,
+  lang: 'en',
+  lines,
+  ...over,
+});
+
+describe('the code main sends for pictures', () => {
+  it('writes each call as the call alone, with its arguments as JSON text', () => {
+    expect(callCode('pictures', ['tok'])).toBe(
+      'globalThis.__oriel ? globalThis.__oriel.pictures("tok") : null',
+    );
+    expect(callCode('pixels', ['tok', 3])).toBe(
+      'globalThis.__oriel ? globalThis.__oriel.pixels("tok", 3) : null',
+    );
+    expect(callCode('clear', ['tok'])).toBe(
+      'globalThis.__oriel ? globalThis.__oriel.clear("tok") : null',
+    );
+  });
+
+  it('answers null where the document has no script', () => {
+    for (const code of [
+      callCode('pictures', ['tok']),
+      callCode('pixels', ['tok', 1]),
+      callCode('overlay', ['tok', shown([line(0, 0, 'a')])]),
+      callCode('clear', ['tok']),
+    ]) {
+      expect(runInWorld(code)).toBeNull();
+    }
+  });
+
+  it('hands an overlay to the script as plain data, its texts exactly as they were', () => {
+    const texts = [
+      '<b>cat</b>',
+      '</script><script>alert(1)</script>',
+      `line${String.fromCharCode(0x2028)}and${String.fromCharCode(0x2029)}paragraph`,
+      '"); globalThis.hacked = true; ("',
+    ];
+    let received: unknown = null;
+    const context = {
+      __oriel: {
+        overlay: (token: unknown, value: unknown) => {
+          received = { token, value };
+          return true;
+        },
+      },
+    };
+    const sent = shownToSend(shown(texts.map((text, index) => line(0, index * 10, text))));
+    expect(runInWorld(callCode('overlay', ['tok', sent]), context)).toBe(true);
+    expect(received).toEqual({ token: 'tok', value: sent });
+    expect('hacked' in context).toBe(false);
+  });
+});
+
+describe('shownToSend', () => {
+  it('rebuilds an overlay field by field, and keeps nothing more', () => {
+    const extra = { ...line(1, 2, 'hello'), colour: 'red' };
+    const given = { ...shown([extra]), from: 'ja' };
+    const sent = shownToSend(given);
+    expect(sent).toEqual(shown([line(1, 2, 'hello')]));
+    expect(sent).not.toBe(given);
+    expect(Object.keys(sent ?? {})).toEqual(['id', 'width', 'height', 'lang', 'lines']);
+    expect(Object.keys(sent?.lines[0] ?? {})).toEqual(['x', 'y', 'w', 'h', 'text']);
+  });
+
+  it('sends nothing for an id, a size or a language the script does not take', () => {
+    const lines = [line(0, 0, 'a')];
+    for (const over of [
+      { id: -1 },
+      { id: 1.5 },
+      { width: 0 },
+      { height: PICTURE_LIMITS.side + 1 },
+      { width: Number.NaN },
+      { lang: 'english' },
+      { lang: '' },
+      { lang: 'EN' },
+    ]) {
+      expect(shownToSend(shown(lines, over)), JSON.stringify(over)).toBeNull();
+    }
+    expect(shownToSend(shown(lines, { width: PICTURE_LIMITS.side }))).not.toBeNull();
+  });
+
+  it('drops a line whose box is not whole pixels inside the picture', () => {
+    const inside = line(90, 190, 'in');
+    for (const bad of [
+      line(91, 0, 'past the right'),
+      line(0, 191, 'past the bottom'),
+      line(-1, 0, 'left of it'),
+      line(0.5, 0, 'half a pixel'),
+      line(0, 0, 'no width', 0),
+      line(0, 0, 'no height', 10, 0),
+      line(Number.NaN, 0, 'not a number'),
+      { ...line(0, 0, 'x'), text: 5 as unknown as string },
+    ]) {
+      expect(shownToSend(shown([bad, inside]))?.lines, bad.text).toEqual([inside]);
+    }
+  });
+
+  it('cuts a text to its length, trims it, never splits a pair, and drops an empty one', () => {
+    const max = PICTURE_LIMITS.lineLength;
+    const sent = shownToSend(
+      shown([
+        line(0, 0, 'x'.repeat(max + 5)),
+        line(0, 10, `  ${'y'.repeat(max)}  `),
+        line(0, 20, `${'z'.repeat(max - 1)}\u{1F600}`),
+        line(0, 30, '   '),
+        line(0, 40, ''),
+      ]),
+    );
+    expect(sent?.lines.map((each) => each.text)).toEqual([
+      'x'.repeat(max),
+      'y'.repeat(max),
+      'z'.repeat(max - 1),
+    ]);
+  });
+
+  it('sends at most the lines one overlay holds, and nothing when no line is left', () => {
+    const many = Array.from({ length: PICTURE_LIMITS.lines + 5 }, (_, index) =>
+      line(0, index, `line ${index}`, 1, 1),
+    );
+    const sent = shownToSend(shown(many));
+    expect(sent?.lines).toHaveLength(PICTURE_LIMITS.lines);
+    expect(sent?.lines[PICTURE_LIMITS.lines - 1]?.text).toBe(`line ${PICTURE_LIMITS.lines - 1}`);
+    expect(shownToSend(shown([]))).toBeNull();
+    expect(shownToSend(shown([line(0, 0, ' ')]))).toBeNull();
+  });
+});
+
+describe('pictures', () => {
+  it('sends the call alone and answers what passes the guard', async () => {
+    const { calls, clock } = pictureSetup();
+    const answer = {
+      pictures: [{ id: 1, kind: 'img', url: 'https://pics.test/1.png', width: 800, height: 1200 }],
+      more: true,
+    };
+    const { door, codes } = fakeDoor(() => answer);
+    expect(await calls.pictures(door, 'tok')).toEqual(answer);
+    expect(codes).toEqual([callCode('pictures', ['tok'])]);
+    expect(clock.delays()).toEqual([]);
+  });
+
+  it('answers null for another document and for what fails the guard', async () => {
+    const { calls } = pictureSetup();
+    expect(await calls.pictures(fakeDoor(() => null).door, 'tok')).toBeNull();
+    const twice = {
+      pictures: [
+        { id: 1, kind: 'canvas', url: null, width: 200, height: 200 },
+        { id: 1, kind: 'canvas', url: null, width: 200, height: 200 },
+      ],
+      more: false,
+    };
+    expect(await calls.pictures(fakeDoor(() => twice).door, 'tok')).toBeNull();
+  });
+
+  it('has the time of a call', async () => {
+    const { calls, clock } = pictureSetup();
+    const asked = calls.pictures({ run: () => new Promise(() => undefined) }, 'tok');
+    await settle();
+    expect(clock.delays()).toEqual([PAGE_LIMITS.callMs]);
+    clock.fire();
+    expect(await asked).toBeNull();
+  });
+});
+
+describe('pixels', () => {
+  it('sends the call with the id and answers the PNG bytes', async () => {
+    const { calls } = pictureSetup();
+    const { data, bytes } = pngData(300, 200);
+    const { door, codes } = fakeDoor(() => ({ ok: true, width: 300, height: 200, data }));
+    expect(await calls.pixels(door, 'tok', 7)).toEqual({
+      ok: true,
+      width: 300,
+      height: 200,
+      bytes,
+    });
+    expect(codes).toEqual([callCode('pixels', ['tok', 7])]);
+  });
+
+  it('answers why there are no pixels', async () => {
+    const { calls } = pictureSetup();
+    for (const why of ['tainted', 'gone', 'empty'] as const) {
+      expect(await calls.pixels(fakeDoor(() => ({ ok: false, why })).door, 'tok', 1)).toEqual({
+        ok: false,
+        why,
+      });
+    }
+  });
+
+  it('answers null for another document and for what fails the guard', async () => {
+    const { calls } = pictureSetup();
+    const { data } = pngData(300, 200);
+    expect(await calls.pixels(fakeDoor(() => null).door, 'tok', 1)).toBeNull();
+    expect(
+      await calls.pixels(
+        fakeDoor(() => ({ ok: true, width: 300, height: 201, data })).door,
+        'tok',
+        1,
+      ),
+    ).toBeNull();
+  });
+
+  it('asks nothing for an id that is not a count', async () => {
+    const { calls } = pictureSetup();
+    const { door, codes } = fakeDoor(() => ({ ok: false, why: 'gone' }));
+    for (const id of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(await calls.pixels(door, 'tok', id), String(id)).toBeNull();
+    }
+    expect(codes).toEqual([]);
+  });
+
+  it('has a time of its own, longer than a call', async () => {
+    const { calls, clock } = pictureSetup();
+    const asked = calls.pixels({ run: () => new Promise(() => undefined) }, 'tok', 1);
+    await settle();
+    expect(clock.delays()).toEqual([PICTURE_LIMITS.pixelsMs]);
+    clock.fire();
+    expect(await asked).toBeNull();
+  });
+});
+
+describe('overlay', () => {
+  it('sends the overlay as main holds it to the limits, and answers shown or gone', async () => {
+    const { calls } = pictureSetup();
+    const given = shown([line(0, 0, '  hello  '), line(0, 0, 'past', 200)]);
+    for (const answer of [true, false]) {
+      const { door, codes } = fakeDoor(() => answer);
+      expect(await calls.overlay(door, 'tok', given)).toBe(answer);
+      expect(codes).toEqual([callCode('overlay', ['tok', shown([line(0, 0, 'hello')])])]);
+    }
+  });
+
+  it('sends nothing, and answers null, when there is nothing it may show', async () => {
+    const { calls } = pictureSetup();
+    const { door, codes } = fakeDoor(() => true);
+    expect(await calls.overlay(door, 'tok', shown([]))).toBeNull();
+    expect(await calls.overlay(door, 'tok', shown([line(0, 0, 'a')], { lang: 'x' }))).toBeNull();
+    expect(codes).toEqual([]);
+  });
+
+  it('answers null for another document and for what fails the guard', async () => {
+    const { calls } = pictureSetup();
+    for (const answer of [null, 'true', 1, { shown: true }]) {
+      expect(
+        await calls.overlay(fakeDoor(() => answer).door, 'tok', shown([line(0, 0, 'a')])),
+        String(answer),
+      ).toBeNull();
+    }
+  });
+});
+
+describe('clear', () => {
+  it('sends the call alone and answers what the script says', async () => {
+    const { calls } = pictureSetup();
+    const { door, codes } = fakeDoor(() => true);
+    expect(await calls.clear(door, 'tok')).toBe(true);
+    expect(codes).toEqual([callCode('clear', ['tok'])]);
+    expect(await calls.clear(fakeDoor(() => false).door, 'tok')).toBe(false);
+  });
+
+  it('answers false for another document, for what fails the guard, and after the time', async () => {
+    const { calls, clock } = pictureSetup();
+    expect(await calls.clear(fakeDoor(() => null).door, 'tok')).toBe(false);
+    expect(await calls.clear(fakeDoor(() => 'true').door, 'tok')).toBe(false);
+    const asked = calls.clear({ run: () => new Promise(() => undefined) }, 'tok');
+    await settle();
+    expect(clock.delays()).toEqual([PAGE_LIMITS.callMs]);
+    clock.fire();
+    expect(await asked).toBe(false);
+  });
+});
+
+describe('the picture calls and a door that fails', () => {
+  it('answer null, or false, when the door rejects or throws at once, and clear their timers', async () => {
+    const { calls, clock } = pictureSetup();
+    const rejects: PageDoor = { run: () => Promise.reject(new Error('WebFrame was removed')) };
+    const throws: PageDoor = {
+      run: () => {
+        throw new Error('gone');
+      },
+    };
+    for (const door of [rejects, throws]) {
+      expect(await calls.pictures(door, 'tok')).toBeNull();
+      expect(await calls.pixels(door, 'tok', 1)).toBeNull();
+      expect(await calls.overlay(door, 'tok', shown([line(0, 0, 'a')]))).toBeNull();
+      expect(await calls.clear(door, 'tok')).toBe(false);
+    }
+    expect(clock.delays()).toEqual([]);
+  });
+
+  it("are the page script's too", async () => {
+    const { script } = setup();
+    const { door, codes } = fakeDoor(() => true);
+    expect(await script.clear(door, 'tok')).toBe(true);
+    expect(await script.overlay(door, 'tok', shown([line(0, 0, 'a')]))).toBe(true);
+    expect(codes).toEqual([
+      callCode('clear', ['tok']),
+      callCode('overlay', ['tok', shown([line(0, 0, 'a')])]),
+    ]);
   });
 });

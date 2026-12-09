@@ -20,11 +20,7 @@ import {
   type Probe,
   type Unit,
 } from '../../page-script/page-shapes';
-import {
-  type Picture,
-  PICTURE_LIMITS,
-  type PictureList,
-} from '../../page-script/picture-shapes';
+import { type Picture, PICTURE_LIMITS, type PictureList } from '../../page-script/picture-shapes';
 import type { PixelsRead } from './pictures/types';
 
 /** The most parts a unit can have: each of its texts, and each inline element opened and closed. */
@@ -189,8 +185,7 @@ const isPixels = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
 
 /** A side of what `pixels` hands over: at least 1, at most `PICTURE_LIMITS.side`. */
-const isSide = (value: unknown): value is number =>
-  isPixels(value) && value <= PICTURE_LIMITS.side;
+const isSide = (value: unknown): value is number => isPixels(value) && value <= PICTURE_LIMITS.side;
 
 /**
  * A picture's address as the script gives it: a string of at most `PICTURE_LIMITS.urlLength` characters that
@@ -214,7 +209,12 @@ function readPicture(value: unknown): Picture | null {
     return null;
   }
   const [id, kind, rawUrl, width, height] = read;
-  if (!isCount(id) || (kind !== 'img' && kind !== 'canvas') || !isPixels(width) || !isPixels(height)) {
+  if (
+    !isCount(id) ||
+    (kind !== 'img' && kind !== 'canvas') ||
+    !isPixels(width) ||
+    !isPixels(height)
+  ) {
     return null;
   }
   if (rawUrl === null) {
@@ -252,7 +252,9 @@ export function readPictureList(value: unknown): PictureList | null {
 export const PNG_DATA_URL = 'data:image/png;base64,';
 
 /** A PNG's signature, then its first chunk: thirteen bytes of `IHDR`. */
-const PNG_START = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52];
+const PNG_START = [
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
+];
 /** The signature and the whole `IHDR` chunk: its length, type, thirteen bytes and check. */
 const PNG_HEAD_BYTES = 8 + 4 + 4 + 13 + 4;
 

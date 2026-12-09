@@ -72,14 +72,7 @@ const GLOBAL = 'globalThis.__oriel';
 
 /** The script's functions that main calls. */
 export type ScriptCall =
-  | 'probe'
-  | 'collect'
-  | 'apply'
-  | 'restore'
-  | 'pictures'
-  | 'pixels'
-  | 'overlay'
-  | 'clear';
+  'probe' | 'collect' | 'apply' | 'restore' | 'pictures' | 'pixels' | 'overlay' | 'clear';
 
 /** A call to the script, written to answer `null` where the document has no script. */
 export function callCode(name: ScriptCall, args: readonly unknown[]): string {
@@ -153,7 +146,8 @@ function lineToSend(line: ShownLine, width: number, height: number): ShownLine |
  */
 export function shownToSend(shown: Shown): Shown | null {
   const { id, width, height, lang } = shown;
-  const isSide = (side: number): boolean => isCount(side) && side >= 1 && side <= PICTURE_LIMITS.side;
+  const isSide = (side: number): boolean =>
+    isCount(side) && side >= 1 && side <= PICTURE_LIMITS.side;
   if (!isCount(id) || !isSide(width) || !isSide(height) || !isLanguageCode(lang)) {
     return null;
   }
