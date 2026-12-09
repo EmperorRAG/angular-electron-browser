@@ -120,6 +120,22 @@ describe('settings', () => {
     expect(sanitizeSettings({}, chosen).aiModel).toBe('gemma-4-e2b');
   });
 
+  it('offers to translate pages, and leaves the model’s check off, until the person says otherwise', () => {
+    expect(DEFAULT_SETTINGS.translationOffer).toBe(true);
+    expect(DEFAULT_SETTINGS.translationCheck).toBe(false);
+    expect(sanitizeSettings({ translationOffer: false }).translationOffer).toBe(false);
+    expect(sanitizeSettings({ translationCheck: true }).translationCheck).toBe(true);
+    // Only a real boolean changes either: a file on disk that says anything else leaves the base value.
+    const changed = { ...DEFAULT_SETTINGS, translationOffer: false, translationCheck: true };
+    for (const claimed of ['true', 'false', 0, 1, 'yes', null, {}, []]) {
+      expect(sanitizeSettings({ translationOffer: claimed }).translationOffer).toBe(true);
+      expect(sanitizeSettings({ translationCheck: claimed }).translationCheck).toBe(false);
+      expect(sanitizeSettings({ translationOffer: claimed }, changed).translationOffer).toBe(false);
+      expect(sanitizeSettings({ translationCheck: claimed }, changed).translationCheck).toBe(true);
+    }
+    expect(sanitizeSettings({}, changed)).toEqual(changed);
+  });
+
   it('keeps the base value of a field that is missing or wrong', () => {
     const base = { ...DEFAULT_SETTINGS, restoreTabs: false, appearance: 'light' as const };
     expect(sanitizeSettings({ homepage: 7, appearance: 'pink' }, base)).toEqual(base);

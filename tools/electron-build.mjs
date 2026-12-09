@@ -1,19 +1,28 @@
 // Bundles the Electron side of the browser:
-//   electron/main/main.ts          -> dist/electron/main.js      (main process, Node 24)
-//   electron/preload/ui-preload.ts -> dist/electron/preload.js   (the window UI's preload)
-//   electron/ai-host/main.ts       -> dist/electron/ai-host.js   (the utility process that runs the language model)
+//   electron/main/main.ts               -> dist/electron/main.js            (main process, Node 24)
+//   electron/preload/ui-preload.ts      -> dist/electron/preload.js         (the window UI's preload)
+//   electron/ai-host/main.ts            -> dist/electron/ai-host.js         (the utility process that runs the language model)
+//   electron/preload/engine-preload.ts  -> dist/electron/engine-preload.js  (the translation engine view's preload)
+//   electron/engines/engine-page.ts     -> dist/engines/engine.js           (the engine view's page, oriel://engines/)
+//   electron/page-script/page-script.ts -> dist/electron/page-script.js     (what main runs in a web page to translate it)
 //
 //   npm run build:electron                 production bundles
 //   node tools/electron-build.mjs --dev    source maps and __ORIEL_DEV__ (tools/dev.mjs watches with these)
 //
-// The preload is ONE CommonJS file built for the "browser" platform on purpose: a sandboxed preload may require
+// A preload is ONE CommonJS file built for the "browser" platform on purpose: a sandboxed preload may require
 // only `electron`, so an import from Node fails this build instead of failing when the window opens.
 //
 // The AI host leaves the engine's library (`node-llama-cpp`) out of its bundle: that library is an ES module
 // with native files beside it, so the host loads it from node_modules when it runs.
 //
+// The engine's page and the page script are each ONE classic script for a browser, imports none: the page is
+// loaded by engine.html after Mozilla's script, and main runs the page script's text in a page's isolated world.
+// So the page script has no source map in a development build either: a line that names one would be part of
+// the text main runs.
+//
 // The icon files that a run shows itself go beside the bundles, in dist/electron/icons/: the main process
-// finds them from where it runs (electron/main/windows/app-icon.ts says which run shows which).
+// finds them from where it runs (electron/main/windows/app-icon.ts says which run shows which). The engine
+// view's page and Bergamot's two files (vendor/bergamot/, never edited) go beside engine.js, in dist/engines/.
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { build, context } from 'esbuild';
@@ -21,11 +30,26 @@ import { build, context } from 'esbuild';
 const OUT = 'dist/electron';
 /** Made by `npm run app-icon`, and committed. The .icns is not among them: only a package uses that one. */
 const ICONS = ['oriel.png', 'oriel-mac.png', 'oriel.ico'];
+/** The folder `oriel://engines/` is served from (`ENGINES_ROOT` in electron/main/paths.ts). */
+const ENGINES_OUT = 'dist/engines';
+/** What the engine view loads besides engine.js, copied as it is: the page, and Mozilla's script and binary. */
+const ENGINE_FILES = [
+  'electron/engines/engine.html',
+  'vendor/bergamot/bergamot-translator.js',
+  'vendor/bergamot/bergamot-translator.wasm',
+];
 
 export function copyIcons() {
   mkdirSync(`${OUT}/icons`, { recursive: true });
   for (const name of ICONS) {
     copyFileSync(`electron/icons/${name}`, `${OUT}/icons/${name}`);
+  }
+}
+
+export function copyEngines() {
+  mkdirSync(ENGINES_OUT, { recursive: true });
+  for (const file of ENGINE_FILES) {
+    copyFileSync(file, `${ENGINES_OUT}/${file.slice(file.lastIndexOf('/') + 1)}`);
   }
 }
 
@@ -39,6 +63,15 @@ export function targets(dev = false) {
     logLevel: 'info',
     sourcemap: dev ? 'linked' : false,
     define: { __ORIEL_DEV__: String(dev) },
+  };
+  /** One classic script for a page: no module system, nothing left out of the bundle. */
+  const script = {
+    ...shared,
+    format: 'iife',
+    external: [],
+    platform: 'browser',
+    target: 'chrome156',
+    tsconfig: 'electron/tsconfig.engines.json',
   };
   return {
     main: {
@@ -66,12 +99,33 @@ export function targets(dev = false) {
       tsconfig: 'electron/tsconfig.ai-host.json',
       external: ['electron', 'node-llama-cpp'],
     },
+    enginePreload: {
+      ...shared,
+      entryPoints: ['electron/preload/engine-preload.ts'],
+      outfile: `${OUT}/engine-preload.js`,
+      platform: 'browser',
+      target: 'chrome156',
+      tsconfig: 'electron/tsconfig.preload.json',
+    },
+    enginePage: {
+      ...script,
+      entryPoints: ['electron/engines/engine-page.ts'],
+      outfile: `${ENGINES_OUT}/engine.js`,
+    },
+    pageScript: {
+      ...script,
+      entryPoints: ['electron/page-script/page-script.ts'],
+      outfile: `${OUT}/page-script.js`,
+      // Main runs this file's text: no line of it may name a source map, in development either.
+      sourcemap: false,
+    },
   };
 }
 
 /** Rebuilds on every change. `onEnd(name, result)` runs after each build, the first one included. */
 export async function watch(onEnd) {
   copyIcons();
+  copyEngines();
   const contexts = await Promise.all(
     Object.entries(targets(true)).map(([name, options]) =>
       context({
@@ -93,5 +147,6 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     }
   }
   copyIcons();
+  copyEngines();
   await Promise.all(Object.values(targets(dev)).map((options) => build(options)));
 }

@@ -49,6 +49,13 @@ export interface Settings {
    * is how it starts. An id that names no model this computer can run counts as empty, and main sets it so.
    */
   readonly aiModel: string;
+  /** Oriel offers to translate a page in a language it can translate into English. */
+  readonly translationOffer: boolean;
+  /**
+   * Check translations with the model on this computer: it reads translated sentences and may correct them.
+   * It only opens the door, as `onDeviceAi` does: main decides for every check whether one is made.
+   */
+  readonly translationCheck: boolean;
 }
 
 export type SettingName = keyof Settings;
@@ -64,6 +71,8 @@ export const DEFAULT_SETTINGS: Settings = {
   showHomeButton: false,
   onDeviceAi: false,
   aiModel: '',
+  translationOffer: true,
+  translationCheck: false,
 };
 
 export const SETTING_NAMES = Object.keys(DEFAULT_SETTINGS) as readonly SettingName[];
@@ -121,7 +130,9 @@ export function sanitizeSettings(value: unknown, base: Settings = DEFAULT_SETTIN
       | 'blockThirdPartyCookies'
       | 'showBookmarksBar'
       | 'showHomeButton'
-      | 'onDeviceAi',
+      | 'onDeviceAi'
+      | 'translationOffer'
+      | 'translationCheck',
   ): boolean => {
     const candidate = source[name];
     return typeof candidate === 'boolean' ? candidate : base[name];
@@ -143,6 +154,8 @@ export function sanitizeSettings(value: unknown, base: Settings = DEFAULT_SETTIN
       typeof aiModel === 'string' && (aiModel === '' || isAiModelId(aiModel))
         ? aiModel
         : base.aiModel,
+    translationOffer: flag('translationOffer'),
+    translationCheck: flag('translationCheck'),
   };
 }
 

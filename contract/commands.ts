@@ -100,6 +100,9 @@ export const COMMANDS = {
   'zoom.out': { label: 'Zoom out', keys: 'Mod+-', handler: 'main' },
   'zoom.reset': { label: 'Actual size', keys: 'Mod+0', handler: 'main' },
   'page.print': { label: 'Print', keys: 'Mod+P', handler: 'main' },
+  // The window UI opens the translation popup for the active tab, which offers every language Oriel translates.
+  'page.translate': { label: 'Translate page…', handler: 'ui' },
+  'page.showOriginal': { label: 'Show original', handler: 'main' },
   'view.fullscreen': { label: 'Full screen', keys: 'F11', macKeys: 'Ctrl+Mod+F', handler: 'main' },
   'view.devtools': {
     label: 'Developer tools',
