@@ -144,7 +144,11 @@ describe('decode', () => {
 
   it('gives the empty string to a place that had a text and has none', () => {
     const parts: Part[] = ['Ich habe ', 1, 'ihn', -1, ' gesehen'];
-    expect(decode('I have seen <span x="1">him</span>', parts)).toEqual(['I have seen ', 'him', '']);
+    expect(decode('I have seen <span x="1">him</span>', parts)).toEqual([
+      'I have seen ',
+      'him',
+      '',
+    ]);
     expect(decode('<span x="1"></span>', LINK)).toEqual(['', '', '']);
     expect(decode('<span x="1">Hello</span><span x="2">world</span>', TWO)).toEqual([
       'Hello',
@@ -289,7 +293,15 @@ describe('decode', () => {
       ]) {
         expect(decode(`This is ${tag}a house</span>.`, LINK), tag).toBeNull();
       }
-      for (const close of ['</SPAN>', '</span >', '</ span>', '</span x="1">', '</b>', '</span', '</']) {
+      for (const close of [
+        '</SPAN>',
+        '</span >',
+        '</ span>',
+        '</span x="1">',
+        '</b>',
+        '</span',
+        '</',
+      ]) {
         expect(decode(`This is <span x="1">a house${close}.`, LINK), close).toBeNull();
       }
     });
@@ -311,8 +323,12 @@ describe('decode', () => {
       // The engine that answers by rule sends them back reversed for `umgekehrt`.
       expect(decode('<span x="2">world</span> <span x="1">Hello</span>', TWO)).toBeNull();
       expect(decode('<span x="1">Hello <span x="2">world</span></span>', TWO)).toBeNull();
-      expect(decode('A <span x="1">small </span><span x="2">house</span> today', NESTED)).toBeNull();
-      expect(decode('A <span x="2">small <span x="1">house</span></span> today', NESTED)).toBeNull();
+      expect(
+        decode('A <span x="1">small </span><span x="2">house</span> today', NESTED),
+      ).toBeNull();
+      expect(
+        decode('A <span x="2">small <span x="1">house</span></span> today', NESTED),
+      ).toBeNull();
     });
 
     it('refuses numbers out of range, or written otherwise', () => {

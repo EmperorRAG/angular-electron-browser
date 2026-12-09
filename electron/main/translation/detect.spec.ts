@@ -21,7 +21,6 @@ describe('detect', () => {
       expect(detect(probe('', 'あ' + latin(19)), FROM, 'en')).toBeNull();
       expect(detect(probe('', 'あ'.repeat(19)), FROM, 'en')).toBeNull();
       expect(detect(probe('', 'あ'.repeat(20)), FROM, 'en')).toBe('ja');
-      // A tenth of 30, as a fraction, is a hair over 3.
       expect(detect(probe('', 'あああ' + latin(27)), FROM, 'en')).toBe('ja');
       expect(detect(probe('', 'ああ' + latin(28)), FROM, 'en')).toBeNull();
     });

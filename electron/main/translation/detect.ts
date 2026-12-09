@@ -43,7 +43,6 @@ function looksJapanese(sample: unknown): boolean {
     letters += 1;
     if (KANA.test(char)) kana += 1;
   }
-  // In whole numbers: a tenth of 30 letters, as a fraction, is a hair over 3.
   return letters >= MIN_LETTERS && kana * KANA_ONE_IN >= letters;
 }
 
