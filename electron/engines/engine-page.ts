@@ -8,10 +8,8 @@
  */
 import { startBergamot } from './bergamot-engine';
 import { createEngineCore } from './engine-core';
+import { ENGINE_PORT_CHANNEL } from './engine-protocol';
 import { createScriptedEngine } from './scripted';
-
-/** What the preload posts with the port. The same text is in `electron/preload/engine-preload.ts`. */
-const PORT_MESSAGE = 'oriel-engine-port';
 
 const root = document.documentElement;
 root.dataset['state'] = 'starting';
@@ -33,15 +31,13 @@ const core = createEngineCore({
   },
 });
 
-/** Takes the one port the preload hands over, from this window itself, and nothing after it. */
+/**
+ * Takes the port the preload hands over: the first port of the first message from this window itself whose
+ * data is the channel's name. Every other message, and every one after it, is ignored.
+ */
 function takePort(event: MessageEvent): void {
-  const [given] = event.ports;
-  if (
-    event.source !== window ||
-    event.data !== PORT_MESSAGE ||
-    event.ports.length !== 1 ||
-    given === undefined
-  ) {
+  const given = event.ports[0];
+  if (event.source !== window || event.data !== ENGINE_PORT_CHANNEL || given === undefined) {
     return;
   }
   window.removeEventListener('message', takePort);

@@ -1,17 +1,16 @@
 /**
- * The engine view's preload. It takes the one message port main sends and hands it to the page, and does
- * nothing else: the page gets no bridge, and nothing reaches main from it but over that port.
+ * The engine view's preload. It takes the message port main sends and hands it to the page, and does nothing
+ * else: the page gets no bridge, and nothing reaches main from it but over that port.
  *
- * Main sends the port with `webContents.postMessage(PORT_CHANNEL, null, [port])` once the page has loaded.
- * This file runs sandboxed, so it may import nothing but `electron`.
+ * Main posts the port once, after the page has loaded. The page takes the first port of the first window
+ * message whose data is the channel's name. This file runs sandboxed, so it may import nothing but `electron`
+ * and the contract: it holds `ENGINE_PORT_CHANNEL` of `electron/engines/engine-protocol.ts` a second time,
+ * and `engine-port.spec.ts` keeps the two the same text.
  */
 import { ipcRenderer } from 'electron';
 
-/** The channel main sends the port on. */
-const PORT_CHANNEL = 'engine:port';
-/** What the page takes the port with. The same text is in `electron/engines/engine-page.ts`. */
-const PORT_MESSAGE = 'oriel-engine-port';
+const ENGINE_PORT_CHANNEL = 'engine:port';
 
-ipcRenderer.once(PORT_CHANNEL, (event) => {
-  window.postMessage(PORT_MESSAGE, window.location.origin, event.ports);
+ipcRenderer.on(ENGINE_PORT_CHANNEL, (event) => {
+  window.postMessage(ENGINE_PORT_CHANNEL, '*', event.ports);
 });
