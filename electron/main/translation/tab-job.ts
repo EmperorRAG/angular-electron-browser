@@ -68,6 +68,8 @@ export interface TabJobDeps {
   readonly to: string;
   /** The tab's page, for the check: main finds the tab and its site from it. */
   readonly webContentsId: number;
+  /** The address the tab had when the run began: the check is for that site alone. */
+  readonly url: string;
   readonly page: JobPage;
   readonly engine: EngineClient;
   /** `null`: no check in this run. */
@@ -435,6 +437,7 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
       check(
         {
           webContentsId: deps.webContentsId,
+          url: deps.url,
           from: deps.from,
           to: deps.to,
           source: sentence.source,

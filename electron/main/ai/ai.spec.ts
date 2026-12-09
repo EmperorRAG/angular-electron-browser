@@ -2444,8 +2444,9 @@ describe('a check of a translated sentence', () => {
   /** Google's Gemma 4 E4B, as a catalogue pins it: the one model that checks. */
   const E4B: CatalogueModel = { ...MODEL, id: 'gemma-4-e4b', name: 'Gemma 4 E4B' };
   const SENTENCE = 'Dieser Satz bleibt leider falsch.';
-  const request = (webContentsId = 7) => ({
+  const request = (webContentsId = 7, url = `${TIDES}/za`) => ({
     webContentsId,
+    url,
     from: 'de',
     to: 'en',
     source: SENTENCE,
@@ -2723,6 +2724,32 @@ describe('a check of a translated sentence', () => {
     const { ai, host } = await ready({ catalogue: [own], memory: 64 * 1024 ** 3, scripted: false });
     void ai.check(request(), signal());
     expect(tasks(host)).toHaveLength(1);
+  });
+
+  it('sends nothing for a tab that shows another site than its run began on', async () => {
+    const { ai, host, tabs } = await ready();
+    tabs.set(7, {
+      profile: 'normal',
+      tabId: 'tab-7',
+      url: 'https://harbour.example/za',
+      private: false,
+    });
+    await expect(ai.check(request(), signal())).resolves.toBeNull();
+    tabs.set(7, { profile: 'normal', tabId: 'tab-7', url: `${TIDES}:8443/za`, private: false });
+    await expect(ai.check(request(), signal())).resolves.toBeNull();
+    expect(tasks(host)).toEqual([]);
+    // The same site at another page of it is the run's.
+    tabs.set(7, { profile: 'normal', tabId: 'tab-7', url: `${TIDES}/na?tide=low`, private: false });
+    void ai.check(request(), signal());
+    expect(tasks(host)).toHaveLength(1);
+  });
+
+  it('sends nothing for a run that began at no site', async () => {
+    const { ai, host } = await ready();
+    for (const url of ['about:blank', 'not an address', '']) {
+      await expect(ai.check(request(7, url), signal()), url).resolves.toBeNull();
+    }
+    expect(tasks(host)).toEqual([]);
   });
 
   it('takes a check back when its signal aborts', async () => {

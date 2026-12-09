@@ -33,6 +33,7 @@
  */
 import type { AiAddResult, AiState } from '@oriel/contract';
 import type { Caller, HostModel } from '../../ai-host/protocol';
+import { permissionOrigin } from '../permissions/origin';
 import { createStore, type Store } from '../store';
 import { type CallingPage, type CheckTab, createAiGate, type GatePermissions } from './ai-gate';
 import { aiStateOf, type EngineState, NO_FILE } from './ai-state';
@@ -851,8 +852,14 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
         if (!checking()) {
           return null;
         }
-        const { webContentsId, from, to, source, translation } = request;
-        const origin = gate.mayCheck(host.tabOf?.(webContentsId));
+        const { webContentsId, url, from, to, source, translation } = request;
+        const tab = host.tabOf?.(webContentsId);
+        // The run read its page at `url`. A tab that shows another site by now is not that page's.
+        const site = typeof url === 'string' ? permissionOrigin(url) : null;
+        if (!tab || site === null || site !== permissionOrigin(tab.url)) {
+          return null;
+        }
+        const origin = gate.mayCheck(tab);
         if (origin === null) {
           return null;
         }

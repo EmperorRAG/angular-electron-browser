@@ -213,6 +213,7 @@ export function createTranslation(deps: TranslationDeps): Translation {
       from,
       to: TARGET,
       webContentsId: tab.facts.webContentsId,
+      url: tab.facts.url,
       page: {
         collect: () => pageCall(tab, signal, () => deps.script.collect(door, token, from)),
         apply: (writes) => pageCall(tab, signal, () => deps.script.apply(door, token, writes)),
