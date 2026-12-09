@@ -83,6 +83,11 @@ export interface TranslationDeps {
  */
 export interface PageScript {
   probe(door: PageDoor, token: string): Promise<Probe | null>;
+  /**
+   * Asks a document that may hold this token already. It carries no script and so puts none anywhere: where there
+   * is no script, or another token, the answer is `null`.
+   */
+  find(door: PageDoor, token: string): Promise<Probe | null>;
   collect(door: PageDoor, token: string, from: string): Promise<Collected | null>;
   apply(door: PageDoor, token: string, writes: readonly Write[]): Promise<Applied | null>;
   restore(door: PageDoor, token: string): Promise<boolean>;

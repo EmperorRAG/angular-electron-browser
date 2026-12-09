@@ -4,6 +4,10 @@
  * - The built file makes `globalThis.__oriel` in world 1999 when the document has none. `probe` sends the file's
  *   text, a line break and the call; every other call is the call alone, and answers `null` where the document
  *   has no `__oriel`. Arguments go in as JSON text, which is always a valid literal of the script's language.
+ * - `find` is `probe`'s call without the file: it asks a document that may hold the token already, and puts no
+ *   script anywhere. A token some document may hold already travels only so, never with the file: Electron may
+ *   run a call in the document after the one it was meant for, and the file would give that one the token.
+ *   A `find` that says `fresh` cannot be, and answers `null`.
  * - Electron holds a call until a loading page has stopped, so a call can land in the next document (spike 3):
  *   there it finds no script, or one that keeps another token, and answers `null`.
  * - Every call has `PAGE_LIMITS.callMs`; a call that takes longer, a door that rejects and an answer that fails
@@ -167,6 +171,12 @@ export function createPageScript(deps: PageScriptDeps): PageScript {
         return null;
       }
       return readProbe(await ask(door, probeCode(source, token)));
+    },
+
+    async find(door: PageDoor, token: string): Promise<Probe | null> {
+      const found = readProbe(await ask(door, callCode('probe', [token])));
+      // Without the file no script can have been made by this call, so a document cannot say it took the token.
+      return found === null || found.fresh ? null : found;
     },
 
     async collect(door: PageDoor, token: string, from: string): Promise<Collected | null> {
