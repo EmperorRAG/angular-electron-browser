@@ -1,0 +1,76 @@
+<!--
+  Always here and empty when the page opens, so that each change of a language's files is announced once, when it
+  happens. It never holds how far a download has got.
+-->
+<p class="visually-hidden" role="status">{{ announcement() }}</p>
+
+<div class="languages">
+  <span class="languages__label" [id]="id + '-label'">Languages</span>
+  @if (!canChange()) {
+    <!-- Said once, before the rows, in place of their buttons. -->
+    <p class="languages__note" [id]="id + '-private'">{{ privateNote }}</p>
+  }
+</div>
+
+<!--
+  A change of state draws another button, and a button that leaves takes focus with it (`ListFocus`). This element
+  outlives the rows, so that it is there when the last one leaves.
+-->
+<div [oriListFocus]="entries()" listName="[data-ori-name]" [listOtherwise]="otherwise()">
+  <ul class="list" [attr.aria-labelledby]="id + '-label'">
+    @for (view of languages(); track view.from) {
+      @let prefix = prefixOf(view);
+      <li class="language" [attr.data-ori-entry]="view.from">
+        <div class="language__text">
+          <!-- Focus waits here while the row has no button. -->
+          <h3 class="language__name" tabindex="-1" data-ori-name [id]="prefix + '-name'">
+            {{ view.name }}
+          </h3>
+          <dl class="language__facts">
+            <div>
+              <dt class="visually-hidden">Size</dt>
+              <dd>{{ view.size }}</dd>
+            </div>
+            <div>
+              <dt class="visually-hidden">State</dt>
+              <dd class="language__state" [id]="prefix + '-state'">{{ view.state }}</dd>
+            </div>
+          </dl>
+          @if (view.reason; as reason) {
+            <!-- What went wrong is said in words; the colour and the icon only add to them. -->
+            <p class="language__reason" [id]="prefix + '-reason'">
+              <mat-icon svgIcon="ori:error" aria-hidden="true" />
+              <span>{{ reason }}</span>
+            </p>
+          }
+        </div>
+        @if (view.action; as action) {
+          <!--
+            One button for each row, named by its words and then by the language, and described by where the
+            language's files stand. A button that does something else is another button: focus moves to it.
+          -->
+          <button
+            type="button"
+            class="language__action"
+            data-ori-part="main"
+            [matButton]="action === 'remove' ? 'text' : 'outlined'"
+            [attr.aria-label]="actions[action].name(view.name)"
+            [attr.aria-describedby]="describedBy(view)"
+            (click)="act(view)"
+          >
+            {{ actions[action].label }}
+          </button>
+        }
+        <!-- A private window shows what is set, and cannot change it: the note above the list says why. -->
+        <mat-checkbox
+          class="language__always"
+          [checked]="alwaysOf(view)"
+          [disabled]="!canChange()"
+          (change)="setAlways(view, $event)"
+        >
+          Always translate {{ view.name }}
+        </mat-checkbox>
+      </li>
+    }
+  </ul>
+</div>
