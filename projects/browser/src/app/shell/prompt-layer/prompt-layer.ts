@@ -55,6 +55,9 @@ export const ANSWER_DELAY = new InjectionToken<number>('ANSWER_DELAY', { factory
  * here with F6. An answer goes to the main process and focus goes back to the page. A question can also be put
  * aside without an answer (Escape or × on a permission, a press on the page beside any of them, Tab pressed in
  * the page under it): it then waits behind the toolbar's button.
+ *
+ * While no question waits, the layer has no box at all (`prompt-layer--idle`): it lies over nothing of the page
+ * area, and over none of the text of Oriel's own pages.
  */
 @Component({
   selector: 'ori-prompt-layer',
@@ -63,6 +66,7 @@ export const ANSWER_DELAY = new InjectionToken<number>('ANSWER_DELAY', { factory
   styleUrl: './prompt-layer.scss',
   host: {
     'data-ori-pane': 'prompt',
+    '[class.prompt-layer--idle]': '!asking()',
     '(document:pointerdown)': 'onPress($event)',
   },
 })

@@ -137,6 +137,34 @@ describe('PromptLayer', () => {
     expect(sent('layout:overlay')).toEqual([]);
   });
 
+  // The class takes the layer's box away (prompt-layer.scss). A box over the page area, however empty, lies
+  // over the text of Oriel's own pages, and axe-core cannot judge the contrast of a text under one.
+  it('lies over the page area only while a question waits', async () => {
+    const fixture = await render();
+    const layer = need(fixture, 'ori-prompt-layer');
+    expect(layer.classList).toContain('prompt-layer--idle');
+
+    // From the moment a page asks, before the window UI is above the page and the question drawn.
+    mockBridge().set('prompts', { prompts: [permission] });
+    fixture.detectChanges();
+    expect(find(fixture, 'ori-permission-prompt')).toBeNull();
+    expect(layer.classList).not.toContain('prompt-layer--idle');
+    await settle(fixture);
+    expect(layer.classList).not.toContain('prompt-layer--idle');
+
+    // Put aside, the question waits behind the toolbar's button, and the page area is clear again.
+    escape(need(fixture, 'ori-permission-prompt'));
+    await settle(fixture);
+    expect(find(fixture, 'ori-permission-prompt')).toBeNull();
+    expect(layer.classList).toContain('prompt-layer--idle');
+
+    // And so it is when the page's question has gone.
+    await ask(fixture, external);
+    expect(layer.classList).not.toContain('prompt-layer--idle');
+    await ask(fixture);
+    expect(layer.classList).toContain('prompt-layer--idle');
+  });
+
   it('asks for the window UI to be put above the page, and shows the question only once it is', async () => {
     const fixture = await render();
 
