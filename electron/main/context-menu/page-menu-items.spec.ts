@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, MAX_URL_LENGTH, searchUrl, type Settings } from '@oriel/contract';
+import {
+  commandSpec,
+  DEFAULT_SETTINGS,
+  MAX_URL_LENGTH,
+  searchUrl,
+  type Settings,
+  type TranslationPhase,
+} from '@oriel/contract';
 import { type PageMenuFacts, type PageMenuItem, pageMenuItems } from './page-menu-items';
 
 const NO_EDITING = {
@@ -11,10 +18,12 @@ const NO_EDITING = {
   canSelectAll: false,
 };
 
-/** A right-click on the page itself, with nothing under the pointer. */
+/** A right-click on a web page itself, with nothing under the pointer. Oriel has not translated the page. */
 function facts(changes: Partial<PageMenuFacts> = {}): PageMenuFacts {
   return {
     private: false,
+    webPage: true,
+    translation: 'none',
     linkURL: '',
     mediaType: 'none',
     srcURL: '',
@@ -59,6 +68,8 @@ describe('a click on the page', () => {
       '-',
       'Print',
       '-',
+      'Translate page…',
+      '-',
       'Inspect',
     ]);
   });
@@ -72,6 +83,8 @@ describe('a click on the page', () => {
       'page.reload',
       '-',
       'page.print',
+      '-',
+      'page.translate',
       '-',
       'inspect',
     ]);
@@ -434,9 +447,93 @@ describe('a click on a misspelt word', () => {
   });
 });
 
+describe('translation in the page’s menu', () => {
+  /** The ids of the menu's items, `-` for a separator. */
+  const ids = (items: readonly PageMenuItem[]): string[] =>
+    items.map((each) => (each.kind === 'item' ? each.id : '-'));
+  const TRANSLATION_IDS = ['page.translate', 'page.showOriginal'];
+
+  it('offers "Translate page…" in a group of its own after the page’s items, before "Inspect"', () => {
+    const items = pageMenuItems(facts({ translation: 'offered' }));
+    expect(shown(items).slice(3)).toEqual(['-', 'Print', '-', 'Translate page…', '-', 'Inspect']);
+    expect(find(items, 'Translate page…')).toEqual({
+      kind: 'item',
+      id: 'page.translate',
+      label: 'Translate page…',
+      enabled: true,
+    });
+  });
+
+  it.each<TranslationPhase>(['working', 'translated'])(
+    'offers "Show original" after it while the translation is %s',
+    (translation) => {
+      const items = pageMenuItems(facts({ translation }));
+      expect(shown(items).slice(5)).toEqual([
+        '-',
+        'Translate page…',
+        'Show original',
+        '-',
+        'Inspect',
+      ]);
+      expect(find(items, 'Show original')).toEqual({
+        kind: 'item',
+        id: 'page.showOriginal',
+        label: 'Show original',
+        enabled: true,
+      });
+    },
+  );
+
+  it.each<TranslationPhase>(['none', 'offered', 'fetching', 'failed'])(
+    'has no "Show original" while the translation is %s: the page holds none of Oriel’s text',
+    (translation) => {
+      const items = pageMenuItems(facts({ translation }));
+      expect(ids(items)).toContain('page.translate');
+      expect(ids(items)).not.toContain('page.showOriginal');
+    },
+  );
+
+  it('labels both entries as the command table does, as the application menu shows them', () => {
+    const items = pageMenuItems(facts({ translation: 'translated' }));
+    for (const id of ['page.translate', 'page.showOriginal'] as const) {
+      expect(items.find((each) => each.kind === 'item' && each.id === id)).toMatchObject({
+        label: commandSpec(id).label,
+      });
+    }
+  });
+
+  it.each<TranslationPhase>(['none', 'offered', 'working', 'translated'])(
+    'offers neither on a page that is not a web page (one of Oriel’s own, an error), translation %s',
+    (translation) => {
+      expect(shown(pageMenuItems(facts({ webPage: false, translation })))).toEqual([
+        'Back (off)',
+        'Forward (off)',
+        'Reload',
+        '-',
+        'Print',
+        '-',
+        'Inspect',
+      ]);
+    },
+  );
+
+  it.each<[string, Partial<PageMenuFacts>]>([
+    ['a link', { linkURL: LINK }],
+    ['an image', { mediaType: 'image', srcURL: IMAGE }],
+    ['selected text', { selectionText: 'tide' }],
+    ['an editable field', { isEditable: true }],
+    ['a misspelt word', { isEditable: true, misspelledWord: 'harbur' }],
+  ])('offers neither for a click on %s, which has a menu of its own', (_what, changes) => {
+    const items = pageMenuItems(facts({ ...changes, translation: 'translated' }));
+    expect(ids(items).filter((id) => TRANSLATION_IDS.includes(id))).toEqual([]);
+  });
+});
+
 describe('the shape of every menu', () => {
   const kinds: Partial<PageMenuFacts>[] = [
     {},
+    { translation: 'translated' },
+    { webPage: false, translation: 'working' },
     { linkURL: LINK },
     { linkURL: 'javascript:void(0)' },
     { mediaType: 'image', srcURL: IMAGE },
