@@ -36,8 +36,9 @@
 //   5. Starts the packaged app with ORIEL_SMOKE=1 on a throwaway profile, waits for the UI's first render and
 //      for the AI host to load the engine's native files, hears what the app made of the models it was
 //      given, how many parts its list of licences holds, and that a tab loaded Chromium's credits from beside
-//      the archive. It hears too that the translation engine started from the archive (its binary held to its
-//      pin, its view's preload, page and scripts), and how large the page script was that main read there.
+//      the archive. Last it hears that the translation engine started from the archive (its binary held to
+//      its pin, its view's preload, page and scripts), and how large the page script was that main read there.
+//      The app gives up after 120 seconds, and this script ends it after 150.
 //
 // Models. `--models <folder>` names a folder with the .gguf files and a `models.json` that lists them: for each,
 // `id`, `name`, `publisher`, `licence`, `file`, `minMemoryBytes`, `format` (how its conversations are written:
@@ -277,8 +278,8 @@ const SMOKE_MODEL_OK = /^oriel:smoke:model-ok (\S+)$/;
  * `oriel:smoke:icon window 512x512`. A packaged Oriel says so on Linux alone.
  */
 const SMOKE_ICON = /^oriel:smoke:icon (window|dock) (\d+)x(\d+)$/;
-/** The app gives up by itself after 60 seconds (electron/main/main.ts). This catches one that hangs. */
-const SMOKE_GUARD_MS = 90_000;
+/** The app gives up by itself after 120 seconds (electron/main/main.ts). This catches one that hangs. */
+const SMOKE_GUARD_MS = 150_000;
 /** How many parts the list of licences inside the archive holds, as the app read it. */
 const SMOKE_LICENCES = /^oriel:smoke:licences (\d+)$/;
 /** The app found Chromium's credits beside the archive to be the pinned document, and a tab loaded them. */
@@ -297,6 +298,17 @@ const SMOKE_TRANSLATION_FAILED = /^oriel:smoke:translation-failed ([a-z]+)$/;
  */
 const SMOKE_PAGE_SCRIPT = /^oriel:smoke:page-script (\d+)$/;
 const SMOKE_PAGE_SCRIPT_FAILED = 'oriel:smoke:page-script-failed';
+/**
+ * On stderr, how long each step of the translation engine's start took, in whole milliseconds:
+ * `oriel:smoke:translation-times binary 12 view 640 ready 310`. The summary names the view's time and the
+ * answer's. A line of any other shape is ignored.
+ */
+const SMOKE_TRANSLATION_TIMES =
+  /^oriel:smoke:translation-times binary (\d{1,9}) view (\d{1,9}) ready (\d{1,9})$/;
+/** What the app says of its smoke start on stderr: a failure prints these lines after stdout's. */
+const SMOKE_NOTE = /^oriel:smoke:/;
+/** The most of each stream that a failure prints: its end. */
+const OUTPUT_TAIL = 2000;
 
 function fail(message) {
   console.error(`package: ${message}`);
@@ -1228,9 +1240,10 @@ function checkSignature(app) {
  * `oriel:smoke:ai-ok` and what the engine computes on once the engine's native files are loaded, says with
  * `oriel:smoke:models` what it made of the models that came with it (`shipped`, or none), has the engine load
  * the one this computer is offered and says `oriel:smoke:model-ok` for it, and quits. On Linux it also says with
- * `oriel:smoke:icon` that it read the picture it gives its windows. Beside all that it starts the translation
+ * `oriel:smoke:icon` that it read the picture it gives its windows. After all that it starts the translation
  * engine once from the archive (`oriel:smoke:translation-ok`) and reads the page script there
- * (`oriel:smoke:page-script <bytes>`, which must be `pageScriptBytes`, the staged file's size).
+ * (`oriel:smoke:page-script <bytes>`, which must be `pageScriptBytes`, the staged file's size). On stderr it
+ * says how long the engine's start took, and why its view did not open when it did not.
  */
 function smokeStart(binary, shipped, licences, pageScriptBytes) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oriel-package-'));
@@ -1256,6 +1269,7 @@ function smokeStart(binary, shipped, licences, pageScriptBytes) {
 
   const stdout = run.stdout ?? '';
   const lines = stdout.split(/\r?\n/);
+  const stderr = (run.stderr ?? '').split(/\r?\n/);
   const engine = lines.map((line) => SMOKE_AI_OK.exec(line)?.[1]).find(Boolean);
   const models = lines.map((line) => SMOKE_MODELS.exec(line)).find(Boolean);
   const loaded = lines.map((line) => SMOKE_MODEL_OK.exec(line)?.[1]).find(Boolean);
@@ -1271,14 +1285,21 @@ function smokeStart(binary, shipped, licences, pageScriptBytes) {
   if (!problem) {
     const model = models[2] ? `, the model ${models[2]} ${models[3]} and loaded by the host` : '';
     const windows = icon ? ", the windows' icon read from the archive" : '';
+    const times = stderr.map((line) => SMOKE_TRANSLATION_TIMES.exec(line)).find(Boolean);
+    const took = times ? ` (view ${times[2]} ms, ready ${times[3]} ms)` : '';
     return (
       `${SMOKE_OK}${windows}, the engine on ${engine}${model}, ${parts} licences and Chromium's ` +
-      'credits loaded in a tab from beside the archive, the translation engine started and the page ' +
-      `script read (${pageScriptBytes} bytes) from inside it, after ${seconds} s`
+      `credits loaded in a tab from beside the archive, the translation engine started${took} and the ` +
+      `page script read (${pageScriptBytes} bytes) from inside it, after ${seconds} s`
     );
   }
-  const output = [stdout, run.stderr ?? '']
-    .map((stream) => stream.trim().slice(-2000))
+  // What the app said on stdout, then what it said of its smoke start on stderr, then the rest of stderr.
+  const output = [
+    stdout,
+    stderr.filter((line) => SMOKE_NOTE.test(line)).join('\n'),
+    stderr.filter((line) => !SMOKE_NOTE.test(line)).join('\n'),
+  ]
+    .map((stream) => stream.trim().slice(-OUTPUT_TAIL))
     .filter(Boolean);
   fail(
     `the packaged app did not pass its smoke start: ${problem}.` +
@@ -1381,7 +1402,10 @@ const TRANSLATION_STEPS = {
   binary:
     "main could not read the engine's binary from the archive, or it is not the pinned one " +
     '(electron/main/translation/engine-pin.ts)',
-  view: `the engine's view did not open: its page did not load from ${ENGINES_STAGED}/ in the archive`,
+  view:
+    `the engine's view did not open: its page did not load from ${ENGINES_STAGED}/ in the archive ` +
+    '(the error is on stderr: oriel:smoke:translation view <errno> <code>)',
+  slow: "the engine's view had not opened within 30 seconds",
   start: "the engine view's port took no message",
   refused:
     'the engine view answered its start with something other than `ready`: Bergamot did not start',

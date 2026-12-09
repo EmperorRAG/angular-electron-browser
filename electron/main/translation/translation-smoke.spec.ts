@@ -2,9 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { ENGINE_START_MS, type ToEngine } from '../../engines/engine-protocol';
 import {
   type EngineSmokeFailure,
+  type EngineSmokeResult,
   pageScriptLine,
+  refusalOf,
   smokeTranslation,
   startEngineOnce,
+  timesNote,
   type TranslationSmokeDeps,
 } from './translation-smoke';
 import type { EngineLink } from './types';
@@ -114,6 +117,7 @@ function setup(parts: Partial<TranslationSmokeDeps> & { readonly answer?: Answer
       return view.link;
     },
     pageScript: async () => '(() => {\n})();\n',
+    now: clock.timers.now,
     timers: clock.timers,
     ...parts,
   };
@@ -128,7 +132,7 @@ async function outcome(
 ): Promise<EngineSmokeFailure | null | 'pending'> {
   let result: EngineSmokeFailure | null | 'pending' = 'pending';
   void startEngineOnce(deps).then((value) => {
-    result = value;
+    result = value.failure;
   });
   await settle();
   clock.advance(ms);
@@ -169,7 +173,7 @@ describe('startEngineOnce', () => {
     expect(clock.waiting()).toBe(0);
   });
 
-  it('says `view` when the view has not opened within the limit, and ends one that opens later', async () => {
+  it('says `slow` when the view has not opened within the limit, and ends one that opens later', async () => {
     let late: (link: EngineLink) => void = () => undefined;
     const { clock, view, deps } = setup({
       open: () =>
@@ -177,7 +181,7 @@ describe('startEngineOnce', () => {
           late = resolve;
         }),
     });
-    expect(await outcome(deps, clock, ENGINE_START_MS)).toBe('view');
+    expect(await outcome(deps, clock, ENGINE_START_MS)).toBe('slow');
     late(view.link);
     await settle();
     expect(view.ended()).toBe(true);
@@ -220,7 +224,7 @@ describe('startEngineOnce', () => {
     const { clock, view, deps } = setup({ answer: 'silent' });
     let result: EngineSmokeFailure | null | 'pending' = 'pending';
     void startEngineOnce(deps).then((value) => {
-      result = value;
+      result = value.failure;
     });
     await settle();
     clock.advance(ENGINE_START_MS - 1);
@@ -244,7 +248,7 @@ describe('startEngineOnce', () => {
     });
     let result: EngineSmokeFailure | null | 'pending' = 'pending';
     void startEngineOnce(deps).then((value) => {
-      result = value;
+      result = value.failure;
     });
     await settle();
     clock.advance(ENGINE_START_MS - 10);
@@ -278,7 +282,7 @@ describe('startEngineOnce', () => {
     };
     let result: EngineSmokeFailure | null | 'pending' = 'pending';
     void startEngineOnce({ ...deps, open: async () => link }).then((value) => {
-      result = value;
+      result = value.failure;
     });
     await settle();
     tap.heard?.({ type: 'ready' });
@@ -307,7 +311,7 @@ describe('pageScriptLine', () => {
 describe('smokeTranslation', () => {
   it("says the engine's line, then the page script's", async () => {
     const { deps } = setup();
-    expect(await smokeTranslation(deps)).toEqual([
+    expect((await smokeTranslation(deps)).lines).toEqual([
       'oriel:smoke:translation-ok',
       'oriel:smoke:page-script 15',
     ]);
@@ -318,9 +322,191 @@ describe('smokeTranslation', () => {
       answer: { say: { type: 'failed', what: 'start', id: null, pair: null, why: '<b>x</b>' } },
       pageScript: async () => null,
     });
-    expect(await smokeTranslation(deps)).toEqual([
-      'oriel:smoke:translation-failed refused',
-      'oriel:smoke:page-script-failed',
+    expect(await smokeTranslation(deps)).toEqual({
+      lines: ['oriel:smoke:translation-failed refused', 'oriel:smoke:page-script-failed'],
+      notes: ['oriel:smoke:translation-times binary 0 view 0 ready 0'],
+    });
+  });
+});
+
+/** A value that comes `ms` after it was asked for, on the fake clock. */
+function later<T>(clock: ReturnType<typeof fakeClock>, ms: number, value: () => T): Promise<T> {
+  return new Promise((resolve, reject) => {
+    clock.timers.setTimeout(() => {
+      try {
+        resolve(value());
+      } catch (error) {
+        reject(error);
+      }
+    }, ms);
+  });
+}
+
+/** An error as Electron's `loadURL` rejects with one, whose message holds text that must not be repeated. */
+const loadError = (errno: unknown, code: unknown): Error =>
+  Object.assign(
+    new Error(
+      'ERR_FILE_NOT_FOUND (-6) loading oriel://engines/engine.html from /Users/someone/secret',
+    ),
+    { errno, code },
+  );
+
+describe('why the view did not open', () => {
+  it("says `view` when `open` rejects, with the error's number and name in a note and nothing else of it", async () => {
+    const { deps } = setup({
+      open: () => Promise.reject(loadError(-6, 'ERR_FILE_NOT_FOUND')),
+    });
+    const smoke = await smokeTranslation(deps);
+    expect(smoke.lines[0]).toBe('oriel:smoke:translation-failed view');
+    expect(smoke.notes).toEqual([
+      'oriel:smoke:translation view -6 ERR_FILE_NOT_FOUND',
+      'oriel:smoke:translation-times binary 0 view 0',
     ]);
+    const said = [...smoke.lines, ...smoke.notes].join('\n');
+    expect(said).not.toMatch(/secret|someone|loading|engine\.html|oriel:\/\//);
+  });
+
+  it.each([
+    ['an errno that is text', '-6', 'ERR_FILE_NOT_FOUND'],
+    ['an errno that is not whole', -6.5, 'ERR_FILE_NOT_FOUND'],
+    ['an errno that is not finite', Number.NEGATIVE_INFINITY, 'ERR_FILE_NOT_FOUND'],
+    ['an errno that is not a number', Number.NaN, 'ERR_FILE_NOT_FOUND'],
+    ['an errno too large to print as digits', 2 ** 60, 'ERR_FILE_NOT_FOUND'],
+    ['no errno', undefined, 'ERR_FILE_NOT_FOUND'],
+    ['a code in small letters', -6, 'err_file_not_found'],
+    ['a code with other signs', -6, 'ERR-FILE NOT FOUND'],
+    ['a code of a page', -6, 'ERR_<b>X</b>'],
+    ['a code too long', -6, 'E'.repeat(65)],
+    ['an empty code', -6, ''],
+    ['a code that is a number', -6, 6],
+    ['no code', -6, undefined],
+  ])('says `unknown` for %s', async (_name, errno, code) => {
+    const { deps } = setup({ open: () => Promise.reject(loadError(errno, code)) });
+    const smoke = await smokeTranslation(deps);
+    expect(smoke.lines[0]).toBe('oriel:smoke:translation-failed view');
+    expect(smoke.notes[0]).toBe('oriel:smoke:translation view unknown');
+  });
+
+  it.each([
+    ['a text', 'ERR_FILE_NOT_FOUND'],
+    ['nothing', null],
+    ['undefined', undefined],
+    ['a number', -6],
+  ])('says `unknown` when what was thrown is %s', (_name, thrown) => {
+    expect(refusalOf(thrown)).toBe('unknown');
+  });
+
+  it('says `unknown` for an error whose fields cannot be read', () => {
+    const error = Object.defineProperty({}, 'errno', {
+      get() {
+        throw new Error('no');
+      },
+    });
+    expect(refusalOf(error)).toBe('unknown');
+  });
+
+  it('takes the longest code and the largest number it may', () => {
+    expect(refusalOf({ errno: Number.MAX_SAFE_INTEGER, code: 'E'.repeat(64) })).toBe(
+      `${Number.MAX_SAFE_INTEGER} ${'E'.repeat(64)}`,
+    );
+    expect(refusalOf({ errno: 0, code: 'ERR_ABORTED' })).toBe('0 ERR_ABORTED');
+  });
+
+  it('gives no such note when the view opened', async () => {
+    const { deps } = setup();
+    expect((await smokeTranslation(deps)).notes).toEqual([
+      'oriel:smoke:translation-times binary 0 view 0 ready 0',
+    ]);
+  });
+});
+
+describe('the times of the steps', () => {
+  it('notes how long each step took, in whole milliseconds, when the engine started', async () => {
+    const clock = fakeClock();
+    const view = fakeLink('silent');
+    const tap: { heard: ((data: unknown) => void) | null } = { heard: null };
+    const link: EngineLink = {
+      ...view.link,
+      listen(listener) {
+        tap.heard = listener;
+      },
+    };
+    let smoke: Awaited<ReturnType<typeof smokeTranslation>> | null = null;
+    void smokeTranslation({
+      wasm: () => later(clock, 12, () => WASM),
+      open: () => later(clock, 640, () => link),
+      pageScript: async () => 'x',
+      now: () => clock.timers.now() + 0.4,
+      timers: clock.timers,
+    }).then((value) => {
+      smoke = value;
+    });
+    await settle();
+    clock.advance(12);
+    await settle();
+    clock.advance(640);
+    await settle();
+    clock.advance(310);
+    tap.heard?.({ type: 'ready' });
+    await settle();
+    expect(smoke).toEqual({
+      lines: ['oriel:smoke:translation-ok', 'oriel:smoke:page-script 1'],
+      notes: ['oriel:smoke:translation-times binary 12 view 640 ready 310'],
+    });
+  });
+
+  it('writes the steps in their order', () => {
+    expect(timesNote({ binary: 3, view: 0, ready: 1 })).toBe(
+      'oriel:smoke:translation-times binary 3 view 0 ready 1',
+    );
+  });
+
+  it.each<[string, Partial<TranslationSmokeDeps> & { readonly answer?: Answer }, number, string]>([
+    ['binary', { wasm: () => Promise.reject(new Error('not pinned')) }, 0, 'binary 0'],
+    ['binary', { wasm: () => new Promise(() => undefined) }, ENGINE_START_MS, ''],
+    ['slow', { open: () => new Promise(() => undefined) }, ENGINE_START_MS, 'binary 0'],
+    ['view', { open: () => Promise.reject(loadError(-3, 'ERR_ABORTED')) }, 0, 'binary 0 view 0'],
+    ['start', { answer: 'throws' }, 0, 'binary 0 view 0'],
+    [
+      'refused',
+      { answer: { say: { type: 'failed', what: 'start', id: null, pair: null } } },
+      0,
+      'binary 0 view 0 ready 0',
+    ],
+    ['gone', { answer: 'dies' }, 0, 'binary 0 view 0'],
+    ['timeout', { answer: 'silent' }, ENGINE_START_MS, 'binary 0 view 0'],
+  ])(
+    'notes the steps that ended when the start fails with `%s`',
+    async (failure, parts, ms, steps) => {
+      const { clock, deps } = setup(parts);
+      let result: EngineSmokeResult | null = null;
+      void startEngineOnce(deps).then((value) => {
+        result = value;
+      });
+      await settle();
+      clock.advance(ms);
+      await settle();
+      expect(result).not.toBeNull();
+      const { failure: said, times } = result as unknown as EngineSmokeResult;
+      expect(said).toBe(failure);
+      expect(timesNote(times)).toBe(`oriel:smoke:translation-times${steps ? ` ${steps}` : ''}`);
+    },
+  );
+
+  it('leaves out the opening of a view that opened after the limit', async () => {
+    const { clock, view, deps } = setup({
+      open: () => later(clock, ENGINE_START_MS + 5, () => view.link),
+    });
+    let result: EngineSmokeResult | null = null;
+    void startEngineOnce(deps).then((value) => {
+      result = value;
+    });
+    await settle();
+    clock.advance(ENGINE_START_MS + 5);
+    await settle();
+    const { failure, times } = result as unknown as EngineSmokeResult;
+    expect(failure).toBe('slow');
+    expect(times).toEqual({ binary: 0 });
+    expect(view.ended()).toBe(true);
   });
 });
