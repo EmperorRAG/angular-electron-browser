@@ -17,6 +17,9 @@
  *   the page's order, and counted: a unit whose texts go in more than one call is written, whole, once its
  *   last text is back.
  * - A page call that answers `null` is made again after a pause; three in a row and the page has failed.
+ * - A run that starts after a run that failed begins with a `restore`, and goes on only once the page has said
+ *   that it put everything back: the script then reads the page from the top again, and the blocks the failed
+ *   run had read and never written are read again too.
  * - The check runs beside the translation and never holds it up: the run ends when the page is written, and
  *   the checks of its last batch go on after. One check at a time, and a stop ends them.
  *
@@ -48,6 +51,8 @@ export const MAX_COLLECTS = 400;
 export interface JobPage {
   collect(): Promise<Collected | null>;
   apply(writes: readonly Write[]): Promise<Applied | null>;
+  /** Puts back what was written: `true` once the page says that it did. */
+  restore(): Promise<boolean>;
 }
 
 /** What a run has done so far: the counts of `TabTranslation`. */
@@ -73,6 +78,8 @@ export interface TabJobDeps {
   /** The address the tab had when the run began: the check is for that site alone. */
   readonly url: string;
   readonly page: JobPage;
+  /** Begin with a `restore`: a run before this one failed in the same document. */
+  readonly restoreFirst: boolean;
   readonly engine: EngineClient;
   /** `null`: no check in this run. */
   readonly check: Check | null;
@@ -570,6 +577,16 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
 
   // ---------------------------------------------------------------------------------------------------------
   // The run.
+
+  if (deps.restoreFirst) {
+    const restored = await fromPage(async () => ((await deps.page.restore()) ? true : null));
+    if (restored === STOP) {
+      return { kind: 'stopped' };
+    }
+    if (restored !== true) {
+      return { kind: 'failed', problem: 'page' };
+    }
+  }
 
   let collects = 0;
   const collect = (): Promise<Collected | null> => {

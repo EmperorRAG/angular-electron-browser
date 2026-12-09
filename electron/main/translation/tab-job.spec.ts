@@ -82,6 +82,8 @@ function setup(
     readonly checkOn?: () => boolean;
     readonly doubtful?: Doubtful;
     readonly checksLeft?: number;
+    readonly restoreFirst?: boolean;
+    readonly restore?: () => boolean | Promise<boolean>;
   } = {},
 ) {
   const clock = fakeTimers();
@@ -91,6 +93,8 @@ function setup(
   const engineCalls: EngineCall[] = [];
   const progress: JobCounts[] = [];
   let collectCalls = 0;
+  /** Every call to the page, in order. */
+  const calls: string[] = [];
   let checksLeft = options.checksLeft ?? 12;
   const deps: TabJobDeps = {
     from: 'de',
@@ -100,15 +104,23 @@ function setup(
     page: {
       collect: async () => {
         collectCalls += 1;
+        calls.push('collect');
         await Promise.resolve();
         return collects.length > 0 ? (collects.shift() ?? null) : collected([], true);
       },
       apply: async (writes) => {
         applied.push(writes);
+        calls.push('apply');
         await Promise.resolve();
         return options.apply ? options.apply(writes) : { written: writes.length, lost: 0 };
       },
+      restore: async () => {
+        calls.push('restore');
+        await Promise.resolve();
+        return options.restore ? options.restore() : true;
+      },
     },
+    restoreFirst: options.restoreFirst ?? false,
     engine: {
       translate: async (_from, _to, texts, html, signal) => {
         const call = { texts, html, signal };
@@ -137,6 +149,7 @@ function setup(
     clock,
     controller,
     applied,
+    calls,
     engineCalls,
     progress,
     collectCalls: () => collectCalls,
@@ -362,6 +375,55 @@ describe('one tab’s run', () => {
     expect(await runTabJob(run.deps)).toEqual({ kind: 'translated', partial: false });
     expect(run.engineCalls).toEqual([]);
     expect(run.applied).toEqual([]);
+  });
+});
+
+describe('a run after a run that failed', () => {
+  it('begins with a restore, and reads the page only once the page has said it put everything back', async () => {
+    const run = setup({ restoreFirst: true });
+    expect(await runTabJob(run.deps)).toEqual({ kind: 'translated', partial: false });
+    expect(run.calls).toEqual(['restore', 'collect', 'apply']);
+  });
+
+  it('asks the restore again, and goes on once it is answered', async () => {
+    let answers = 0;
+    const run = setup({ restoreFirst: true, restore: () => ++answers === PAGE_TRIES });
+    const ended = runTabJob(run.deps);
+    for (let i = 0; i < PAGE_TRIES; i += 1) {
+      await settle();
+      run.clock.fire();
+    }
+    expect(await ended).toEqual({ kind: 'translated', partial: false });
+    expect(run.calls.slice(0, PAGE_TRIES + 1)).toEqual([
+      ...Array.from({ length: PAGE_TRIES }, () => 'restore'),
+      'collect',
+    ]);
+  });
+
+  it('is failed with page when the page never says it put everything back', async () => {
+    const run = setup({ restoreFirst: true, restore: () => false });
+    const ended = runTabJob(run.deps);
+    for (let i = 0; i < PAGE_TRIES; i += 1) {
+      await settle();
+      run.clock.fire();
+    }
+    expect(await ended).toEqual({ kind: 'failed', problem: 'page' });
+    expect(run.calls).toEqual(Array.from({ length: PAGE_TRIES }, () => 'restore'));
+  });
+
+  it('does not begin with a restore otherwise', async () => {
+    const run = setup();
+    await runTabJob(run.deps);
+    expect(run.calls).toEqual(['collect', 'apply']);
+  });
+
+  it('ends at a stop while the restore is asked', async () => {
+    const run = setup({ restoreFirst: true, restore: () => new Promise<boolean>(() => undefined) });
+    const ended = runTabJob(run.deps);
+    await settle();
+    run.controller.abort();
+    expect(await ended).toEqual({ kind: 'stopped' });
+    expect(run.calls).toEqual(['restore']);
   });
 });
 
