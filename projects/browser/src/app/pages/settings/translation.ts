@@ -69,7 +69,7 @@ let nextTurn = 0;
   styleUrl: './translation.scss',
 })
 export class TranslationLanguages {
-  /** What takes focus when the last language leaves the list with the focus in it. */
+  /** What takes focus when the last row of either list, a language or a picture reader, leaves with the focus in it. */
   readonly otherwise = input<HTMLElement | null>(null);
 
   private readonly bridge = inject(ORIEL_BRIDGE);
