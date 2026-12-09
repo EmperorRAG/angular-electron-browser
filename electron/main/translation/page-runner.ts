@@ -144,6 +144,8 @@ export function createPageScript(deps: PageScriptDeps): PageScript {
     const out: Write[] = [];
     for (const write of writes) {
       const count = gathered.texts.get(write.id);
+      // `count === undefined` cannot be the check that refuses a unit never collected: no list of texts has the
+      // length `undefined`, so the comparison of lengths below refuses it too. It stays to say the rule.
       if (
         count === undefined ||
         seen.has(write.id) ||

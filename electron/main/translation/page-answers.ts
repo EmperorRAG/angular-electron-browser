@@ -24,6 +24,8 @@ const PARTS_A_UNIT = PAGE_LIMITS.textsAUnit + 2 * PAGE_LIMITS.elementsAUnit;
  * property (no getter is run). `null` otherwise.
  */
 function fields(value: unknown, keys: readonly string[]): readonly unknown[] | null {
+  // `Array.isArray` cannot be the check that refuses an array: an array's own key `length` is none of `keys`,
+  // whatever its prototype is made. It stays to say what the guard takes, so that it never leans on that.
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return null;
   }
