@@ -30,8 +30,9 @@ describe('the AI host’s boundaries', () => {
     }
   });
 
-  // The host is its own bundle in its own process. What it shares with main is `protocol.ts`, which main
-  // imports from here: the host imports nothing of main's, of the contract's or of the window UI's.
+  // The host is its own bundle in its own process. What it shares with main are `protocol.ts` and
+  // `turn-markers.ts`, which main imports from here: the host imports nothing of main's, of the contract's or
+  // of the window UI's.
   it('imports only its own files, Node, Electron and the engine’s library', () => {
     for (const name of sources) {
       const outside = importsOf(name).filter(
@@ -42,6 +43,30 @@ describe('the AI host’s boundaries', () => {
           module !== LIBRARY,
       );
       expect(outside, name).toEqual([]);
+    }
+  });
+
+  // And main takes those two files of the host's and no other: the messages between the two, and the markers
+  // that a model's turns are written with. Both import nothing, so nothing of the host comes into main's bundle
+  // with them.
+  it('gives the main process its messages and its turn markers, and nothing else', () => {
+    const shared = ['protocol', 'turn-markers'];
+    const main = path.join(HOST, '..', 'main');
+    const taken = new Set<string>();
+    for (const entry of readdirSync(main, { withFileTypes: true, recursive: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.ts') || entry.name.endsWith('.spec.ts')) {
+        continue;
+      }
+      const text = readFileSync(path.join(entry.parentPath, entry.name), 'utf8');
+      for (const match of text.matchAll(
+        /(?:from\s+|import\(|require\()'([^']*\/ai-host\/[^']*)'/g,
+      )) {
+        taken.add(path.basename(match[1] ?? ''));
+      }
+    }
+    expect([...taken].sort()).toEqual(shared);
+    for (const name of shared) {
+      expect(importsOf(`${name}.ts`), name).toEqual([]);
     }
   });
 
