@@ -150,7 +150,7 @@ export const STATES = [
     skip: OVER_WEB_PAGE,
     steps: async (page, mock) => translatePopup(page, mock, { phase: 'offered' }),
     // Focus moved into the popup, onto "Translate".
-    proof: `${TRANSLATE_POPUP} >> role=button[name="Translate"s]:focus`,
+    proof: `${TRANSLATE_POPUP} >> button:focus >> text="Translate"`,
   },
   {
     name: 'translate popup, offered, the language is not here',
