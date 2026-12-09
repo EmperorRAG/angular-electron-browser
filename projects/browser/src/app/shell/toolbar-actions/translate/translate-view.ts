@@ -147,7 +147,11 @@ export function translateView(facts: TranslateFacts): TranslateView {
         lines: [`Downloading ${name}…`],
         progress: progressOf(name, pair, bytes),
         buttons: [
-          { label: 'Cancel', request: { channel: 'languages:cancel', arg: { from } }, look: 'text' },
+          {
+            label: 'Cancel',
+            request: { channel: 'languages:cancel', arg: { from } },
+            look: 'text',
+          },
         ],
         always: null,
       };

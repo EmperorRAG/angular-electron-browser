@@ -99,7 +99,14 @@ describe('fitActions', () => {
   });
 
   it('drops the Translate button after the zoom button, and keeps it while its popup is open', () => {
-    const crowded = { ...NONE, popups: true, zoom: true, translate: true, star: true, downloads: true };
+    const crowded = {
+      ...NONE,
+      popups: true,
+      zoom: true,
+      translate: true,
+      star: true,
+      downloads: true,
+    };
     expect(fitActions(crowded, NARROW, UNPINNED)).toEqual({
       zoom: false,
       translate: true,

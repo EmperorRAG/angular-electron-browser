@@ -85,7 +85,9 @@ function popupContent() {
   return {
     lines: [...popup.querySelectorAll('p')].map((line) => line.textContent?.trim()),
     buttons: [...popup.querySelectorAll('button')].map((button) => button.textContent?.trim()),
-    checkbox: checkbox ? popup.querySelector(`label[for="${checkbox.id}"]`)?.textContent?.trim() : null,
+    checkbox: checkbox
+      ? popup.querySelector(`label[for="${checkbox.id}"]`)?.textContent?.trim()
+      : null,
     progress: progress?.getAttribute('aria-label') ?? null,
   };
 }
@@ -140,12 +142,7 @@ describe('TranslateAction', () => {
     it('sits between the zoom and the bookmark star', async () => {
       const fixture = await renderPage({ phase: 'offered' });
       await patchTab(fixture, { zoomPercent: 125 });
-      expect(actionNames(fixture)).toEqual([
-        'Zoom: 125%',
-        NAME,
-        'Bookmark this tab',
-        'Oriel menu',
-      ]);
+      expect(actionNames(fixture)).toEqual(['Zoom: 125%', NAME, 'Bookmark this tab', 'Oriel menu']);
     });
 
     it('opens a dialog named by its heading', async () => {
@@ -175,7 +172,10 @@ describe('TranslateAction', () => {
     });
 
     it('offers to download a language that is not here first, and says its size', async () => {
-      const fixture = await renderPage({ phase: 'offered' }, languages({ files: { kind: 'absent' } }));
+      const fixture = await renderPage(
+        { phase: 'offered' },
+        languages({ files: { kind: 'absent' } }),
+      );
       await openPopup(fixture);
       expect(popupContent()).toEqual({
         lines: ['This page is in German.'],
@@ -389,7 +389,7 @@ describe('TranslateAction', () => {
   });
 
   describe('the checkbox "Always translate German"', () => {
-    it('shows main\'s choice, and asks for the new one', async () => {
+    it("shows main's choice, and asks for the new one", async () => {
       const fixture = await renderPage({ phase: 'offered' }, languages({ always: true }));
       await openPopup(fixture);
       expect(checkbox().checked).toBe(true);
@@ -409,7 +409,7 @@ describe('TranslateAction', () => {
       expect(checkbox().checked).toBe(true);
     });
 
-    it('goes back to main\'s choice when main does not take the person\'s', async () => {
+    it("goes back to main's choice when main does not take the person's", async () => {
       const fixture = await renderPage({ phase: 'offered' });
       await openPopup(fixture);
       const bridge = mockBridge();
@@ -436,10 +436,16 @@ describe('TranslateAction', () => {
     it('says once that the page was translated, and nothing of the progress', async () => {
       const fixture = await renderPage({ phase: 'offered' });
       await patchTab(fixture, { translation: translation({ phase: 'working', total: 40 }) });
-      await patchTab(fixture, { translation: translation({ phase: 'working', done: 12, total: 40 }) });
-      await patchTab(fixture, { translation: translation({ phase: 'working', done: 30, total: 40 }) });
+      await patchTab(fixture, {
+        translation: translation({ phase: 'working', done: 12, total: 40 }),
+      });
+      await patchTab(fixture, {
+        translation: translation({ phase: 'working', done: 30, total: 40 }),
+      });
       expect(said).toEqual([]);
-      await patchTab(fixture, { translation: translation({ phase: 'translated', done: 40, total: 40 }) });
+      await patchTab(fixture, {
+        translation: translation({ phase: 'translated', done: 40, total: 40 }),
+      });
       await patchTab(fixture, {
         translation: translation({ phase: 'translated', done: 40, total: 40, checked: 2 }),
       });
@@ -463,7 +469,9 @@ describe('TranslateAction', () => {
     it('says nothing when the person goes to another tab', async () => {
       const fixture = await renderPage({ phase: 'offered' });
       mockBridge().patchTab('mock-2', { translation: translation({ phase: 'translated' }) });
-      mockBridge().patchTab('mock-3', { translation: translation({ phase: 'failed', problem: 'engine' }) });
+      mockBridge().patchTab('mock-3', {
+        translation: translation({ phase: 'failed', problem: 'engine' }),
+      });
       for (const id of ['mock-2', 'mock-3', TAB]) {
         await mockBridge().invoke('tab:activate', { id });
         await settle(fixture);
