@@ -53,9 +53,6 @@
         </ori-ai-model>
       }
     </mat-radio-group>
-    @if (offer.canAdd) {
-      <ori-ai-add-file (added)="added($event)" />
-    }
   } @else {
     @for (view of list(); track view.model.id) {
       <ori-ai-model
@@ -71,5 +68,13 @@
         </h3>
       </ori-ai-model>
     }
+  }
+  <!--
+    One button, under the choice and under the note of a computer that is offered no model. It stays as it is,
+    with the focus it has, when the first file a person adds turns the note into the choice, and when the last
+    one Oriel keeps leaves it with nothing to add.
+  -->
+  @if (adding() !== 'no') {
+    <ori-ai-add-file [full]="adding() === 'full'" (added)="added($event)" />
   }
 </div>

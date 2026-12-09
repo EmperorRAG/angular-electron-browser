@@ -1,10 +1,16 @@
 @use './settings';
 
-// Under the models, on the same surface: the button, and under it why the last file was not added.
+// Under the models, on the same surface: the button, and under it why no file can be added, and why the last
+// one was not.
 :host {
   @include settings.row;
   display: block;
   border-top: 1px solid var(--mat-sys-outline-variant);
+}
+
+.add__full {
+  @include settings.hint;
+  margin-block: 8px 0;
 }
 
 // A live region stays in the page while it says nothing, so it takes no room then instead of going away.

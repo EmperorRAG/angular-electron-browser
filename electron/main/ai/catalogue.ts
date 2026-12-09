@@ -61,10 +61,32 @@ export type ShippedModel = Omit<CatalogueModel, 'url'>;
 /** A model a computer may be offered: one to fetch, or one that came with Oriel. */
 export type OfferedModel = CatalogueModel | ShippedModel;
 
+/**
+ * A model from a file the person added (`own-store.ts`). No list of Oriel's names it: what is known of it is
+ * what Oriel read in the file's header when it was added (`gguf-rules.ts`), and the name of the file it came
+ * from. It is the person's alone to choose, and Oriel keeps a copy of the file under a name of its own.
+ */
+export interface AddedModel {
+  /** `own-` and eight hex digits (`own-models.ts`). */
+  readonly id: string;
+  /** The name of the file it was added from, made fit to show. */
+  readonly name: string;
+  readonly sizeBytes: number;
+  readonly format: ChatFormat;
+  /** How many tokens one conversation may hold. */
+  readonly contextTokens: number;
+  readonly origin: 'added';
+}
+
+/** Any model a computer can use: one it is offered, or one the person added. */
+export type KnownModel = OfferedModel | AddedModel;
+
+/** Whether a model is from a file the person added. */
+export const isAdded = (model: KnownModel): model is AddedModel => 'origin' in model;
 /** Whether a model is one to fetch: it has an address. */
-export const isFetched = (model: OfferedModel): model is CatalogueModel => 'url' in model;
+export const isFetched = (model: KnownModel): model is CatalogueModel => 'url' in model;
 /** Whether a model's file came with this copy of Oriel. */
-export const isShipped = (model: OfferedModel): boolean => !isFetched(model);
+export const isShipped = (model: KnownModel): boolean => !isFetched(model) && !isAdded(model);
 /** Whether Oriel may make a model the computer's own without being asked. */
 export const isAutoPick = (model: OfferedModel): boolean => model.pick !== 'chosen';
 
@@ -147,6 +169,23 @@ export function pickModel(offered: readonly OfferedModel[]): OfferedModel | null
  */
 export const isModelId: (id: string) => boolean = isAiModelId;
 
+const OWN_ID = /^own-[0-9a-f]{8}$/;
+
+/**
+ * Whether an id is one of a file the person added: `own-` and eight hex digits. Such ids are kept for those
+ * files, and no entry of a catalogue or of a package's list may have one: it would name two models.
+ */
+export const isOwnId = (id: string): boolean => OWN_ID.test(id);
+
+const MODEL_FILE_END = '.gguf';
+
+/**
+ * Whether a file name is the one Oriel gives its copy of a file the person added: the id, and `.gguf`. Such
+ * names are kept for those copies as the ids are, since the copies lie in the folder the fetched files lie in.
+ */
+export const isOwnFileName = (name: string): boolean =>
+  name.endsWith(MODEL_FILE_END) && isOwnId(name.slice(0, -MODEL_FILE_END.length));
+
 /** One part of a path and nothing more, ending in `.gguf`: joined to a folder, it names a file in that folder. */
 export function isPlainFileName(name: string): boolean {
   return name.length <= 128 && /^[\w-][\w.-]*\.gguf$/.test(name);
@@ -228,11 +267,13 @@ function readFields(entry: Readonly<Record<string, unknown>>): ShippedModel | nu
   if (
     typeof id !== 'string' ||
     !isModelId(id) ||
+    isOwnId(id) ||
     !isText(name) ||
     !isText(publisher) ||
     !isText(licence) ||
     typeof file !== 'string' ||
     !isPlainFileName(file) ||
+    isOwnFileName(file) ||
     !isCount(sizeBytes, 1) ||
     typeof sha256 !== 'string' ||
     !/^[0-9a-f]{64}$/.test(sha256) ||
@@ -310,8 +351,24 @@ export function readShipped(value: unknown): ShippedModel[] | null {
   return readList(value, readShippedModel);
 }
 
-/** A model as the window UI describes it. One that came with this copy of Oriel has no source: it is not fetched. */
-export function describeModel(model: OfferedModel): AiModel {
+/**
+ * A model as the window UI describes it. One that came with this copy of Oriel has no source: it is not fetched.
+ * Of a file the person added only its name and its size are said: nobody stands behind what such a file says
+ * of its maker or its licence.
+ */
+export function describeModel(model: KnownModel): AiModel {
+  if (isAdded(model)) {
+    return {
+      id: model.id,
+      name: model.name,
+      publisher: '',
+      licence: '',
+      sizeBytes: model.sizeBytes,
+      origin: 'added',
+      source: null,
+      note: null,
+    };
+  }
   const fetched = isFetched(model);
   return {
     id: model.id,

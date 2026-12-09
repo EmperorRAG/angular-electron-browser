@@ -8,6 +8,10 @@
  * offered model has its file looked after, so that one can be fetched while another answers, and each request
  * about a file names its model.
  *
+ * A person can add model files of their own (`addFile`). Such a model is listed after the offered ones and is
+ * theirs alone to choose: Oriel never picks it. Its file is Oriel's copy (`own-store.ts`), and when the person
+ * removes it, or stops its copy, it leaves the list.
+ *
  * The host runs while the person has the feature switched on, so that a computer the engine cannot run on is
  * known before anybody fetches gigabytes for it. It is told which file to load only once that file is checked,
  * and told to let go of it as soon as it is not. It asks again each time its engine is about to read the file,
@@ -18,22 +22,28 @@
  * Pure: Electron's parts are handed in (`host-parts.ts`). `S` is a session and `P` the host process, and
  * nothing in here looks into either.
  */
-import type { AiState } from '@oriel/contract';
+import type { AiAddResult, AiState } from '@oriel/contract';
 import type { Caller, HostModel } from '../../ai-host/protocol';
 import { createStore, type Store } from '../store';
 import { type CallingPage, createAiGate, type GatePermissions } from './ai-gate';
 import { aiStateOf, type EngineState, NO_FILE } from './ai-state';
 import {
+  type AddedModel,
   CATALOGUE,
   type CatalogueModel,
+  isAdded,
   isFetched,
-  type OfferedModel,
+  isShipped,
+  type KnownModel,
   offeredModels,
   pickModel,
   type ShippedModel,
 } from './catalogue';
+import type { ModelFileFacts } from './gguf-rules';
 import { createHostSupervisor, type HostProcess, type HostState } from './host-supervisor';
 import type { ModelStore } from './model-store';
+import type { HeadRead } from './own-files';
+import { addQuestion, type AddQuestion, listedName, MAX_ADDED, ownId } from './own-models';
 
 /** The process that runs the model, and what the browser knows that the rules need. */
 export interface AiHostParts<S, P extends HostProcess> {
@@ -52,6 +62,39 @@ export interface AiHostParts<S, P extends HostProcess> {
   readonly pingEveryMs?: number;
 }
 
+/** What `createAi` needs for the model files a person adds. The disk's side of each is `own-files.ts`. */
+export interface OwnModelParts {
+  /** The added models the document lists, oldest first. */
+  readonly listed: () => readonly AddedModel[];
+  /** Deletes the copies in the models folder that belong to none of the models with these ids. */
+  readonly sweep: (listed: readonly string[]) => void;
+  /**
+   * What looks after a model's copy (`own-store.ts`): of a model the document lists, or, with `adding`, of
+   * one that is added now from the file at `source`, in which `facts` were read.
+   */
+  readonly files: (
+    model: AddedModel,
+    adding?: { readonly source: string; readonly facts: ModelFileFacts },
+  ) => ModelStore;
+  /** Looks into the file at a path: whether it is a model Oriel runs (`readModelHead`). */
+  readonly head: (source: string) => Promise<HeadRead>;
+  /** The name of the file at a path, without its folders. */
+  readonly nameOf: (source: string) => string;
+  /** Four bytes of chance, for a new model's id. */
+  readonly chance: () => Uint8Array;
+}
+
+/** How the person is asked about a file to add. The window that asked for one does it (`windows/window.ts`). */
+export interface AddAsk {
+  /** Opens the system's dialog for one model file, and resolves with its path, or `null` for no file. */
+  pick(): Promise<string | null>;
+  /** Asks the question, and resolves with whether the person wants the file added. */
+  confirm(question: AddQuestion): Promise<boolean>;
+}
+
+/** How many ids are tried for a new model before giving up. One of chance is free at the first try. */
+const ID_TRIES = 8;
+
 export interface AiDeps<S, P extends HostProcess> {
   /** How much memory the computer has, in bytes. It decides which models the computer is offered. */
   readonly totalMemory: number;
@@ -67,14 +110,16 @@ export interface AiDeps<S, P extends HostProcess> {
     readonly models: readonly ShippedModel[];
     readonly files: (model: ShippedModel) => ModelStore;
   };
+  /** Model files of the person's own. Without it none is listed, and none can be added. */
+  readonly own?: OwnModelParts;
   /**
    * The model the person chose, by its id, and the empty text while Oriel is to pick. An id that names no model
-   * this computer is offered counts as none. Without it Oriel always picks.
+   * this computer can use counts as none. Without it Oriel always picks.
    */
   readonly chosen?: Store<string>;
   /**
    * Sets the person's choice back to none, so that Oriel picks again. Asked when the choice names no model this
-   * computer is offered, and when the file of the chosen model is removed.
+   * computer can use, and when the file of the chosen model is removed.
    */
   readonly unchoose?: () => void;
   /** Whether the person has switched the feature on. */
@@ -90,13 +135,23 @@ export interface AiProfile<S> {
 
 /**
  * What the rest of the main process may ask about the models. `services.ts` names it for Electron's session.
- * The four requests name a model by its id, and do nothing for an id that names none this computer is offered.
+ * The four requests name a model by its id, and do nothing for an id that names none this computer can use.
  */
 export interface AiService<S> extends Store<AiState> {
   download(id: string): void;
+  /** Stops a download. Of a file the person added it stops the copy, and the model leaves the list. */
   cancel(id: string): void;
-  /** Deletes the model's file. When the model was the person's choice, the choice goes back to Oriel's pick. */
+  /**
+   * Deletes the model's file. When the model was the person's choice, the choice goes back to Oriel's pick. A
+   * file the person added leaves the list with its copy; the file it was added from is not touched.
+   */
   remove(id: string): void;
+  /**
+   * Adds a model file of the person's own: they pick one, Oriel looks into it and asks, and on a yes the model
+   * is listed at once while its file is copied and checked. Resolves with what became of it. Rejects while no
+   * file can be added here (`AiState.canAdd`).
+   */
+  addFile(ask: AddAsk): Promise<AiAddResult>;
   /**
    * Looks again at the file of a model that came with Oriel, and starts the host again when the model is the
    * one in use.
@@ -127,46 +182,62 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     deps.catalogue ?? CATALOGUE,
     deps.shipped?.models,
   );
-  /** The model Oriel picks while the person has chosen none. */
+  /** The model Oriel picks while the person has chosen none. Never a file the person added. */
   const picked = pickModel(offered);
-
-  const offer = (id: string): OfferedModel | null => offered.find((each) => each.id === id) ?? null;
-
-  /** The model the person chose, when this computer is offered it. */
-  function chosenModel(): OfferedModel | null {
-    const id = deps.chosen?.get() ?? '';
-    return id === '' ? null : offer(id);
+  const { own } = deps;
+  /**
+   * The models from files the person added, oldest first. No id of theirs is an offered model's: no list of
+   * Oriel's may name a model so (`isOwnId`).
+   */
+  const added: AddedModel[] = [];
+  try {
+    added.push(...(own?.listed() ?? []));
+    // What a copy that was never finished left, and what could not be deleted when a model was removed.
+    own?.sweep(added.map((each) => each.id));
+  } catch {
+    console.error('Oriel: the model files that were added could not be looked at.');
   }
 
-  /** A choice that names no model this computer is offered is set back to none: it is nobody's choice here. */
+  /** Every model this computer can use: those it is offered, then the files the person added. */
+  const known = (): readonly KnownModel[] => [...offered, ...added];
+  const knownAs = (id: string): KnownModel | null => known().find((each) => each.id === id) ?? null;
+
+  /** The model the person chose, when this computer can use it. */
+  function chosenModel(): KnownModel | null {
+    const id = deps.chosen?.get() ?? '';
+    return id === '' ? null : knownAs(id);
+  }
+
+  /** A choice that names no model this computer can use is set back to none: it is nobody's choice here. */
   function settleChoice(): void {
     const id = deps.chosen?.get() ?? '';
-    if (id !== '' && !offer(id)) {
+    if (id !== '' && !knownAs(id)) {
       deps.unchoose?.();
     }
   }
 
   /** The model to use: the one the person chose, and else Oriel's pick. */
-  const modelToUse = (): OfferedModel | null => chosenModel() ?? picked;
+  const modelToUse = (): KnownModel | null => chosenModel() ?? picked;
 
   settleChoice();
   /** The model in use. */
   let model = modelToUse();
   /**
-   * What looks after each offered model's file, by the model's id. A model without one has no place on this
-   * disk. The file of the model in use is taken up first: whatever the stores do one after another begins
-   * with it.
+   * What looks after each model's file, by the model's id. A model without one has no place on this disk. The
+   * file of the model in use is taken up first: whatever the stores do one after another begins with it.
    */
   const stores = new Map<string, ModelStore>();
-  for (const each of model ? [model, ...offered.filter((other) => other !== model)] : offered) {
+  for (const each of model ? [model, ...known().filter((other) => other !== model)] : known()) {
     const store = keeper(deps, each);
     if (store) {
       stores.set(each.id, store);
     }
   }
-  const storeOf = (of: OfferedModel | null): ModelStore | null => (of && stores.get(of.id)) ?? null;
+  const storeOf = (of: KnownModel | null): ModelStore | null => (of && stores.get(of.id)) ?? null;
   /** What looks after the file of the model in use. */
   let files = storeOf(model);
+  /** A file is being added: its dialogs are open, or it is being looked into. One at a time, for all windows. */
+  let adding = false;
 
   /** The sessions whose pages may reach the model. */
   const sessions = new Set<S>();
@@ -323,14 +394,19 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     }
     return supervisor.get().kind === 'stopped' ? 'stopped' : 'ok';
   }
+  /**
+   * Whether a file of the person's own can be added: there is somewhere to keep one, the list has room, and
+   * the engine can run here. An add that is under way does not change the answer: a second one is told to wait.
+   */
+  const canAdd = (): boolean =>
+    !closed && !unusable && own !== undefined && added.length < MAX_ADDED;
   const stateNow = (): AiState =>
     aiStateOf({
-      models: offered.map((each) => ({ model: each, file: stores.get(each.id)?.get() ?? NO_FILE })),
+      models: known().map((each) => ({ model: each, file: stores.get(each.id)?.get() ?? NO_FILE })),
       chosen: chosenModel()?.id ?? null,
       picked: picked?.id ?? null,
       engine: engine(),
-      // Adding a file of the person's own is not built yet.
-      canAdd: false,
+      canAdd: canAdd(),
     });
   const store = createStore<AiState>(stateNow());
   /** Publishes the slice when it says something else than it did. */
@@ -379,19 +455,28 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     }
     publish();
   });
-  const stopFiles = [...stores.values()].map((store) =>
-    store.subscribe((file) => {
-      // Only the file of the model in use is the host's business.
-      if (store === files) {
-        const nowReady = file.kind === 'ready';
-        if (nowReady !== fileReady) {
-          fileReady = nowReady;
-          retell();
+  /** Ends the listening to each model's file, by the model's id. */
+  const stopFiles = new Map<string, () => void>();
+  /** Listens to what becomes of a model's file. */
+  function watch(id: string, store: ModelStore): void {
+    stopFiles.set(
+      id,
+      store.subscribe((file) => {
+        // Only the file of the model in use is the host's business.
+        if (store === files) {
+          const nowReady = file.kind === 'ready';
+          if (nowReady !== fileReady) {
+            fileReady = nowReady;
+            retell();
+          }
         }
-      }
-      publish();
-    }),
-  );
+        publish();
+      }),
+    );
+  }
+  for (const [id, store] of stores) {
+    watch(id, store);
+  }
   const stopEnabled = deps.enabled.subscribe(follow);
   const stopChosen = deps.chosen?.subscribe(rechoose);
   follow();
@@ -454,14 +539,105 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     }
   }
 
+  /**
+   * Takes a file the person added off the list, and deletes Oriel's copy of it, whole or not. When it was the
+   * model in use, the computer goes back to the one Oriel picks first, so that the host that may hold the
+   * file ends before the file is deleted.
+   */
+  function dropAdded(of: AddedModel): void {
+    const copy = stores.get(of.id);
+    added.splice(added.indexOf(of), 1);
+    stopFiles.get(of.id)?.();
+    stopFiles.delete(of.id);
+    stores.delete(of.id);
+    // The choice names no model now, when it named this one: `rechoose` sets it back, takes up the pick, and
+    // publishes the list without this model.
+    rechoose();
+    // The store goes on by itself until the copy is deleted. Nothing listens to it any more.
+    copy?.remove();
+  }
+
+  /** An id for a model that is added now: one that no model here has. */
+  function freeId(parts: OwnModelParts): string {
+    for (let tries = 0; tries < ID_TRIES; tries += 1) {
+      const id = ownId(parts.chance());
+      if (!knownAs(id)) {
+        return id;
+      }
+    }
+    throw new Error('ai:add-file: no id is free');
+  }
+
+  async function addFile(ask: AddAsk): Promise<AiAddResult> {
+    if (!own || !canAdd()) {
+      throw new Error('ai:add-file: no file can be added here');
+    }
+    if (adding) {
+      return { kind: 'refused', reason: 'busy' };
+    }
+    adding = true;
+    try {
+      const source = await ask.pick();
+      if (source === null) {
+        return { kind: 'cancelled' };
+      }
+      const head = await own.head(source);
+      if (head.kind === 'refused') {
+        return { kind: 'refused', reason: head.reason };
+      }
+      const { facts, sizeBytes } = head;
+      const name = listedName(
+        own.nameOf(source),
+        known().map((each) => each.name),
+      );
+      const wanted = await ask.confirm(addQuestion({ name, facts, sizeBytes }));
+      // The question was open for as long as the person liked: what could be added then may not be now.
+      if (!wanted || !canAdd()) {
+        return { kind: 'cancelled' };
+      }
+      const of: AddedModel = {
+        id: freeId(own),
+        name,
+        sizeBytes,
+        format: facts.format,
+        contextTokens: facts.contextTokens,
+        origin: 'added',
+      };
+      // Listed from now on, while its file is copied and checked.
+      const copy = own.files(of, { source, facts });
+      added.push(of);
+      stores.set(of.id, copy);
+      watch(of.id, copy);
+      publish();
+      return { kind: 'added', id: of.id };
+    } finally {
+      adding = false;
+    }
+  }
+
   return {
     get: store.get,
     subscribe: store.subscribe,
     download: (id) => stores.get(id)?.download(),
-    cancel: (id) => stores.get(id)?.cancel(),
+
+    cancel(id) {
+      const of = knownAs(id);
+      if (of && isAdded(of)) {
+        // Nothing is kept of a copy that was stopped: the model leaves the list.
+        if (stores.get(id)?.get().kind === 'copying') {
+          dropAdded(of);
+        }
+        return;
+      }
+      stores.get(id)?.cancel();
+    },
 
     remove(id) {
-      const of = offer(id);
+      const of = knownAs(id);
+      if (of && isAdded(of)) {
+        dropAdded(of);
+        return;
+      }
       // A file that came with Oriel is the app's, not the person's to delete.
       if (!of || !isFetched(of)) {
         return;
@@ -473,14 +649,17 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
       }
     },
 
+    addFile,
+
     restart(id) {
-      const of = offer(id);
+      const of = knownAs(id);
       if (!of) {
         return;
       }
       // A model that came with Oriel is said to have stopped when its file is not the one the package listed.
-      // Asking again looks at that file again; nothing is ever fetched for it.
-      if (!isFetched(of)) {
+      // Asking again looks at that file again; nothing is ever fetched for it. Nothing is asked of a file that
+      // was added: there is nowhere to get it from again.
+      if (isShipped(of)) {
         stores.get(id)?.download();
       }
       // The host runs the model in use and no other.
@@ -517,7 +696,7 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
       closed = true;
       stopEnabled();
       stopChosen?.();
-      for (const stop of stopFiles) {
+      for (const stop of stopFiles.values()) {
         stop();
       }
       supervisor.close();
@@ -529,14 +708,17 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
 }
 
 /**
- * What looks after an offered model's file, or `null` when there is nothing that could (no folder to fetch
- * into) or it cannot be made: the browser goes without that model then.
+ * What looks after a model's file, or `null` when there is nothing that could (no folder to fetch into) or it
+ * cannot be made: the browser goes without that model then.
  */
 function keeper<S, P extends HostProcess>(
   deps: AiDeps<S, P>,
-  model: OfferedModel,
+  model: KnownModel,
 ): ModelStore | null {
   try {
+    if (isAdded(model)) {
+      return deps.own?.files(model) ?? null;
+    }
     if (isFetched(model)) {
       return deps.files?.(model) ?? null;
     }

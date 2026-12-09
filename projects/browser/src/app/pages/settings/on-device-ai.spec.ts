@@ -1,14 +1,15 @@
 import { signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { type FieldTree, form } from '@angular/forms/signals';
-import type {
-  AiAddRefusal,
-  AiAddResult,
-  AiModel,
-  AiModelState,
-  AiState,
-  AiStatus,
-  InvokeChannel,
+import {
+  AI_MAX_ADDED,
+  type AiAddRefusal,
+  type AiAddResult,
+  type AiModel,
+  type AiModelState,
+  type AiState,
+  type AiStatus,
+  type InvokeChannel,
 } from '@oriel/contract';
 import { leaveAsChromium } from '../../../testing/leaving-focus';
 import { mockBridge } from '../../../testing/mock';
@@ -49,6 +50,20 @@ const OWN: AiModel = {
   source: null,
   note: null,
 };
+
+/** A computer that is offered none of Oriel's models. `canAdd`: a file of the person's own can be added. */
+const noneOffered = (canAdd: boolean): AiState => ({
+  ...mockAi({ kind: 'absent' }, null),
+  canAdd,
+});
+/** What the section says there while the switch is on and a file can be added. */
+const NONE_OFFERED =
+  'This computer has too little memory for the models Oriel offers. You can add a model file of your own.';
+/** What the button that adds a file says of itself once as many were added as Oriel keeps. */
+const FULL = 'No more model files can be added. To add another, remove one that you added.';
+/** What the line of a file the person added says once Oriel's copy of it cannot be used. */
+const COPY_GONE =
+  'Oriel’s copy of this file is gone or was changed. To use the model again, remove it and add the file again.';
 
 /** Stands in for the confirm dialog: keeps what was asked and answers as the test says. */
 class FakeConfirm {
@@ -279,13 +294,30 @@ describe('OnDeviceAi', () => {
   });
 
   describe('when no model can run here', () => {
-    it('says that the computer has too little memory, and nothing else', async () => {
-      const fixture = await renderState({ ...mockAi({ kind: 'absent' }, null), canAdd: true });
+    it('says that the computer has too little memory, and nothing else, where no file can be added either', async () => {
+      const fixture = await renderState(noneOffered(false));
 
       expect(words(host(fixture).querySelector('.note'))).toBe(
         'This computer has too little memory to run an AI model.',
       );
       expect(radios(fixture)).toEqual([]);
+      expect(buttons(fixture)).toEqual([]);
+    });
+
+    it('says that Oriel’s own models need more memory, and offers to add a file, where one can be added', async () => {
+      const fixture = await renderState(noneOffered(true));
+
+      expect(words(host(fixture).querySelector('.note'))).toBe(NONE_OFFERED);
+      expect(radios(fixture)).toEqual([]);
+      expect(labels(fixture)).toEqual(['Add a model file…']);
+    });
+
+    it('offers no file to add there while the switch is off, and does not say that one can be', async () => {
+      const fixture = await renderState(noneOffered(true), { switchedOn: false });
+
+      expect(words(host(fixture).querySelector('.note'))).toBe(
+        'This computer has too little memory for the models Oriel offers.',
+      );
       expect(buttons(fixture)).toEqual([]);
     });
 
@@ -858,11 +890,34 @@ describe('OnDeviceAi', () => {
         actions: [['Remove', 'ai:remove']],
       },
       {
-        // Only a fetched file stands so; a copy that is not complete can only be removed.
-        name: 'a state of a download',
+        // The copy was deleted, or was no longer the file that was added and so was deleted.
+        name: 'absent',
+        status: { kind: 'absent' },
+        line: COPY_GONE,
+        problem: true,
+        actions: [['Remove', 'ai:remove']],
+      },
+      // Only a fetched file stands in one of the next three. Said of a file the person added, its copy cannot
+      // be used either.
+      {
+        name: 'a state of a download: waiting',
+        status: { kind: 'waiting', receivedBytes: 0 },
+        line: COPY_GONE,
+        problem: true,
+        actions: [['Remove', 'ai:remove']],
+      },
+      {
+        name: 'a state of a download: downloading',
+        status: { kind: 'downloading', receivedBytes: 200_000_000 },
+        line: COPY_GONE,
+        problem: true,
+        actions: [['Remove', 'ai:remove']],
+      },
+      {
+        name: 'a state of a download: partial',
         status: { kind: 'partial', receivedBytes: 200_000_000 },
-        line: 'Oriel’s copy of the file is not complete.',
-        problem: false,
+        line: COPY_GONE,
+        problem: true,
         actions: [['Remove', 'ai:remove']],
       },
     ];
@@ -1375,6 +1430,142 @@ describe('OnDeviceAi', () => {
       expect(refused).not.toBeNull();
       expect(words(refused)).toBe('');
     });
+
+    describe('on a computer that is offered no model', () => {
+      it('lists the first file as a choice, keeps its button and puts focus on the file', async () => {
+        const fixture = await renderState(noneOffered(true));
+        mockBridge().answerAddFile({ kind: 'added', name: OWN.name, sizeBytes: OWN.sizeBytes });
+        const add = addButton(fixture) as HTMLButtonElement;
+        add.focus();
+
+        add.click();
+        await welcomed(fixture);
+
+        expect(host(fixture).querySelector('.note')).toBeNull();
+        expect(radios(fixture).map(radioName)).toEqual(['Chosen by Oriel', OWN.name]);
+        // Oriel never picks a file of the person's own, and has nothing else to pick here.
+        expect(words(host(fixture).querySelector('.oriel__line'))).toBe(
+          'Oriel picks no model by itself on this computer. Choose one for sites to use.',
+        );
+        // The very button that was pressed: one drawn anew would have dropped the focus the file takes from it.
+        expect(addButton(fixture)).toBe(add);
+        expect(focused()).toBe(`radio ${OWN.name}`);
+        expect(words(region(fixture))).toBe('Copying the file');
+      });
+
+      it('says again that no model is offered when the last file leaves, with the same button', async () => {
+        const fixture = await renderState({
+          models: [{ model: OWN, status: { kind: 'ready' } }],
+          chosen: null,
+          picked: null,
+          active: null,
+          canAdd: true,
+        });
+        const add = addButton(fixture);
+        expect(add).toBeDefined();
+        expect(host(fixture).querySelector('.note')).toBeNull();
+
+        button(fixture, `Remove ${OWN.name}`).click();
+        await settled(fixture);
+
+        expect(rowIds(fixture)).toEqual([]);
+        expect(radios(fixture)).toEqual([]);
+        expect(words(host(fixture).querySelector('.note'))).toBe(NONE_OFFERED);
+        expect(addButton(fixture)).toBe(add);
+      });
+    });
+
+    describe('once as many files were added as Oriel keeps', () => {
+      /** The one model this computer is offered and a file the person added, where no more can be. */
+      const full = (): AiState => ({
+        ...several([MOCK_MODEL, { kind: 'ready' }], [OWN, { kind: 'ready' }]),
+        canAdd: false,
+      });
+
+      it('keeps the button, unavailable, says why under it, and asks for nothing', async () => {
+        const fixture = await renderState(full());
+        const add = addButton(fixture) as HTMLButtonElement;
+
+        expect(add.getAttribute('aria-disabled')).toBe('true');
+        // Still a stop of the Tab key: the reason is heard there.
+        expect(add.hasAttribute('disabled')).toBe(false);
+        expect(words(host(fixture).querySelector('.add__full'))).toBe(FULL);
+        expect(referenced(add, 'aria-describedby')).toBe(FULL);
+
+        add.click();
+        await settled(fixture);
+        expect(sent()).toEqual([]);
+        expect(add.getAttribute('aria-disabled')).toBe('true');
+      });
+
+      it('says nothing of it where the person added none, or while the switch is off', async () => {
+        const none = await renderState(mockAi({ kind: 'ready' }));
+        expect(addButton(none)).toBeUndefined();
+        expect(host(none).querySelector('.add__full')).toBeNull();
+        none.destroy();
+
+        const off = await renderState(full(), { switchedOn: false });
+        expect(addButton(off)).toBeUndefined();
+        expect(host(off).querySelector('.add__full')).toBeNull();
+      });
+
+      it('offers a file again when one of them leaves', async () => {
+        const fixture = await renderState(full());
+        const add = addButton(fixture) as HTMLButtonElement;
+
+        mockBridge().set('ai', { ...several([MOCK_MODEL, { kind: 'ready' }]), canAdd: true });
+        await settled(fixture);
+
+        expect(addButton(fixture)).toBe(add);
+        expect(add.getAttribute('aria-disabled')).not.toBe('true');
+        expect(host(fixture).querySelector('.add__full')).toBeNull();
+        expect(add.hasAttribute('aria-describedby')).toBe(false);
+      });
+
+      it('says why beside the words of a file that was refused before', async () => {
+        const fixture = await renderState({ ...full(), canAdd: true });
+        mockBridge().answerAddFile({ kind: 'refused', reason: 'split' });
+        const add = addButton(fixture) as HTMLButtonElement;
+        add.click();
+        await settled(fixture);
+
+        // Another window added the file that fills the list.
+        mockBridge().set('ai', full());
+        await settled(fixture);
+
+        expect(referenced(add, 'aria-describedby')).toBe(
+          `${FULL} The file was not added. It is one part of a model that was split into several files.`,
+        );
+      });
+
+      it('keeps the button when a file fills the list, and puts focus on that file', async () => {
+        const others = Array.from(
+          { length: AI_MAX_ADDED - 1 },
+          (_, at): readonly [AiModel, AiStatus] => [
+            { ...OWN, id: `own-0000a1b${at}`, name: `model ${at + 1}.gguf` },
+            { kind: 'ready' },
+          ],
+        );
+        const fixture = await renderState({
+          ...several([MOCK_MODEL, { kind: 'ready' }], ...others),
+          canAdd: true,
+        });
+        mockBridge().answerAddFile({ kind: 'added', name: 'last.gguf', sizeBytes: OWN.sizeBytes });
+        const add = addButton(fixture) as HTMLButtonElement;
+        add.focus();
+
+        add.click();
+        await welcomed(fixture);
+
+        expect(rowIds(fixture)).toHaveLength(AI_MAX_ADDED + 1);
+        // A button that left the page here would take the focus with it, and the news of the file with that.
+        expect(addButton(fixture)).toBe(add);
+        expect(add.getAttribute('aria-disabled')).toBe('true');
+        expect(words(host(fixture).querySelector('.add__full'))).toBe(FULL);
+        expect(focused()).toBe('radio last.gguf');
+        expect(words(region(fixture))).toBe('Copying last.gguf');
+      });
+    });
   });
 
   describe('announcements', () => {
@@ -1578,6 +1769,25 @@ describe('OnDeviceAi', () => {
       ]);
     });
 
+    it('says that Oriel’s copy of a file the person added is gone, and nothing of a file that could not run', async () => {
+      const fixture = await renderState(
+        several([MOCK_MODEL, { kind: 'ready' }], [OWN, { kind: 'ready' }]),
+      );
+
+      move(OWN.id, { kind: 'absent' });
+      await settled(fixture);
+      expect(words(region(fixture))).toBe('Oriel’s copy of tinyllama.gguf is gone or was changed');
+      expect(statusLine(fixture, OWN.id)).toBe(COPY_GONE);
+
+      // What runs the models could not run, and can again: that the copy is gone is no news of this moment.
+      move(OWN.id, { kind: 'unusable' });
+      await settled(fixture);
+      const said = words(region(fixture));
+      move(OWN.id, { kind: 'absent' });
+      await settled(fixture);
+      expect(words(region(fixture))).toBe(said);
+    });
+
     it('says nothing of a model that Oriel no longer offers', async () => {
       const fixture = await renderState(
         several([MOCK_MODEL, { kind: 'ready' }], [SMALL, { kind: 'absent' }]),
@@ -1755,6 +1965,34 @@ describe('OnDeviceAi', () => {
         await settled(fixture);
 
         expect(modelName(fixture)).toBeNull();
+        expect(document.activeElement).toBe(heading);
+      } finally {
+        heading.remove();
+      }
+    });
+
+    it('goes to what the page gives when the last file the person added leaves a computer that is offered no model', async () => {
+      const heading = document.createElement('h2');
+      heading.tabIndex = -1;
+      heading.textContent = 'On-device AI';
+      document.body.append(heading);
+      try {
+        const fixture = await renderState(
+          {
+            models: [{ model: OWN, status: { kind: 'ready' } }],
+            chosen: null,
+            picked: null,
+            active: null,
+            canAdd: true,
+          },
+          { otherwise: heading },
+        );
+
+        button(fixture, `Remove ${OWN.name}`).focus();
+        button(fixture, `Remove ${OWN.name}`).click();
+        await settled(fixture);
+
+        expect(words(host(fixture).querySelector('.note'))).toBe(NONE_OFFERED);
         expect(document.activeElement).toBe(heading);
       } finally {
         heading.remove();

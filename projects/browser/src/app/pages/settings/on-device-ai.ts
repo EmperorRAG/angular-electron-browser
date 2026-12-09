@@ -41,8 +41,9 @@ let nextId = 0;
  * a choice among every model this computer can run, with "Chosen by Oriel" first; where each model's file
  * stands, and what can be done about it; and a way to add a model file of the person's own. With the switch
  * off: only the models that have something on this computer, so that it can be removed. Or a note, when no
- * model can run here. The main process owns all of it (`BrowserState.ai()`); this draws it and sends the
- * person's requests. The choice is the setting `aiModel`, which the page saves.
+ * model is listed: with the switch on it comes with the way to add a file, where a file can be added. The main
+ * process owns all of it (`BrowserState.ai()`); this draws it and sends the person's requests. The choice is
+ * the setting `aiModel`, which the page saves.
  *
  * A button that a change of state takes away (Download becomes Cancel, Cancel becomes Continue, Remove leaves
  * Download) takes focus with it, whether the person asked for the change or the download moved on by itself.
@@ -94,6 +95,14 @@ export class OnDeviceAi {
   protected readonly list = computed(() => {
     const view = this.view();
     return view.kind === 'list' ? view.models : [];
+  });
+  /**
+   * Whether the section offers to add a file of the person's own: under the choice, or under the note that no
+   * model is offered. Never while the switch is off.
+   */
+  protected readonly adding = computed(() => {
+    const view = this.view();
+    return view.kind === 'list' ? 'no' : view.adding;
   });
   /** The models listed, by id, in their order: `ListFocus`'s entries. */
   protected readonly entries = computed(() => {

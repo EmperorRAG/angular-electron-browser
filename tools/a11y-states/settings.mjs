@@ -40,13 +40,18 @@ const SOME = 1_200_000_000;
  * Opens Settings at its on-device AI section (oriel://settings/ai) with the switch and the model as given. The
  * address brings the section into view, in the smallest window too.
  */
-async function openAi(page, mock, status, { on = true, shipped = false, model = 'offered' } = {}) {
+async function openAi(
+  page,
+  mock,
+  status,
+  { on = true, shipped = false, model = 'offered', canAdd = false } = {},
+) {
   // The one model the mock is offered, which Oriel picks for it: as it is, as one that came with Oriel, or none.
   const [first] = (await mock.slice('ai')).models;
   const offered = { ...first.model, ...(shipped ? { origin: 'shipped', source: null } : {}) };
   const models = model === null ? [] : [{ model: offered, status }];
   const picked = model === null ? null : offered.id;
-  await mock.set('ai', { models, chosen: null, picked, active: picked, canAdd: false });
+  await mock.set('ai', { models, chosen: null, picked, active: picked, canAdd });
   await mock.set('settings', { ...(await mock.slice('settings')), onDeviceAi: on });
   await mock.invoke('tab:new', { url: 'oriel://settings/ai' });
   await page.waitForSelector(`${PAGE} h1`);
@@ -321,6 +326,19 @@ export const STATES = [
     `${AI} >> text="This computer has too little memory to run an AI model."`,
     { model: null },
   ),
+  // None of Oriel's own models runs here, and a smaller one of the person's own may: the note, and the button.
+  ai(
+    'too little memory for Oriel’s models, where a file can be added',
+    { kind: 'absent' },
+    `${AI} >> text="This computer has too little memory for the models Oriel offers. You can add a model file of your own."`,
+    { model: null, canAdd: true },
+  ),
+  ai(
+    'too little memory for Oriel’s models, with the switch off',
+    { kind: 'absent' },
+    `${AI} >> text="This computer has too little memory for the models Oriel offers."`,
+    { model: null, canAdd: true, on: false },
+  ),
   {
     name: 'on-device AI, asking before the model is removed',
     steps: async (page, mock) => {
@@ -423,6 +441,28 @@ export const STATES = [
     },
     `${AI} >> text="Copy failed. The copy did not match the file you picked. To try again, remove it and add the file again."`,
   ),
+  several(
+    'a file of the person’s own whose copy is gone',
+    {
+      models: (e4b) => [
+        { model: e4b, status: { kind: 'ready' } },
+        { model: OWN, status: { kind: 'absent' } },
+      ],
+      canAdd: true,
+    },
+    `${AI} >> text="Oriel’s copy of this file is gone or was changed. To use the model again, remove it and add the file again."`,
+  ),
+  // No file can be added before one of those that were is removed: the button stays, unavailable, and says why.
+  several(
+    'as many files of the person’s own as Oriel keeps',
+    {
+      models: (e4b) => [
+        { model: e4b, status: { kind: 'ready' } },
+        { model: OWN, status: { kind: 'ready' } },
+      ],
+    },
+    `${AI} >> text="No more model files can be added. To add another, remove one that you added."`,
+  ),
   {
     // The main process found that the file holds no model to talk with. The button says so, and keeps focus.
     name: 'on-device AI, a file of the person’s own that was refused',
@@ -466,7 +506,8 @@ export const STATES = [
     },
     `${AI} >> role=group[name="${OWN.name}"]`,
   ),
-  // Every kind of row at once, the longest lines among them, in the smallest window Oriel allows.
+  // Every kind of row at once, the longest lines among them, in the smallest window Oriel allows. The button
+  // that adds a file is at its longest too: unavailable, with the line that says why.
   several(
     'every kind of model, in the smallest window',
     {
@@ -476,7 +517,6 @@ export const STATES = [
         { model: { ...e4b, ...HERETIC }, status: { kind: 'downloading', receivedBytes: SOME } },
         { model: OWN, status: { kind: 'copying', receivedBytes: 200_000_000 } },
       ],
-      canAdd: true,
       viewport: { width: 480, height: 360 },
     },
     `${AI} >> role=button[name="Cancel ${OWN.name}"]`,

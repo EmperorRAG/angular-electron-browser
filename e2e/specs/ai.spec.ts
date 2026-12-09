@@ -108,7 +108,9 @@ test.describe('the language model', () => {
   }) => {
     const settings = await invoke(ui, 'tab:new', { url: 'oriel://settings/' });
     const section = ui.getByRole('group', { name: 'On-device AI', exact: true });
-    const model = section.getByRole('group', { name: 'Fixture Small' });
+    // The one model this computer is offered is a choice all the same: a file of the person’s own could be
+    // added beside it. Its row describes its radio button.
+    const model = section.getByRole('radio', { name: 'Fixture Small' });
     // Off, and nothing on the disk: no model is offered yet.
     await expect(section).toBeVisible();
     await expect(model).toHaveCount(0);
@@ -116,12 +118,16 @@ test.describe('the language model', () => {
     await section
       .getByRole('switch', { name: 'Let sites use an AI model on this computer' })
       .click();
-    await expect(model).toContainText('Not downloaded. The file comes from 127.0.0.1');
+    await expect(model).toHaveAccessibleDescription(
+      /Not downloaded\. The file comes from 127\.0\.0\.1/,
+    );
     await expect.poll(async () => (await slice(ui, 'settings')).onDeviceAi).toBe(true);
 
-    await model.getByRole('button', { name: 'Download Fixture Small' }).click();
-    await expect(model.getByRole('button', { name: 'Remove Fixture Small' })).toBeVisible(DOWNLOAD);
-    await expect(model).toContainText('Ready');
+    await section.getByRole('button', { name: 'Download Fixture Small' }).click();
+    await expect(section.getByRole('button', { name: 'Remove Fixture Small' })).toBeVisible(
+      DOWNLOAD,
+    );
+    await expect(model).toHaveAccessibleDescription(/Ready/);
     expect(await modelStatus(ui)).toEqual({ kind: 'ready' });
 
     // A site asks: the question is the window's own, and so are its buttons.
@@ -145,11 +151,11 @@ test.describe('the language model', () => {
     );
 
     // Removing the file asks first, and then the site has no model.
-    await model.getByRole('button', { name: 'Remove Fixture Small' }).click();
+    await section.getByRole('button', { name: 'Remove Fixture Small' }).click();
     const sure = ui.getByRole('alertdialog', { name: 'Remove Fixture Small?' });
     await expect(sure).toContainText('Sites cannot use on-device AI until it is downloaded again.');
     await sure.getByRole('button', { name: 'Remove' }).click();
-    await expect(model).toContainText('Not downloaded.');
+    await expect(model).toHaveAccessibleDescription(/Not downloaded\./);
     expect(await modelStatus(ui)).toEqual({ kind: 'absent' });
     await invoke(ui, 'tab:activate', { id: tab });
     await expect.poll(() => availability(page)).toBe('unavailable');

@@ -4,6 +4,7 @@
  */
 import type { Session, WebContents } from 'electron';
 import type {
+  AiAddResult,
   AiState,
   BookmarkChange,
   BookmarkMove,
@@ -25,8 +26,11 @@ import type {
   Settings,
   SitePermissionsState,
 } from '@oriel/contract';
+import type { AddAsk } from './ai/ai';
 import type { Favicons } from './favicons/favicons';
 import type { Store } from './store';
+
+export type { AddAsk };
 
 /** One JSON document kept in the profile folder. */
 export interface JsonFile {
@@ -185,13 +189,24 @@ export interface Permissions extends Store<SitePermissionsState> {
 export interface Ai extends Store<AiState> {
   /** Fetches the model's file, or goes on with a download that stopped. Nothing else starts a download. */
   download(id: string): void;
-  /** Stops the model's download, or takes it out of the line it waits in. What has arrived stays on the disk. */
+  /**
+   * Stops the model's download, or takes it out of the line it waits in. What has arrived stays on the disk.
+   * Of a file the person added it stops the copy: nothing of that stays, and the model leaves the list.
+   */
   cancel(id: string): void;
   /**
    * Deletes the model's file, or what has arrived of it. When the model was the person's choice, the setting
-   * `aiModel` goes back to Oriel's pick.
+   * `aiModel` goes back to Oriel's pick. A file the person added leaves the list with Oriel's copy of it; the
+   * file it was added from is never touched.
    */
   remove(id: string): void;
+  /**
+   * Adds a model file of the person's own. `ask` puts the two questions, in dialogs of the system's own on
+   * the window that asked: which file, and, once Oriel has looked into it, whether to add it. On a yes the
+   * model is listed at once, while its file is copied into Oriel's folder and checked. The file's path stays
+   * in the main process. Rejects while `AiState.canAdd` says that no file can be added.
+   */
+  addFile(ask: AddAsk): Promise<AiAddResult>;
   /** Starts the model again after it stopped working. */
   restart(id: string): void;
   /**

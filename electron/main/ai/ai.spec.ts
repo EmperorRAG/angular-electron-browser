@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   AiModelState,
   AiState,
@@ -8,13 +8,22 @@ import type {
 } from '@oriel/contract';
 import type { Caller, FromMain } from '../../ai-host/protocol';
 import { createStore } from '../store';
-import { type AiService, createAi } from './ai';
+import { type AddAsk, type AiService, createAi, type OwnModelParts } from './ai';
 import type { CallingPage, GatePermissions } from './ai-gate';
 import { RESTART_DELAYS_MS } from './ai-policy';
 import type { FileState } from './ai-state';
-import type { CatalogueModel, OfferedModel, ShippedModel } from './catalogue';
+import type {
+  AddedModel,
+  CatalogueModel,
+  KnownModel,
+  OfferedModel,
+  ShippedModel,
+} from './catalogue';
+import type { ModelFileFacts } from './gguf-rules';
 import type { HostProcess } from './host-supervisor';
 import type { ModelStore } from './model-store';
+import type { HeadRead } from './own-files';
+import { addQuestion, type AddQuestion, MAX_ADDED } from './own-models';
 
 const MODEL: CatalogueModel = {
   id: 'fieldwork-small',
@@ -50,18 +59,32 @@ const standings = (ai: { get(): AiState }): (readonly [string, string])[] =>
 function fakeFiles(initial: FileState = { kind: 'absent' }, file = FILE) {
   const state = createStore<FileState>(initial);
   const asked: string[] = [];
-  const made: OfferedModel[] = [];
+  const made: KnownModel[] = [];
   /** What the file is found to be when it is looked at. */
   const disk = { unchanged: true, confirm: (): Promise<boolean> => Promise.resolve(true) };
-  const make = (model: OfferedModel): ModelStore => {
+  /** What a test wants done at the moment the file is to be removed. */
+  const when = { removed: (): void => undefined };
+  /** How many listen to what becomes of the file. */
+  let listeners = 0;
+  const make = (model: KnownModel): ModelStore => {
     made.push(model);
     return {
       model,
       get: state.get,
-      subscribe: state.subscribe,
+      subscribe(listener) {
+        listeners += 1;
+        const stop = state.subscribe(listener);
+        return () => {
+          listeners -= 1;
+          stop();
+        };
+      },
       download: () => asked.push('download'),
       cancel: () => asked.push('cancel'),
-      remove: () => asked.push('remove'),
+      remove() {
+        asked.push('remove');
+        when.removed();
+      },
       path: () => (state.get().kind === 'ready' ? file : null),
       confirm: () => {
         asked.push('confirm');
@@ -71,7 +94,7 @@ function fakeFiles(initial: FileState = { kind: 'absent' }, file = FILE) {
       close: () => asked.push('close'),
     };
   };
-  return { state, asked, made, make, disk };
+  return { state, asked, made, make, disk, when, heard: (): number => listeners };
 }
 
 /** A host process that the test speaks for. */
@@ -132,6 +155,123 @@ const caller = (tab = 7): Caller => ({
   origin: TIDES,
 });
 
+/** What Oriel reads in the file a test adds. */
+const FACTS: ModelFileFacts = { architecture: 'llama', format: 'plain', contextTokens: 4096 };
+/** A model from a file the person added in an earlier run. */
+const ADDED: AddedModel = {
+  id: 'own-0123abcd',
+  name: 'Tiny Stories.gguf',
+  sizeBytes: 5000,
+  format: 'plain',
+  contextTokens: 4096,
+  origin: 'added',
+};
+/** The file a person picks, unless the test says another. */
+const SOURCE = '/home/za/Models/Tiny Stories.gguf';
+/** Where Oriel's copy of an added model is said to be. */
+const copyOf = (id: string): string => `/profile/oriel/models/${id}.gguf`;
+
+/**
+ * The disk's side of the files a person adds, as the test says it is: `listed` are the models the document
+ * lists, `states` where the copy of one stands (`ready` unless it says otherwise), `broken` the part that throws.
+ */
+function fakeOwn(
+  options: {
+    readonly listed?: readonly AddedModel[];
+    readonly states?: Readonly<Record<string, FileState>>;
+    readonly broken?: 'listed' | 'sweep' | 'files';
+  } = {},
+) {
+  const copies = new Map<string, ReturnType<typeof fakeFiles>>();
+  /** What a copy was asked for: its model, and for a file that is added now, from where and what was read in it. */
+  const made: { readonly model: AddedModel; readonly adding: unknown }[] = [];
+  /** The ids each tidying-up was told to keep. */
+  const swept: (readonly string[])[] = [];
+  /** The paths that were looked into, in that order. */
+  const heads: string[] = [];
+  /** What is found in a file that is looked into. */
+  const found: { head: HeadRead } = { head: { kind: 'model', facts: FACTS, sizeBytes: 5000 } };
+  /** The chance the next ids are made of. When it runs out, chance counts: `own-00000001`, `own-00000002`, … */
+  const chances: number[][] = [];
+  let counted = 0;
+  const parts: OwnModelParts = {
+    listed() {
+      if (options.broken === 'listed') {
+        throw new Error('/profile/oriel/ai.json cannot be read');
+      }
+      return options.listed ?? [];
+    },
+    sweep(listed) {
+      if (options.broken === 'sweep') {
+        throw new Error('/profile/oriel/models cannot be read');
+      }
+      swept.push(listed);
+    },
+    files(model, adding) {
+      if (options.broken === 'files') {
+        throw new Error('no place');
+      }
+      made.push({ model, adding });
+      const copy = fakeFiles(
+        adding
+          ? { kind: 'copying', receivedBytes: 0 }
+          : (options.states?.[model.id] ?? { kind: 'ready' }),
+        copyOf(model.id),
+      );
+      copies.set(model.id, copy);
+      return copy.make(model);
+    },
+    head(source) {
+      heads.push(source);
+      return Promise.resolve(found.head);
+    },
+    nameOf: (source) => source.slice(source.lastIndexOf('/') + 1),
+    chance: () => Uint8Array.from(chances.shift() ?? [0, 0, 0, (counted += 1)]),
+  };
+  /** The copy of a model, by the model's id. */
+  const copy = (id: string): ReturnType<typeof fakeFiles> => {
+    const one = copies.get(id);
+    if (!one) {
+      throw new Error(`no copy was made for ${id}`);
+    }
+    return one;
+  };
+  return { parts, copy, made, swept, heads, found, chances };
+}
+
+/** Something a test settles when it likes. */
+function held<T>(): { readonly promise: Promise<T>; resolve(value: T): void } {
+  let settle: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => {
+    settle = resolve;
+  });
+  return { promise, resolve: (value) => settle(value) };
+}
+
+/**
+ * A person at the two dialogs: the file they pick (`null`: none) and what they answer to the question, each at
+ * once or when the test says.
+ */
+function fakeAsk(
+  source: string | null | Promise<string | null> = SOURCE,
+  wanted: boolean | Promise<boolean> = true,
+) {
+  let picks = 0;
+  const questions: AddQuestion[] = [];
+  const ask: AddAsk = {
+    pick() {
+      picks += 1;
+      return Promise.resolve(source);
+    },
+    confirm(question) {
+      questions.push(question);
+      return Promise.resolve(wanted);
+    },
+  };
+  /** `picks`: how often the file dialog was opened. */
+  return { ask, questions, picks: (): number => picks };
+}
+
 function setup(
   options: {
     readonly file?: FileState;
@@ -149,6 +289,8 @@ function setup(
     readonly unchoose?: false;
     /** Files of their own for some models, by id. The other models of the catalogue share `files`. */
     readonly own?: Readonly<Record<string, ReturnType<typeof fakeFiles>>>;
+    /** The files a person adds. Without it none is listed, and none can be added. */
+    readonly added?: ReturnType<typeof fakeOwn>;
   } = {},
 ) {
   const files = fakeFiles(options.file);
@@ -161,8 +303,9 @@ function setup(
     unchosen.push(chosen.get());
     chosen.set('');
   };
-  /** The ids of the models whose files were taken up, in that order. */
+  /** The ids of the models whose files were taken up, in that order: an added file's copy too. */
   const kept: string[] = [];
+  const { added } = options;
   const keep = (from: ReturnType<typeof fakeFiles>, model: OfferedModel): ModelStore => {
     kept.push(model.id);
     return (options.own?.[model.id] ?? from).make(model);
@@ -189,6 +332,17 @@ function setup(
           : (model) => keep(files, model),
     ...(options.shipped
       ? { shipped: { models: options.shipped, files: (model) => keep(shipped, model) } }
+      : {}),
+    ...(added
+      ? {
+          own: {
+            ...added.parts,
+            files(model, adding) {
+              kept.push(model.id);
+              return added.parts.files(model, adding);
+            },
+          },
+        }
       : {}),
     ...(options.chosen === undefined ? {} : { chosen }),
     ...(options.chosen === undefined || options.unchoose === false ? {} : { unchoose }),
@@ -857,6 +1011,540 @@ describe('the model in use', () => {
     const second = await up();
     expect(second.posted).toEqual([{ type: 'config', model: named }]);
     expect(standing(ai)).toEqual({ kind: 'ready' });
+  });
+});
+
+describe('a model file the person added', () => {
+  const OTHER: AddedModel = {
+    ...ADDED,
+    id: 'own-89ef4567',
+    name: 'Second.gguf',
+    format: 'chatml',
+    contextTokens: 8192,
+  };
+  /** As many added files as a person may have. */
+  const EIGHT: readonly AddedModel[] = Array.from({ length: MAX_ADDED }, (_, at) => ({
+    ...ADDED,
+    id: `own-0000000${at}`,
+    name: `File ${at}.gguf`,
+  }));
+  /** An added model as the slice has it: its name and its size, and nothing a file could claim. */
+  const described = (model: AddedModel): AiModelState['model'] => ({
+    id: model.id,
+    name: model.name,
+    publisher: '',
+    licence: '',
+    sizeBytes: model.sizeBytes,
+    origin: 'added',
+    source: null,
+    note: null,
+  });
+  const told = (model: AddedModel) => ({
+    path: copyOf(model.id),
+    format: model.format,
+    contextTokens: model.contextTokens,
+  });
+  const NO_ROOM = 'ai:add-file: no file can be added here';
+  /** The engine's own code cannot run on this computer. */
+  const breakEngine = (host: FakeProcess | undefined): void => {
+    host?.say({ type: 'ready' });
+    host?.say({ type: 'engine', state: 'failed', problem: 'native' });
+  };
+
+  it('is listed after the models the computer is offered, with where its copy stands', () => {
+    const own = fakeOwn({ listed: [ADDED, OTHER], states: { [OTHER.id]: { kind: 'checking' } } });
+    const { ai, kept } = setup({ added: own });
+    expect(ai.get().models.slice(1)).toEqual([
+      { model: described(ADDED), status: { kind: 'ready' } },
+      { model: described(OTHER), status: { kind: 'checking' } },
+    ]);
+    // It is the person's alone to choose: Oriel's pick, and so the model in use, is one of Oriel's own.
+    expect(ai.get()).toMatchObject({
+      chosen: null,
+      picked: 'fieldwork-small',
+      active: 'fieldwork-small',
+    });
+    expect(kept).toEqual(['fieldwork-small', ADDED.id, OTHER.id]);
+    expect(own.made).toEqual([
+      { model: ADDED, adding: undefined },
+      { model: OTHER, adding: undefined },
+    ]);
+    // What an earlier run left of copies that are no model's goes. These two are kept.
+    expect(own.swept).toEqual([[ADDED.id, OTHER.id]]);
+
+    own.copy(OTHER.id).state.set({ kind: 'ready' });
+    expect(standings(ai)).toEqual([
+      ['fieldwork-small', 'absent'],
+      [ADDED.id, 'ready'],
+      [OTHER.id, 'ready'],
+    ]);
+  });
+
+  it('has its copy taken up first when it is the model in use', () => {
+    const own = fakeOwn({ listed: [ADDED, OTHER] });
+    const { ai, kept } = setup({ added: own, chosen: OTHER.id });
+    expect(ai.get()).toMatchObject({
+      chosen: OTHER.id,
+      picked: 'fieldwork-small',
+      active: OTHER.id,
+    });
+    expect(kept).toEqual([OTHER.id, 'fieldwork-small', ADDED.id]);
+  });
+
+  it('answers pages once the person chose it and its copy is checked, and not before', async () => {
+    const own = fakeOwn({ listed: [OTHER], states: { [OTHER.id]: { kind: 'checking' } } });
+    const { up } = setup({ added: own, file: { kind: 'ready' }, chosen: OTHER.id });
+    const host = await up();
+    expect(host.posted).toEqual([{ type: 'config', model: null }]);
+    own.copy(OTHER.id).state.set({ kind: 'ready' });
+    await settle();
+    // The host writes turns for it as main read in its header, and is told Oriel's copy, never the person's file.
+    expect(host.posted.at(-1)).toEqual({ type: 'config', model: told(OTHER) });
+  });
+
+  it('is all that a computer too small for Oriel’s models can use, once the person chose it', async () => {
+    const own = fakeOwn({ listed: [ADDED] });
+    const { ai, hosts, chosen, up } = setup({ added: own, memory: 1000, chosen: '' });
+    expect(standings(ai)).toEqual([[ADDED.id, 'ready']]);
+    expect(ai.get()).toMatchObject({ chosen: null, picked: null, active: null });
+    expect(hosts).toEqual([]);
+
+    chosen.set(ADDED.id);
+    expect(ai.get()).toMatchObject({ chosen: ADDED.id, picked: null, active: ADDED.id });
+    const host = await up();
+    expect(host.posted).toEqual([{ type: 'config', model: told(ADDED) }]);
+  });
+
+  it('is nobody’s choice any more when the list does not have it', () => {
+    const { ai, unchosen } = setup({ added: fakeOwn({ listed: [OTHER] }), chosen: ADDED.id });
+    expect(unchosen).toEqual([ADDED.id]);
+    expect(ai.get()).toMatchObject({ chosen: null, active: 'fieldwork-small' });
+  });
+
+  it('can be added where there is somewhere to keep it, while the list has room and the engine can run', () => {
+    expect(setup().ai.get().canAdd).toBe(false);
+    expect(setup({ added: fakeOwn() }).ai.get().canAdd).toBe(true);
+    // None of Oriel's own models has to be offered for that, and none has to have a place.
+    expect(setup({ added: fakeOwn(), memory: 1000, files: 'none' }).ai.get().canAdd).toBe(true);
+
+    const full = setup({ added: fakeOwn({ listed: EIGHT }) });
+    expect(full.ai.get().canAdd).toBe(false);
+    full.ai.remove('own-00000003');
+    expect(full.ai.get().canAdd).toBe(true);
+
+    const broken = setup({ added: fakeOwn() });
+    breakEngine(broken.hosts[0]);
+    expect(broken.ai.get().canAdd).toBe(false);
+  });
+
+  it('is added when the person picks its file and says yes: listed at once, while its copy is made', async () => {
+    const own = fakeOwn();
+    const { ai } = setup({ added: own });
+    const person = fakeAsk();
+    await expect(ai.addFile(person.ask)).resolves.toEqual({ kind: 'added', id: 'own-00000001' });
+    // The file was looked into before the person was asked, and the question says what was found in it.
+    expect(own.heads).toEqual([SOURCE]);
+    expect(person.picks()).toBe(1);
+    expect(person.questions).toEqual([
+      addQuestion({ name: 'Tiny Stories.gguf', facts: FACTS, sizeBytes: 5000 }),
+    ]);
+    const model: AddedModel = { ...ADDED, id: 'own-00000001' };
+    expect(own.made).toEqual([{ model, adding: { source: SOURCE, facts: FACTS } }]);
+    expect(ai.get().models.at(-1)).toEqual({
+      model: described(model),
+      status: { kind: 'copying', receivedBytes: 0 },
+    });
+    // Where the file is stays in the main process.
+    expect(JSON.stringify(ai.get())).not.toContain('/home/za');
+
+    const copy = own.copy(model.id);
+    copy.state.set({ kind: 'copying', receivedBytes: 2500 });
+    expect(ai.get().models.at(-1)?.status).toEqual({ kind: 'copying', receivedBytes: 2500 });
+    copy.state.set({ kind: 'checking' });
+    copy.state.set({ kind: 'ready' });
+    expect(standings(ai)).toEqual([
+      ['fieldwork-small', 'absent'],
+      [model.id, 'ready'],
+    ]);
+    // Adding a file chooses nothing.
+    expect(ai.get()).toMatchObject({ chosen: null, active: 'fieldwork-small', canAdd: true });
+  });
+
+  it('answers pages when it was chosen while its copy was still made, once that is checked', async () => {
+    const own = fakeOwn();
+    const { ai, chosen, up } = setup({ added: own, file: { kind: 'ready' }, chosen: '' });
+    await up();
+    // What the model is run with is what was read in its file, and nothing else.
+    const facts: ModelFileFacts = { architecture: 'qwen35', format: 'chatml', contextTokens: 8192 };
+    own.found.head = { kind: 'model', facts, sizeBytes: 7000 };
+    await ai.addFile(fakeAsk('/home/za/Models/Qwen.gguf').ask);
+    const model: AddedModel = {
+      id: 'own-00000001',
+      name: 'Qwen.gguf',
+      sizeBytes: 7000,
+      format: 'chatml',
+      contextTokens: 8192,
+      origin: 'added',
+    };
+    expect(own.made).toEqual([{ model, adding: { source: '/home/za/Models/Qwen.gguf', facts } }]);
+
+    chosen.set(model.id);
+    const host = await up();
+    expect(host.posted).toEqual([{ type: 'config', model: null }]);
+    own.copy(model.id).state.set({ kind: 'ready' });
+    await settle();
+    expect(host.posted.at(-1)).toEqual({ type: 'config', model: told(model) });
+  });
+
+  it('is listed under its file’s name, with a number when the list has that name, an offered model’s too', async () => {
+    const own = fakeOwn({ listed: [ADDED] });
+    const { ai } = setup({ added: own });
+    /** The name a file from `source` is asked about, and then listed under. */
+    const names = async (source: string): Promise<readonly (string | undefined)[]> => {
+      const person = fakeAsk(source);
+      await ai.addFile(person.ask);
+      return [person.questions[0]?.message, ai.get().models.at(-1)?.model.name];
+    };
+    expect(await names('/elsewhere/tiny stories.gguf')).toEqual([
+      'Add “tiny stories.gguf (2)” as a model?',
+      'tiny stories.gguf (2)',
+    ]);
+    expect(await names('/third/Tiny Stories.gguf')).toEqual([
+      'Add “Tiny Stories.gguf (3)” as a model?',
+      'Tiny Stories.gguf (3)',
+    ]);
+    expect(await names('/home/za/FIELDWORK SMALL')).toEqual([
+      'Add “FIELDWORK SMALL (2)” as a model?',
+      'FIELDWORK SMALL (2)',
+    ]);
+    expect(await names('/home/za/Fresh.gguf')).toEqual([
+      'Add “Fresh.gguf” as a model?',
+      'Fresh.gguf',
+    ]);
+  });
+
+  it('is not added when the person picks no file, or says no to the question', async () => {
+    const own = fakeOwn();
+    const { ai } = setup({ added: own });
+    const none = fakeAsk(null);
+    await expect(ai.addFile(none.ask)).resolves.toEqual({ kind: 'cancelled' });
+    expect(own.heads).toEqual([]);
+    expect(none.questions).toEqual([]);
+
+    const no = fakeAsk(SOURCE, false);
+    await expect(ai.addFile(no.ask)).resolves.toEqual({ kind: 'cancelled' });
+    expect(no.questions).toHaveLength(1);
+    expect(own.made).toEqual([]);
+    expect(standings(ai)).toEqual([['fieldwork-small', 'absent']]);
+  });
+
+  it('is refused, and nothing is asked, when its file is not a model Oriel runs', async () => {
+    const own = fakeOwn();
+    const { ai } = setup({ added: own });
+    for (const reason of [
+      'unreadable',
+      'not-a-model',
+      'split',
+      'not-chat',
+      'unknown',
+      'too-large',
+    ] as const) {
+      own.found.head = { kind: 'refused', reason };
+      const person = fakeAsk();
+      await expect(ai.addFile(person.ask)).resolves.toEqual({ kind: 'refused', reason });
+      expect(person.questions).toEqual([]);
+    }
+    expect(own.made).toEqual([]);
+    expect(standings(ai)).toEqual([['fieldwork-small', 'absent']]);
+  });
+
+  it('is added one at a time: while one file’s dialogs are open, a second one opens none', async () => {
+    const own = fakeOwn();
+    const { ai } = setup({ added: own });
+    const picking = held<string | null>();
+    const answering = held<boolean>();
+    const first = fakeAsk(picking.promise, answering.promise);
+    const adding = ai.addFile(first.ask);
+    const second = fakeAsk();
+    const busy = { kind: 'refused', reason: 'busy' };
+    // The file dialog is open.
+    await expect(ai.addFile(second.ask)).resolves.toEqual(busy);
+    picking.resolve(SOURCE);
+    await settle();
+    // The question is.
+    expect(first.questions).toHaveLength(1);
+    await expect(ai.addFile(second.ask)).resolves.toEqual(busy);
+    expect(second.picks()).toBe(0);
+    expect(own.heads).toEqual([SOURCE]);
+
+    answering.resolve(false);
+    await expect(adding).resolves.toEqual({ kind: 'cancelled' });
+    await expect(ai.addFile(second.ask)).resolves.toEqual({ kind: 'added', id: 'own-00000001' });
+    // A file whose copy is being made holds nobody up.
+    await expect(ai.addFile(fakeAsk('/home/za/Next.gguf').ask)).resolves.toEqual({
+      kind: 'added',
+      id: 'own-00000002',
+    });
+  });
+
+  it('can be added after an add that failed', async () => {
+    const { ai } = setup({ added: fakeOwn() });
+    const gone: AddAsk = {
+      pick: () => Promise.reject(new Error('the window is gone')),
+      confirm: () => Promise.resolve(true),
+    };
+    await expect(ai.addFile(gone)).rejects.toThrow('the window is gone');
+    await expect(ai.addFile(fakeAsk().ask)).resolves.toEqual({ kind: 'added', id: 'own-00000001' });
+  });
+
+  it('cannot be added where no file can be: the request fails, and no dialog opens', async () => {
+    const person = fakeAsk();
+    await expect(setup().ai.addFile(person.ask)).rejects.toThrow(NO_ROOM);
+    const full = setup({ added: fakeOwn({ listed: EIGHT }) });
+    await expect(full.ai.addFile(person.ask)).rejects.toThrow(NO_ROOM);
+    const broken = setup({ added: fakeOwn() });
+    breakEngine(broken.hosts[0]);
+    await expect(broken.ai.addFile(person.ask)).rejects.toThrow(NO_ROOM);
+    const quit = setup({ added: fakeOwn() });
+    quit.ai.close();
+    await expect(quit.ai.addFile(person.ask)).rejects.toThrow(NO_ROOM);
+    expect(person.picks()).toBe(0);
+  });
+
+  it('is not added when it could not be any more by the time the person said yes', async () => {
+    const own = fakeOwn();
+    const { ai, hosts } = setup({ added: own });
+    const answering = held<boolean>();
+    const adding = ai.addFile(fakeAsk(SOURCE, answering.promise).ask);
+    await settle();
+    // The question is open for as long as the person likes. Meanwhile the engine turns out not to run here.
+    breakEngine(hosts[0]);
+    answering.resolve(true);
+    await expect(adding).resolves.toEqual({ kind: 'cancelled' });
+    expect(own.made).toEqual([]);
+
+    const quitting = fakeOwn();
+    const quit = setup({ added: quitting });
+    const late = held<boolean>();
+    const added = quit.ai.addFile(fakeAsk(SOURCE, late.promise).ask);
+    await settle();
+    quit.ai.close();
+    late.resolve(true);
+    await expect(added).resolves.toEqual({ kind: 'cancelled' });
+    expect(quitting.made).toEqual([]);
+  });
+
+  it('gets an id that no model here has', async () => {
+    const own = fakeOwn({ listed: [ADDED] });
+    const { ai } = setup({ added: own });
+    // Chance comes up with the listed model's id twice, and then with another.
+    const taken = [0x01, 0x23, 0xab, 0xcd];
+    own.chances.push(taken, taken, [0x7f, 0x00, 0xff, 0x10]);
+    await expect(ai.addFile(fakeAsk().ask)).resolves.toEqual({ kind: 'added', id: 'own-7f00ff10' });
+    expect(standings(ai).map(([id]) => id)).toEqual(['fieldwork-small', ADDED.id, 'own-7f00ff10']);
+  });
+
+  it('is not added when chance finds no id for it in eight tries, and the next file can be', async () => {
+    const own = fakeOwn({ listed: [ADDED] });
+    const { ai } = setup({ added: own });
+    const taken = [0x01, 0x23, 0xab, 0xcd];
+    own.chances.push(...Array.from({ length: 9 }, () => taken));
+    await expect(ai.addFile(fakeAsk().ask)).rejects.toThrow('ai:add-file: no id is free');
+    expect(own.chances).toHaveLength(1);
+    expect(own.made).toEqual([{ model: ADDED, adding: undefined }]);
+    expect(standings(ai)).toEqual([
+      ['fieldwork-small', 'absent'],
+      [ADDED.id, 'ready'],
+    ]);
+    own.chances.length = 0;
+    await expect(ai.addFile(fakeAsk().ask)).resolves.toEqual({ kind: 'added', id: 'own-00000001' });
+  });
+
+  it('is not listed when nothing can look after its copy', async () => {
+    const own = fakeOwn({ broken: 'files' });
+    const { ai } = setup({ added: own });
+    await expect(ai.addFile(fakeAsk().ask)).rejects.toThrow('no place');
+    expect(standings(ai)).toEqual([['fieldwork-small', 'absent']]);
+    // The next one is looked into all the same.
+    await expect(ai.addFile(fakeAsk().ask)).rejects.toThrow('no place');
+    expect(own.heads).toEqual([SOURCE, SOURCE]);
+  });
+
+  it('leaves the list at once when it is removed, and its copy is deleted', () => {
+    const own = fakeOwn({ listed: [ADDED, OTHER] });
+    const { ai, hosts, unchosen } = setup({ added: own, file: { kind: 'ready' }, chosen: '' });
+    const copy = own.copy(ADDED.id);
+    expect(copy.heard()).toBe(1);
+    ai.remove(ADDED.id);
+    expect(standings(ai)).toEqual([
+      ['fieldwork-small', 'ready'],
+      [OTHER.id, 'ready'],
+    ]);
+    expect(copy.asked).toEqual(['remove']);
+    // Whatever becomes of the copy from now on is nobody's news.
+    expect(copy.heard()).toBe(0);
+    // It was not the model in use: the host and the choice are as they were.
+    expect(hosts).toHaveLength(1);
+    expect(hosts[0]?.killed).toBe(false);
+    expect(unchosen).toEqual([]);
+
+    // Its id names nothing any more.
+    ai.remove(ADDED.id);
+    ai.cancel(ADDED.id);
+    ai.restart(ADDED.id);
+    ai.download(ADDED.id);
+    expect(copy.asked).toEqual(['remove']);
+    expect(own.copy(OTHER.id).asked).toEqual([]);
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('gives its place to Oriel’s pick when it was the model in use, and its host ends before the copy goes', async () => {
+    const own = fakeOwn({ listed: [ADDED] });
+    const { ai, hosts, chosen, unchosen, up } = setup({
+      added: own,
+      file: { kind: 'ready' },
+      chosen: ADDED.id,
+    });
+    const first = await up();
+    expect(first.posted).toEqual([{ type: 'config', model: told(ADDED) }]);
+    const copy = own.copy(ADDED.id);
+    copy.asked.length = 0;
+    /** Whether the host that may hold the file had ended when the copy was to be deleted. */
+    const ended: boolean[] = [];
+    copy.when.removed = () => ended.push(first.killed);
+    ai.remove(ADDED.id);
+    expect(copy.asked).toEqual(['remove']);
+    expect(ended).toEqual([true]);
+    expect(unchosen).toEqual([ADDED.id]);
+    expect(chosen.get()).toBe('');
+    expect(ai.get()).toMatchObject({
+      chosen: null,
+      picked: 'fieldwork-small',
+      active: 'fieldwork-small',
+    });
+    expect(standings(ai)).toEqual([['fieldwork-small', 'ready']]);
+    const second = await up();
+    expect(second.posted).toEqual([{ type: 'config', model: named }]);
+    expect(hosts).toHaveLength(2);
+  });
+
+  it('gives its place to Oriel’s pick also where a choice cannot be set back', async () => {
+    const own = fakeOwn({ listed: [ADDED] });
+    const { ai, hosts, up } = setup({
+      added: own,
+      file: { kind: 'ready' },
+      chosen: ADDED.id,
+      unchoose: false,
+    });
+    const first = await up();
+    ai.remove(ADDED.id);
+    expect(first.killed).toBe(true);
+    expect(ai.get()).toMatchObject({ chosen: null, active: 'fieldwork-small' });
+    const second = await up();
+    expect(second.posted).toEqual([{ type: 'config', model: named }]);
+    expect(hosts).toHaveLength(2);
+  });
+
+  it('leaves the list when its copy is stopped while it is made, and at no other time', async () => {
+    const own = fakeOwn({ listed: [ADDED] });
+    const { ai } = setup({ added: own });
+    // A copy that is whole is not stopped.
+    ai.cancel(ADDED.id);
+    expect(own.copy(ADDED.id).asked).toEqual([]);
+
+    await ai.addFile(fakeAsk('/home/za/New.gguf').ask);
+    const copy = own.copy('own-00000001');
+    // Nor is one that is being checked.
+    copy.state.set({ kind: 'checking' });
+    ai.cancel('own-00000001');
+    expect(copy.asked).toEqual([]);
+    expect(standings(ai).at(-1)).toEqual(['own-00000001', 'checking']);
+
+    copy.state.set({ kind: 'copying', receivedBytes: 100 });
+    ai.cancel('own-00000001');
+    // Nothing is kept of a copy that was stopped.
+    expect(copy.asked).toEqual(['remove']);
+    expect(copy.heard()).toBe(0);
+    expect(standings(ai)).toEqual([
+      ['fieldwork-small', 'absent'],
+      [ADDED.id, 'ready'],
+    ]);
+  });
+
+  it('has its host started again when it is the model in use, and nothing is asked of its copy', async () => {
+    const own = fakeOwn({ listed: [ADDED, OTHER] });
+    const { ai, hosts, up } = setup({ added: own, file: { kind: 'ready' }, chosen: ADDED.id });
+    const first = await up();
+    own.copy(ADDED.id).asked.length = 0;
+    ai.restart(OTHER.id);
+    expect(hosts).toHaveLength(1);
+    expect(first.killed).toBe(false);
+
+    ai.restart(ADDED.id);
+    expect(first.killed).toBe(true);
+    expect(hosts).toHaveLength(2);
+    // There is nowhere to get an added file from again, so nothing is asked of either copy.
+    expect(own.copy(ADDED.id).asked).toEqual([]);
+    expect(own.copy(OTHER.id).asked).toEqual([]);
+  });
+
+  it('is listed as absent when nothing can look after its copy', () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { ai } = setup({ added: fakeOwn({ listed: [ADDED], broken: 'files' }) });
+      expect(standings(ai)).toEqual([
+        ['fieldwork-small', 'absent'],
+        [ADDED.id, 'absent'],
+      ]);
+      ai.remove(ADDED.id);
+      expect(standings(ai)).toEqual([['fieldwork-small', 'absent']]);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it('is not listed when the list of added files cannot be read, and no copy is tidied away', () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const own = fakeOwn({ listed: [ADDED], broken: 'listed' });
+      const { ai } = setup({ added: own, file: { kind: 'ready' } });
+      // Oriel's own models are as ever.
+      expect(standings(ai)).toEqual([['fieldwork-small', 'ready']]);
+      // Nobody knows which copies are a model's, so none is taken for one that is nobody's.
+      expect(own.swept).toEqual([]);
+      // What is logged says nothing of where the list is.
+      expect(logged.mock.calls).toEqual([
+        ['Oriel: the model files that were added could not be looked at.'],
+      ]);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it('is listed all the same when tidying up after added files fails', () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const { ai } = setup({ added: fakeOwn({ listed: [ADDED], broken: 'sweep' }) });
+      expect(standings(ai)).toEqual([
+        ['fieldwork-small', 'absent'],
+        [ADDED.id, 'ready'],
+      ]);
+      expect(logged.mock.calls).toEqual([
+        ['Oriel: the model files that were added could not be looked at.'],
+      ]);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it('is let go of when the browser quits, unless it was removed: what deletes its copy is left to finish', () => {
+    const own = fakeOwn({ listed: [ADDED, OTHER] });
+    const { ai } = setup({ added: own, enabled: false });
+    ai.remove(ADDED.id);
+    ai.close();
+    expect(own.copy(ADDED.id).asked).toEqual(['remove']);
+    expect(own.copy(OTHER.id).asked).toEqual(['close']);
+    expect(own.copy(OTHER.id).heard()).toBe(0);
   });
 });
 

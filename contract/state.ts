@@ -327,9 +327,18 @@ export interface AiState {
   readonly picked: string | null;
   /** The model in use, by its id: `chosen`, and `picked` without one. Pages are answered by no other. */
   readonly active: string | null;
-  /** Whether a model file of the person's own can be added here (`ai:add-file`). */
+  /**
+   * Whether a model file of the person's own can be added here (`ai:add-file`). Not while `models` holds
+   * `AI_MAX_ADDED` of them: one must be removed first.
+   */
   readonly canAdd: boolean;
 }
+
+/**
+ * The most model files a person may have added at a time: each is a copy of gigabytes in Oriel's folder. The
+ * main process keeps to it, and says through `AiState.canAdd` when it is reached.
+ */
+export const AI_MAX_ADDED = 8;
 
 /**
  * Why a file the person picked was not added:

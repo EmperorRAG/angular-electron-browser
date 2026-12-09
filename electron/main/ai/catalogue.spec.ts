@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  type AddedModel,
   CATALOGUE,
   type CatalogueModel,
   describeModel,
+  isAdded,
   isAutoPick,
   isFetched,
   isModelId,
+  isOwnFileName,
+  isOwnId,
   isPlainFileName,
   isShipped,
   offeredModels,
@@ -39,6 +43,16 @@ function shipped(id: string, minMemoryBytes: number): ShippedModel {
   return rest;
 }
 
+/** A model from a file a person added. */
+const ADDED: AddedModel = {
+  id: 'own-0123abcd',
+  name: 'my-model.gguf',
+  sizeBytes: 4096,
+  format: 'chatml',
+  contextTokens: 4096,
+  origin: 'added',
+};
+
 describe('the catalogue', () => {
   it('pins every model to one file that cannot change under its address', () => {
     for (const entry of CATALOGUE) {
@@ -63,6 +77,13 @@ describe('the catalogue', () => {
     expect(new Set(CATALOGUE.map((entry) => entry.id)).size).toBe(CATALOGUE.length);
     expect(new Set(CATALOGUE.map((entry) => entry.file)).size).toBe(CATALOGUE.length);
     expect(new Set(CATALOGUE.map((entry) => entry.sha256)).size).toBe(CATALOGUE.length);
+  });
+
+  it('names no model, and no file, as the files a person adds are named', () => {
+    for (const entry of CATALOGUE) {
+      expect(isOwnId(entry.id), entry.id).toBe(false);
+      expect(isOwnFileName(entry.file), entry.file).toBe(false);
+    }
   });
 
   it('lists the models largest first, each needing more memory than its file is long', () => {
@@ -220,6 +241,27 @@ describe('describeModel', () => {
     expect(isFetched(shipped('large', GIB))).toBe(false);
     expect(isShipped(shipped('large', GIB))).toBe(true);
   });
+
+  it('says of a file the person added its name and its size, and nothing a file could claim', () => {
+    expect(describeModel(ADDED)).toEqual({
+      id: 'own-0123abcd',
+      name: 'my-model.gguf',
+      publisher: '',
+      licence: '',
+      sizeBytes: 4096,
+      origin: 'added',
+      source: null,
+      note: null,
+    });
+  });
+
+  it('takes a file the person added for neither a model to fetch nor one that came with Oriel', () => {
+    expect(isAdded(ADDED)).toBe(true);
+    expect(isFetched(ADDED)).toBe(false);
+    expect(isShipped(ADDED)).toBe(false);
+    expect(isAdded(model('large', GIB))).toBe(false);
+    expect(isAdded(shipped('large', GIB))).toBe(false);
+  });
 });
 
 describe('readCatalogue', () => {
@@ -327,6 +369,16 @@ describe('readCatalogue', () => {
     }
   });
 
+  it('takes no entry that is named as the files a person adds are: those names are theirs', () => {
+    expect(readCatalogue([entry({ id: 'own-0123abcd' })])).toBeNull();
+    expect(readCatalogue([entry({ file: 'own-0123abcd.gguf' })])).toBeNull();
+    // A name that only begins alike is any model's.
+    for (const id of ['own-0123abc', 'own-0123abcde', 'own-0123abcg', 'owned-0123abcd', 'own']) {
+      expect(readCatalogue([entry({ id })]), id).toHaveLength(1);
+      expect(readCatalogue([entry({ file: `${id}.gguf` })]), id).toHaveLength(1);
+    }
+  });
+
   it('refuses an entry with a field too many or one missing', () => {
     expect(readCatalogue([entry({ extra: true })])).toBeNull();
     const { contextTokens: _dropped, ...missing } = entry();
@@ -400,6 +452,12 @@ describe('readShipped', () => {
     expect(readShipped([missing])).toBeNull();
   });
 
+  it('takes no model that is named as the files a person adds are', () => {
+    expect(readShipped([entry({ id: 'own-0123abcd' })])).toBeNull();
+    expect(readShipped([entry({ file: 'own-0123abcd.gguf' })])).toBeNull();
+    expect(readShipped([entry({ id: 'own-0123abc', file: 'own-0123abc.gguf' })])).toHaveLength(1);
+  });
+
   it('reads nothing that is not a list, and no list with one id or one file twice', () => {
     for (const value of [null, undefined, 'models', 42, {}, { models: [entry()] }]) {
       expect(readShipped(value), JSON.stringify(value)).toBeNull();
@@ -437,6 +495,46 @@ describe('isModelId and isPlainFileName', () => {
     }
     for (const id of ['', '-a', '.a', 'A', 'a/b', 'a_b', 'a'.repeat(65), '__proto__']) {
       expect(isModelId(id), id).toBe(false);
+    }
+  });
+});
+
+describe('isOwnId and isOwnFileName', () => {
+  it('know the id of a file a person added, and the name of its copy, by their whole shape', () => {
+    for (const id of ['own-0123abcd', 'own-00000000', 'own-ffffffff', 'own-9a8b7c6d']) {
+      expect(isOwnId(id), id).toBe(true);
+      expect(isModelId(id), id).toBe(true);
+      expect(isOwnFileName(`${id}.gguf`), id).toBe(true);
+      expect(isPlainFileName(`${id}.gguf`), id).toBe(true);
+    }
+    const others = [
+      '',
+      'own-',
+      'own-0123abc',
+      'own-0123abcde',
+      'own-0123abcg',
+      'own-0123ABCD',
+      'Own-0123abcd',
+      ' own-0123abcd',
+      'own-0123abcd ',
+      'own-0123abcd\n',
+      'x-own-0123abcd',
+      'own_0123abcd',
+    ];
+    for (const id of others) {
+      expect(isOwnId(id), JSON.stringify(id)).toBe(false);
+      expect(isOwnFileName(`${id}.gguf`), JSON.stringify(id)).toBe(false);
+    }
+    for (const name of [
+      'own-0123abcd',
+      'own-0123abcd.gguf.part',
+      'own-0123abcd.GGUF',
+      'own-0123abcd.gguf ',
+      'own-0123abcd.bin',
+      'own-0123abcd..gguf',
+      '.gguf',
+    ]) {
+      expect(isOwnFileName(name), name).toBe(false);
     }
   });
 });

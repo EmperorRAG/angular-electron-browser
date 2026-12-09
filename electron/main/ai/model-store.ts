@@ -19,9 +19,10 @@ import { createThrottle, type Timers } from '../ipc/throttle';
 import type { JsonFile } from '../services';
 import { createStore, type Store } from '../store';
 import type { FileState } from './ai-state';
-import type { CatalogueModel, OfferedModel } from './catalogue';
+import type { CatalogueModel, KnownModel } from './catalogue';
 import type { AddressRule } from './download-rules';
-import { createModelLines, type JobLine, type ModelLines } from './job-line';
+import { createFileJobs } from './file-jobs';
+import { createModelLines, type ModelLines } from './job-line';
 import { downloadModel, type Hop } from './model-download';
 import { createModelFiles, type Found } from './model-files';
 
@@ -48,16 +49,17 @@ export interface ModelStoreDeps {
 
 export interface ModelStore extends Store<FileState> {
   /** The model whose file this is: its `format` and `contextTokens` are what the engine needs. */
-  readonly model: OfferedModel;
+  readonly model: KnownModel;
   /**
    * Fetches the file, or goes on with what has arrived. Only from `absent`, `partial` or `failed`. While
    * another model's file is being fetched it is `waiting` first. A file that came with Oriel is never fetched:
-   * for one that `failed`, this looks at it again (`shipped-store.ts`).
+   * for one that `failed`, this looks at it again (`shipped-store.ts`). For a file the person added it does
+   * nothing: Oriel has only its copy (`own-store.ts`).
    */
   download(): void;
   /**
    * Stops the download, or takes it out of the line it waits in. What has arrived is kept: `partial`, or
-   * `absent` when nothing had.
+   * `absent` when nothing had. Of a file the person added it stops the copy, and nothing of that is kept.
    */
   cancel(): void;
   /** Deletes the file and whatever has arrived of it, stopping anything that runs. */
@@ -132,10 +134,10 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
 
   /** Raised by every request that changes what should happen. What an older request finds out is dropped. */
   let epoch = 0;
-  /** The jobs that have not finished, to stop them. */
-  const jobs = new Set<AbortController>();
-  /** The end of the line of jobs: each one starts once the one before it has let go of the files. */
-  let queue: Promise<void> = Promise.resolve();
+  /** What runs for this model's file, one thing after another. */
+  const { enqueue, enqueueLong, stopAll } = createFileJobs((error) =>
+    console.error("Oriel: the model's file:", codeOf(error)),
+  );
   /** The bytes the running download has written, as it last said. */
   let latest = 0;
   let closed = false;
@@ -154,49 +156,6 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
   function settle(next: FileState): void {
     showProgress.cancel();
     store.set(next);
-  }
-
-  /**
-   * Runs `job` after whatever runs now for this model, with a signal that `stopAll` aborts. A stopped job that
-   * waits never runs. Resolves once the job has ended or was dropped: with what it resolved, and with
-   * `undefined` for one that never ran or that failed.
-   */
-  function enqueue<T>(
-    job: (signal: AbortSignal) => Promise<T>,
-    controller = new AbortController(),
-  ): Promise<T | undefined> {
-    jobs.add(controller);
-    const ran = queue
-      .then(() => (controller.signal.aborted ? undefined : job(controller.signal)))
-      .catch((error: unknown) => {
-        console.error("Oriel: the model's file:", codeOf(error));
-        return undefined;
-      })
-      .finally(() => jobs.delete(controller));
-    queue = ran.then(() => undefined);
-    return ran;
-  }
-
-  /**
-   * As `enqueue`, for work that takes long. It waits its turn in a line that every model's file shares first,
-   * and only then for whatever runs for this model: nothing that waits for another model's file holds up what
-   * is asked of this one meanwhile. A job that is stopped while it waits in the line leaves it at once.
-   */
-  function enqueueLong<T>(
-    line: JobLine,
-    job: (signal: AbortSignal) => Promise<T>,
-  ): Promise<T | undefined> {
-    const controller = new AbortController();
-    jobs.add(controller);
-    return line
-      .run(controller.signal, () => enqueue(job, controller))
-      .finally(() => jobs.delete(controller));
-  }
-
-  function stopAll(): void {
-    for (const job of jobs) {
-      job.abort();
-    }
   }
 
   /** Deletes the part. One that cannot be deleted stays, and is looked at again next time. */

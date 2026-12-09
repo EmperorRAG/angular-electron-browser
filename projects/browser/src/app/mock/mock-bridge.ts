@@ -7,6 +7,7 @@
 import type { Provider } from '@angular/core';
 import {
   activeAfterClose,
+  AI_MAX_ADDED,
   type AiAddRefusal,
   type AiAddResult,
   type AiModel,
@@ -273,6 +274,10 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
   /** Files the person has added here, for the ids of the next. */
   let ownFiles = 0;
 
+  /** How many of the listed models are files the person added. */
+  const ownModels = (): number =>
+    slices.ai.models.filter(({ model }) => model.origin === 'added').length;
+
   /** Lists a file the person added, as the main process does once it has started to copy it. */
   function addOwnFile(name: string, sizeBytes: number): string {
     // As the main process names a copy: `own-` and hex digits.
@@ -290,6 +295,8 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     set('ai', {
       ...slices.ai,
       models: [...slices.ai.models, { model, status: { kind: 'copying', receivedBytes: 0 } }],
+      // The list of added files has an end, and no file can be added once it is reached.
+      canAdd: ownModels() + 1 < AI_MAX_ADDED,
     });
     return id;
   }
@@ -301,11 +308,14 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
   function dropModel(id: string): void {
     const { ai } = slices;
     const chosen = ai.chosen === id ? null : ai.chosen;
+    // A list of added files that was full has room again.
+    const wasFull = ownModels() >= AI_MAX_ADDED;
     set('ai', {
       ...ai,
       models: ai.models.filter((each) => each.model.id !== id),
       chosen,
       active: chosen ?? ai.picked,
+      canAdd: ai.canAdd || wasFull,
     });
     if (slices.settings.aiModel === id) {
       set('settings', { ...slices.settings, aiModel: '' });

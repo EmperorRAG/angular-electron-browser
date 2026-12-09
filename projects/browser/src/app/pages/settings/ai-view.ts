@@ -182,21 +182,33 @@ export interface AiModelView {
 }
 
 /**
+ * Whether the section offers to add a model file of the person's own: `yes`; `full`, it shows the way and says
+ * that as many were added as Oriel keeps, so that one of them must go first; `no`, it says nothing of it.
+ */
+export type AiAdding = 'yes' | 'full' | 'no';
+
+/**
  * What the section shows under the switch:
- * - `note`: no model can run here, and why.
- * - `choice`: the switch is on. "Chosen by Oriel", with `oriel` under it, then every model to choose from.
- *   `canAdd`: a file of the person's own can be added.
+ * - `note`: no model is listed, and why. A file of the person's own may be added all the same (`adding`).
+ * - `choice`: the switch is on. "Chosen by Oriel", with `oriel` under it, then every model to choose from, and
+ *   whether a file of the person's own can be added to them (`adding`).
  * - `list`: the switch is off. The models that have something on this computer, to be removed; often none.
  */
 export type AiView =
-  | { readonly kind: 'note'; readonly text: string }
+  | { readonly kind: 'note'; readonly text: string; readonly adding: AiAdding }
   | {
       readonly kind: 'choice';
       readonly oriel: string;
       readonly models: readonly AiModelView[];
-      readonly canAdd: boolean;
+      readonly adding: AiAdding;
     }
   | { readonly kind: 'list'; readonly models: readonly AiModelView[] };
+
+/** What the section says where none of Oriel's own models can run, and a file of the person's own may. */
+const NONE_OFFERED = 'This computer has too little memory for the models Oriel offers.';
+/** What the button that adds a file says of itself once as many were added as Oriel keeps. */
+export const ADD_FULL =
+  'No more model files can be added. To add another, remove one that you added.';
 
 /** What a model is to sites: the model in use is ready for them, or not yet. */
 function useOf({ model, status }: AiModelState, active: string | null): AiUse {
@@ -210,11 +222,24 @@ function useOf({ model, status }: AiModelState, active: string | null): AiUse {
 export function aiView(state: AiState, switchedOn: boolean, bytes: Bytes): AiView {
   const { models, active } = state;
   if (!models.length) {
-    return { kind: 'note', text: 'This computer has too little memory to run an AI model.' };
+    if (!state.canAdd) {
+      return {
+        kind: 'note',
+        text: 'This computer has too little memory to run an AI model.',
+        adding: 'no',
+      };
+    }
+    // None of Oriel's own models runs here. A smaller one of the person's own may: while the switch is on,
+    // they can add its file.
+    return {
+      kind: 'note',
+      text: switchedOn ? `${NONE_OFFERED} You can add a model file of your own.` : NONE_OFFERED,
+      adding: switchedOn ? 'yes' : 'no',
+    };
   }
   // The main process says so of every model: what runs them cannot run here.
   if (models.every(({ status }) => status.kind === 'unusable')) {
-    return { kind: 'note', text: 'On-device AI cannot run on this computer.' };
+    return { kind: 'note', text: 'On-device AI cannot run on this computer.', adding: 'no' };
   }
   if (!switchedOn) {
     // Nothing to choose, and only what can be removed.
@@ -232,8 +257,19 @@ export function aiView(state: AiState, switchedOn: boolean, bytes: Bytes): AiVie
       ? `Oriel picks ${picked.name} for this computer.`
       : 'Oriel picks no model by itself on this computer. Choose one for sites to use.',
     models: models.map((each) => modelView(each, useOf(each, active), bytes)),
-    canAdd: state.canAdd,
+    adding: addingTo(state),
   };
+}
+
+/**
+ * Whether a file can be added to the models that are listed. Where none can and some were, the list of them is
+ * full: nothing else stands in the way while models are listed that can run.
+ */
+function addingTo({ models, canAdd }: AiState): AiAdding {
+  if (canAdd) {
+    return 'yes';
+  }
+  return models.some(({ model }) => model.origin === 'added') ? 'full' : 'no';
 }
 
 /** One model as the section shows it: its line, its progress and its buttons, by where it stands. */
@@ -284,10 +320,15 @@ export function modelView(entry: AiModelState, use: AiUse, bytes: Bytes): AiMode
           { problem: true },
         );
       case 'absent':
+      // The three below are states of a download, which the main process never says of such a file.
       case 'waiting':
       case 'downloading':
       case 'partial':
-        return view('Oriel’s copy of the file is not complete.', ['remove']);
+        return view(
+          'Oriel’s copy of this file is gone or was changed. To use the model again, remove it and add the file again.',
+          ['remove'],
+          { problem: true },
+        );
     }
   }
   const removable = model.origin !== 'shipped';
@@ -386,6 +427,11 @@ function changeNews(model: AiModel, was: AiStatus, status: AiStatus, named: bool
     case 'stopped':
       return named ? `${name} stopped working.` : 'The model stopped working.';
     case 'absent':
+      if (model.origin === 'added') {
+        // Still listed, and without its copy: a copy that is not the file that was added is deleted. A file
+        // that is removed leaves the list, which is other news (`departureNews`).
+        return was.kind === 'unusable' ? '' : `Oriel’s copy of ${name} is gone or was changed`;
+      }
       if (was.kind === 'downloading' || was.kind === 'waiting') {
         return `Download${of} stopped`;
       }

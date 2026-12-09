@@ -1,5 +1,11 @@
 import { TestBed } from '@angular/core/testing';
-import { type AiModel, type AiStatus, DEFAULT_SETTINGS, isAiModelId } from '@oriel/contract';
+import {
+  AI_MAX_ADDED,
+  type AiModel,
+  type AiStatus,
+  DEFAULT_SETTINGS,
+  isAiModelId,
+} from '@oriel/contract';
 import { BrowserState } from '../state/browser-state';
 import { createMockBridge, MOCK_MODEL, mockAi, type MockBridge } from './mock-bridge';
 
@@ -488,6 +494,58 @@ describe('the mock bridge and a file of the person’s own', () => {
     await mock.invoke('ai:download', { id });
 
     expect(standing(mock, id)).toEqual({ kind: 'failed', reason: 'disk', receivedBytes: 0 });
+  });
+
+  it('keeps as many added files as the main process does, and adds none past that', async () => {
+    const mock = adding();
+    const ids: string[] = [];
+    for (let count = 1; count <= AI_MAX_ADDED; count += 1) {
+      // Until the last one is listed, another can be added.
+      expect(mock.slice('ai').canAdd, `before file ${count}`).toBe(true);
+      ids.push(await addOwn(mock));
+    }
+
+    expect(mock.slice('ai').canAdd).toBe(false);
+    await expect(mock.invoke('ai:add-file')).rejects.toThrow('no file can be added here');
+    expect(mock.slice('ai').models.map((each) => each.model.id)).toEqual([ID, ...ids]);
+  });
+
+  it('has room for a file again when one of a full list leaves, however it leaves', async () => {
+    for (const end of ['ai:cancel', 'ai:remove'] as const) {
+      const mock = adding();
+      const ids: string[] = [];
+      for (let count = 1; count <= AI_MAX_ADDED; count += 1) {
+        ids.push(await addOwn(mock));
+      }
+
+      await mock.invoke(end, { id: ids[0] as string });
+
+      expect(mock.slice('ai').canAdd, end).toBe(true);
+      await expect(addOwn(mock), end).resolves.toMatch(/^own-/);
+      expect(mock.slice('ai').canAdd, end).toBe(false);
+    }
+  });
+
+  it('adds none where the main process says none can be, also once a file has left', async () => {
+    // One file short of a full list: the main process says no for a reason of its own, which stays.
+    const ids = Array.from({ length: AI_MAX_ADDED - 1 }, (_, at) => `own-0000a1b${at}`);
+    const mock = createMockBridge({
+      slices: {
+        ai: {
+          ...mockAi({ kind: 'ready' }),
+          models: [
+            ...mockAi({ kind: 'ready' }).models,
+            ...ids.map((id) => ({ model: { ...OWN, id }, status: { kind: 'ready' } as const })),
+          ],
+          canAdd: false,
+        },
+      },
+    });
+
+    await mock.invoke('ai:remove', { id: ids[0] as string });
+
+    expect(mock.slice('ai').models.map((each) => each.model.id)).toEqual([ID, ...ids.slice(1)]);
+    expect(mock.slice('ai').canAdd).toBe(false);
   });
 
   it('still refuses to add a file where none can be added, whatever it was told', async () => {

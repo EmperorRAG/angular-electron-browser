@@ -3,7 +3,7 @@
  * is on the disk of each, which of them is in use, and how the engine that runs that one is doing. Pure.
  */
 import type { AiDownloadFailure, AiState, AiStatus } from '@oriel/contract';
-import { describeModel, isShipped, type OfferedModel } from './catalogue';
+import { describeModel, isShipped, type KnownModel } from './catalogue';
 
 /** What is on the disk of a model's file. */
 export type FileState =
@@ -21,9 +21,11 @@ export type FileState =
       readonly reason: AiDownloadFailure;
       readonly receivedBytes: number;
     }
+  /** A file the person added is being copied into Oriel's folder. `receivedBytes` is what the copy holds. */
+  | { readonly kind: 'copying'; readonly receivedBytes: number }
   /** The whole file, being hashed. */
   | { readonly kind: 'checking' }
-  /** The whole file, and it is the one the catalogue names. */
+  /** The whole file, and it is the one its list names, or the one that was added. */
   | { readonly kind: 'ready' };
 
 /**
@@ -32,14 +34,17 @@ export type FileState =
  */
 export type EngineState = 'ok' | 'stopped' | 'unusable';
 
-/** One model the computer is offered, and what is on the disk of its file. */
+/** One model the computer can use, and what is on the disk of its file. */
 export interface ModelPart {
-  readonly model: OfferedModel;
+  readonly model: KnownModel;
   readonly file: FileState;
 }
 
 export interface AiParts {
-  /** Every model the computer is offered, in the order it is offered them. None: it has too little memory. */
+  /**
+   * Every model the computer can use: those it is offered, in the order it is offered them, then the files the
+   * person added, oldest first. None: it has too little memory for any of Oriel's, and nothing was added.
+   */
   readonly models: readonly ModelPart[];
   /** The model the person chose, by its id. `null`: they chose none, or none that is among `models`. */
   readonly chosen: string | null;
@@ -78,6 +83,7 @@ function statusOf({ model, file }: ModelPart, engine: EngineState, inUse: boolea
     case 'waiting':
     case 'downloading':
     case 'partial':
+    case 'copying':
       return { kind: file.kind, receivedBytes: within(file.receivedBytes, sizeBytes) };
     case 'failed':
       return {

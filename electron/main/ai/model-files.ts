@@ -106,12 +106,54 @@ export function entryAt(file: string): Stats | undefined {
 }
 
 /** Deletes a file or a link. A folder is left alone: Oriel never made one under these names. */
-function removeQuietly(file: string): void {
+export function removeQuietly(file: string): void {
   try {
     rmSync(file, { force: true });
   } catch {
     // It stays, and is looked at again next time.
   }
+}
+
+/**
+ * Hashes an open file when it is a file of `size` bytes, or `null` when it is not, or stops being one while it
+ * is read. What it returns is what the file was from the first byte read to the last. Rejects when `signal`
+ * aborts, and when the disk fails. The handle stays open: it is its opener's to close.
+ */
+export async function hashOpen(
+  handle: FileHandle,
+  size: number,
+  signal: AbortSignal,
+): Promise<Checked | null> {
+  const before = await handle.stat();
+  if (!before.isFile() || before.size !== size) {
+    return null;
+  }
+  const hash = createHash('sha256');
+  const buffer = new Uint8Array(Math.max(Math.min(READ_BYTES, size), 1));
+  for (let position = 0; position < size;) {
+    signal.throwIfAborted();
+    const { bytesRead } = await handle.read(
+      buffer,
+      0,
+      Math.min(buffer.length, size - position),
+      position,
+    );
+    if (bytesRead <= 0) {
+      return null;
+    }
+    hash.update(buffer.subarray(0, bytesRead));
+    position += bytesRead;
+  }
+  signal.throwIfAborted();
+  // Changed while it was read: what was hashed is not what is there.
+  const checked: Checked = {
+    size,
+    mtimeMs: before.mtimeMs,
+    ctimeMs: before.ctimeMs,
+    ino: before.ino,
+    sha256: hash.digest('hex'),
+  };
+  return asItWas(checked, await handle.stat()) ? checked : null;
 }
 
 /**
@@ -135,36 +177,7 @@ export async function hashFile(
     throw error;
   }
   try {
-    const before = await handle.stat();
-    if (!before.isFile() || before.size !== size) {
-      return null;
-    }
-    const hash = createHash('sha256');
-    const buffer = new Uint8Array(Math.max(Math.min(READ_BYTES, size), 1));
-    for (let position = 0; position < size;) {
-      signal.throwIfAborted();
-      const { bytesRead } = await handle.read(
-        buffer,
-        0,
-        Math.min(buffer.length, size - position),
-        position,
-      );
-      if (bytesRead <= 0) {
-        return null;
-      }
-      hash.update(buffer.subarray(0, bytesRead));
-      position += bytesRead;
-    }
-    signal.throwIfAborted();
-    // Changed while it was read: what was hashed is not what is there.
-    const checked: Checked = {
-      size,
-      mtimeMs: before.mtimeMs,
-      ctimeMs: before.ctimeMs,
-      ino: before.ino,
-      sha256: hash.digest('hex'),
-    };
-    return asItWas(checked, await handle.stat()) ? checked : null;
+    return await hashOpen(handle, size, signal);
   } finally {
     await handle.close();
   }

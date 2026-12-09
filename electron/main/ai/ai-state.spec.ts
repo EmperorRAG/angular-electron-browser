@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AiStatus } from '@oriel/contract';
 import { type AiParts, aiStateOf, type EngineState, type FileState, NO_FILE } from './ai-state';
-import type { CatalogueModel, OfferedModel, ShippedModel } from './catalogue';
+import type { AddedModel, CatalogueModel, KnownModel, ShippedModel } from './catalogue';
 
 const MODEL: CatalogueModel = {
   id: 'fieldwork-small',
@@ -31,6 +31,16 @@ const OTHER: CatalogueModel = {
   note: 'A changed copy of Fieldwork Small. Made by somebody else.',
 };
 
+/** A model from a file the person added. */
+const ADDED: AddedModel = {
+  id: 'own-0123abcd',
+  name: 'my-model.gguf',
+  sizeBytes: 1000,
+  format: 'chatml',
+  contextTokens: 4096,
+  origin: 'added',
+};
+
 /** One model, picked by Oriel and so in use, with nothing on the disk unless a test says otherwise. */
 const parts = (change: Partial<AiParts> = {}): AiParts => ({
   models: [{ model: MODEL, file: NO_FILE }],
@@ -42,11 +52,7 @@ const parts = (change: Partial<AiParts> = {}): AiParts => ({
 });
 
 /** Where the one model stands that is in use, for a file and an engine. */
-const says = (
-  file: FileState,
-  engine: EngineState = 'ok',
-  model: OfferedModel = MODEL,
-): AiStatus => {
+const says = (file: FileState, engine: EngineState = 'ok', model: KnownModel = MODEL): AiStatus => {
   const state = aiStateOf(parts({ models: [{ model, file }], picked: model.id, engine }));
   const only = state.models[0];
   if (!only) {
@@ -310,6 +316,60 @@ describe('aiStateOf', () => {
       }),
     );
     expect(state.models.map(({ status }) => status.kind)).toEqual(['stopped', 'ready']);
+  });
+
+  it('tells how far the copy of a file the person added has got, within the file’s size', () => {
+    const copied = (receivedBytes: number): unknown =>
+      says({ kind: 'copying', receivedBytes }, 'ok', ADDED);
+    expect(copied(400)).toEqual({ kind: 'copying', receivedBytes: 400 });
+    expect(copied(1000)).toEqual({ kind: 'copying', receivedBytes: 1000 });
+    expect(copied(-1)).toEqual({ kind: 'copying', receivedBytes: 0 });
+    expect(copied(1001)).toEqual({ kind: 'copying', receivedBytes: 1000 });
+    expect(copied(12.9)).toEqual({ kind: 'copying', receivedBytes: 12 });
+    expect(copied(Number.NaN)).toEqual({ kind: 'copying', receivedBytes: 0 });
+    // An engine that stopped says nothing of a file that is not there yet.
+    expect(says({ kind: 'copying', receivedBytes: 400 }, 'stopped', ADDED)).toEqual({
+      kind: 'copying',
+      receivedBytes: 400,
+    });
+  });
+
+  it('says of a file the person added what is true of its copy, and never takes it for one that came with Oriel', () => {
+    const added = (file: FileState, engine: EngineState = 'ok'): unknown =>
+      says(file, engine, ADDED);
+    expect(added({ kind: 'checking' })).toEqual({ kind: 'checking' });
+    expect(added({ kind: 'ready' })).toEqual({ kind: 'ready' });
+    expect(added({ kind: 'ready' }, 'stopped')).toEqual({ kind: 'stopped' });
+    // Its copy can be gone, and adding it can fail: both are said as they are, where a file that came with
+    // Oriel would only be said to have stopped.
+    expect(added(NO_FILE)).toEqual({ kind: 'absent' });
+    for (const reason of ['space', 'disk', 'mismatch'] as const) {
+      expect(added({ kind: 'failed', reason, receivedBytes: 400 }), reason).toEqual({
+        kind: 'failed',
+        reason,
+        receivedBytes: 400,
+      });
+    }
+    expect(added({ kind: 'copying', receivedBytes: 400 }, 'unusable')).toEqual({
+      kind: 'unusable',
+    });
+    expect(added({ kind: 'ready' }, 'unusable')).toEqual({ kind: 'unusable' });
+    // Listed after the models Oriel offers, described as a file that was added, and in use only when chosen.
+    const models = [
+      { model: MODEL, file: { kind: 'ready' } as const },
+      { model: ADDED, file: { kind: 'ready' } as const },
+    ];
+    const state = aiStateOf(parts({ models, engine: 'stopped' }));
+    expect(state.models.map(({ model }) => model.origin)).toEqual(['fetched', 'added']);
+    expect(state.models.map(({ status }) => status.kind)).toEqual(['stopped', 'ready']);
+    expect(state.active).toBe('fieldwork-small');
+    const chosen = aiStateOf(parts({ models, engine: 'stopped', chosen: 'own-0123abcd' }));
+    expect(chosen.models.map(({ status }) => status.kind)).toEqual(['ready', 'stopped']);
+    expect(chosen).toMatchObject({
+      chosen: 'own-0123abcd',
+      picked: 'fieldwork-small',
+      active: 'own-0123abcd',
+    });
   });
 
   it('says first that the engine cannot run here, of every model, before anything is fetched for it', () => {

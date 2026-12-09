@@ -224,7 +224,7 @@ The end-to-end tests start the app with `--disable-audio-output` (`launchApp` in
 
 No test fetches a model from anywhere but the fixture site, and none waits minutes for one. Three environment variables, which only an unpackaged Oriel reads, set that up (`e2e/support/model.ts`, `e2e/support/ai.ts`):
 
-- `ORIEL_AI_CATALOGUE` names a file with the catalogue of models to offer, in place of the pinned Gemma 4 files: one model, at a `/models/` address of the fixture site.
+- `ORIEL_AI_CATALOGUE` names a file with the catalogue of models to offer, in place of the pinned Gemma 4 files: one model or two, at `/models/` addresses of the fixture site.
 - `ORIEL_AI_ENGINE=scripted` starts the AI host with an engine that answers by rule (`electron/ai-host/engine-scripted.ts`), so that the tests of who may use the model, and of what a page is told, need no model at all. A host that runs from a package ignores it.
 - `ORIEL_AI_PING_MS` is the time between two of the main process's questions to a host at work, whether it is there: a whole number of milliseconds from 50 to the usual 10,000. The main process ends a host after half a minute of silence, and one whose engine gets no further for ten minutes. The tests of that ask for 200 ms, so that they take seconds, and tell the scripted engine to `/hang` or to `/stall`. The variable can only make the watch quicker.
 
@@ -232,7 +232,7 @@ Oriel takes itself for packaged when Electron says so, and also when it runs fro
 
 A fourth variable is for the tests of the Licences page, and again only an unpackaged Oriel reads it. `ORIEL_LICENCES_DIR` names a folder that holds the three files of `dist/licences/`, in place of the build's own (`licenceFilesFor` in `electron/main/paths.ts`). `e2e/specs/licences.spec.ts` copies the build's folder into the test's profile and changes one byte of the credits there: Oriel must then offer none. The packaging check names an empty folder in it at its smoke start: a packaged Oriel that looked there would read no licence at all.
 
-`e2e/specs/ai.spec.ts` uses the scripted engine, `ai-download.spec.ts` the made bytes, and `ai-engine.spec.ts` the real engine with the model of 1.2 MB in `e2e/fixtures/models/` (`NOTICE.txt` there says where it comes from): it is fetched, checked, loaded and asked, and what it writes reaches the page.
+`e2e/specs/ai.spec.ts` uses the scripted engine, `ai-download.spec.ts` the made bytes, and `ai-engine.spec.ts` the real engine with the model of 1.2 MB in `e2e/fixtures/models/` (`NOTICE.txt` there says where it comes from): it is fetched, checked, loaded and asked, and what it writes reaches the page. `ai-choice.spec.ts` offers two models, and the person chooses between them. `ai-add.spec.ts` adds the small model as a file of the person's own: the file lies in a folder of the test's profile, and the test answers the system's file dialog and main's question in the main process, where it also notes what each was to show. `withMarkers` in `electron/testing/gguf.ts` makes a second file of the small model, whose vocabulary and template are ChatML's: two added files are then told apart by what the engine is given. The spec's last test runs the real engine on the file that was added.
 
 ## Packaging
 

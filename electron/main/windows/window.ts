@@ -24,12 +24,13 @@ import {
 import { movesFocus } from '../commands/key-match';
 import { createReservedMatcher } from '../commands/shortcuts';
 import { showPageMenu } from '../context-menu/page-menu';
+import { ADD_BUTTON, NOT_ADD_BUTTON } from '../ai/own-models';
 import { CANCEL_BUTTON, OPEN_BUTTON, openQuestion } from '../downloads/open-question';
 import { withBookmarkIcons } from '../favicons/bookmark-icons';
 import { createPublisher } from '../ipc/publisher';
 import { registerInvokeHandlers } from '../ipc/register';
 import { PRELOAD_PATH } from '../paths';
-import type { Profile, Services } from '../services';
+import type { AddAsk, Profile, Services } from '../services';
 import {
   keptMaximized,
   type SavedBounds,
@@ -276,19 +277,34 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   /** The questions of the system's own that are open on this window. Each entry ends its question with a no. */
   const questions = new Set<() => void>();
   /**
+   * Puts a question in a dialog of the system's own on this window, and resolves with its answer. `none` is the
+   * answer nobody gave: when the window is gone, when it closes and takes its question with it, and when the
+   * dialog fails.
+   */
+  const asked = <T>(none: T, open: () => Promise<T>): Promise<T> => {
+    if (base.isDestroyed()) {
+      return Promise.resolve(none);
+    }
+    return new Promise<T>((resolve) => {
+      const dismiss = (): void => resolve(none);
+      questions.add(dismiss);
+      Promise.resolve()
+        .then(open)
+        .catch(() => none)
+        .then((answer) => {
+          questions.delete(dismiss);
+          resolve(answer);
+        });
+    });
+  };
+  /**
    * Asks whether a downloaded file of a kind that can run programs is to be opened, in a dialog of the system's
    * own on this window. It is not one of the window UI's dialogs: whether such a file runs must not hang on
    * what the UI draws, or leaves out. Cancel is what Enter and Escape choose.
    */
   const confirmOpen = (fileName: string): Promise<boolean> => {
-    if (base.isDestroyed()) {
-      return Promise.resolve(false);
-    }
     const { message, detail, buttons } = openQuestion(fileName);
-    return new Promise<boolean>((resolve) => {
-      // A window that closes takes its question with it, and then nobody has said yes.
-      const dismiss = (): void => resolve(false);
-      questions.add(dismiss);
+    return asked(false, () =>
       dialog
         .showMessageBox(base, {
           type: 'warning',
@@ -299,15 +315,44 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
           cancelId: CANCEL_BUTTON,
           noLink: true,
         })
-        .then(
-          ({ response }) => response === OPEN_BUTTON,
-          () => false,
-        )
-        .then((open) => {
-          questions.delete(dismiss);
-          resolve(open);
-        });
-    });
+        .then(({ response }) => response === OPEN_BUTTON),
+    );
+  };
+  /**
+   * The two questions about a model file of the person's own, in dialogs of the system's own on this window:
+   * which file, and whether the one Oriel has looked into is to be added. The file's path goes to the main
+   * process's own code and nowhere else: the window UI never sees it. Cancel is what Enter and Escape choose.
+   */
+  const addAsk: AddAsk = {
+    pick: () =>
+      asked(null, () =>
+        dialog
+          .showOpenDialog(base, {
+            title: 'Add a model file',
+            // macOS shows no title on such a dialog, and this line in its place.
+            message: 'Choose a model file to add',
+            buttonLabel: 'Choose',
+            filters: [{ name: 'Model files', extensions: ['gguf'] }],
+            // One file. And not one for the system's list of recent documents: what a person runs as a
+            // model is nobody else's business.
+            properties: ['openFile', 'dontAddToRecent'],
+          })
+          .then(({ canceled, filePaths }) => (canceled ? null : (filePaths[0] ?? null))),
+      ),
+    confirm: ({ message, detail, buttons }) =>
+      asked(false, () =>
+        dialog
+          .showMessageBox(base, {
+            type: 'warning',
+            message,
+            detail,
+            buttons: [...buttons],
+            defaultId: NOT_ADD_BUTTON,
+            cancelId: NOT_ADD_BUTTON,
+            noLink: true,
+          })
+          .then(({ response }) => response === ADD_BUTTON),
+      ),
   };
   const reserved = createReservedMatcher(deps.platform);
   /**
@@ -522,6 +567,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       snapshot: () => publisher.snapshot(),
       runCommand: (id) => deps.runCommand(id, window, 'ui'),
       confirmOpen,
+      addAsk,
       onDrawn(change) {
         area.setDrawn(change);
         uiWait.sync();

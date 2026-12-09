@@ -97,7 +97,8 @@ test.describe("the model's file", () => {
         chosen: null,
         picked: MODEL_ID,
         active: MODEL_ID,
-        canAdd: false,
+        // A file of the person’s own can be added wherever the engine runs.
+        canAdd: true,
       });
       // Nothing is fetched until the person asks.
       expect(await requestsOf(id)).toEqual([]);

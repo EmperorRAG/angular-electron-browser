@@ -1,9 +1,11 @@
 import { app, type Session, shell, type WebContents } from 'electron';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
-import { createAi } from '../ai/ai';
+import { createAi, type OwnModelParts } from '../ai/ai';
+import { addedRecords } from '../ai/ai-document';
 import {
   CATALOGUE,
   type CatalogueModel,
@@ -16,6 +18,8 @@ import { pingEveryOf } from '../ai/host-supervisor';
 import { createModelLines } from '../ai/job-line';
 import { createModelStore } from '../ai/model-store';
 import { createNetHop } from '../ai/net-hop';
+import { cloneFor, readModelHead, sweepOwnFiles } from '../ai/own-files';
+import { createOwnStore } from '../ai/own-store';
 import { createShippedStore } from '../ai/shipped-store';
 import { createBookmarksStore } from '../bookmarks/bookmarks-store';
 import { createDownloads } from '../downloads/downloads';
@@ -149,6 +153,21 @@ export function createServices(deps: ServicesDeps): Services {
   const storageFolder = storage.folder;
   // One file is fetched at a time and one is hashed at a time, whichever models they belong to.
   const lines = createModelLines();
+  /** What the model files a person adds need of the disk, with their copies kept in `folder`. */
+  const ownModels = (folder: string): OwnModelParts => {
+    const record = storage.file('ai');
+    const memoryBytes = totalmem();
+    const clone = cloneFor(process.platform);
+    return {
+      listed: () => addedRecords(record).list(),
+      sweep: (listed) => sweepOwnFiles(folder, listed),
+      files: (model, adding) =>
+        createOwnStore({ model, folder, record, memoryBytes, adding, freeBytes, clone, lines }),
+      head: (source) => readModelHead(source, memoryBytes),
+      nameOf: (source) => path.basename(source),
+      chance: () => randomBytes(4),
+    };
+  };
   const ai: Ai = createAi({
     totalMemory: totalmem(),
     catalogue: catalogue.models,
@@ -176,6 +195,8 @@ export function createServices(deps: ServicesDeps): Services {
           lines,
         }),
     },
+    // And without one there is nowhere to keep a copy of a file the person adds.
+    own: storageFolder === null ? undefined : ownModels(path.join(storageFolder, 'models')),
     chosen: {
       get: () => settings.get().aiModel,
       subscribe: (listener) => settings.subscribe((value) => listener(value.aiModel)),

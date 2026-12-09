@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { JsonFile } from '../services';
 import {
+  addedRecords,
   type AiDocument,
   asItWas,
   changeAiDocument,
@@ -9,6 +10,7 @@ import {
   readAiDocument,
   savedAiDocument,
 } from './ai-document';
+import { type AddedRecord, MAX_ADDED } from './own-models';
 
 const good: Checked = {
   size: 4096,
@@ -18,6 +20,26 @@ const good: Checked = {
   sha256: 'a'.repeat(64),
 };
 const MODEL = { id: 'fieldwork-small', sha256: good.sha256 };
+/** A file the person added, as the document keeps it. */
+const OWN: AddedRecord = {
+  id: 'own-0000a1b2',
+  name: 'tinyllama.gguf',
+  sizeBytes: 4096,
+  sha256: 'c'.repeat(64),
+  format: 'chatml',
+  contextTokens: 4096,
+  origin: 'added',
+};
+/** The same, as the document has it on the disk. */
+const OWN_SAVED = {
+  id: OWN.id,
+  name: OWN.name,
+  sizeBytes: OWN.sizeBytes,
+  sha256: OWN.sha256,
+  format: OWN.format,
+  contextTokens: OWN.contextTokens,
+};
+const OWN_CHECKED: Checked = { ...good, sha256: OWN.sha256 };
 
 /** A document in memory that counts how often it is written. */
 function documentOf(initial?: unknown): { readonly file: JsonFile; writes(): number } {
@@ -107,7 +129,7 @@ describe('readAiDocument', () => {
 describe('savedAiDocument', () => {
   it('is no document at all while no part holds anything', () => {
     expect(savedAiDocument(readAiDocument(undefined))).toBeUndefined();
-    expect(savedAiDocument({ checked: new Map() })).toBeUndefined();
+    expect(savedAiDocument({ checked: new Map(), added: [] })).toBeUndefined();
   });
 
   it('is read back as it was written', () => {
@@ -116,12 +138,24 @@ describe('savedAiDocument', () => {
         ['fieldwork-small', good],
         ['other', { ...good, sha256: 'b'.repeat(64) }],
       ]),
+      added: [OWN, { ...OWN, id: 'own-ffffffff', name: 'tinyllama.gguf (2)', format: 'plain' }],
     };
     const saved = savedAiDocument(document);
     expect(saved).toEqual({
       checked: { 'fieldwork-small': good, other: { ...good, sha256: 'b'.repeat(64) } },
+      added: [
+        OWN_SAVED,
+        { ...OWN_SAVED, id: 'own-ffffffff', name: 'tinyllama.gguf (2)', format: 'plain' },
+      ],
     });
     expect(readAiDocument(fromDisk(saved))).toEqual(document);
+  });
+
+  it('writes each part only while it holds something', () => {
+    expect(savedAiDocument({ checked: new Map(), added: [OWN] })).toEqual({ added: [OWN_SAVED] });
+    expect(savedAiDocument({ checked: new Map([['other', good]]), added: [] })).toEqual({
+      checked: { other: good },
+    });
   });
 });
 
@@ -166,10 +200,26 @@ describe('changeAiDocument', () => {
   it('writes a stranger’s document back as its own: what it could not read is gone', () => {
     const document = documentOf({
       checked: { 'fieldwork-small': good, 'Upper-Case': good },
+      added: [OWN_SAVED, { ...OWN_SAVED, id: 'own-1', path: '/elsewhere' }],
       somethingElse: { path: '/elsewhere' },
     });
     changeAiDocument(document.file, (now) => ({ ...now }));
-    expect(document.file.read()).toEqual({ checked: { 'fieldwork-small': good } });
+    expect(document.file.read()).toEqual({
+      checked: { 'fieldwork-small': good },
+      added: [OWN_SAVED],
+    });
+  });
+
+  it('leaves the added files alone when a record of a hash is kept or forgotten', () => {
+    const document = documentOf({ added: [OWN_SAVED] });
+    const kept = checkedRecord(document.file, MODEL);
+    kept.keep(good);
+    expect(document.file.read()).toEqual({
+      checked: { 'fieldwork-small': good },
+      added: [OWN_SAVED],
+    });
+    kept.forget();
+    expect(document.file.read()).toEqual({ added: [OWN_SAVED] });
   });
 });
 
@@ -233,5 +283,95 @@ describe('checkedRecord', () => {
     const document = documentOf({ checked: { other: good } });
     checkedRecord(document.file, MODEL).forget();
     expect(document.writes()).toBe(0);
+  });
+});
+
+describe('addedRecords', () => {
+  const second: AddedRecord = { ...OWN, id: 'own-00000002', name: 'second.gguf' };
+
+  it('lists nothing in a document that has no added files', () => {
+    expect(addedRecords(documentOf().file).list()).toEqual([]);
+    expect(addedRecords(documentOf({ checked: { other: good } }).file).list()).toEqual([]);
+  });
+
+  it('lists a file with what its copy was when it was hashed, in one step', () => {
+    const document = documentOf({ checked: { other: good } });
+    const added = addedRecords(document.file);
+    expect(added.keep(OWN, OWN_CHECKED)).toBe(true);
+    expect(document.writes()).toBe(1);
+    expect(document.file.read()).toEqual({
+      checked: { other: good, [OWN.id]: OWN_CHECKED },
+      added: [OWN_SAVED],
+    });
+    expect(added.list()).toEqual([OWN]);
+    // What was hashed is the record a file's store goes by.
+    expect(checkedRecord(document.file, OWN).holds(OWN_CHECKED)).toBe(true);
+  });
+
+  it('lists the files oldest first, and one that is listed again stays in its place', () => {
+    const document = documentOf();
+    const added = addedRecords(document.file);
+    added.keep(OWN, OWN_CHECKED);
+    added.keep(second, OWN_CHECKED);
+    expect(added.list().map((each) => each.id)).toEqual([OWN.id, second.id]);
+    expect(added.keep({ ...OWN, sizeBytes: 8192 }, { ...OWN_CHECKED, size: 8192 })).toBe(true);
+    expect(added.list()).toEqual([{ ...OWN, sizeBytes: 8192 }, second]);
+    expect(readAiDocument(document.file.read()).checked.get(OWN.id)?.size).toBe(8192);
+  });
+
+  it('lists no more files than a person may add, and writes nothing for one too many', () => {
+    const document = documentOf();
+    const added = addedRecords(document.file);
+    const nth = (at: number): AddedRecord => ({ ...OWN, id: `own-0000000${at}` });
+    for (let at = 0; at < MAX_ADDED; at += 1) {
+      expect(added.keep(nth(at), OWN_CHECKED), String(at)).toBe(true);
+    }
+    const writes = document.writes();
+    expect(added.keep({ ...OWN, id: 'own-ffffffff' }, OWN_CHECKED)).toBe(false);
+    expect(document.writes()).toBe(writes);
+    expect(added.list()).toHaveLength(MAX_ADDED);
+    expect(readAiDocument(document.file.read()).checked.has('own-ffffffff')).toBe(false);
+    // One that is on the list already is still written anew.
+    expect(added.keep({ ...nth(3), sizeBytes: 5 }, OWN_CHECKED)).toBe(true);
+  });
+
+  it('forgets a file and the record of its copy, and nothing else', () => {
+    const document = documentOf({ checked: { other: good } });
+    const added = addedRecords(document.file);
+    added.keep(OWN, OWN_CHECKED);
+    added.keep(second, OWN_CHECKED);
+    added.forget(OWN.id);
+    expect(document.file.read()).toEqual({
+      checked: { other: good, [second.id]: OWN_CHECKED },
+      added: [{ ...OWN_SAVED, id: second.id, name: second.name }],
+    });
+    added.forget(second.id);
+    expect(document.file.read()).toEqual({ checked: { other: good } });
+  });
+
+  it('forgets the record of a copy whose file is not listed, and writes nothing for an id it never had', () => {
+    const document = documentOf({ checked: { [OWN.id]: OWN_CHECKED } });
+    const added = addedRecords(document.file);
+    added.forget('own-ffffffff');
+    expect(document.writes()).toBe(0);
+    added.forget(OWN.id);
+    expect(document.writes()).toBe(1);
+    expect(document.file.read()).toBeUndefined();
+  });
+
+  it('reads the document anew each time: another writer may have been there', () => {
+    const document = documentOf();
+    const added = addedRecords(document.file);
+    added.keep(OWN, OWN_CHECKED);
+    checkedRecord(document.file, MODEL).keep(good);
+    added.keep(second, OWN_CHECKED);
+    expect(readAiDocument(document.file.read())).toEqual({
+      checked: new Map([
+        [OWN.id, OWN_CHECKED],
+        ['fieldwork-small', good],
+        [second.id, OWN_CHECKED],
+      ]),
+      added: [OWN, second],
+    });
   });
 });
