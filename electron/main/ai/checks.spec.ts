@@ -306,18 +306,24 @@ describe('the checks', () => {
     expect(made.sent).toEqual([]);
   });
 
-  it('takes back the checks of a tab, and tells the host which', async () => {
+  it('gives no verdict for an answer it is told not to deliver, and frees its place all the same', async () => {
     const made = setup();
-    const ofSeven = watch(made.checks.run(job(), signal()));
-    const ofEight = watch(made.checks.run(job({ tab: 8 }), signal()));
-    void made.checks.run(job(), signal());
-    made.checks.dropTab(7);
-    await settle();
-    expect(ofSeven).toEqual({ settled: true, value: null });
-    expect(ofEight.settled).toBe(false);
-    expect(made.drops()).toEqual([[1, 3]]);
-    made.checks.dropTab(7);
-    expect(made.drops()).toEqual([[1, 3]]);
+    const verdict = made.checks.run(job(), signal());
+    made.checks.heard(
+      { type: 'done', id: 1, ok: false, better: 'Dieser Satz bleibt leider wrong.' },
+      false,
+    );
+    await expect(verdict).resolves.toBeNull();
+    expect(made.checks.waiting()).toBe(0);
+    expect(made.drops()).toEqual([]);
+    // A check that was taken back has its place freed by its answer, delivered or not.
+    for (let at = 0; at < MAX_CHECKS; at += 1) {
+      void made.checks.run(job({ tab: Math.floor(at / MAX_TAB_CHECKS) }), signal());
+    }
+    made.checks.dropAll();
+    made.checks.heard({ type: 'failed', id: 2, why: 'stopped' }, false);
+    void made.checks.run(job({ tab: 99 }), signal());
+    expect(made.ids()).toHaveLength(MAX_CHECKS + 2);
   });
 
   it('takes back the checks of a site', async () => {

@@ -66,6 +66,11 @@ describe('numbersOf', () => {
     expect(numbersOf(`1${NBSP}000 et 2${NNBSP}500 et 4'000`)).toEqual(['1000', '2500', '4000']);
     expect(numbersOf('no number')).toEqual([]);
   });
+
+  it('reads full-width digits, commas and full stops as their ASCII ones', () => {
+    expect(numbersOf('価格は１，０００円、税は８％です。')).toEqual(['1000', '8']);
+    expect(numbersOf('３．５キロ')).toEqual(['35']);
+  });
 });
 
 describe('pickDoubtful', () => {
@@ -119,6 +124,11 @@ describe('pickDoubtful', () => {
       false,
     );
     expect(doubtful('東京は日本の首都です。', 'Tokyo is the capital of 日本.', 'ja')).toBe(true);
+  });
+
+  it('reads a source’s full-width numbers as the translation’s ASCII ones', () => {
+    expect(doubtful('価格は１，０００円です。', 'The price is 1,000 yen.', 'ja')).toBe(false);
+    expect(doubtful('価格は１，０００円です。', 'The price is 2,000 yen.', 'ja')).toBe(true);
   });
 
   it('counts no Latin letter as the source’s left over', () => {
@@ -228,6 +238,33 @@ describe('acceptBetter', () => {
     expect(acceptBetter(source, translation, 'Moscow is the capital of Россия.', 'ru', 'en')).toBe(
       false,
     );
+  });
+
+  it('takes a correction that keeps a source’s full-width numbers in ASCII digits', () => {
+    const source = '価格は１，０００円です。';
+    expect(
+      acceptBetter(source, 'The price is 1,000 en.', 'The price is 1,000 yen.', 'ja', 'en'),
+    ).toBe(true);
+  });
+
+  it('refuses a correction with an invisible format character the first translation does not hold', () => {
+    const RLO = String.fromCodePoint(0x202e);
+    const SHY = String.fromCodePoint(0xad);
+    expect(take(`The train departs at 7 o’clock.${RLO}`)).toBe(false);
+    expect(take(`The train ${String.fromCodePoint(0x200b)}departs at 7 o’clock.`)).toBe(false);
+    // One the first translation holds already may stay.
+    const translation = `The train lea${SHY}ves at 7 o’clock.`;
+    expect(take(`The train de${SHY}parts at 7 o’clock.`, FAIR.source, translation)).toBe(true);
+  });
+
+  it('refuses a letter or a mark outside ASCII that neither the source nor the first translation holds', () => {
+    // A Cyrillic о where a Latin o stood.
+    expect(take('The train departs at 7 o’cl\u043eck.')).toBe(false);
+    expect(take('The train departs at 7 o’clock, café.')).toBe(false);
+    expect(take('The train departs at 7 o\u0338’clock.')).toBe(false);
+    // The source's own letters may come into the correction, in either case.
+    expect(take('The train (fährt) leaves at 7 o’clock.')).toBe(true);
+    expect(take('FÄHRT: the train leaves at 7 o’clock.')).toBe(true);
   });
 
   it('refuses a correction no check may carry, and texts and languages a check cannot name', () => {

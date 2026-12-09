@@ -6,7 +6,7 @@
  * matched to its check by that id, and an answer for an id that waits for nothing (taken back, timed out, of a
  * host that has ended) is dropped. A check waits a minute at most. Four checks wait for one tab at most, and
  * `MAX_CHECKS` in all, which is what the host takes at a time: one more is refused at once, without a word to
- * the host. A check that is taken back (by its tab, its site, all at once, its signal or its time) is a `drop`
+ * the host. A check that is taken back (by its site, all at once, its signal or its time) is a `drop`
  * to the host, and keeps its place among those `MAX_CHECKS` until the host has answered it, as it does in the
  * host. When the host ends, every check that waited is over without a word to anybody, and the next host
  * starts with none.
@@ -60,10 +60,11 @@ export interface Checks {
    * back, too late, or a correction that main does not take). Never rejects.
    */
   run(job: CheckJob, signal: AbortSignal): Promise<CheckVerdict | null>;
-  /** An answer of the host's. */
-  heard(answer: CheckAnswer): void;
-  /** Takes back every check that waits for this tab. */
-  dropTab(tab: number): void;
+  /**
+   * An answer of the host's. It frees its check's place with the host. `deliver: false`: the check, if it still
+   * waits, has no verdict.
+   */
+  heard(answer: CheckAnswer, deliver?: boolean): void;
   /** Takes back every check that waits for this site. */
   dropSite(origin: string): void;
   /** Takes back every check. */
@@ -190,16 +191,14 @@ export function createChecks(deps: ChecksDeps): Checks {
   return {
     run,
 
-    heard(answer) {
+    heard(answer, deliver = true) {
       const check = waiting.get(answer.id);
       if (check) {
-        finish(answer.id, verdictOf(check.job, answer));
+        finish(answer.id, deliver ? verdictOf(check.job, answer) : null);
       }
       // A check that was taken back has its answer now: its place with the host is free.
       unanswered.delete(answer.id);
     },
-
-    dropTab: (tab) => takeBack(idsOf((job) => job.tab === tab)),
 
     dropSite: (origin) => takeBack(idsOf((job) => job.origin === origin)),
 
