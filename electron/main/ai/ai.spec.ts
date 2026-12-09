@@ -6,18 +6,19 @@ import type {
   PermissionSetting,
   SitePermissionsState,
 } from '@oriel/contract';
-import type { Caller, FromMain } from '../../ai-host/protocol';
+import { type Caller, type FromMain, MAX_CHECKS } from '../../ai-host/protocol';
 import { createStore } from '../store';
 import { type AddAsk, type AiService, createAi, type OwnModelParts, RELEASE_LIMIT_MS } from './ai';
 import type { CallingPage, CheckTab, GatePermissions } from './ai-gate';
 import { RESTART_DELAYS_MS } from './ai-policy';
 import type { FileState } from './ai-state';
-import type {
-  AddedModel,
-  CatalogueModel,
-  KnownModel,
-  OfferedModel,
-  ShippedModel,
+import {
+  type AddedModel,
+  CATALOGUE as ORIEL_CATALOGUE,
+  type CatalogueModel,
+  type KnownModel,
+  type OfferedModel,
+  type ShippedModel,
 } from './catalogue';
 import type { ModelFileFacts } from './gguf-rules';
 import { type HostProcess, LOAD_LIMIT_MS } from './host-supervisor';
@@ -313,6 +314,8 @@ function setup(
     readonly checking?: boolean;
     /** The host's parts can tell no tab for a page: no check can run. */
     readonly noTabs?: true;
+    /** The host runs the engine that answers by rule. */
+    readonly scripted?: boolean;
   } = {},
 ) {
   const files = fakeFiles(options.file);
@@ -394,6 +397,7 @@ function setup(
         registered.push([session, process ? hosts.indexOf(process) : null]),
       pageOf: (from) => pages.get(from.webContentsId),
       ...(options.noTabs ? {} : { tabOf: (id: number) => tabs.get(id) }),
+      ...(options.scripted === undefined ? {} : { scripted: options.scripted }),
       contentsOf: () => [7],
       now: () => 1_000_000,
       after: (ms, then) => {
@@ -2440,8 +2444,9 @@ describe('a check of a translated sentence', () => {
   /** Google's Gemma 4 E4B, as a catalogue pins it: the one model that checks. */
   const E4B: CatalogueModel = { ...MODEL, id: 'gemma-4-e4b', name: 'Gemma 4 E4B' };
   const SENTENCE = 'Dieser Satz bleibt leider falsch.';
-  const request = (webContentsId = 7) => ({
+  const request = (webContentsId = 7, url = `${TIDES}/za`) => ({
     webContentsId,
+    url,
     from: 'de',
     to: 'en',
     source: SENTENCE,
@@ -2452,9 +2457,12 @@ describe('a check of a translated sentence', () => {
   const drops = (host: FakeProcess) =>
     host.posted.flatMap((message) => (message.type === 'drop' ? [message.ids] : []));
 
-  /** E4B ready in a host that runs, a profile attached, and the check on. */
+  /**
+   * E4B ready in a host that runs, a profile attached, and the check on. The tests' catalogue pins it, so the
+   * host runs the engine that answers by rule unless a test says otherwise.
+   */
   async function ready(options: Parameters<typeof setup>[0] = {}) {
-    const made = setup({ file: { kind: 'ready' }, catalogue: [E4B], ...options });
+    const made = setup({ file: { kind: 'ready' }, catalogue: [E4B], scripted: true, ...options });
     made.ai.attach({ session: 'normal', permissions: made.permissions });
     const host = await made.up();
     return { ...made, host };
@@ -2638,7 +2646,8 @@ describe('a check of a translated sentence', () => {
     vi.spyOn(checking, 'get').mockReturnValue(false);
     host.say({ type: 'done', id: 1, ok: false, better: 'Dieser Satz bleibt leider wrong.' });
     await expect(verdict).resolves.toBeNull();
-    expect(drops(host)).toEqual([[1]]);
+    // The host has answered it: there is nothing to take back.
+    expect(drops(host)).toEqual([]);
   });
 
   it('takes back every check when On-device AI goes off: the host ends', async () => {
@@ -2647,6 +2656,21 @@ describe('a check of a translated sentence', () => {
     enabled.set(false);
     await expect(verdict).resolves.toBeNull();
     expect(host.killed).toBe(true);
+  });
+
+  it('takes back every check when On-device AI goes off while the host is kept for something else', async () => {
+    const { ai, host, enabled } = await ready();
+    // Warming the model keeps the host whatever the setting says, until the host answers.
+    const warmed = ai.warm();
+    await settle();
+    const verdict = ai.check(request(), signal());
+    expect(tasks(host)).toHaveLength(1);
+    enabled.set(false);
+    expect(host.killed).toBe(false);
+    await expect(verdict).resolves.toBeNull();
+    expect(drops(host)).toEqual([[1]]);
+    host.say({ type: 'warmed', ok: true });
+    await warmed;
   });
 
   it('ends every check when the host ends, and a new host’s ids go on from the old ones', async () => {
@@ -2663,16 +2687,84 @@ describe('a check of a translated sentence', () => {
     await expect(later).resolves.toEqual({ ok: true });
   });
 
-  it('takes back a tab’s checks when its page goes, and no other tab’s', async () => {
+  it('frees a check’s place with the host when it answers while the switch is off', async () => {
+    const { ai, host, tabs, checking } = await ready();
+    const all = Array.from({ length: MAX_CHECKS }, (_, at) => {
+      const id = 7 + Math.floor(at / 4);
+      tabs.set(id, { profile: 'normal', tabId: `tab-${id}`, url: `${TIDES}/za`, private: false });
+      return ai.check(request(id), signal());
+    });
+    expect(tasks(host)).toHaveLength(MAX_CHECKS);
+    checking.set(false);
+    await expect(Promise.all(all)).resolves.toEqual(all.map(() => null));
+    // The host answers each check it was told to drop, while the switch is still off.
+    for (let id = 1; id <= MAX_CHECKS; id += 1) {
+      host.say({ type: 'failed', id, why: 'stopped' });
+    }
+    checking.set(true);
+    const later = ai.check(request(), signal());
+    expect(tasks(host)).toHaveLength(MAX_CHECKS + 1);
+    host.say({ type: 'done', id: MAX_CHECKS + 1, ok: true });
+    await expect(later).resolves.toEqual({ ok: true });
+  });
+
+  it('gives no verdict, of any check, that comes while the switch is off', async () => {
+    const { ai, host, checking } = await ready();
+    const first = ai.check(request(), signal());
+    const second = ai.check(request(), signal());
+    vi.spyOn(checking, 'get').mockReturnValue(false);
+    host.say({ type: 'done', id: 1, ok: true });
+    await expect(first).resolves.toBeNull();
+    await expect(second).resolves.toBeNull();
+    expect(drops(host)).toEqual([[2]]);
+  });
+
+  it('lets a tests’ catalogue pin a model that checks only for the engine that answers by rule', async () => {
+    const real = await ready({ scripted: false });
+    await expect(real.ai.check(request(), signal())).resolves.toBeNull();
+    expect(tasks(real.host)).toEqual([]);
+    const unsaid = await ready({ scripted: undefined });
+    await expect(unsaid.ai.check(request(), signal())).resolves.toBeNull();
+    expect(tasks(unsaid.host)).toEqual([]);
+    const scripted = await ready();
+    void scripted.ai.check(request(), signal());
+    expect(tasks(scripted.host)).toHaveLength(1);
+  });
+
+  it('lets the real engine check with Oriel’s own E4B, by its own pin', async () => {
+    const own = ORIEL_CATALOGUE.find((each) => each.id === 'gemma-4-e4b');
+    if (!own) {
+      throw new Error('the catalogue lists E4B');
+    }
+    const { ai, host } = await ready({ catalogue: [own], memory: 64 * 1024 ** 3, scripted: false });
+    void ai.check(request(), signal());
+    expect(tasks(host)).toHaveLength(1);
+  });
+
+  it('sends nothing for a tab that shows another site than its run began on', async () => {
     const { ai, host, tabs } = await ready();
-    tabs.set(8, { profile: 'normal', tabId: 'tab-8', url: `${TIDES}/na`, private: false });
-    const ofSeven = ai.check(request(7), signal());
-    const ofEight = ai.check(request(8), signal());
-    ai.dropChecks(7);
-    await expect(ofSeven).resolves.toBeNull();
-    expect(drops(host)).toEqual([[1]]);
-    host.say({ type: 'done', id: 2, ok: true });
-    await expect(ofEight).resolves.toEqual({ ok: true });
+    tabs.set(7, {
+      profile: 'normal',
+      tabId: 'tab-7',
+      url: 'https://harbour.example/za',
+      private: false,
+    });
+    await expect(ai.check(request(), signal())).resolves.toBeNull();
+    tabs.set(7, { profile: 'normal', tabId: 'tab-7', url: `${TIDES}:8443/za`, private: false });
+    await expect(ai.check(request(), signal())).resolves.toBeNull();
+    expect(tasks(host)).toEqual([]);
+    // The same site at another page of it is the run's.
+    tabs.set(7, { profile: 'normal', tabId: 'tab-7', url: `${TIDES}/na?tide=low`, private: false });
+    void ai.check(request(), signal());
+    expect(tasks(host)).toHaveLength(1);
+  });
+
+  it('sends nothing for a run that began at no site', async () => {
+    const { ai, host } = await ready();
+    for (const url of ['about:blank', 'not an address', '']) {
+      await expect(ai.check(request(7, url), signal()), url).resolves.toBeNull();
+    }
+    expect(tasks(host)).toEqual([]);
   });
 
   it('takes a check back when its signal aborts', async () => {

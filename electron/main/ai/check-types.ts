@@ -7,6 +7,8 @@
 export interface CheckRequest {
   /** The tab's page, by its web contents: main finds the tab and its site from it. */
   readonly webContentsId: number;
+  /** The address the tab had when the run began. A tab whose site is another by now gets no check. */
+  readonly url: string;
   readonly from: string;
   readonly to: string;
   readonly source: string;

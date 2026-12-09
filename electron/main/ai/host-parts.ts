@@ -116,6 +116,8 @@ export function createHostParts(deps: HostPartsDeps): AiHostParts<Session, Utili
 
     now: () => Date.now(),
 
+    scripted: deps.scripted,
+
     pingEveryMs: deps.pingEveryMs,
 
     loadLimitMs: deps.loadLimitMs,

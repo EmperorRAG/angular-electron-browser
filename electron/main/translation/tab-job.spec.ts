@@ -96,6 +96,7 @@ function setup(
     from: 'de',
     to: 'en',
     webContentsId: 7,
+    url: 'https://tides.example/za',
     page: {
       collect: async () => {
         collectCalls += 1;

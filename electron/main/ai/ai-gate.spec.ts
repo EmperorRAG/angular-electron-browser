@@ -12,6 +12,7 @@ import {
   createAiGate,
   MAX_ASKING_DOCUMENTS,
   MAX_ONCE,
+  MAX_ONCE_BLOCKS,
   type AiGate,
   type CallingPage,
   type CheckTab,
@@ -884,17 +885,48 @@ describe('the gate’s word on a check', () => {
     }
   });
 
-  it('refuses with no word on the check’s switch or the model', () => {
-    const made = createAiGate<Profile>({
+  it('refuses with no word on the check’s switch, or none on the model', () => {
+    const base = {
       enabled: () => true,
       ready: () => true,
       struck: () => false,
       pageOf: () => undefined,
       contentsOf: () => [],
       send: () => true,
+    };
+    for (const said of [{}, { checkModel: () => true }, { checking: () => true }]) {
+      const made = createAiGate<Profile>({ ...base, ...said });
+      made.attach({ key: 'normal', permissions: fakePermissions() });
+      expect(made.mayCheck(tab()), Object.keys(said).join()).toBeNull();
+    }
+    // With both, it checks.
+    const both = createAiGate<Profile>({ ...base, checking: () => true, checkModel: () => true });
+    both.attach({ key: 'normal', permissions: fakePermissions() });
+    expect(both.mayCheck(tab())).toBe(TIDES);
+  });
+
+  it('asks neither whether the model is ready nor whether it checks while the feature is off', () => {
+    let modelAsked = 0;
+    let readyAsked = 0;
+    const made = createAiGate<Profile>({
+      enabled: () => false,
+      ready: () => {
+        readyAsked += 1;
+        return true;
+      },
+      struck: () => false,
+      pageOf: () => undefined,
+      contentsOf: () => [],
+      send: () => true,
+      checking: () => true,
+      checkModel: () => {
+        modelAsked += 1;
+        return true;
+      },
     });
     made.attach({ key: 'normal', permissions: fakePermissions() });
     expect(made.mayCheck(tab())).toBeNull();
+    expect([readyAsked, modelAsked]).toEqual([0, 0]);
   });
 
   it('refuses a private window, a site the host died for, a file and a site no permission fits', () => {
@@ -926,6 +958,70 @@ describe('the gate’s word on a check', () => {
     expect(made.gate.blockedOnce('normal', HARBOUR)).toBe(false);
     expect(made.gate.mayCheck(tab())).toBeNull();
     expect(made.gate.mayCheck(tab({ profile: 'private' }))).toBe(TIDES);
+  });
+
+  it('holds a block given once however many answers come after it', async () => {
+    const made = setup();
+    made.ask(1, 'create');
+    made.normal.questions[0]?.answer('block');
+    await settle();
+    // Answers given once for as many other documents as are kept: the block's own entry has gone from those.
+    made.pages.set(7, page('normal', 'tab-7', HARBOUR));
+    for (let frame = 2; frame <= MAX_ONCE + 2; frame++) {
+      made.ask(frame, 'create', caller(frame, HARBOUR));
+      made.normal.questions.at(-1)?.answer('allow');
+      if (frame % 64 === 0) {
+        await settle();
+      }
+    }
+    await settle();
+    expect(made.gate.blockedOnce('normal', TIDES)).toBe(true);
+    expect(made.gate.mayCheck(tab())).toBeNull();
+  });
+
+  it('lets a later answer given once for the site take its block back', async () => {
+    const made = setup();
+    made.ask(1, 'create');
+    made.normal.questions[0]?.answer('block');
+    await settle();
+    made.ask(2, 'create', caller(2));
+    made.normal.questions[1]?.answer('allow');
+    await settle();
+    expect(made.gate.mayCheck(tab())).toBe(TIDES);
+  });
+
+  it('forgets a block given once with the kept answer that changes, and with the profile', async () => {
+    const changed = setup();
+    changed.ask(1, 'create');
+    changed.normal.questions[0]?.answer('block');
+    await settle();
+    changed.normal.set(kept(TIDES, 'block'));
+    changed.normal.set({ sites: [] });
+    expect(changed.gate.mayCheck(tab())).toBe(TIDES);
+
+    const gone = setup();
+    gone.ask(1, 'create');
+    gone.normal.questions[0]?.answer('block');
+    await settle();
+    gone.gate.detach('normal');
+    gone.gate.attach({ key: 'normal', permissions: gone.normal });
+    expect(gone.gate.mayCheck(tab())).toBe(TIDES);
+  });
+
+  it('refuses every check of a profile that blocked more sites once than it keeps, and no other', async () => {
+    const made = setup();
+    const site = (n: number): string => `https://s${n}.example`;
+    for (let n = 0; n <= MAX_ONCE_BLOCKS; n++) {
+      made.pages.set(7, page('normal', 'tab-7', site(n)));
+      made.ask(n + 1, 'create', caller(n + 1, site(n)));
+      made.normal.questions.at(-1)?.answer('block');
+      if (n % 64 === 0) {
+        await settle();
+      }
+    }
+    await settle();
+    expect(made.gate.mayCheck(tab({ url: HARBOUR }))).toBeNull();
+    expect(made.gate.mayCheck(tab({ profile: 'private', url: HARBOUR }))).toBe(HARBOUR);
   });
 
   it('counts no yes given once as a block', async () => {
