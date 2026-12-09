@@ -7,6 +7,8 @@
 import type { Provider } from '@angular/core';
 import {
   activeAfterClose,
+  type AiAddRefusal,
+  type AiAddResult,
   type AiModel,
   type AiModelState,
   type AiState,
@@ -67,9 +69,27 @@ export interface MockOptions {
   readonly history?: readonly HistoryEntry[];
 }
 
+/**
+ * How the person answers the dialogs that `ai:add-file` opens in the main process: the system's dialog for a
+ * file, then Oriel's question about what it found. No dialog opens here, so whoever drives the mock says it.
+ * - `added`: they picked a model file and said yes. `name` is the file's name, as the main process lists it.
+ * - `cancelled`: they closed the dialog, or said no.
+ * - `refused`: the main process would not add the file they picked, for `reason`.
+ */
+export type MockAddFile =
+  | { readonly kind: 'added'; readonly name: string; readonly sizeBytes: number }
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'refused'; readonly reason: AiAddRefusal };
+
 export interface MockBridge extends OrielBridge {
   /** Every request the UI has made, oldest first. */
   readonly calls: readonly MockCall[];
+  /**
+   * How every `ai:add-file` from now on goes, while `AiState.canAdd` lets a file be added at all. Until this
+   * is said, the person closes the dialog (`cancelled`). For `added` the mock lists the file as the main
+   * process does, being copied.
+   */
+  answerAddFile(answer: MockAddFile): void;
   /** The state as this stand-in for the main process holds it. */
   slice<K extends SliceName>(name: K): Slices[K];
   /** Replaces a slice and tells the UI, as the main process does when something changes on its side. */
@@ -246,6 +266,50 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       ...slices.ai,
       models: slices.ai.models.map((each) => (each.model.id === id ? { ...each, status } : each)),
     });
+  }
+
+  /** How the person answers the dialogs of `ai:add-file` (`answerAddFile`). */
+  let addAnswer: MockAddFile = { kind: 'cancelled' };
+  /** Files the person has added here, for the ids of the next. */
+  let ownFiles = 0;
+
+  /** Lists a file the person added, as the main process does once it has started to copy it. */
+  function addOwnFile(name: string, sizeBytes: number): string {
+    // As the main process names a copy: `own-` and hex digits.
+    const id = `own-${(++ownFiles).toString(16).padStart(8, '0')}`;
+    const model: AiModel = {
+      id,
+      name,
+      publisher: '',
+      licence: '',
+      sizeBytes,
+      origin: 'added',
+      source: null,
+      note: null,
+    };
+    set('ai', {
+      ...slices.ai,
+      models: [...slices.ai.models, { model, status: { kind: 'copying', receivedBytes: 0 } }],
+    });
+    return id;
+  }
+
+  /**
+   * Takes a model out of the list, as the main process does with a file the person added once its copy is
+   * stopped or deleted. When it was the chosen one, the choice goes with it and Oriel picks again.
+   */
+  function dropModel(id: string): void {
+    const { ai } = slices;
+    const chosen = ai.chosen === id ? null : ai.chosen;
+    set('ai', {
+      ...ai,
+      models: ai.models.filter((each) => each.model.id !== id),
+      chosen,
+      active: chosen ?? ai.picked,
+    });
+    if (slices.settings.aiModel === id) {
+      set('settings', { ...slices.settings, aiModel: '' });
+    }
   }
 
   /** Starts the download that has waited longest, once none is under way, as the main process's line does. */
@@ -738,8 +802,11 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     // would, and one that names no model of this computer does nothing. How far a download has got, and how
     // it ends, is for whoever drives the mock to say (`set('ai', …)`).
     'ai:download': ({ id }) => {
-      const status = modelState(id)?.status;
+      const entry = modelState(id);
+      const status = entry?.status;
+      // Only a file that comes from a site can be fetched: one the person added has nowhere to come from.
       if (
+        entry?.model.origin === 'fetched' &&
         status &&
         (status.kind === 'absent' || status.kind === 'partial' || status.kind === 'failed')
       ) {
@@ -754,14 +821,23 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       }
     },
     'ai:cancel': ({ id }) => {
-      const status = modelState(id)?.status;
-      if (status && fetches(status)) {
+      const entry = modelState(id);
+      const status = entry?.status;
+      // A copy that is stopped leaves nothing behind, and the file the person added leaves the list with it.
+      if (entry?.model.origin === 'added' && status?.kind === 'copying') {
+        dropModel(id);
+      } else if (status && fetches(status)) {
         setModelStatus(id, kept(status.receivedBytes));
         fetchNext();
       }
     },
     'ai:remove': ({ id }) => {
       const entry = modelState(id);
+      // A file the person added leaves the list with Oriel's copy of it, whatever became of that copy.
+      if (entry?.model.origin === 'added') {
+        dropModel(id);
+        return;
+      }
       // A file that came with Oriel is part of it, and stays.
       if (entry?.model.origin !== 'fetched') {
         return;
@@ -782,9 +858,17 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         setModelStatus(id, { kind: 'ready' });
       }
     },
-    // No file of the person's own can be added here (`canAdd` says so), and the main process refuses as well.
-    'ai:add-file': () => {
-      throw new Error('ai:add-file: no file can be added here');
+    // Where `canAdd` says that no file of the person's own can be added, the main process refuses unasked. Where
+    // one can, the person answers its dialogs as whoever drives the mock said (`answerAddFile`).
+    'ai:add-file': (): AiAddResult => {
+      if (!slices.ai.canAdd) {
+        throw new Error('ai:add-file: no file can be added here');
+      }
+      const answer = addAnswer;
+      if (answer.kind === 'added') {
+        return { kind: 'added', id: addOwnFile(answer.name, answer.sizeBytes) };
+      }
+      return answer;
     },
 
     'licences:list': () => MOCK_LICENCES,
@@ -804,6 +888,9 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     set,
     emit,
     patchTab,
+    answerAddFile: (answer) => {
+      addAnswer = answer;
+    },
     slice: (name) => slices[name],
     invoke: (channel, ...args) => {
       calls.push({ channel, arg: args[0] });

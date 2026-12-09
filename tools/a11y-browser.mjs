@@ -219,6 +219,11 @@ function mockOf(page) {
     emit: (channel, payload) => call('emit', channel, payload),
     /** Makes a request the way the UI does: mock.invoke('tab:activate', { id: 'mock-2' }). */
     invoke: (channel, arg) => call('invoke', channel, arg),
+    /**
+     * How the person answers the dialogs of every ai:add-file from now on:
+     * mock.answerAddFile({ kind: 'added', name: 'tinyllama.gguf', sizeBytes: 668788096 }).
+     */
+    answerAddFile: (answer) => call('answerAddFile', answer),
     /** Every request made so far, oldest first: [{ channel, arg }, …]. */
     calls: () => page.evaluate(() => [...globalThis.__orielMock.calls]),
     /** Ready-made prompts for a tab, from the mock's seed: { permission, signIn, external }. */
