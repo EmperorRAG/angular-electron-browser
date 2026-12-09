@@ -1,6 +1,6 @@
 # Oriel: what is left for you
 
-Written by Claude Code, last on 9 December 2026, with pull request <<OPEN: the number of the translation pull request>>. "I" is Claude and "you" are the owner. This file is your checklist. No build or gate reads it.
+Written by Claude Code, last on 9 December 2026, with pull request #4. "I" is Claude and "you" are the owner. This file is your checklist. No build or gate reads it.
 
 ## Where things stand
 
@@ -18,7 +18,7 @@ Written by Claude Code, last on 9 December 2026, with pull request <<OPEN: the n
   - E4B Heretic: igorls's changed copy of Gemma 4 E4B, an entry that nobody gets unasked.
   - The engine asks each model's own tokenizer about its turn markers before it answers with the model.
   - A start, a load and an unload of the model each have a time to be done in, and Remove waits until the engine has let go of the file.
-- **Pull request <<OPEN: number>>** (`feat/translation`) is a draft: page translation, a first version, as you asked for it on 9 December ("in a non-perfect manner which can be refined at a latter stage"), with the model's check in it ("Both, check off by default"). You approved its plan at 19:14.
+- **Pull request #4** (`feat/translation`) is a draft: page translation, a first version, as you asked for it on 9 December ("in a non-perfect manner which can be refined at a latter stage"), with the model's check in it ("Both, check off by default"). You approved its plan at 19:14.
   - German and Japanese pages translated into English on the computer, by Bergamot, the engine Firefox translates with, in a view of its own that no window shows. The text is replaced where it stands, and "Show original" puts it back.
   - The language files come from Mozilla's server, only when you ask for one, each pinned twice. "Always translate" uses files that are there and fetches nothing.
   - **Downloads of the language files from Mozilla's server fail in the real app**: the server answers HTTP 406 to Oriel's requests. Nothing works round it, and where the files come from is yours to decide (section 6, the first decision). Translation itself was shown working in the real app with Mozilla's files put in place by hand.
@@ -31,7 +31,7 @@ Written by Claude Code, last on 9 December 2026, with pull request <<OPEN: the n
 
 - [x] **Pull request #2** is merged (9 December, with a merge commit).
 - [x] **Pull request #3** is merged (9 December, with a merge commit).
-- [ ] **Pull request <<OPEN: number>>**, page translation, with "Create a merge commit" as well. It is a draft: press "Ready for review" first. <<OPEN: CI's result on the pull request, and whether `feat/translation` has taken `main` in>>
+- [ ] **Pull request #4**, page translation, with "Create a merge commit" as well. It is a draft: press "Ready for review" first. Before you merge it, look that the four required checks are green on it. `feat/translation` starts from `main` as it is (`f17eb54`), so there is nothing to take in.
 
 ## 2. Try it
 
@@ -67,7 +67,7 @@ Written by Claude Code, last on 9 December 2026, with pull request <<OPEN: the n
     ```
 
     In Settings, "E4B Heretic" then reads "Download stopped." Press **Continue**, and choose it once it is ready. I ran this on 9 December in a profile of its own: the last 2 MiB came from igorls's repository, the whole file hashed to its pin, the model answered, and Remove deleted the file.
-- [ ] **New with pull request <<OPEN: number>>**, page translation. Until it is merged, run it from `feat/translation`.
+- [ ] **New with pull request #4**, page translation. Until it is merged, run it from `feat/translation`.
   - **The download fails today** (section 6, the first decision). Until that is settled, put Mozilla's files from the hand-over folder in place, with Oriel closed:
 
     ```bash
@@ -104,12 +104,12 @@ Each needs about ten minutes with the screen unlocked. I ask in the chat when I 
 
 In this order. Nothing of it is dropped.
 
-1. **When you ask for it:** page translation refined, from what its first version leaves (section 7), the plan's extra that did not fit first: `alt`, `title`, `placeholder` and `aria-label` translated, and put back by "Show original". (The other extra, "Translate page…" and "Show original" in the page's right-click menu, is in pull request <<OPEN: number>>.) Then E (text in pictures, Japanese first). Neither is started.
+1. **When you ask for it:** page translation refined, from what its first version leaves (section 7), the plan's extra that did not fit first: `alt`, `title`, `placeholder` and `aria-label` translated, and put back by "Show original". (The other extra, "Translate page…" and "Show original" in the page's right-click menu, is in pull request #4.) Then E (text in pictures, Japanese first). Neither is started.
 2. **Forced colours and a virtual screen reader in the gates:** the same labels on every system, emulated forced colours with checks on focus rings and edges, and transcripts of what a screen reader would say, committed and compared. A pull request of its own.
 3. **The design-system page republished** from what `main` then holds. What changed in the library since the page was made: the permission prompt's sixth kind (`language-model`) and its icon, the icon `translate`, the find bar and the omnibox as Signal Forms controls, the suggestion kind `tab`, `OriNotice`, `OriOpensToChoose`, the bookmark bar's own overflow, and the fixes to the download item, the clear-data dialog, auto-select, the tab's menu and `oriBytes`.
 4. **Pull request B, five known limits:** the first five rows of the table in section 7.
 5. **On this Mac:** the model put into your profile (the commands of section 2, then one start), and the clean-up of section 8.
-6. **A fix of #2's description**, when you ask: <<OPEN: what is to be fixed in it>>.
+6. **A fix of #2's description**, when you ask: two of its sentences were out of date when #2 was merged. One says decision 12 "is settled in the next pull request", which #3 did not do (#4 settles it for the model's check alone). The other says "after the three of the plan of 9 December", and that plan was cut to one.
 7. **A fix outside page translation**, found while it was built: the bookmark star's editor (`shell/toolbar-actions/bookmark-star/bookmark-star.ts`) keeps its state in a `linkedSignal` whose source is the whole tab, so any update of the tab, such as a page's title or its loading, may close the editor while it is open. The Translate popup had the same pattern and got a source of its own; the star wants the same, in a pull request of its own or with the next one.
 
 ## 6. Decisions
@@ -128,7 +128,7 @@ In this order. Nothing of it is dropped.
   Whichever way, a 406 should get words of its own (section 7).
 - **7, `disclaim` for the AI host on a Mac.** In, on trial, until the check of section 3.
 - **11, Greek and Hebrew keyboards.** A spike ended this one. Nothing tells Greek's key at Q from Programmer Dvorak's semicolon, and Chromium's layout map describes the first installed layout that types a to z, not the one in use. So the key matching stays as it is. What a person meets: on macOS nothing, since its Greek and Hebrew layouts type the Latin letter with Command. On Linux, Hebrew's Q and W reach their commands through the menu, and Greek's key at Q runs none. Windows is untried. Leave it, or tell me to look for another way.
-- **12, six of Gemma 4's markers.** Settled in pull request <<OPEN: number>> for the model's check of a translation, and for nothing else. Before the model sees a check, the host reads its turn with the model's own tokenizer and refuses it when any token is a control token or a user-defined one: that takes the six markers and every marker's own token. What that cannot see, a longer token of an ordinary kind that holds a marker's text, Gemma 4 E4B's vocabulary does not have: read on 9 December from the pinned file and from the source of the llama.cpp that `node-llama-cpp` 3.22.4 bundles, and tried on 40,022 texts. E2B's tokenizer is E4B's byte for byte, so the check takes both. That proof is of these two files under this one version of the library: after an upgrade of `node-llama-cpp` it is to be run again (its script: <<OPEN: where C0's proof script is kept>>), and any other model's vocabulary read before it may check. Still open, and to be settled for each before it is built: a tool for the model, its thinking, and any other work for Oriel (`CLAUDE.md`). What #3 did stands as well: the engine asks a model's own tokenizer before it answers with it, and the longer token that holds a marker and the text after it (`<|im_start|>user` and a line break) is read in the library's source, not tried.
+- **12, six of Gemma 4's markers.** Settled in pull request #4 for the model's check of a translation, and for nothing else. Before the model sees a check, the host reads its turn with the model's own tokenizer and refuses it when any token is a control token or a user-defined one: that takes the six markers and every marker's own token. What that cannot see, a longer token of an ordinary kind that holds a marker's text, Gemma 4 E4B's vocabulary does not have: read on 9 December from the pinned file and from the source of the llama.cpp that `node-llama-cpp` 3.22.4 bundles, and tried on 40,022 texts. E2B's tokenizer is E4B's byte for byte, so the check takes both. That proof is of these two files under this one version of the library: after an upgrade of `node-llama-cpp` it is to be run again (its note and scripts: `spikes/d-translation/` in the hand-over folder, section 8), and any other model's vocabulary read before it may check. Still open, and to be settled for each before it is built: a tool for the model, its thinking, and any other work for Oriel (`CLAUDE.md`). What #3 did stands as well: the engine asks a model's own tokenizer before it answers with it, and the longer token that holds a marker and the text after it (`<|im_start|>user` and a line break) is read in the library's source, not tried.
 - **Of decision 9, what was not built:** the engine library's build tools inside a package, and graphics cards on Linux and Windows. Both wait for the library's own fix (its issue 698).
 - **The plan of page translation went ahead on my defaults**, as the plan said it would unless you changed them when you approved. Each can still be turned the other way:
 
@@ -143,7 +143,7 @@ In this order. Nothing of it is dropped.
   | Oriel's windows on this Mac's screen | Short runs here, the long ones in containers | Everything in containers |
   | Leaving draft | The pull request stays a draft, and you mark it ready | I mark it ready after the last green run |
 
-- **New, from pull request <<OPEN: number>>:**
+- **New, from pull request #4:**
   - One engine view for every tab, a private window's too. The security review found that a fault inside Bergamot's WebAssembly, or an engine that was taken over, could answer one tab's batch with another tab's text. A view for each profile (ordinary and private), or for each site, closes that, at the cost of one more engine, with its languages loaded, for each. Tell me which, or leave it.
   - A correction that turns a negation round. The model is asked to mend a wrong negation, so today a correction may say the opposite of the first translation. A rule that refuses every correction that adds or drops a negation word would keep the model from such mistakes and from mending them. Tell me if you want it.
   - Japanese into English 3.1. Mozilla's records list it beside 3.0, and Oriel pins 3.0, whose files were fetched and hashed on 9 December. A newer version is a new pin, written after its files are fetched and hashed. Tell me if you want it.
@@ -215,8 +215,7 @@ In this order. Nothing of it is dropped.
   - `helper-branches.bundle` (1.1 MB) holds the 25 helper branches of the first build. Ten of them carry unfinished commits that exist nowhere else. Nothing in `main` needs it.
   - `models/gemma-4-E4B_q4_0-it.gguf` (5.2 GB): section 2. `models/heretic-igorls/` holds the Heretic build for pull request C (5.15 GB).
   - `translation/` (169 MB): the German and the Japanese language files as they were fetched from Mozilla's server on 9 December, with `fetch.log`. Keep them while Mozilla's server refuses Oriel's downloads (section 6): they are how to try translation now (section 2).
-  - `spikes/`: the notes and scripts of the spikes of pull request C (`c-model-choice.md`, `scripts/`). <<OPEN: whether the spikes of page translation and C0's proof script join them>>
-- [ ] The helpers' working copies of page translation, in my scratch folder outside the workspace, are mine to remove at the end. <<OPEN: removed>>
+  - `spikes/`: the notes and scripts of the spikes of pull request C (`c-model-choice.md`, `scripts/`), and of #4 in `spikes/d-translation/` (56 files, 692 KB): C0's reading of the vocabulary (`c0-vocabulary.md`) and its run with the real Gemma (`c0-real-gemma.md`), the spikes' notes (`e1-spikes.md`, `e2-spikes.md`, `p2-spikes.md`), the run with the real language files (`e1-real-run.md`), the broken-once table (`broken-once-table.md`), the end-to-end findings (`t-end-to-end-findings.md`), the three reviews (`reviews/`) and the scripts (`scripts/`, with a folder each for C0, E1, E2, P1 and P2). Keep `c0-vocabulary.md` and `scripts/c0/`: an upgrade of `node-llama-cpp` needs them (`tools/README.md`).
 - [ ] `release/` and `dist/` are build output that git ignores. `npm run build` and `npm run package` make them again.
 
 ## 9. When you want more from me
