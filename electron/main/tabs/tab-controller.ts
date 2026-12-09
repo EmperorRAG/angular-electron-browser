@@ -594,11 +594,11 @@ export function createTabController(deps: TabControllerDeps): TabController {
     if (tab.content.kind !== 'web' || find(tab.id) !== tab || contents.isDestroyed()) {
       return;
     }
-    const document = tab.documents;
+    const left = tab.documents;
     const door: PageDoor = {
       // An async function: a page that has gone rejects the call, and never throws at the caller.
       run: async (code) => {
-        if (tab.documents !== document || contents.isDestroyed()) {
+        if (tab.documents !== left || contents.isDestroyed()) {
           throw new Error('The page has gone.');
         }
         return contents.executeJavaScriptInIsolatedWorld(PAGE_WORLD, [{ code }]);
