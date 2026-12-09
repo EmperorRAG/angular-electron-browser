@@ -16,7 +16,7 @@
  *   `encoder_hidden_states` to `logits` (1 by n by 6,144).
  */
 import type { ReaderImage } from './reader-backend';
-import { MAX_READ_LINES } from './reader-protocol';
+import { MAX_READ_LINE_LENGTH, MAX_READ_LINES } from './reader-protocol';
 
 /** The side of the detector's square input. */
 export const DETECTOR_SIDE = 640;
@@ -105,9 +105,80 @@ function taps(inSize: number, outSize: number): Taps {
   return { first, count, weights, width };
 }
 
+/** One output pixel of a pass: the weighted sum, for each channel, of the input pixels `weights` names. */
+function tap(
+  source: Float32Array,
+  start: number,
+  channels: number,
+  weights: Taps,
+  out: number,
+  target: Float32Array,
+  at: number,
+): void {
+  const low = weights.first[out] ?? 0;
+  const n = weights.count[out] ?? 0;
+  for (let c = 0; c < channels; c += 1) {
+    let sum = 0;
+    for (let k = 0; k < n; k += 1) {
+      sum +=
+        (weights.weights[out * weights.width + k] ?? 0) *
+        (source[start + (low + k) * channels + c] ?? 0);
+    }
+    target[at + c] = sum;
+  }
+}
+
 /**
- * The image's pixels inside `box`, one value each (`channels` of them), as `value(r, g, b, a)` makes them,
- * resampled to `outW` by `outH`: planes of `outW * outH` values, one after the other.
+ * Resamples each of `lines` lines of `inSize` pixels (`channels` values each) to `weights`' size, and writes
+ * the result turned a quarter: two passes make a picture smaller both ways and leave it the right way round.
+ */
+function turnedPass(
+  source: Float32Array,
+  lines: number,
+  inSize: number,
+  channels: number,
+  weights: Taps,
+): Float32Array {
+  const outSize = weights.first.length;
+  const target = new Float32Array(outSize * lines * channels);
+  for (let line = 0; line < lines; line += 1) {
+    for (let out = 0; out < outSize; out += 1) {
+      tap(
+        source,
+        line * inSize * channels,
+        channels,
+        weights,
+        out,
+        target,
+        (out * lines + line) * channels,
+      );
+    }
+  }
+  return target;
+}
+
+/** The image's pixels inside `box`, row by row, `channels` values each as `value` makes them. */
+function pixelsOf(
+  image: ReaderImage,
+  box: Box,
+  channels: number,
+  value: (data: Uint8ClampedArray, at: number, channel: number) => number,
+): Float32Array {
+  const pixels = new Float32Array(box.w * box.h * channels);
+  for (let y = 0; y < box.h; y += 1) {
+    for (let x = 0; x < box.w; x += 1) {
+      const at = ((box.y + y) * image.width + box.x + x) * 4;
+      for (let c = 0; c < channels; c += 1) {
+        pixels[(y * box.w + x) * channels + c] = value(image.data, at, c);
+      }
+    }
+  }
+  return pixels;
+}
+
+/**
+ * The image's pixels inside `box`, `channels` values each as `value` makes them, resampled to `outW` by
+ * `outH`: row by row, the channels of a pixel side by side.
  */
 function resample(
   image: ReaderImage,
@@ -117,47 +188,14 @@ function resample(
   channels: number,
   value: (data: Uint8ClampedArray, at: number, channel: number) => number,
 ): Float32Array {
-  const across = taps(box.w, outW);
-  const down = taps(box.h, outH);
-  // Across first, row by row of the box: `box.h` rows of `outW` pixels, each `channels` values.
-  const rows = new Float32Array(box.h * outW * channels);
-  const pixels = new Float32Array(box.w * channels);
-  for (let y = 0; y < box.h; y += 1) {
-    const rowStart = ((box.y + y) * image.width + box.x) * 4;
-    for (let x = 0; x < box.w; x += 1) {
-      for (let c = 0; c < channels; c += 1) {
-        pixels[x * channels + c] = value(image.data, rowStart + x * 4, c);
-      }
-    }
-    for (let out = 0; out < outW; out += 1) {
-      const low = across.first[out] ?? 0;
-      const n = across.count[out] ?? 0;
-      for (let c = 0; c < channels; c += 1) {
-        let sum = 0;
-        for (let k = 0; k < n; k += 1) {
-          sum += (across.weights[out * across.width + k] ?? 0) * (pixels[(low + k) * channels + c] ?? 0);
-        }
-        rows[(y * outW + out) * channels + c] = sum;
-      }
-    }
-  }
-  // Then down, into planes.
-  const plane = outW * outH;
-  const result = new Float32Array(plane * channels);
-  for (let out = 0; out < outH; out += 1) {
-    const low = down.first[out] ?? 0;
-    const n = down.count[out] ?? 0;
-    for (let x = 0; x < outW; x += 1) {
-      for (let c = 0; c < channels; c += 1) {
-        let sum = 0;
-        for (let k = 0; k < n; k += 1) {
-          sum += (down.weights[out * down.width + k] ?? 0) * (rows[((low + k) * outW + x) * channels + c] ?? 0);
-        }
-        result[c * plane + out * outW + x] = sum;
-      }
-    }
-  }
-  return result;
+  const across = turnedPass(
+    pixelsOf(image, box, channels, value),
+    box.h,
+    box.w,
+    channels,
+    taps(box.w, outW),
+  );
+  return turnedPass(across, outW, box.h, channels, taps(box.h, outH));
 }
 
 /** A channel of a pixel, laid on white: a transparent pixel is read as white, as a page shows it on white. */
@@ -168,7 +206,9 @@ function onWhite(data: Uint8ClampedArray, at: number, channel: number): number {
 
 /** A pixel's grey, as Pillow's `convert('L')` makes it, laid on white. */
 function grey(data: Uint8ClampedArray, at: number): number {
-  return (onWhite(data, at, 0) * 299 + onWhite(data, at, 1) * 587 + onWhite(data, at, 2) * 114) / 1000;
+  return (
+    (onWhite(data, at, 0) * 299 + onWhite(data, at, 1) * 587 + onWhite(data, at, 2) * 114) / 1000
+  );
 }
 
 /** Whether the image is what its fields say: a size of whole numbers, and four bytes a pixel. */
@@ -187,16 +227,14 @@ export function isWholeImage(image: ReaderImage): boolean {
 
 /** The detector's `images`: the whole image at 640 by 640, red, green and blue planes, 0 to 1. */
 export function detectorInput(image: ReaderImage): Float32Array {
-  const planes = resample(
-    image,
-    { x: 0, y: 0, w: image.width, h: image.height },
-    DETECTOR_SIDE,
-    DETECTOR_SIDE,
-    3,
-    onWhite,
-  );
-  for (let i = 0; i < planes.length; i += 1) {
-    planes[i] = (planes[i] ?? 0) / 255;
+  const whole = { x: 0, y: 0, w: image.width, h: image.height };
+  const pixels = resample(image, whole, DETECTOR_SIDE, DETECTOR_SIDE, 3, onWhite);
+  const size = DETECTOR_SIDE * DETECTOR_SIDE;
+  const planes = new Float32Array(size * 3);
+  for (let i = 0; i < size; i += 1) {
+    planes[i] = (pixels[i * 3] ?? 0) / 255;
+    planes[size + i] = (pixels[i * 3 + 1] ?? 0) / 255;
+    planes[2 * size + i] = (pixels[i * 3 + 2] ?? 0) / 255;
   }
   return planes;
 }
@@ -230,7 +268,12 @@ export function regionsOf(
   for (let i = 0; i < count; i += 1) {
     const label = Number(labels[i]);
     const score = Number(scores[i]);
-    if (!TEXT_LABELS.includes(label) || !(score >= SCORE_THRESHOLD) || !(score <= 1)) {
+    if (
+      !TEXT_LABELS.includes(label) ||
+      !Number.isFinite(score) ||
+      score < SCORE_THRESHOLD ||
+      score > 1
+    ) {
       continue;
     }
     const corners = [0, 1, 2, 3].map((k) => Number(boxes[i * 4 + k]));
@@ -253,7 +296,11 @@ export function regionsOf(
     if (kept.length >= MAX_READ_LINES) {
       break;
     }
-    if (kept.every((better) => Math.max(covered(region, better), covered(better, region)) < OVERLAP_LIMIT)) {
+    if (
+      kept.every(
+        (better) => Math.max(covered(region, better), covered(better, region)) < OVERLAP_LIMIT,
+      )
+    ) {
       kept.push(region);
     }
   }
@@ -266,7 +313,7 @@ export function regionsOf(
  */
 export function orderRegions<T extends Box>(regions: readonly T[]): T[] {
   const bands: { top: number; bottom: number; members: T[] }[] = [];
-  for (const region of [...regions].sort((a, b) => a.y - b.y || b.x + b.w - (a.x + a.w))) {
+  for (const region of regions.toSorted((a, b) => a.y - b.y || b.x + b.w - (a.x + a.w))) {
     const bottom = region.y + region.h;
     const band = bands.find((candidate) => {
       const side = Math.min(bottom, candidate.bottom) - Math.max(region.y, candidate.top);
@@ -281,8 +328,8 @@ export function orderRegions<T extends Box>(regions: readonly T[]): T[] {
     }
   }
   return bands
-    .sort((a, b) => a.top - b.top)
-    .flatMap((band) => band.members.sort((a, b) => b.x + b.w - (a.x + a.w) || a.y - b.y));
+    .toSorted((a, b) => a.top - b.top)
+    .flatMap((band) => band.members.toSorted((a, b) => b.x + b.w - (a.x + a.w) || a.y - b.y));
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -290,7 +337,10 @@ export function orderRegions<T extends Box>(regions: readonly T[]): T[] {
 
 /** The part of the image the text reader is given for `region`: the region with a margin, inside the image. */
 export function cropBox(image: ReaderImage, region: Box): Box {
-  const margin = Math.max(CROP_MARGIN_MIN, Math.round(Math.min(region.w, region.h) * CROP_MARGIN_SHARE));
+  const margin = Math.max(
+    CROP_MARGIN_MIN,
+    Math.round(Math.min(region.w, region.h) * CROP_MARGIN_SHARE),
+  );
   const left = Math.max(0, region.x - margin);
   const top = Math.max(0, region.y - margin);
   const right = Math.min(image.width, region.x + region.w + margin);
@@ -382,5 +432,17 @@ export function lineText(ids: readonly number[], vocab: readonly string[]): stri
     .replace(/\s+/gu, '')
     .replaceAll('…', '...')
     .replace(/[・.]{2,}/gu, (run) => '.'.repeat(run.length))
-    .replace(/[!-~]/gu, (narrow) => String.fromCharCode(narrow.charCodeAt(0) + 0xfee0));
+    .replace(/[!-~]/gu, (narrow) => String.fromCodePoint((narrow.codePointAt(0) ?? 0) + 0xfee0));
+}
+
+/** A line's text as the port takes it: `MAX_READ_LINE_LENGTH` code units at most, never half a character. */
+export function cutLine(text: string): string {
+  let cut = '';
+  for (const character of text) {
+    if (cut.length + character.length > MAX_READ_LINE_LENGTH) {
+      break;
+    }
+    cut += character;
+  }
+  return cut;
 }
