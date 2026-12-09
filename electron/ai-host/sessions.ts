@@ -549,6 +549,7 @@ export function createSessions(deps: SessionsDeps): Sessions {
             schema,
             maxTokens: using.contextTokens - total,
             prefix,
+            greedy: false,
             onText: (text) => {
               if (!bounded && !signal.aborted) {
                 options.onText?.(text);

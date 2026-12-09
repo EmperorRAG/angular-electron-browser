@@ -94,6 +94,7 @@ export function phasedEngine(engine: Engine, post: (message: FromHost) => void):
     load: (model) => during('load', () => engine.load(model)),
     unload: () => during('unload', () => engine.unload()),
     count: (turns) => engine.count(turns),
+    ordinary: (text) => engine.ordinary(text),
     generate: (turns, options) => engine.generate(turns, options),
     progress: () => engine.progress(),
   };
