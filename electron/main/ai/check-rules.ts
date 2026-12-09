@@ -8,41 +8,17 @@
  * length near the first translation's, with nothing in it that looks like one of the model's markers and none
  * of the source's own letters brought back. A model that a page talked into writing something else altogether
  * gets nothing onto the page.
+ *
+ * A text of a check and a language are what the messages to the host allow (`isCheckText` and
+ * `isCheckLanguage` in `ai-host/protocol.ts`): one line of 1 to 600 characters, and a code like `de` or
+ * `zh-Hant`.
  */
+import { isCheckLanguage, isCheckText } from '../../ai-host/protocol';
+
+export { isCheckLanguage, isCheckText };
 
 /** The most sentences of one page that go to the model. */
 export const MAX_PAGE_CHECKS = 12;
-
-/**
- * The longest text of a check, in UTF-16 code units: the host's limit (`MAX_CHECK_LENGTH` in
- * `ai-host/protocol.ts`), which the host holds a `task` to as well.
- */
-export const MAX_CHECK_TEXT = 600;
-
-/**
- * A character that may not be in a text of a check: the control characters of C0 and C1, and the line and
- * paragraph separators. A line break could forge the labels of the prompt's lines.
- */
-const FORBIDDEN = /[\u{0}-\u{1f}\u{7f}-\u{9f}\u{2028}\u{2029}]/u;
-
-/** A language as a check names it: a primary subtag, and at most two more (`de`, `zh-Hant`). */
-const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$/;
-
-/** Whether `value` is a text that may go to the model in a check: 1 to 600 characters, not blank, one line. */
-export function isCheckText(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length >= 1 &&
-    value.length <= MAX_CHECK_TEXT &&
-    value.trim() !== '' &&
-    !FORBIDDEN.test(value)
-  );
-}
-
-/** Whether `value` names a language as a check does. */
-export function isCheckLanguage(value: unknown): value is string {
-  return typeof value === 'string' && LANGUAGE.test(value);
-}
 
 /** The text in Unicode's composed form, with each run of white space one space and none at either end. */
 export function normalize(text: string): string {

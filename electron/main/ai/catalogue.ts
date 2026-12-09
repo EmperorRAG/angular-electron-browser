@@ -181,6 +181,43 @@ export function pickModel(offered: readonly OfferedModel[]): OfferedModel | null
 }
 
 /**
+ * The models that may check a translated page (`checks.ts`): Google's Gemma 4 E4B. A check is work of Oriel's
+ * own on text of pages the person never allowed for the model, so it is given only to a model whose tokenizer
+ * and turns were read for it: E4B's, as the catalogue pins it.
+ */
+export const CHECK_MODEL_IDS: readonly string[] = ['gemma-4-e4b'];
+
+/**
+ * Whether the model in use may check a translated page: it is one of `CHECK_MODEL_IDS`, written in Gemma 4's
+ * turns, and an entry of `pinned` by its id and its SHA-256 alike, so a model to fetch whose file is pinned
+ * there. `pinned` is the catalogue the computer is offered models from: Oriel's own, or the tests' one that an
+ * unpackaged Oriel reads.
+ *
+ * Never a file the person added, never a model that came with a package (even under the same id and hash: its
+ * list was written by whoever made the package), never a model only the person may pick (E4B Heretic is one,
+ * under an id of its own), and never a model that shares an id with an entry of `pinned` but not its hash.
+ */
+export function isCheckModel(model: KnownModel | null, pinned: readonly CatalogueModel[]): boolean {
+  if (
+    model === null ||
+    isAdded(model) ||
+    !isFetched(model) ||
+    !CHECK_MODEL_IDS.includes(model.id) ||
+    model.format !== 'gemma4' ||
+    !isAutoPick(model)
+  ) {
+    return false;
+  }
+  const entry = pinned.find((each) => each.id === model.id);
+  return (
+    entry !== undefined &&
+    entry.sha256 === model.sha256 &&
+    entry.format === 'gemma4' &&
+    isAutoPick(entry)
+  );
+}
+
+/**
  * A model's id: what names it in the catalogue, in the record of what was checked, and to the window UI, which
  * is why the contract has the rule.
  */
