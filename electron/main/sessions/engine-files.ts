@@ -15,7 +15,7 @@ export const ENGINES_HOST = 'engines';
 /** The engine view's page. */
 export const ENGINE_PAGE_URL = `${ORIEL_SCHEME}://${ENGINES_HOST}/engine.html`;
 /** The channel main hands the view its end of the port on, once, after the page has loaded. */
-export const ENGINE_PORT_CHANNEL = 'engine:port';
+export { ENGINE_PORT_CHANNEL } from '../../engines/engine-protocol';
 
 /** The names served, each with its type. */
 const ENGINE_FILES: ReadonlyMap<string, string> = new Map([

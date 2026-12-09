@@ -120,6 +120,7 @@ describe('engineContentSecurityPolicy', () => {
     const policy = directives();
     expect(policy.get('default-src')).toBe("'none'");
     expect(policy.get('script-src')).toBe("'self' 'wasm-unsafe-eval'");
+    expect(policy.get('worker-src')).toBe("'none'");
     expect(policy.get('base-uri')).toBe("'none'");
     expect(policy.get('form-action')).toBe("'none'");
     expect(policy.get('frame-ancestors')).toBe("'none'");

@@ -35,13 +35,15 @@ export const PLACEHOLDER_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-an
 
 /**
  * The engine view's policy: its own scripts, and the compiling of WebAssembly, which the engine is. No `eval`,
- * no network, no frame, no form, nothing else of any kind. The engine works on text of pages, so its page holds
+ * no network, no worker (without the directive a worker would be let in as a script is), no frame, no form,
+ * nothing else of any kind. The engine works on text of pages, so its page holds
  * nothing it could send anywhere, and could not send it.
  */
 export function engineContentSecurityPolicy(): string {
   return [
     "default-src 'none'",
     "script-src 'self' 'wasm-unsafe-eval'",
+    "worker-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
     "frame-ancestors 'none'",
