@@ -8,6 +8,7 @@ import {
   DOCUMENT,
   ElementRef,
   inject,
+  linkedSignal,
   signal,
   untracked,
 } from '@angular/core';
@@ -20,6 +21,7 @@ import { DownloadsAction } from './downloads/downloads';
 import { type ActionsWanted, fitActions } from './fit';
 import { OrielMenu } from './oriel-menu/oriel-menu';
 import { PrivateLabel } from './private-label/private-label';
+import { TranslateAction } from './translate/translate';
 import { WaitingQuestion } from './waiting-question/waiting-question';
 import { ZoomAction } from './zoom/zoom';
 
@@ -46,8 +48,8 @@ function neighbourOf(
 
 /**
  * The actions at the end of the navigation toolbar, each shown only while it applies: a waiting question,
- * blocked pop-ups, the zoom, the bookmark star, the downloads, the private window's label and, always last,
- * the Oriel menu. They form one toolbar: one Tab stop, arrow keys between the actions.
+ * blocked pop-ups, the zoom, translation, the bookmark star, the downloads, the private window's label and,
+ * always last, the Oriel menu. They form one toolbar: one Tab stop, arrow keys between the actions.
  *
  * Two things here are about actions that come and go:
  * - A narrow window cannot hold them all beside the address bar; `fitActions` says which make room.
@@ -63,6 +65,7 @@ function neighbourOf(
     DownloadsAction,
     OrielMenu,
     PrivateLabel,
+    TranslateAction,
     WaitingQuestion,
     ZoomAction,
   ],
@@ -86,6 +89,17 @@ export class ToolbarActions {
   protected readonly tab = this.state.activeTab;
   /** The popup of the zoom or of the downloads is open: its button stays for as long. */
   protected readonly zoomShowing = signal(false);
+  /**
+   * The same for translation, whose popup also opens where Oriel offers nothing. A tab or a page that is no
+   * web page takes the popup away, and with it the claim.
+   */
+  protected readonly translateShowing = linkedSignal({
+    source: computed(() => {
+      const tab = this.tab();
+      return tab?.content.kind === 'web' ? tab.id : null;
+    }),
+    computation: () => false,
+  });
   /** Kept where the notices can see it: while the popup lists the downloads, its rows tell their own news. */
   protected readonly downloadsShowing = inject(DownloadsOnShow).popup;
 
@@ -98,6 +112,9 @@ export class ToolbarActions {
       question: this.prompts.waiting() !== null,
       popups: (tab?.blockedPopups ?? 0) > 0,
       zoom: tab !== undefined && (tab.zoomPercent !== 100 || this.zoomShowing()),
+      translate:
+        tab?.content.kind === 'web' &&
+        (tab.translation.phase !== 'none' || this.translateShowing()),
       star: tab?.content.kind === 'web',
       downloads: this.state.downloads().length > 0 || this.downloadsShowing(),
       private: this.state.window().private,
@@ -107,6 +124,7 @@ export class ToolbarActions {
   protected readonly fit = computed(() =>
     fitActions(this.wanted(), this.room(), {
       zoom: this.zoomShowing(),
+      translate: this.translateShowing(),
       downloads: this.downloadsShowing(),
     }),
   );
