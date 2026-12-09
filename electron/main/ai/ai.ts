@@ -22,6 +22,7 @@ import {
   type CatalogueModel,
   isFetched,
   type OfferedModel,
+  offeredModels,
   pickModel,
   type ShippedModel,
 } from './catalogue';
@@ -97,7 +98,9 @@ export interface AiService<S> extends Store<AiState> {
 
 export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiService<S> {
   const { host } = deps;
-  const model = pickModel(deps.totalMemory, deps.catalogue ?? CATALOGUE, deps.shipped?.models);
+  const model = pickModel(
+    offeredModels(deps.totalMemory, deps.catalogue ?? CATALOGUE, deps.shipped?.models),
+  );
   const files = model ? keeper(deps, model) : null;
 
   /** The sessions whose pages may reach the model. */

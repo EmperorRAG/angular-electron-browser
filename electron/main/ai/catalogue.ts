@@ -1,6 +1,7 @@
 /**
  * The language models Oriel can run, each pinned to one file: where it is, how long it is and what it hashes
- * to. A file that does not match its entry is never loaded. Pure: this is a list and the rule that picks from it.
+ * to. A file that does not match its entry is never loaded. Pure: this is a list, the rule that says which of
+ * it a computer is offered, and the rule that picks one of those when the person has not.
  */
 import type { AiModel } from '@oriel/contract';
 
@@ -11,6 +12,13 @@ import type { AiModel } from '@oriel/contract';
  */
 export const CHAT_FORMATS = ['gemma4', 'plain'] as const;
 export type ChatFormat = (typeof CHAT_FORMATS)[number];
+
+/**
+ * Who may make a model the one a computer uses. `auto`: Oriel may, by the computer's memory, and so may the
+ * person. `chosen`: the person alone. Such a model is nobody's unasked.
+ */
+export const MODEL_PICKS = ['auto', 'chosen'] as const;
+export type ModelPick = (typeof MODEL_PICKS)[number];
 
 export interface CatalogueModel {
   readonly id: string;
@@ -34,6 +42,8 @@ export interface CatalogueModel {
   readonly format: ChatFormat;
   /** How many tokens one conversation may hold. */
   readonly contextTokens: number;
+  /** Who may make it the computer's model. An entry that does not say is `auto`. */
+  readonly pick?: ModelPick;
 }
 
 /**
@@ -49,6 +59,8 @@ export type OfferedModel = CatalogueModel | ShippedModel;
 export const isFetched = (model: OfferedModel): model is CatalogueModel => 'url' in model;
 /** Whether a model's file came with this copy of Oriel. */
 export const isShipped = (model: OfferedModel): boolean => !isFetched(model);
+/** Whether Oriel may make a model the computer's own without being asked. */
+export const isAutoPick = (model: OfferedModel): boolean => model.pick !== 'chosen';
 
 const GIB = 1024 ** 3;
 
@@ -90,20 +102,37 @@ export const CATALOGUE: readonly CatalogueModel[] = [
 ];
 
 /**
- * The model a computer with this much memory is offered: the first it has room for, or `null` when it has
- * room for none. A memory size that is no number offers nothing. What came with Oriel goes before the
- * catalogue: a file that is there already need not be fetched.
+ * The models a computer with this much memory is offered: every one it has room for, in the order they are
+ * listed, none when it has room for none. A memory size that is no number offers nothing. What came with Oriel
+ * goes before the catalogue: a file that is there already need not be fetched. For the same reason a model of
+ * the catalogue that also came with Oriel, under the same id, is offered once, as the one that came with it.
  */
-export function pickModel(
+export function offeredModels(
   totalMemoryBytes: number,
   catalogue: readonly CatalogueModel[] = CATALOGUE,
   shipped: readonly ShippedModel[] = [],
-): OfferedModel | null {
+): OfferedModel[] {
   if (!Number.isFinite(totalMemoryBytes)) {
-    return null;
+    return [];
   }
-  const models: readonly OfferedModel[] = [...shipped, ...catalogue];
-  return models.find((model) => totalMemoryBytes >= model.minMemoryBytes) ?? null;
+  const offered: OfferedModel[] = [];
+  for (const model of [...shipped, ...catalogue]) {
+    if (
+      totalMemoryBytes >= model.minMemoryBytes &&
+      !offered.some((other) => other.id === model.id)
+    ) {
+      offered.push(model);
+    }
+  }
+  return offered;
+}
+
+/**
+ * The model Oriel picks for a computer that is offered these: the first that it may pick unasked, or `null`
+ * when there is none. With `offeredModels` before it, that is the largest model the computer has room for.
+ */
+export function pickModel(offered: readonly OfferedModel[]): OfferedModel | null {
+  return offered.find(isAutoPick) ?? null;
 }
 
 /** A model's id: what names it in the catalogue and in the record of what was checked. */
@@ -135,6 +164,8 @@ const FIELDS: readonly (keyof CatalogueModel)[] = [
   'contextTokens',
 ];
 const SHIPPED_FIELDS = FIELDS.filter((field) => field !== 'url');
+/** What an entry may say, and need not. */
+const OPTIONAL_FIELDS: readonly (keyof CatalogueModel)[] = ['pick'];
 
 const isText = (value: unknown): value is string =>
   typeof value === 'string' &&
@@ -158,7 +189,10 @@ function isFileAddress(value: unknown): value is string {
   );
 }
 
-/** `value` when it is an object with exactly these fields, whatever they hold. */
+/**
+ * `value` when it is an object with every one of these fields, whatever they hold, and beside them none but
+ * those an entry may have.
+ */
 function entryWith(
   value: unknown,
   fields: readonly string[],
@@ -167,8 +201,9 @@ function entryWith(
     return null;
   }
   const entry = value as Readonly<Record<string, unknown>>;
-  return Object.keys(entry).length === fields.length &&
-    fields.every((field) => Object.hasOwn(entry, field))
+  const allowed: readonly string[] = [...fields, ...OPTIONAL_FIELDS];
+  return fields.every((field) => Object.hasOwn(entry, field)) &&
+    Object.keys(entry).every((field) => allowed.includes(field))
     ? entry
     : null;
 }
@@ -178,6 +213,9 @@ function readFields(entry: Readonly<Record<string, unknown>>): ShippedModel | nu
   const { id, name, publisher, licence, file, sizeBytes, sha256 } = entry;
   const { minMemoryBytes, format, contextTokens } = entry;
   const chatFormat = CHAT_FORMATS.find((each) => each === format);
+  const pick = Object.hasOwn(entry, 'pick')
+    ? MODEL_PICKS.find((each) => each === entry['pick'])
+    : 'auto';
   if (
     typeof id !== 'string' ||
     !isModelId(id) ||
@@ -191,7 +229,8 @@ function readFields(entry: Readonly<Record<string, unknown>>): ShippedModel | nu
     !/^[0-9a-f]{64}$/.test(sha256) ||
     !isCount(minMemoryBytes, 0) ||
     !chatFormat ||
-    !isCount(contextTokens, 1, MAX_CONTEXT_TOKENS)
+    !isCount(contextTokens, 1, MAX_CONTEXT_TOKENS) ||
+    !pick
   ) {
     return null;
   }
@@ -206,6 +245,8 @@ function readFields(entry: Readonly<Record<string, unknown>>): ShippedModel | nu
     minMemoryBytes,
     format: chatFormat,
     contextTokens,
+    // Only an entry that says so is the person's alone to pick: `auto` is not written into what is read.
+    ...(pick === 'chosen' ? { pick } : {}),
   };
 }
 
@@ -242,16 +283,17 @@ function readList<M extends ShippedModel>(
 
 /**
  * A catalogue given as JSON (parsed, so `unknown`): a list of models, each with every field of `CatalogueModel`
- * and nothing more, in the order `pickModel` reads them. `null` when anything in it is not as it should be, or
- * two models share an id or a file. Whether its addresses may be fetched is the download's rule to decide.
+ * that an entry must have and nothing that it may not have, in the order they are offered. `null` when anything
+ * in it is not as it should be, or two models share an id or a file. Whether its addresses may be fetched is the
+ * download's rule to decide.
  */
 export function readCatalogue(value: unknown): CatalogueModel[] | null {
   return readList(value, readModel);
 }
 
 /**
- * The list of the models that came with a package, given as JSON: as a catalogue, with every field of
- * `ShippedModel` and nothing more, so without an address. `null` when anything in it is not as it should be.
+ * The list of the models that came with a package, given as JSON: as a catalogue, with the fields of
+ * `ShippedModel`, so without an address. `null` when anything in it is not as it should be.
  */
 export function readShipped(value: unknown): ShippedModel[] | null {
   return readList(value, readShippedModel);

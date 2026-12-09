@@ -3,10 +3,12 @@ import {
   CATALOGUE,
   type CatalogueModel,
   describeModel,
+  isAutoPick,
   isFetched,
   isModelId,
   isPlainFileName,
   isShipped,
+  offeredModels,
   pickModel,
   readCatalogue,
   readShipped,
@@ -72,47 +74,106 @@ describe('the catalogue', () => {
   });
 });
 
-describe('pickModel', () => {
+describe('offeredModels', () => {
   const large = model('large', 13 * GIB);
   const small = model('small', 7 * GIB);
   const list = [large, small];
 
-  it('offers the largest model the computer has room for', () => {
-    expect(pickModel(48 * GIB, list)).toBe(large);
-    expect(pickModel(13 * GIB, list)).toBe(large);
-    expect(pickModel(13 * GIB - 1, list)).toBe(small);
-    expect(pickModel(7 * GIB, list)).toBe(small);
+  it('offers every model the computer has room for, in the order of the list', () => {
+    expect(offeredModels(48 * GIB, list)).toEqual([large, small]);
+    expect(offeredModels(13 * GIB, list)).toEqual([large, small]);
+    expect(offeredModels(13 * GIB - 1, list)).toEqual([small]);
+    expect(offeredModels(7 * GIB, list)).toEqual([small]);
+    expect(offeredModels(48 * GIB, [small, large])).toEqual([small, large]);
   });
 
   it('offers nothing to a computer with too little memory, or with none that can be counted', () => {
-    expect(pickModel(7 * GIB - 1, list)).toBeNull();
-    expect(pickModel(0, list)).toBeNull();
-    expect(pickModel(Number.NaN, list)).toBeNull();
-    expect(pickModel(Number.POSITIVE_INFINITY, list)).toBeNull();
-    expect(pickModel(48 * GIB, [])).toBeNull();
+    expect(offeredModels(7 * GIB - 1, list)).toEqual([]);
+    expect(offeredModels(0, list)).toEqual([]);
+    expect(offeredModels(Number.NaN, list)).toEqual([]);
+    expect(offeredModels(Number.POSITIVE_INFINITY, list)).toEqual([]);
+    expect(offeredModels(48 * GIB, [])).toEqual([]);
+    expect(offeredModels(Number.NaN, list, [shipped('shipped-light', 1)])).toEqual([]);
   });
 
   it('offers what came with Oriel before anything that would have to be fetched', () => {
     const heavy = shipped('shipped-heavy', 13 * GIB);
     const light = shipped('shipped-light', 7 * GIB);
-    expect(pickModel(48 * GIB, list, [heavy, light])).toBe(heavy);
+    expect(offeredModels(48 * GIB, list, [heavy, light])).toEqual([heavy, light, large, small]);
     // In the order the package listed them, whichever is the larger.
-    expect(pickModel(48 * GIB, list, [light, heavy])).toBe(light);
-    expect(pickModel(8 * GIB, list, [heavy, light])).toBe(light);
-    // A computer too small for what came with Oriel is still offered a model it can fetch.
-    expect(pickModel(8 * GIB, list, [heavy])).toBe(small);
-    expect(pickModel(4 * GIB, list, [heavy, light])).toBeNull();
-    expect(pickModel(Number.NaN, list, [light])).toBeNull();
-    expect(pickModel(8 * GIB, [], [light])).toBe(light);
+    expect(offeredModels(48 * GIB, list, [light, heavy])).toEqual([light, heavy, large, small]);
+    expect(offeredModels(8 * GIB, list, [heavy, light])).toEqual([light, small]);
+    expect(offeredModels(4 * GIB, list, [heavy, light])).toEqual([]);
+    expect(offeredModels(8 * GIB, [], [light])).toEqual([light]);
   });
 
-  it('offers the models Oriel is built with to the computers they are meant for', () => {
+  it('offers a model once that came with Oriel and is in the catalogue too: the file that is there', () => {
+    const here = shipped('large', 13 * GIB);
+    expect(offeredModels(48 * GIB, list, [here])).toEqual([here, small]);
+    // A computer too small for it is offered neither of the two.
+    expect(offeredModels(8 * GIB, list, [here])).toEqual([small]);
+  });
+
+  it('offers a model that only the person may pick like any other', () => {
+    const asked: CatalogueModel = { ...model('asked', 7 * GIB), pick: 'chosen' };
+    expect(offeredModels(48 * GIB, [asked, ...list])).toEqual([asked, large, small]);
+  });
+});
+
+describe('pickModel', () => {
+  const large = model('large', 13 * GIB);
+  const small = model('small', 7 * GIB);
+  const list = [large, small];
+  const picked = (
+    memory: number,
+    catalogue?: readonly CatalogueModel[],
+    packaged?: readonly ShippedModel[],
+  ): string | undefined => pickModel(offeredModels(memory, catalogue, packaged))?.id;
+
+  it('picks the first model the computer is offered', () => {
+    expect(pickModel(list)).toBe(large);
+    expect(pickModel([small, large])).toBe(small);
+    expect(pickModel([])).toBeNull();
+  });
+
+  it('picks the largest model the computer has room for', () => {
+    expect(picked(48 * GIB, list)).toBe('large');
+    expect(picked(13 * GIB, list)).toBe('large');
+    expect(picked(13 * GIB - 1, list)).toBe('small');
+    expect(picked(7 * GIB, list)).toBe('small');
+    expect(picked(7 * GIB - 1, list)).toBeUndefined();
+  });
+
+  it('picks what came with Oriel before anything that would have to be fetched', () => {
+    const heavy = shipped('shipped-heavy', 13 * GIB);
+    const light = shipped('shipped-light', 7 * GIB);
+    expect(picked(48 * GIB, list, [heavy, light])).toBe('shipped-heavy');
+    expect(picked(48 * GIB, list, [light, heavy])).toBe('shipped-light');
+    expect(picked(8 * GIB, list, [heavy, light])).toBe('shipped-light');
+    // A computer too small for what came with Oriel still gets a model it can fetch.
+    expect(picked(8 * GIB, list, [heavy])).toBe('small');
+  });
+
+  it('never picks a model that is the person’s alone to pick', () => {
+    const asked: CatalogueModel = { ...model('asked', 7 * GIB), pick: 'chosen' };
+    const packaged: ShippedModel = { ...shipped('packaged', 7 * GIB), pick: 'chosen' };
+    expect(isAutoPick(asked)).toBe(false);
+    expect(isAutoPick(large)).toBe(true);
+    expect(isAutoPick({ ...large, pick: 'auto' })).toBe(true);
+    expect(pickModel([asked, large, small])).toBe(large);
+    expect(pickModel([asked])).toBeNull();
+    // Not when it is the largest the computer has room for, and not when its file is there already.
+    expect(picked(48 * GIB, [asked, ...list], [packaged])).toBe('large');
+    expect(picked(8 * GIB, [asked], [packaged])).toBeUndefined();
+  });
+
+  it('picks the models Oriel is built with for the computers they are meant for', () => {
     // What the system reports for a computer sold with 16 GB, with 8 GB, and with 4 GB.
-    expect(pickModel(16 * GIB)?.id).toBe('gemma-4-e4b');
-    expect(pickModel(13.9 * GIB)?.id).toBe('gemma-4-e4b');
-    expect(pickModel(8 * GIB)?.id).toBe('gemma-4-e2b');
-    expect(pickModel(7.2 * GIB)?.id).toBe('gemma-4-e2b');
-    expect(pickModel(4 * GIB)).toBeNull();
+    expect(picked(16 * GIB)).toBe('gemma-4-e4b');
+    expect(picked(13.9 * GIB)).toBe('gemma-4-e4b');
+    expect(picked(8 * GIB)).toBe('gemma-4-e2b');
+    expect(picked(7.2 * GIB)).toBe('gemma-4-e2b');
+    expect(picked(4 * GIB)).toBeUndefined();
   });
 });
 
@@ -214,6 +275,19 @@ describe('readCatalogue', () => {
     expect(readCatalogue([[entry()]])).toBeNull();
   });
 
+  it('reads who may pick a model, and takes a model that does not say for one Oriel may pick', () => {
+    const asked = readCatalogue([entry({ pick: 'chosen' })]);
+    expect(asked?.[0]?.pick).toBe('chosen');
+    expect(asked?.[0] && isAutoPick(asked[0])).toBe(false);
+    // `auto` is what an entry without the field is, and is read as one.
+    expect(readCatalogue([entry({ pick: 'auto' })])).toEqual([entry()]);
+    const plain = readCatalogue([entry()])?.[0];
+    expect(plain && 'pick' in plain).toBe(false);
+    for (const pick of ['Chosen', 'person', '', 1, true, null, undefined, ['chosen']]) {
+      expect(readCatalogue([entry({ pick })]), JSON.stringify(pick)).toBeNull();
+    }
+  });
+
   it('refuses an entry with a field too many or one missing', () => {
     expect(readCatalogue([entry({ extra: true })])).toBeNull();
     const { contextTokens: _dropped, ...missing } = entry();
@@ -237,6 +311,13 @@ describe('readShipped', () => {
     const list = [entry(), entry({ id: 'other', file: 'other.gguf', format: 'plain' })];
     expect(readShipped(JSON.parse(JSON.stringify(list)))).toEqual(list);
     expect(readShipped([])).toEqual([]);
+  });
+
+  it('reads who may pick a model that came with Oriel, as a catalogue does', () => {
+    expect(readShipped([entry({ pick: 'chosen' })])).toEqual([entry({ pick: 'chosen' })]);
+    expect(readShipped([entry({ pick: 'auto' })])).toEqual([entry()]);
+    expect(readShipped([entry({ pick: 'anyone' })])).toBeNull();
+    expect(readShipped([entry({ pick: undefined })])).toBeNull();
   });
 
   it('takes no model with an address: what came with Oriel is not fetched', () => {
