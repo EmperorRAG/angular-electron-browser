@@ -1,6 +1,24 @@
 // What the rest of Oriel counts on in the bundles of tools/electron-build.mjs.
-import { describe, expect, it } from 'vitest';
-import { targets } from './electron-build.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { build } from 'esbuild';
+import { afterEach, describe, expect, it } from 'vitest';
+import { copyEngines, targets } from './electron-build.mjs';
+import { ORT, ORT_FOLDER } from './ort-files.mjs';
+
+const made = [];
+afterEach(() => {
+  for (const folder of made.splice(0)) {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+const temporary = () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'oriel-engines-'));
+  made.push(root);
+  return root;
+};
 
 describe('targets', () => {
   it('builds the page script without a source map, in development too', () => {
@@ -23,6 +41,42 @@ describe('targets', () => {
     }
   });
 
+  it('builds the reader’s page as one module for a browser, with ONNX Runtime’s file left out', () => {
+    for (const dev of [true, false]) {
+      expect(targets(dev).readerPage).toMatchObject({
+        bundle: true,
+        format: 'esm',
+        platform: 'browser',
+        target: 'chrome156',
+        external: ['./ort.js'],
+        tsconfig: 'electron/tsconfig.engines.json',
+      });
+    }
+  });
+
+  it('leaves the page’s import of ./ort.js as it is written, and bundles the page’s own modules', async () => {
+    // The page loads ONNX Runtime's own file from beside it: the bundle must ask for that address, not hold it.
+    const { entryPoints: _a, outfile: _b, ...options } = targets().readerPage;
+    const result = await build({
+      ...options,
+      logLevel: 'silent',
+      write: false,
+      stdin: {
+        contents:
+          "import { READER_SIDE } from './reader-protocol';\n" +
+          "const ort = await import('./ort.js');\n" +
+          'export const side = READER_SIDE + Object.keys(ort).length;\n',
+        resolveDir: 'electron/engines',
+        sourcefile: 'electron/engines/probe.ts',
+        loader: 'ts',
+      },
+    });
+    const text = result.outputFiles.map((file) => file.text).join('');
+    expect(text).toContain('import("./ort.js")');
+    expect(text).not.toContain("from './reader-protocol'");
+    expect(text).toMatch(/READER_SIDE = 2048/);
+  });
+
   it('builds the engine view’s preload as the UI’s preload is built', () => {
     const { enginePreload, preload } = targets(true);
     const { entryPoints: _a, outfile: _b, ...engine } = enginePreload;
@@ -35,5 +89,46 @@ describe('targets', () => {
     expect(all.enginePreload.outfile).toBe('dist/electron/engine-preload.js');
     expect(all.pageScript.outfile).toBe('dist/electron/page-script.js');
     expect(all.enginePage.outfile).toBe('dist/engines/engine.js');
+    expect(all.readerPage.outfile).toBe('dist/engines/reader.js');
+  });
+});
+
+describe('copyEngines', () => {
+  it('copies the views’ pages and files, and ONNX Runtime’s two as the package holds them', () => {
+    const out = path.join(temporary(), 'engines');
+    copyEngines({ out });
+    expect(fs.readdirSync(out).sort()).toEqual([
+      'bergamot-translator.js',
+      'bergamot-translator.wasm',
+      'engine.html',
+      'ort.js',
+      'ort.wasm',
+      'reader.html',
+    ]);
+    expect(fs.readFileSync(path.join(out, 'reader.html'))).toEqual(
+      fs.readFileSync('electron/engines/reader.html'),
+    );
+    for (const pin of ORT.files) {
+      expect(fs.readFileSync(path.join(out, pin.as)), pin.as).toEqual(
+        fs.readFileSync(path.join(ORT_FOLDER, pin.from)),
+      );
+    }
+  });
+
+  it('stops before it copies anything when one of ONNX Runtime’s files is not as pinned', () => {
+    const ort = temporary();
+    fs.copyFileSync(path.join(ORT_FOLDER, 'package.json'), path.join(ort, 'package.json'));
+    for (const pin of ORT.files) {
+      fs.mkdirSync(path.dirname(path.join(ort, pin.from)), { recursive: true });
+      fs.copyFileSync(path.join(ORT_FOLDER, pin.from), path.join(ort, pin.from));
+    }
+    const [script] = ORT.files;
+    const file = path.join(ort, script.from);
+    const bytes = fs.readFileSync(file);
+    bytes[bytes.length >> 1] ^= 1;
+    fs.writeFileSync(file, bytes);
+    const out = path.join(temporary(), 'engines');
+    expect(() => copyEngines({ ort, out })).toThrow(`It is not the file Oriel ships as ort.js`);
+    expect(fs.existsSync(out)).toBe(false);
   });
 });
