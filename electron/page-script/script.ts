@@ -372,6 +372,8 @@ export function createPageScript(deps: PageScriptDeps): PageScript {
       return null;
     }
     const { id, texts } = value as { id?: unknown; texts?: unknown };
+    // No id that is not a safe integer is ever held, so `held.get` would refuse one too. The check stays to
+    // keep a write's shape plain before anything is looked up by it, whatever main sends.
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || !Array.isArray(texts)) {
       return null;
     }
