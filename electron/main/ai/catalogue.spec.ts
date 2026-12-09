@@ -6,6 +6,7 @@ import {
   describeModel,
   isAdded,
   isAutoPick,
+  isCheckModel,
   isFetched,
   isModelId,
   isOwnFileName,
@@ -580,5 +581,63 @@ describe('isOwnId and isOwnFileName', () => {
     ]) {
       expect(isOwnFileName(name), name).toBe(false);
     }
+  });
+});
+
+describe('isCheckModel', () => {
+  const e4b = CATALOGUE.find((each) => each.id === 'gemma-4-e4b');
+  const heretic = CATALOGUE.find((each) => each.id === 'gemma-4-e4b-heretic');
+  const e2b = CATALOGUE.find((each) => each.id === 'gemma-4-e2b');
+  if (!e4b || !heretic || !e2b) {
+    throw new Error('the catalogue lists E4B, E4B Heretic and E2B');
+  }
+
+  it('is Google’s Gemma 4 E4B or E2B as Oriel’s catalogue pins it', () => {
+    expect(isCheckModel(e4b, CATALOGUE)).toBe(true);
+    // E2B's tokenizer is E4B's, byte for byte.
+    expect(isCheckModel(e2b, CATALOGUE)).toBe(true);
+  });
+
+  it('is no model when none is in use', () => {
+    expect(isCheckModel(null, CATALOGUE)).toBe(false);
+  });
+
+  it('is never E4B Heretic', () => {
+    expect(isCheckModel(heretic, CATALOGUE)).toBe(false);
+    expect(isCheckModel({ ...heretic, pick: 'auto' }, CATALOGUE)).toBe(false);
+  });
+
+  it('is never a file the person added, whatever it says of itself', () => {
+    expect(isCheckModel(ADDED, CATALOGUE)).toBe(false);
+    expect(isCheckModel({ ...ADDED, id: 'gemma-4-e4b', format: 'gemma4' }, CATALOGUE)).toBe(false);
+  });
+
+  it('is never a model that came with a package, even under E4B’s id and hash', () => {
+    const { url: _fetched, ...came } = e4b;
+    expect(isShipped(came)).toBe(true);
+    expect(isCheckModel(came, CATALOGUE)).toBe(false);
+  });
+
+  it('is never an entry with E4B’s or E2B’s id and another hash than the catalogue pins', () => {
+    expect(isCheckModel({ ...e4b, sha256: 'b'.repeat(64) }, CATALOGUE)).toBe(false);
+    expect(isCheckModel({ ...e2b, sha256: e4b.sha256 }, CATALOGUE)).toBe(false);
+  });
+
+  it('is an entry of the tests’ catalogue under E4B’s id only by that catalogue’s own pin', () => {
+    const fixture: CatalogueModel = { ...model('gemma-4-e4b', 1), sha256: 'c'.repeat(64) };
+    expect(isCheckModel(fixture, [fixture])).toBe(true);
+    // Against Oriel's own catalogue it is not E4B: the hash is not the one pinned there.
+    expect(isCheckModel(fixture, CATALOGUE)).toBe(false);
+    expect(isCheckModel(e4b, [fixture])).toBe(false);
+    // A catalogue that does not list the id pins nothing.
+    expect(isCheckModel(e4b, [model('fixture-small', 1)])).toBe(false);
+  });
+
+  it('is never a model in another format, or one only the person may pick', () => {
+    expect(isCheckModel({ ...e4b, format: 'chatml' }, CATALOGUE)).toBe(false);
+    const chosen: CatalogueModel = { ...e4b, pick: 'chosen' };
+    expect(isCheckModel(chosen, CATALOGUE)).toBe(false);
+    expect(isCheckModel(e4b, [chosen])).toBe(false);
+    expect(isCheckModel(e4b, [{ ...e4b, format: 'chatml' }])).toBe(false);
   });
 });

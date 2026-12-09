@@ -206,6 +206,7 @@ export function createServices(deps: ServicesDeps): Services {
       get: () => settings.get().onDeviceAi,
       subscribe: (listener) => settings.subscribe((value) => listener(value.onDeviceAi)),
     },
+    checking: () => settings.get().translationCheck,
     host: createHostParts({
       ownerOf: deps.ownerOf,
       // The engine that answers by rule is for the end-to-end tests. A packaged Oriel never asks for it: whoever

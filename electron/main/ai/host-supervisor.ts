@@ -103,11 +103,12 @@ export type HostState =
 
 /**
  * What the host says that is for others than the supervisor. Of `phase` the supervisor counts the time, and
- * whoever keeps a model's file needs to know when the engine has let go of it.
+ * whoever keeps a model's file needs to know when the engine has let go of it. `done` and `failed` answer the
+ * checks main gave the host (`checks.ts`).
  */
 export type HostRequest = Extract<
   FromHost,
-  { readonly type: 'ask' | 'cancel' | 'load' | 'warmed' | 'phase' }
+  { readonly type: 'ask' | 'cancel' | 'load' | 'warmed' | 'phase' | 'done' | 'failed' }
 >;
 
 /** `P`: the process as whoever starts it knows it (Electron's `UtilityProcess`). */
@@ -424,6 +425,8 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
       case 'cancel':
       case 'load':
       case 'warmed':
+      case 'done':
+      case 'failed':
         if (listening) {
           deps.heard(message);
         }
