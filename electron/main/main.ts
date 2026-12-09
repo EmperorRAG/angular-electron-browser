@@ -21,9 +21,14 @@ import type { Services } from './services';
 import { createSessionKeeper, type SessionKeeper } from './session-restore/session-keeper';
 import { browserUserAgent } from './sessions/user-agent';
 import { readEngineBinary } from './translation/engine-pin';
-import { openEngineView } from './translation/engine-view';
+import { openEngineView, openReaderView } from './translation/engine-view';
 import { createPageSource } from './translation/page-source';
-import { smokeTranslation } from './translation/translation-smoke';
+import { readReaderBinary } from './translation/pictures/reader-pin';
+import {
+  smokeReader,
+  smokeTranslation,
+  type TranslationSmoke,
+} from './translation/translation-smoke';
 import { appIcons } from './windows/app-icon';
 import { createWindowManager, type WindowManager } from './windows/window-manager';
 
@@ -37,15 +42,18 @@ const platform: OrielPlatform =
  * icon file is read from where the package keeps it, that the engine's native files load from where the
  * package put them, and that a model the package was given is found, is the file that was listed, and is one
  * the engine reads from where the package keeps it. After that, the translation engine starts once in a view
- * of its own from the files inside the archive, and main reads the page script there
- * (`translation/translation-smoke.ts`).
+ * of its own from the files inside the archive, and main reads the page script there; then, once the engine's
+ * view has ended, the picture reader starts once in a view of its own from there, on ONNX Runtime's binary and
+ * its self-test (`translation/translation-smoke.ts`).
  */
 const smoke = process.env['ORIEL_SMOKE'] === '1';
 /**
- * The whole smoke start's limit: two minutes. Its parts run one after another, and on a slow runner the AI part
- * and the licences alone have taken half a minute, then translation may take its own limit of half a minute.
+ * The whole smoke start's limit: three minutes. Its parts run one after another, and on a slow runner the AI
+ * part and the licences alone have taken half a minute; then translation may take its own limit of half a
+ * minute (`ENGINE_START_MS`) and the picture reader its own of a minute (`READER_START_MS`), each of which ends
+ * in a line of its own. This one is for a start that hangs elsewhere.
  */
-const SMOKE_TIMEOUT_MS = 120_000;
+const SMOKE_TIMEOUT_MS = 180_000;
 /** What an engine may be said to compute on, in the smoke start's own line. */
 const DEVICE = /^[a-z0-9-]{1,32}$/;
 
@@ -196,6 +204,16 @@ async function smokeLicences(services: Services, windows: WindowManager): Promis
  * and a run fills in the rest (`windows/app-icon.ts`). A file that is missing or is no picture gives an empty
  * one, and Electron's own icon stays where it is.
  */
+/** Prints what a part of the smoke start said: its lines on stdout, its notes on stderr. */
+function say({ lines, notes }: TranslationSmoke): void {
+  for (const line of lines) {
+    console.log(line);
+  }
+  for (const note of notes) {
+    console.error(note);
+  }
+}
+
 function ownIcon(): { readonly where: 'window' | 'dock'; readonly image: NativeImage } | null {
   const { window, dock } = appIcons(platform, isPackaged(app.isPackaged));
   const [where, name] = window !== null ? (['window', window] as const) : (['dock', dock] as const);
@@ -235,7 +253,8 @@ async function start(): Promise<void> {
           const { width, height } = icon.image.getSize();
           console.log(`oriel:smoke:icon ${icon.where} ${width}x${height}`);
         }
-        // Translation's part comes last, so that nothing else starts beside its engine view.
+        // Translation's part comes last, so that nothing else starts beside its engine view, and the picture
+        // reader's after it, once the engine's view has ended. What each says is printed before the next starts.
         void smokeEngine(services.ai)
           .then(() => smokeLicences(services, windows))
           .then(() =>
@@ -247,14 +266,16 @@ async function start(): Promise<void> {
               timers: GLOBAL_TIMERS,
             }),
           )
-          .then(({ lines, notes }) => {
-            for (const line of lines) {
-              console.log(line);
-            }
-            for (const note of notes) {
-              console.error(note);
-            }
-          })
+          .then(say)
+          .then(() =>
+            smokeReader({
+              wasm: () => readReaderBinary({ scripted: false }),
+              open: openReaderView,
+              now: GLOBAL_TIMERS.now,
+              timers: GLOBAL_TIMERS,
+            }),
+          )
+          .then(say)
           .then(() => app.quit());
       }
     },
