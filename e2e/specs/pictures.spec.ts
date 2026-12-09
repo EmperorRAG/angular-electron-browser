@@ -253,6 +253,44 @@ test.describe('picture translation', () => {
     ]);
   });
 
+  test('a picture gone through is not read again, skipped or without text, until the original is shown', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    await downloadJapanese(ui);
+    await load(app, ui, `${OTHER_SITE}/pictures/cookie-set`);
+    const page = await loadPictures(app, ui, picturesPage('cookie', run));
+    await translatePictures(ui);
+    expect(await picturesOf(ui)).toMatchObject({ done: 3, total: 3, lines: 3, skipped: 1 });
+
+    // Nothing is left: the next press goes through no picture, and the lines on the page stay counted.
+    await pressInPopup(ui, TRANSLATE_PICTURES);
+    await expect
+      .poll(() => picturesOf(ui), FETCH)
+      .toEqual({
+        phase: 'done',
+        from: 'ja',
+        done: 0,
+        total: 0,
+        lines: 3,
+        skipped: 0,
+        more: false,
+        problem: null,
+      });
+    expect(await overlaysOf(page)).toEqual([
+      { after: 'first', lang: 'en', lines: ['hello', 'world', 'cat'] },
+    ]);
+    expect((await pictureRequests(run)).filter(byMain)).toHaveLength(1);
+
+    // "Show original" forgets what was gone through, so the next press reads all three again.
+    await pressInPopup(ui, 'Show original');
+    await expect(overlayHosts(page)).toHaveCount(0);
+    await translatePictures(ui);
+    expect(await picturesOf(ui)).toMatchObject({ done: 3, total: 3, lines: 3, skipped: 1 });
+    expect((await pictureRequests(run)).filter(byMain)).toHaveLength(2);
+  });
+
   test('a canvas the page drew is read, from "Translate page…" on a page whose language Oriel cannot tell', async ({
     app,
     ui,
