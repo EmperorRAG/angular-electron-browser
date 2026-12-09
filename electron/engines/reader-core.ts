@@ -88,7 +88,8 @@ export function refusalOf(data: unknown): Failed | null {
   return {
     type: 'failed',
     what,
-    id: what === 'read' && typeof id === 'number' && Number.isSafeInteger(id) && id >= 0 ? id : null,
+    id:
+      what === 'read' && typeof id === 'number' && Number.isSafeInteger(id) && id >= 0 ? id : null,
     from: what !== 'start' && typeof from === 'string' && LANGUAGE.test(from) ? from : null,
   };
 }

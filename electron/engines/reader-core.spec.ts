@@ -272,7 +272,9 @@ describe('the reader page’s core', () => {
     const { core, posted, decode, scriptedBackend } = await loaded();
     const bytes = png(40, 30);
     core.heard(read(5, bytes));
-    expect(await posted(1)).toEqual([{ type: 'read', id: 5, width: 40, height: 30, lines: [LINE] }]);
+    expect(await posted(1)).toEqual([
+      { type: 'read', id: 5, width: 40, height: 30, lines: [LINE] },
+    ]);
     expect(decode).toHaveBeenCalledExactlyOnceWith(bytes, 'image/png', 40, 30);
     expect(scriptedBackend.read).toHaveBeenCalledExactlyOnceWith('ja', whiteOf(40, 30));
   });
@@ -286,12 +288,12 @@ describe('the reader page’s core', () => {
       [READER_SIDE, 512],
       [500, READER_SIDE],
     ]);
-    expect(answers.map((answer) => answer.type === 'read' && [answer.width, answer.height])).toEqual(
-      [
-        [READER_SIDE, 512],
-        [500, READER_SIDE],
-      ],
-    );
+    expect(
+      answers.map((answer) => answer.type === 'read' && [answer.width, answer.height]),
+    ).toEqual([
+      [READER_SIDE, 512],
+      [500, READER_SIDE],
+    ]);
   });
 
   it('answers unreadable, and goes on, for what its header says it may not read', async () => {
