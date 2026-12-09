@@ -1,0 +1,4 @@
+# Bergamot's two files are pinned by their bytes (BERGAMOT in tools/licences.mjs): a checkout must not change
+# their line ends, as one with core.autocrlf, such as a Windows runner's, would.
+/vendor/bergamot/bergamot-translator.js -text
+/vendor/bergamot/bergamot-translator.wasm binary
