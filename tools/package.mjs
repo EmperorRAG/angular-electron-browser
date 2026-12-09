@@ -12,19 +12,25 @@
 //      the native files of this system only. Each must be a folder of its own in node_modules that came from
 //      the npm registry under a hash: a link, or a package from anywhere else, stops the packaging. A list of
 //      the native files, each with its SHA-256, is written beside the host (electron/ai-native.json), and the
-//      licences of llama.cpp go in as licences/llama.cpp.txt.
+//      licences of llama.cpp go in as licences/llama.cpp.txt. The build's list of licences (tools/licences.mjs)
+//      goes in as licences/licences.json: it must name the engine's packages that are staged, and with --models
+//      it names the models that come with the package as well. Beside it goes the pin of Chromium's credits
+//      (licences/credits.json): the size and the SHA-256 of the build's copy of them.
 //   2. Stops if a staged file contains zone.js or the mock bridge, is a source map, or is native code that is
 //      not the engine's, and if one of Oriel's own files links a source map.
 //   3. Packages dist/app/ as an asar archive with @electron/packager, from the Electron zip that
 //      `npx install-electron` cached. The engine's native files are kept beside the archive
 //      (app.asar.unpacked): nothing native can be loaded from inside one. Checks that the archive holds the
 //      staged files and nothing else, that only those native files lie outside it, and that nothing native
-//      lies inside it.
+//      lies inside it. Chromium's credits go beside the archive too, in <resources>/licences: a tab loads no
+//      file from inside one.
 //   4. Flips the Electron fuses (https://www.electronjs.org/docs/latest/tutorial/fuses), signs ad hoc on macOS,
-//      reads the fuses and the signature back, and checks that the native files are still the listed ones.
+//      reads the fuses and the signature back, and checks that the native files are still the listed ones and
+//      the credits still the pinned document.
 //   5. Starts the packaged app with ORIEL_SMOKE=1 on a throwaway profile, waits for the UI's first render and
-//      for the AI host to load the engine's native files, and hears what the app made of the models it was
-//      given.
+//      for the AI host to load the engine's native files, hears what the app made of the models it was
+//      given, how many parts its list of licences holds, and that a tab loaded Chromium's credits from beside
+//      the archive.
 //
 // Models. `--models <folder>` names a folder with the .gguf files and a `models.json` that lists them: for each,
 // `id`, `name`, `publisher`, `licence`, `file`, `minMemoryBytes`, `format` (how its conversations are written:
@@ -36,7 +42,8 @@
 //
 // Electron checks the archive against a hash kept in the app, on macOS and Windows. What lies beside the
 // archive is outside that check, which is why the host holds the native files to the list inside it before
-// it loads one (electron/ai-host/native-check.ts). On Linux Electron checks neither.
+// it loads one (electron/ai-host/native-check.ts), and the main process holds Chromium's credits to the pin
+// inside it before a tab is given them (electron/main/licences/credits.ts). On Linux Electron checks neither.
 //
 // Nothing here signs with an identity, notarises or uploads: the result is for testing, not for release.
 // Exits 1 on any failure.
@@ -54,6 +61,9 @@ import {
   getCurrentFuseWire,
 } from '@electron/fuses';
 import { packager } from '@electron/packager';
+import { ICO_PNG_SIZE, isPng, PNG_SIZE, readIco } from './app-icon.mjs';
+import { ENGINE, ENGINE_BUILD, ENGINE_BUILDS, enginePackages } from './engine-packages.mjs';
+import { creditsPin, finishList, licenceText, NOTICES, pinText } from './licences.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -68,22 +78,6 @@ const BUNDLES = ['main.js', 'preload.js', 'ai-host.js'];
 const STAGE = 'dist/app';
 const OUT = 'release';
 
-/** The library the AI host runs models with (tools/electron-build.mjs leaves it out of the host's bundle). */
-const ENGINE = 'node_modules/node-llama-cpp';
-/** Where the library's native builds are installed, one package for each system and graphics card. */
-const ENGINE_BUILDS = 'node_modules/@node-llama-cpp';
-/**
- * The build Oriel ships for each system: Metal on Apple silicon, the processor everywhere else
- * (electron/ai-host/engine-llama.ts asks for no other).
- */
-const ENGINE_BUILD = {
-  'darwin-arm64': 'mac-arm64-metal',
-  'darwin-x64': 'mac-x64',
-  'linux-arm64': 'linux-arm64',
-  'linux-x64': 'linux-x64',
-  'win32-arm64': 'win-arm64',
-  'win32-x64': 'win-x64',
-}[`${process.platform}-${process.arch}`];
 /** The native files, which stay outside the archive. The host's check looks under ENGINE_BUILDS for them. */
 const NATIVE_FILES = '**/node_modules/@node-llama-cpp/*/bins/**';
 const isNative = (file) => /^node_modules\/@node-llama-cpp\/[^/]+\/bins\//.test(file);
@@ -94,6 +88,28 @@ const NATIVE_LIST = 'electron/ai-native.json';
  * the text goes in the app. Each staged package brings its own licence file; the native files bring none.
  */
 const ENGINE_NOTICE = ['tools/notices/llama.cpp.txt', 'licences/llama.cpp.txt'];
+/**
+ * What the build wrote about the licences (tools/licences.mjs), and where it goes in the app. The list and the
+ * pin of Chromium's credits go inside the archive, where electron/main/paths.ts looks for them and Electron's
+ * check of the archive covers them.
+ */
+const LICENCES = {
+  folder: 'dist/licences',
+  staged: 'licences',
+  list: 'licences.json',
+  pin: 'credits.json',
+};
+/**
+ * Chromium's credits themselves, and the folder they go to beside the archive (<resources>/licences): a tab
+ * loads no file from inside an archive. The app gives a tab the file only while it is the pinned one
+ * (electron/main/licences/credits.ts).
+ */
+const CREDITS = 'credits.html';
+const CREDITS_FOLDER = 'licences';
+/** The parts of the engine that are no package: the list names them, and nothing is staged for them. */
+const ENGINE_NOT_PACKAGES = NOTICES.filter((row) => row.group === 'engine' && !row.pin.package).map(
+  (row) => row.name,
+);
 /**
  * What is not staged of an installed package: source maps and type declarations, which nothing loads; lock
  * files and compiled objects, which @electron/packager leaves out by itself; and llama.cpp's own sources
@@ -108,26 +124,6 @@ const NOT_STAGED = new RegExp(
     '^node_modules/node-llama-cpp/llama/gitRelease\\.bundle$',
   ].join('|'),
 );
-/**
- * Packages with a native file of their own that nothing in Oriel loads: the library's downloader copies files
- * with them, and Oriel fetches models itself.
- */
-const NOT_STAGED_PACKAGES = /^node_modules\/@reflink\/reflink-/;
-/**
- * How package-lock.json names an installed package: `node_modules/<name>`, and that once more for each package
- * nested in another. A name begins with a letter or a digit, after its scope's `@` when it has one, so no part
- * of such a path is `.` or `..`: it names a folder inside node_modules and nowhere else.
- */
-const PACKAGE_NAME = '(?:@[a-z0-9][a-z0-9._~-]*/)?[a-z0-9][a-z0-9._~-]*';
-const PACKAGE_PLACE = new RegExp(
-  `^node_modules/${PACKAGE_NAME}(?:/node_modules/${PACKAGE_NAME})*$`,
-);
-/**
- * Where every package of the engine comes from. Its entry in package-lock.json says so, with the SHA-512 of
- * the tarball it was unpacked from.
- */
-const REGISTRY = 'https://registry.npmjs.org/';
-const INTEGRITY = /^sha512-[A-Za-z0-9+/]{86}==$/;
 /** How native code begins: ELF, Mach-O (either byte order and width, one system or several) and Windows' MZ. */
 const NATIVE_MAGIC = /^(7f454c46|feedfac[ef]|c[ef]faedfe|cafebab[ef]|4d5a)/;
 const NATIVE_NAME = /\.(node|dylib|so|dll|exe)$/;
@@ -175,11 +171,32 @@ const MODELS_FOLDER = 'models';
 const NOTICE_NAME = /^(LICEN[CS]E|NOTICE|COPYING)([-_.][\w.-]*)?$/i;
 
 const PRODUCT_NAME = 'Oriel';
-// Placeholders: the owner replaces both before the first real release.
-const BUNDLE_ID = 'dev.oriel.browser';
+/**
+ * Oriel's id to macOS, under the address of the repository's owner on GitHub. The profile folder goes by the
+ * product's name, not by this id.
+ */
+const BUNDLE_ID = 'io.github.emperorrag.oriel';
+// A placeholder: the owner replaces it before the first real release.
 const COMPANY_NAME = 'Oriel';
 /** Where Finder files a web browser; Safari declares the same category. */
 const MAC_CATEGORY = 'public.app-category.productivity';
+/**
+ * Oriel's icon, as `npm run app-icon` made it. The packager puts the .icns into the bundle on macOS and the
+ * .ico into the program's file on Windows. A program on Linux has no place for an icon: there the app gives
+ * each window the picture, which it reads from the archive (electron/main/windows/app-icon.ts).
+ */
+const ICON = {
+  mac: 'electron/icons/oriel.icns',
+  windows: 'electron/icons/oriel.ico',
+  linux: 'electron/icons/oriel.png',
+};
+/** The picture for the windows on Linux: where the build puts it, and where it lies in the archive. */
+const WINDOW_ICON = 'electron/icons/oriel.png';
+/**
+ * On macOS the packager first looks beside the icon for one made with Apple's Icon Composer, and warns when
+ * there is none. Oriel has none yet, so that one line is not passed on.
+ */
+const NO_COMPOSER_ICON = /^WARNING: Could not find icon "[^"]*" with extension "\.icon"/;
 
 const MAC = process.platform === 'darwin';
 const WINDOWS = process.platform === 'win32';
@@ -216,8 +233,23 @@ const SMOKE_AI_OK = /^oriel:smoke:ai-ok ([a-z0-9-]+)$/;
  * stands: `oriel:smoke:models 1 stories-260k ready`. The count alone when the computer is offered none of them.
  */
 const SMOKE_MODELS = /^oriel:smoke:models (\d+)(?: (\S+) ([a-z]+))?$/;
+/**
+ * The model the AI host's engine then read and holds in memory: `oriel:smoke:model-ok stories-260k`. The host is
+ * a process of its own, and on a Mac it answers to the system for itself: that main found the file does not
+ * say that the host can read it.
+ */
+const SMOKE_MODEL_OK = /^oriel:smoke:model-ok (\S+)$/;
+/**
+ * The icon the app shows itself, where the system has none for it, and how large the picture it read is:
+ * `oriel:smoke:icon window 512x512`. A packaged Oriel says so on Linux alone.
+ */
+const SMOKE_ICON = /^oriel:smoke:icon (window|dock) (\d+)x(\d+)$/;
 /** The app gives up by itself after 60 seconds (electron/main/main.ts). This catches one that hangs. */
 const SMOKE_GUARD_MS = 90_000;
+/** How many parts the list of licences inside the archive holds, as the app read it. */
+const SMOKE_LICENCES = /^oriel:smoke:licences (\d+)$/;
+/** The app found Chromium's credits beside the archive to be the pinned document, and a tab loaded them. */
+const SMOKE_CREDITS_OK = 'oriel:smoke:credits-ok';
 
 function fail(message) {
   console.error(`package: ${message}`);
@@ -274,10 +306,29 @@ function checkDisplay() {
 
 /** The production build must be there, and it must not be what `npm start` leaves behind. */
 function checkBuild() {
-  const needed = [`${UI_BUILD}/index.html`, ...BUNDLES.map((name) => `${ELECTRON_BUILD}/${name}`)];
+  const needed = [
+    `${UI_BUILD}/index.html`,
+    ...BUNDLES.map((name) => `${ELECTRON_BUILD}/${name}`),
+    ...(LINUX ? [`dist/${WINDOW_ICON}`] : []),
+  ];
   const missing = needed.filter((file) => !fs.existsSync(file));
   if (missing.length) {
     fail(`${missing.join(', ')} not found. Run \`npm run build\` first.`);
+  }
+  if (!fs.existsSync(`${LICENCES.folder}/${LICENCES.list}`)) {
+    fail(`${LICENCES.folder}/${LICENCES.list} not found. Run \`npm run build\` first.`);
+  }
+  // The build leaves them out when Electron's binary is not installed. A package without them would name
+  // Chromium's licences nowhere.
+  const credits = [CREDITS, LICENCES.pin].filter(
+    (name) => !fs.existsSync(`${LICENCES.folder}/${name}`),
+  );
+  if (credits.length) {
+    fail(
+      `${credits.map((name) => `${LICENCES.folder}/${name}`).join(' and ')} not found: Chromium's credits ` +
+        'and their pin. The build had no Electron binary to take them from. Run `npx install-electron`, ' +
+        'then `npm run build`.',
+    );
   }
   const maps = fs.readdirSync(ELECTRON_BUILD).filter((name) => name.endsWith('.map'));
   if (maps.length) {
@@ -447,117 +498,15 @@ function readModels(folder) {
 }
 
 /**
- * What is wrong with an entry of package-lock.json as the name of something to copy into the app, or `null`.
- * The lock file decides which folders are staged, and a change to it is long and easily waved through. So an
- * entry is read as a stranger's: a place that could lead out of node_modules, a link to a folder elsewhere, and
- * a package that did not come from the registry under a hash each stop the packaging.
+ * The packages the engine's library needs to run on this system (tools/engine-packages.mjs): the list the
+ * licences were collected by is the list staged.
  */
-function lockProblem(at, entry) {
-  if (!PACKAGE_PLACE.test(at)) {
-    return `${JSON.stringify(at)} is no package's place in node_modules`;
+function stagedEnginePackages() {
+  try {
+    return enginePackages();
+  } catch (error) {
+    fail(error.message);
   }
-  if (entry.link) {
-    return `${at} is a link to another folder in package-lock.json`;
-  }
-  if (typeof entry.resolved !== 'string' || !entry.resolved.startsWith(REGISTRY)) {
-    return `${at} does not come from ${REGISTRY} in package-lock.json`;
-  }
-  if (typeof entry.integrity !== 'string' || !INTEGRITY.test(entry.integrity)) {
-    return `${at} has no SHA-512 in package-lock.json`;
-  }
-  return null;
-}
-
-/**
- * Whether an installed package's folder is the folder its path names, with no link anywhere on the way to it
- * from the workspace: what a link leads to is not what package-lock.json vouches for.
- */
-function isOwnFolder(at) {
-  return fs.realpathSync(at) === path.join(fs.realpathSync('.'), at);
-}
-
-/**
- * The packages the engine's library needs to run, itself included, as paths in node_modules: what
- * package-lock.json says it depends on, and they on others, found the way Node finds a package. Of the
- * library's native builds only this system's is kept. A package that is optional and not installed here is for
- * another system; any other package that is missing stops the packaging, and so does an entry of the lock file
- * that `lockProblem` finds fault with.
- */
-function enginePackages() {
-  if (!ENGINE_BUILD) {
-    fail(`the engine has no build that Oriel ships for ${process.platform} ${process.arch}.`);
-  }
-  const { packages } = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
-  /** Where `name` is found from the package at `from`: nearest first, as `require` looks. */
-  const find = (from, name) => {
-    for (let at = from; ; at = at.slice(0, at.lastIndexOf('/node_modules/'))) {
-      const candidate = `${at}/node_modules/${name}`;
-      if (packages[candidate]) {
-        return candidate;
-      }
-      if (!at.includes('/node_modules/')) {
-        return packages[`node_modules/${name}`] ? `node_modules/${name}` : null;
-      }
-    }
-  };
-  const wanted = `${ENGINE_BUILDS}/${ENGINE_BUILD}`;
-  const found = new Set();
-  const problems = [];
-  const visit = (at, optional) => {
-    if (found.has(at) || NOT_STAGED_PACKAGES.test(at)) {
-      return;
-    }
-    if (at.startsWith(`${ENGINE_BUILDS}/`) && at !== wanted) {
-      return;
-    }
-    const entry = packages[at];
-    const wrong = lockProblem(at, entry);
-    if (wrong) {
-      problems.push(wrong);
-      return;
-    }
-    if (!fs.existsSync(`${at}/package.json`)) {
-      if (!optional && !entry.optional) {
-        problems.push(`${at} is not installed`);
-      }
-      return;
-    }
-    if (!isOwnFolder(at)) {
-      problems.push(`${at} is reached through a link`);
-      return;
-    }
-    if (entry.dev) {
-      problems.push(`${at} is a development dependency in package-lock.json`);
-    }
-    found.add(at);
-    const needs = [
-      ...Object.keys(entry.dependencies ?? {}).map((name) => [name, false]),
-      ...Object.keys(entry.optionalDependencies ?? {}).map((name) => [name, true]),
-      // A peer is somebody else's to install. One that is marked optional is not needed to run.
-      ...Object.keys(entry.peerDependencies ?? {})
-        .filter((name) => !entry.peerDependenciesMeta?.[name]?.optional)
-        .map((name) => [name, false]),
-    ];
-    for (const [name, mayBeAbsent] of needs) {
-      const next = find(at, name);
-      if (next) {
-        visit(next, mayBeAbsent);
-      } else if (!mayBeAbsent) {
-        problems.push(`${at} needs ${name}, which package-lock.json does not hold`);
-      }
-    }
-  };
-  if (!packages[ENGINE]) {
-    fail(`package-lock.json does not hold ${ENGINE}. Run \`npm ci\`.`);
-  }
-  visit(ENGINE, false);
-  if (!found.has(wanted)) {
-    problems.push(`${wanted}, the engine's native build for this system, is not installed`);
-  }
-  if (problems.length) {
-    fail(`the engine's packages cannot be staged. Run \`npm ci\`.${list(problems)}`);
-  }
-  return [...found].sort();
 }
 
 /** Copies one installed package, without the packages nested in it: each of those is staged for itself. */
@@ -637,12 +586,17 @@ function stage(manifest, shipped) {
     recursive: true,
     filter: (source) => !OS_CLUTTER.has(path.basename(source)),
   });
-  const packages = enginePackages();
+  if (LINUX) {
+    fs.mkdirSync(path.dirname(`${STAGE}/${WINDOW_ICON}`), { recursive: true });
+    fs.copyFileSync(`dist/${WINDOW_ICON}`, `${STAGE}/${WINDOW_ICON}`);
+  }
+  const packages = stagedEnginePackages();
   packages.forEach(stagePackage);
   const patched = patchEngine();
   listNativeFiles();
   fs.mkdirSync(path.dirname(`${STAGE}/${ENGINE_NOTICE[1]}`), { recursive: true });
   fs.copyFileSync(ENGINE_NOTICE[0], `${STAGE}/${ENGINE_NOTICE[1]}`);
+  const licences = stageLicences(packages, shipped);
   if (shipped) {
     fs.writeFileSync(`${STAGE}/${MODELS_LIST}`, `${JSON.stringify(shipped.models, null, 2)}\n`);
   }
@@ -656,7 +610,89 @@ function stage(manifest, shipped) {
     main: 'electron/main.js',
   };
   fs.writeFileSync(`${STAGE}/package.json`, `${JSON.stringify(appManifest, null, 2)}\n`);
-  return { files: readFiles(STAGE, isClutter), packages, patched };
+  return { files: readFiles(STAGE, isClutter), packages, patched, licences };
+}
+
+/**
+ * Puts the build's list of licences and the pin of Chromium's credits into the app. The list's engine must be
+ * the packages staged, by name and version: a list written before node_modules changed names others than ship.
+ * With models that come with the package, the list's last group names them too, each with the text of the
+ * folder's licence files. The pin must be that of the build's document as it lies there now: a document changed
+ * since the build is not the one the build looked at. Returns how many parts the staged list holds, and the pin.
+ */
+function stageLicences(packages, shipped) {
+  const file = `${LICENCES.folder}/${LICENCES.list}`;
+  let written;
+  try {
+    written = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    fail(`${file} cannot be read. Run \`npm run build\`. ${reason(error)}`);
+  }
+  const groups = Object.fromEntries(
+    (written?.groups ?? []).map((group) => [group.id, group.entries]),
+  );
+  const listed = new Set(
+    (groups.engine ?? [])
+      .filter((entry) => !ENGINE_NOT_PACKAGES.includes(entry.name))
+      .map((entry) => `${entry.name} ${entry.version}`),
+  );
+  const staged = new Set(
+    packages.map((at) => {
+      const { name, version } = JSON.parse(fs.readFileSync(`${at}/package.json`, 'utf8'));
+      return `${name} ${version}`;
+    }),
+  );
+  const unlisted = [...staged].filter((each) => !listed.has(each)).sort();
+  const notStaged = [...listed].filter((each) => !staged.has(each)).sort();
+  if (unlisted.length || notStaged.length) {
+    fail(
+      `${file} does not name the engine's packages that are staged. Run \`npm run build\` again.` +
+        list([
+          ...unlisted.map((each) => `${each} is staged and not in the list`),
+          ...notStaged.map((each) => `${each} is in the list and not staged`),
+        ]),
+    );
+  }
+  if (shipped) {
+    let text;
+    try {
+      text = licenceText(shipped.folder, '.');
+    } catch (error) {
+      fail(error.message);
+    }
+    if (!text) {
+      fail(
+        `${shipped.folder} has no LICENSE, NOTICE or COPYING file. A model that comes with Oriel goes with ` +
+          'the text of its licence.',
+      );
+    }
+    groups.model = [
+      ...(groups.model ?? []),
+      ...shipped.models.map((model) => ({
+        name: model.name,
+        version: '',
+        licence: model.licence,
+        text,
+      })),
+    ];
+  }
+  let finished;
+  try {
+    finished = finishList(groups);
+  } catch (error) {
+    fail(error.message);
+  }
+  const credits = creditsPin(fs.readFileSync(`${LICENCES.folder}/${CREDITS}`));
+  if (fs.readFileSync(`${LICENCES.folder}/${LICENCES.pin}`, 'utf8') !== pinText(credits)) {
+    fail(
+      `${LICENCES.folder}/${LICENCES.pin} is not the pin of ${LICENCES.folder}/${CREDITS}: one of them was ` +
+        'changed since the build. Run `npm run build` again.',
+    );
+  }
+  fs.mkdirSync(`${STAGE}/${LICENCES.staged}`, { recursive: true });
+  fs.writeFileSync(`${STAGE}/${LICENCES.staged}/${LICENCES.list}`, finished.json);
+  fs.writeFileSync(`${STAGE}/${LICENCES.staged}/${LICENCES.pin}`, pinText(credits));
+  return { parts: finished.parts, credits };
 }
 
 /** Whether these bytes are native code, by how they begin or by the file's name. */
@@ -695,6 +731,12 @@ function checkStaged(staged) {
 
 /** Returns the folder the app was written to: release/Oriel-<platform>-<arch>. */
 async function pack(manifest, electronVersion) {
+  const warn = console.warn;
+  console.warn = (...args) => {
+    if (!NO_COMPOSER_ICON.test(String(args[0]))) {
+      warn(...args);
+    }
+  };
   const [folder] = await packager({
     dir: STAGE,
     out: OUT,
@@ -716,10 +758,15 @@ async function pack(manifest, electronVersion) {
     },
     appBundleId: BUNDLE_ID,
     appCategoryType: MAC_CATEGORY,
+    ...(MAC ? { icon: ICON.mac } : WINDOWS ? { icon: ICON.windows } : {}),
     // On Windows, without a company name, the packager looks for an `author` in every package.json from
     // dist/app up to the root of the disk, and fails when it finds none.
     win32metadata: { CompanyName: COMPANY_NAME },
-  }).catch((error) => fail(`@electron/packager could not package ${STAGE}. ${reason(error)}`));
+  })
+    .catch((error) => fail(`@electron/packager could not package ${STAGE}. ${reason(error)}`))
+    .finally(() => {
+      console.warn = warn;
+    });
   if (!folder) {
     fail(`@electron/packager built nothing for ${process.platform} ${process.arch}.`);
   }
@@ -888,6 +935,87 @@ function checkModels(target, shipped) {
 }
 
 /**
+ * Puts Chromium's credits where the app looks for them: <resources>/licences. Before the app is signed, so that
+ * on macOS the signature seals them like every other resource.
+ */
+function copyCredits(target) {
+  const folder = path.join(target.resources, CREDITS_FOLDER);
+  fs.mkdirSync(folder);
+  fs.copyFileSync(`${LICENCES.folder}/${CREDITS}`, path.join(folder, CREDITS));
+}
+
+/**
+ * The licences folder of the packaged app must hold Chromium's credits, of the size and the hash that the pin
+ * inside the archive says, and nothing else. Run after signing, as the last word on what ships: the app gives a
+ * tab no other document.
+ */
+function checkCredits(target, pin) {
+  const folder = path.join(target.resources, CREDITS_FOLDER);
+  const file = path.join(folder, CREDITS);
+  const problems = [];
+  const found = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!found?.isFile() || found.size !== pin.bytes || hashOfFile(file) !== pin.sha256) {
+    problems.push(`${CREDITS} is not the document that is pinned inside the archive`);
+  }
+  const entries = fs.existsSync(folder) ? fs.readdirSync(folder, { withFileTypes: true }) : [];
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.name !== CREDITS) {
+      problems.push(`${entry.name} was not put there`);
+    }
+  }
+  if (problems.length) {
+    fail(`${folder} does not hold exactly Chromium's credits.${list(problems)}`);
+  }
+}
+
+/**
+ * Oriel's icon must be in the package where the system looks for one, as `npm run app-icon` made it: on macOS
+ * the file the bundle names as its icon; on Windows inside the program's file; on Linux inside the archive,
+ * where the app reads the picture it gives its windows. Returns what it found, in the words of the summary.
+ */
+function checkIcon(target, staged) {
+  if (MAC) {
+    const args = ['-extract', 'CFBundleIconFile', 'raw', '-o', '-', target.plist];
+    const plutil = spawnSync('/usr/bin/plutil', args, { encoding: 'utf8' });
+    const name = plutil.status === 0 ? plutil.stdout.trim() : '';
+    const file = path.join(target.resources, name);
+    if (!name || path.basename(name) !== name || !fs.existsSync(file)) {
+      fail(`${target.plist} names no icon file that lies in ${target.resources}.`);
+    }
+    if (!fs.readFileSync(file).equals(fs.readFileSync(ICON.mac))) {
+      fail(`${file} is not ${ICON.mac}: the package has another icon than Oriel's.`);
+    }
+    return `${ICON.mac}, the bundle's ${name}`;
+  }
+  if (WINDOWS) {
+    // The program's file keeps each picture of the .ico file as a resource of its own. The largest one is a
+    // PNG file, which is kept byte for byte: the program has Oriel's icon if it holds those bytes.
+    const largest = readIco(fs.readFileSync(ICON.windows)).find(
+      ({ width, data }) => width === ICO_PNG_SIZE && isPng(data),
+    );
+    if (!largest) {
+      fail(
+        `${ICON.windows} holds no PNG picture of ${ICO_PNG_SIZE} pixels. Run \`npm run app-icon\`.`,
+      );
+    }
+    if (!fs.readFileSync(target.binary).includes(largest.data)) {
+      fail(`${target.binary} does not hold the pictures of ${ICON.windows}: it has another icon.`);
+    }
+    return `${ICON.windows}, inside ${path.basename(target.binary)}`;
+  }
+  if (!staged.has(WINDOW_ICON)) {
+    fail(`${WINDOW_ICON} was not staged: the app would have no icon to give its windows.`);
+  }
+  if (!staged.get(WINDOW_ICON).equals(fs.readFileSync(ICON.linux))) {
+    fail(
+      `dist/${WINDOW_ICON} is not ${ICON.linux}: the build is older than the icon. ` +
+        'Run \`npm run build\` again.',
+    );
+  }
+  return `${ICON.linux}, inside the archive for the windows`;
+}
+
+/**
  * Whether the packager recorded the hash of the archive's header where Electron looks for it: in Info.plist on
  * macOS, in a resource of the executable on Windows. With the integrity fuse on, Electron compares the archive
  * with that record at start-up, and an app without a matching record does not start.
@@ -976,9 +1104,11 @@ function checkSignature(app) {
  * Starts the packaged app the way a person would, on a profile of its own. With ORIEL_SMOKE=1 the app prints
  * `oriel:smoke:ok` once the window UI has rendered for the first time, then starts the AI host, prints
  * `oriel:smoke:ai-ok` and what the engine computes on once the engine's native files are loaded, says with
- * `oriel:smoke:models` what it made of the models that came with it (`shipped`, or none), and quits.
+ * `oriel:smoke:models` what it made of the models that came with it (`shipped`, or none), has the engine load
+ * the one this computer is offered and says `oriel:smoke:model-ok` for it, and quits. On Linux it also says with
+ * `oriel:smoke:icon` that it read the picture it gives its windows.
  */
-function smokeStart(binary, shipped) {
+function smokeStart(binary, shipped, licences) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oriel-package-'));
   const started = Date.now();
   const run = spawnSync(path.resolve(binary), [], {
@@ -991,6 +1121,10 @@ function smokeStart(binary, shipped) {
       ORIEL_SMOKE: '1',
       ORIEL_USER_DATA_DIR: path.join(profile, 'data'),
       ORIEL_DOWNLOADS_DIR: path.join(profile, 'downloads'),
+      // A folder that holds no licences, named as the tests name theirs to an unpackaged Oriel. A packaged one
+      // must not look there: its list and the pin of the credits are the ones inside its archive, and it says
+      // below how many parts it read and that the credits loaded.
+      ORIEL_LICENCES_DIR: path.join(profile, 'no-licences'),
     },
   });
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
@@ -1000,11 +1134,22 @@ function smokeStart(binary, shipped) {
   const lines = stdout.split(/\r?\n/);
   const engine = lines.map((line) => SMOKE_AI_OK.exec(line)?.[1]).find(Boolean);
   const models = lines.map((line) => SMOKE_MODELS.exec(line)).find(Boolean);
-  const saidAll = run.status === 0 && lines.includes(SMOKE_OK) && engine && models;
-  const problem = saidAll ? modelsProblem(models, shipped) : smokeFailure(run, seconds);
+  const loaded = lines.map((line) => SMOKE_MODEL_OK.exec(line)?.[1]).find(Boolean);
+  const icon = lines.map((line) => SMOKE_ICON.exec(line)).find(Boolean) ?? null;
+  const parts = lines.map((line) => SMOKE_LICENCES.exec(line)?.[1]).find(Boolean);
+  const saidAll = run.status === 0 && lines.includes(SMOKE_OK) && engine && models && parts;
+  const problem = saidAll
+    ? (iconProblem(icon) ??
+      modelsProblem(models, loaded, shipped) ??
+      licencesProblem(Number(parts), licences, lines))
+    : smokeFailure(run, seconds);
   if (!problem) {
-    const model = models[2] ? `, the model ${models[2]} ${models[3]}` : '';
-    return `${SMOKE_OK}, the engine on ${engine}${model}, after ${seconds} s`;
+    const model = models[2] ? `, the model ${models[2]} ${models[3]} and loaded by the host` : '';
+    const windows = icon ? ", the windows' icon read from the archive" : '';
+    return (
+      `${SMOKE_OK}${windows}, the engine on ${engine}${model}, ${parts} licences and Chromium's ` +
+      `credits loaded in a tab from beside the archive, after ${seconds} s`
+    );
   }
   const output = [stdout, run.stderr ?? '']
     .map((stream) => stream.trim().slice(-2000))
@@ -1016,11 +1161,34 @@ function smokeStart(binary, shipped) {
 }
 
 /**
+ * What is wrong with what the app said of its icon, or nothing. On Linux it must have read the picture for its
+ * windows, whole. On macOS and Windows the system shows the icon the package carries, and the app must not put
+ * one of its own in its place.
+ */
+function iconProblem(icon) {
+  const [, where, width, height] = icon ?? [];
+  if (!LINUX) {
+    return icon
+      ? `it gave its ${where} an icon of its own, where the package's icon belongs ` +
+          '(electron/main/windows/app-icon.ts)'
+      : null;
+  }
+  const whole = `${PNG_SIZE}x${PNG_SIZE}`;
+  if (where !== 'window' || `${width}x${height}` !== whole) {
+    return (
+      `it read no picture of ${whole} for its windows from the archive (${WINDOW_ICON}): ` +
+      (icon ? `oriel:smoke:icon ${where} ${width}x${height}` : 'no oriel:smoke:icon')
+    );
+  }
+  return null;
+}
+
+/**
  * What is wrong with what the app said of its models, or nothing. It must have taken every model of the list,
  * and when this computer has the memory for one of them, that one must be offered, with its file hashed and
- * found to be the listed one.
+ * found to be the listed one, and the AI host's engine must have read it (`loaded`: the model it said so of).
  */
-function modelsProblem([, count, id, state], shipped) {
+function modelsProblem([, count, id, state], loaded, shipped) {
   const given = shipped?.models ?? [];
   if (Number(count) !== given.length) {
     return (
@@ -1038,6 +1206,12 @@ function modelsProblem([, count, id, state], shipped) {
   if (!offered && id) {
     return `this computer has too little memory for any of the models, and was offered ${id}`;
   }
+  if (offered && loaded !== offered.id) {
+    return (
+      `the file of ${offered.id} is the listed one, and the AI host's engine did not load it ` +
+      `(no oriel:smoke:model-ok ${offered.id}). The host reads it from beside the archive, in models/`
+    );
+  }
   return null;
 }
 
@@ -1051,6 +1225,20 @@ function removeProfile(profile) {
   }
 }
 
+/**
+ * What is wrong with what the app said of the licences, or nothing. It must have read as many parts as were staged,
+ * and found Chromium's credits beside the archive to be the pinned document and loaded them in a tab of its own.
+ */
+function licencesProblem(parts, staged, lines) {
+  if (parts !== staged) {
+    return `the app read ${parts} licences, and ${staged} were staged`;
+  }
+  if (!lines.includes(SMOKE_CREDITS_OK)) {
+    return `the app did not load Chromium's credits in a tab (no ${SMOKE_CREDITS_OK})`;
+  }
+  return null;
+}
+
 function smokeFailure(run, seconds) {
   if (run.error?.code === 'ETIMEDOUT') {
     return `no answer within ${SMOKE_GUARD_MS / 1000} seconds`;
@@ -1062,13 +1250,14 @@ function smokeFailure(run, seconds) {
     return `killed by ${run.signal}`;
   }
   return (
-    `exit code ${run.status} after ${seconds} s, without ${SMOKE_OK}, oriel:smoke:ai-ok and ` +
-    'oriel:smoke:models'
+    `exit code ${run.status} after ${seconds} s, without ${SMOKE_OK}, oriel:smoke:ai-ok, ` +
+    'oriel:smoke:models and oriel:smoke:licences'
   );
 }
 
 function printSummary(result) {
   const { manifest, electronVersion, target, archive, outside, shipped, fuses, smoke } = result;
+  const { icon, licences } = result;
   const row = (label, value) => console.log(`  ${label.padEnd(13)}${value}`);
   const widest = Math.max(...fuses.map((fuse) => fuse.name.length));
   console.log(
@@ -1083,6 +1272,11 @@ function printSummary(result) {
   (shipped?.models ?? [{}]).forEach((model, index) => {
     row(index ? '' : 'Models', model.id ? `${model.name}, ${mib(model.sizeBytes)}` : 'none');
   });
+  row('Icon', icon);
+  row(
+    'Licences',
+    `${licences.parts} parts in the archive; Chromium's credits beside it, ${mib(licences.credits.bytes)}`,
+  );
   row('Signature', MAC ? 'ad hoc, accepted by codesign --verify --deep --strict' : 'none');
   fuses.forEach(({ name, on, note }, index) => {
     const state = `${name.padEnd(widest)}  ${on ? 'on' : 'off'}`;
@@ -1104,19 +1298,21 @@ const electronVersion = require('electron/package.json').version;
 
 const shipped = options.models ? readModels(options.models) : null;
 
-const { files: staged, packages, patched } = stage(manifest, shipped);
+const { files: staged, packages, patched, licences } = stage(manifest, shipped);
 checkStaged(staged);
 const own = [...staged.keys()].filter((file) => !file.startsWith('node_modules/')).length;
 console.log(
   `Staged ${staged.size} files in ${STAGE}: ${own} of Oriel's own and ${staged.size - own} of the ` +
     `${packages.length} packages the engine needs` +
-    `${patched ? ', one of them patched' : ''}. No zone.js, no mock bridge, no source maps of Oriel's.`,
+    `${patched ? ', one of them patched' : ''}, and the list of ${licences.parts} licences. ` +
+    "No zone.js, no mock bridge, no source maps of Oriel's.",
 );
 
 const target = layout(await pack(manifest, electronVersion));
 const archive = readArchive(target.archive);
 checkArchive(archive, staged, target.archive);
 checkOutside(target, staged);
+const icon = checkIcon(target, staged);
 // Electron validates the archive on macOS and Windows only; there, the packager must have recorded its hash.
 const integrity = !LINUX;
 if (integrity && !integrityIsRecorded(target, archive.headerHash)) {
@@ -1125,11 +1321,13 @@ if (integrity && !integrityIsRecorded(target, archive.headerHash)) {
       'With the integrity fuse on, the app would not start; without it, the archive is not validated.',
   );
 }
+copyCredits(target);
 if (shipped) {
   copyModels(target, shipped);
 }
 console.log(
-  `Packaged ${target.archive}: the staged files and nothing else, the engine's native files beside it` +
+  `Packaged ${target.archive}: the staged files and nothing else, the engine's native files beside it, ` +
+    `Chromium's credits in ${CREDITS_FOLDER}/` +
     `${shipped ? `, ${shipped.models.length} of the models in ${MODELS_FOLDER}/` : ''}.`,
 );
 
@@ -1139,12 +1337,26 @@ const fuses = await readFuses(target.binary, plan);
 if (MAC) {
   checkSignature(target.app);
 }
-// Signing must have left the native files, and the models, as they are listed inside the archive.
+// Signing must have left the native files, the credits and the models as they are listed inside the archive.
 const outside = checkOutside(target, staged);
+checkCredits(target, licences.credits);
 if (shipped) {
   checkModels(target, shipped);
 }
 console.log(`Flipped and read back ${fuses.length} fuses${MAC ? ', signed ad hoc' : ''}.`);
 
-const smoke = options.smoke ? smokeStart(target.binary, shipped) : 'skipped (--no-smoke)';
-printSummary({ manifest, electronVersion, target, archive, outside, shipped, fuses, smoke });
+const smoke = options.smoke
+  ? smokeStart(target.binary, shipped, licences.parts)
+  : 'skipped (--no-smoke)';
+printSummary({
+  manifest,
+  electronVersion,
+  target,
+  archive,
+  outside,
+  shipped,
+  fuses,
+  smoke,
+  icon,
+  licences,
+});

@@ -5,6 +5,10 @@
  * module and nowhere else: the downloads folder, the name made safe, and a number added until nothing is in the
  * way. No save dialog opens, nothing is overwritten, and the path never leaves this module except to the disk.
  *
+ * Opening a file is the one thing a download does to the computer. A file of a kind that can run programs is
+ * opened only after the person has said so, and it is this module that asks, whoever asked for the file to be
+ * opened and whatever they asked before.
+ *
  * Everything of Electron's arrives in `deps` or as a plain shape (`DownloadItemLike`, `DownloadSessionLike`), so
  * the rules are tested with fakes.
  */
@@ -143,6 +147,8 @@ interface Entry {
   waiting?: Waiting;
   /** The system's mark going on the finished file. It settles either way, and the file is not opened before. */
   marking?: Promise<unknown>;
+  /** The question that is open about this file, which can run programs: whether it is to be opened. */
+  asking?: object;
   /** What the list shows for this entry, kept until the entry changes. */
   view?: DownloadState;
 }
@@ -235,7 +241,6 @@ function viewOf(entry: Entry): DownloadState {
     totalBytes: entry.totalBytes,
     startedAt: entry.startedAt,
     bytesPerSecond: entry.bytesPerSecond,
-    risky: isRiskyFileType(entry.fileName),
     ...(entry.state === 'failed' ? { error: REASONS[entry.reason ?? 'unfinished'] } : {}),
   };
   return entry.view;
@@ -650,6 +655,18 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
     return false;
   }
 
+  /** Hands the file to the system's app for it, and says so when the system could not open it. */
+  function launch(entry: Entry): void {
+    const tell = (): void => deps.notify({ message: `Could not open ${nameOf(entry)}` });
+    const open = (): Promise<string> => deps.openPath(entry.path);
+    // The system looks for its mark when it is asked to open the file: the mark goes on first.
+    (entry.marking ? entry.marking.then(open) : open()).then((problem) => {
+      if (problem) {
+        tell();
+      }
+    }, tell);
+  }
+
   return {
     get: store.get,
     subscribe: store.subscribe,
@@ -724,6 +741,8 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
       entry.session = session;
       entry.state = 'in-progress';
       entry.reason = undefined;
+      // A question that is still open was about the file that is gone: its answer opens nothing.
+      entry.asking = undefined;
       entry.receivedBytes = 0;
       entry.totalBytes = 0;
       entry.bytesPerSecond = 0;
@@ -741,19 +760,37 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
       }
     },
 
-    open(id) {
+    open(id, confirm) {
       const entry = find(id);
       if (entry?.state !== 'complete' || !present(entry)) {
         return;
       }
-      const tell = (): void => deps.notify({ message: `Could not open ${nameOf(entry)}` });
-      const open = (): Promise<string> => deps.openPath(entry.path);
-      // The system looks for its mark when it is asked to open the file: the mark goes on first.
-      (entry.marking ? entry.marking.then(open) : open()).then((problem) => {
-        if (problem) {
-          tell();
+      if (!isRiskyFileType(entry.fileName)) {
+        launch(entry);
+        return;
+      }
+      // One question at a time for a file: a second request while it is open asks nothing more.
+      if (entry.asking) {
+        return;
+      }
+      const question = {};
+      entry.asking = question;
+      const answered = (open: boolean): void => {
+        // A download that was started again since is another file, and this answer is not about it.
+        if (entry.asking !== question) {
+          return;
         }
-      }, tell);
+        entry.asking = undefined;
+        // A yes is for the file as the list has it now. The question may have been open for a long time, with
+        // another window at work: the entry and the file are looked at again.
+        if (open && find(id) === entry && entry.state === 'complete' && present(entry)) {
+          launch(entry);
+        }
+      };
+      // A question that could not be put is one that nobody has said yes to.
+      new Promise<boolean>((resolve) => {
+        resolve(confirm(entry.fileName));
+      }).then(answered, () => answered(false));
     },
 
     show(id) {

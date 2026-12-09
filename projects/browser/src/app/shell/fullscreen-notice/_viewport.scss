@@ -1,0 +1,11 @@
+// When the window UI is the notice of a page that has the whole screen, and nothing else.
+//
+// The main process then makes the UI's view as small as the notice (`NOTICE` in
+// electron/main/windows/layout.ts: 64px high) and lays it above the page. No window is nearly that low
+// (`MIN_WINDOW` there: 360px), so the height of the viewport alone says which of the two the UI is to draw: the
+// window's own parts, or the notice. A media query says it in the very frame in which the view changes size,
+// which a script could not.
+//
+// `notice-viewport.ts` holds the same query for the script, and electron/main/windows/layout.spec.ts holds the
+// two to each other and to the two numbers of the main process.
+$as-notice: '(max-height: 96px)';

@@ -287,7 +287,7 @@ describe('the gate as a command', () => {
 
   it('says what it checked and ends well', async () => {
     const { stdout, stderr } = await run(process.execPath, [TOOL, build(real())]);
-    expect(stdout).toBe('Chunks: 5 pages, none in the 1 file the app starts with.\n');
+    expect(stdout).toBe('Chunks: 6 pages, none in the 1 file the app starts with.\n');
     expect(stderr).toBe('');
   });
 
@@ -298,7 +298,7 @@ describe('the gate as a command', () => {
       'dist/browser',
     );
     const { stdout } = await run(process.execPath, [TOOL], { cwd: good });
-    expect(stdout).toBe('Chunks: 5 pages, none in the 2 files the app starts with.\n');
+    expect(stdout).toBe('Chunks: 6 pages, none in the 2 files the app starts with.\n');
 
     const bad = build(
       real({ ...more, 'main.js': `import"./more.js";${component(PAGES[2])}` }),

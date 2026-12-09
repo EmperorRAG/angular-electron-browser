@@ -35,10 +35,19 @@ describe('DownloadsOnShow', () => {
     await mockBridge().invoke('nav:go', { id: 'mock-1', url: 'oriel://downloads/' });
     await settled();
     expect(onShow.listed()).toBe(true);
+    expect(onShow.page()).toBe(true);
 
     // Another tab comes to the front: the Downloads page is still open, and out of sight.
     await mockBridge().invoke('tab:new', { url: 'https://tides.example/' });
     await settled();
     expect(onShow.listed()).toBe(false);
+    expect(onShow.page()).toBe(false);
+  });
+
+  it('tells the page from the popup: the page is on show only in the tab on show', async () => {
+    const onShow = await load();
+
+    onShow.popup.set(true);
+    expect(onShow.page()).toBe(false);
   });
 });

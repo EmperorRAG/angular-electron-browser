@@ -2,7 +2,7 @@ import { app } from 'electron';
 import type { CommandId, Snapshot } from '@oriel/contract';
 import { clearBrowsingData } from '../browsing-data/clear-data';
 import type { InvokeHandlers } from '../ipc/register';
-import type { Services } from '../services';
+import type { ConfirmOpen, Services } from '../services';
 import { scaleInsets } from './layout';
 import type { PageArea } from './page-area';
 import type { OrielWindow } from './window';
@@ -13,6 +13,10 @@ export interface WindowHandlerDeps {
   readonly area: PageArea;
   readonly snapshot: () => Snapshot;
   readonly runCommand: (id: CommandId) => void;
+  /** Asks, on this window, whether a downloaded file that can run programs is to be opened. */
+  readonly confirmOpen: ConfirmOpen;
+  /** The window UI has drawn itself for this change of its view's size (`WindowState.viewChange`). */
+  readonly onDrawn: (change: number) => void;
   /** The window UI draws over the page area, or has stopped. `modal`: what it shows has the keyboard. */
   readonly onOverlay: (open: boolean, modal: boolean) => void;
   readonly onUiReady: () => void;
@@ -45,6 +49,7 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
       deps.onOverlay(open, open && modal === true);
       return { backdrop: null };
     },
+    'layout:drawn': ({ change }) => deps.onDrawn(change),
     'focus:page': () => {
       tabs.focusPage();
     },
@@ -89,7 +94,9 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     'downloads:resume': ({ id }) => profile.downloads.resume(id),
     'downloads:cancel': ({ id }) => profile.downloads.cancel(id),
     'downloads:retry': ({ id }) => profile.downloads.retry(id),
-    'downloads:open': ({ id }) => profile.downloads.open(id),
+    // The file is named by the list's entry and by nothing the UI sends. Whether a file that can run programs
+    // is opened is asked here, in the main process: the UI's own question, if it has one, counts for nothing.
+    'downloads:open': ({ id }) => profile.downloads.open(id, deps.confirmOpen),
     'downloads:show': ({ id }) => profile.downloads.show(id),
     'downloads:remove': ({ id }) => profile.downloads.remove(id),
     'downloads:clear': () => profile.downloads.clear(),
@@ -137,6 +144,19 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     'ai:cancel': () => services.ai.cancel(),
     'ai:remove': () => services.ai.remove(),
     'ai:restart': () => services.ai.restart(),
+
+    'licences:list': () => services.licences.list(),
+    'licences:text': ({ id }) => services.licences.text(id),
+    // The address is the main process's own: the UI names none, and is told only whether a tab has the credits.
+    'licences:credits': () => {
+      const url = services.licences.creditsUrl();
+      if (url === null) {
+        return false;
+      }
+      // The page that asks is the one on show: the credits open right after it.
+      tabs.open(url, { afterId: tabs.activeId() ?? undefined });
+      return true;
+    },
 
     'command:run': ({ id }) => deps.runCommand(id),
   };

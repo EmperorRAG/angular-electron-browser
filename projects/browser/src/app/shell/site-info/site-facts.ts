@@ -18,16 +18,18 @@ export interface SiteFacts {
   readonly name: string;
   readonly connection: ConnectionFacts;
   /**
-   * Where the site's permissions and data are kept: `https://example.com`, or `file://` for every local file.
-   * `null` for a page with no site of its own, which gets the heading and the connection line and nothing more.
+   * Where the site's data is kept, and the answers it was given: `https://example.com`, or `file://` for every
+   * local file, which has data and no kept answers. `null` for a page with no site of its own, which gets the
+   * heading and the connection line and nothing more.
    */
   readonly origin: string | null;
   /** The site as a sentence names it: "tides.example", "local files". */
   readonly subject: string;
-  /** Said when the site has no remembered answers. */
+  /**
+   * Said when the site has no remembered answers. A page opened from a file never has one: the main process
+   * keeps none for it, and this says why.
+   */
   readonly noPermissions: string;
-  /** Said under the permissions when they reach further than the heading suggests. */
-  readonly permissionsNote: string | null;
   /** What clearing the site's cookies and data does, for the question asked before it is done. */
   readonly clearing: string;
 }
@@ -90,9 +92,9 @@ function pageOf(url: string): URL | null {
 }
 
 /**
- * The origin a site's permissions and data are kept under, as the main process stores them (`permissionOrigin`
- * there, whose rule this is): scheme, host and port for a web page, `file://` for every local file, the origin of
- * its page for a `blob:` address, and `null` for everything else.
+ * The origin a site's data and kept answers go by, as the main process writes it (`permissionOrigin` there, whose
+ * rule this is): scheme, host and port for a web page, `file://` for every local file, the origin of its page for
+ * a `blob:` address, and `null` for everything else.
  */
 export function siteOrigin(url: string): string | null {
   const page = pageOf(url);
@@ -128,9 +130,8 @@ function facts(
     origin,
     subject: local ? 'local files' : name,
     noPermissions: local
-      ? 'Local files have no saved permissions'
+      ? 'Oriel asks each time a file wants a permission. It keeps no answer for files: the answer would count for every file on this computer.'
       : 'This site has no saved permissions',
-    permissionsNote: local ? 'These answers apply to every file on this computer.' : null,
     clearing: local
       ? 'This deletes what local files have saved on this computer.'
       : `This signs you out of ${name} and deletes what it has saved on this computer.`,

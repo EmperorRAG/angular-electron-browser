@@ -5,13 +5,13 @@ import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { MATERIAL_ANIMATIONS } from '@angular/material/core';
 import { MatOption, MatSelect, type MatSelectChange } from '@angular/material/select';
 import { MatSelectHarness } from '@angular/material/select/testing';
-import { OpensToChoose } from './opens-to-choose';
+import { OriOpensToChoose } from './opens-to-choose';
 
 const OPTIONS = ['Allow', 'Ask', 'Block'] as const;
 
 /** A list whose value takes effect at once: every value it gives out is kept, in order. */
 @Component({
-  imports: [MatSelect, MatOption, OpensToChoose],
+  imports: [MatSelect, MatOption, OriOpensToChoose],
   template: `
     <mat-select
       oriOpensToChoose
@@ -101,7 +101,7 @@ async function render<T>(component: new () => T): Promise<Shown<T>> {
 /** Longer than the pause after which Material takes typed letters as a word. */
 const typed = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 300));
 
-describe('OpensToChoose', () => {
+describe('OriOpensToChoose', () => {
   it('is needed: left to itself, a closed Material list gives out every option an arrow key passes', async () => {
     const { fixture, list, press } = await render(Unguarded);
 

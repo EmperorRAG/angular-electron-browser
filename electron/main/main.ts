@@ -3,7 +3,7 @@
  * intents back. Start-up order matters and is fixed here: scheme privileges, sandbox and paths before the app
  * is ready; services, guards and the first window after.
  */
-import { app, nativeTheme, protocol, screen } from 'electron';
+import { app, type NativeImage, nativeImage, nativeTheme, protocol, screen } from 'electron';
 import { mkdirSync, watch } from 'node:fs';
 import path from 'node:path';
 import { type AiState, ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
@@ -11,7 +11,7 @@ import { createQuitHold } from './app/quit-hold';
 import { createServices, shippedModels } from './app/services';
 import { installAppMenu } from './commands/app-menu';
 import { createCommandRunner } from './commands/run-command';
-import { isPackaged, UI_ROOT } from './paths';
+import { ICONS_FOLDER, isPackaged, UI_ROOT } from './paths';
 import { openStorage } from './persistence/storage';
 import { watchSignIn } from './prompts/sign-in';
 import { guardClientCertificates } from './security/client-certificates';
@@ -19,16 +19,19 @@ import { guardAllWebContents } from './security/web-contents-guard';
 import type { Services } from './services';
 import { createSessionKeeper, type SessionKeeper } from './session-restore/session-keeper';
 import { browserUserAgent } from './sessions/user-agent';
+import { appIcons } from './windows/app-icon';
 import { createWindowManager, type WindowManager } from './windows/window-manager';
 
 const platform: OrielPlatform =
   process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux';
 /**
- * `ORIEL_SMOKE=1` is the packaging check: start, wait for the window UI's first render, say so, start the
- * engine that runs the language model, say how that went and what became of the models that came with the
- * package, and quit. It proves that the packaged files, the `oriel:` protocol, the preload and the bridge all
- * work together, that the engine's native files load from where the package put them, and that a model the
- * package was given is found and is the file that was listed.
+ * `ORIEL_SMOKE=1` is the packaging check: start, wait for the window UI's first render, say so, say which icon
+ * this run shows itself, start the engine that runs the language model, say how that went and what became of
+ * the models that came with the package, have the engine load the one this computer is offered, and quit. It
+ * proves that the packaged files, the `oriel:` protocol, the preload and the bridge all work together, that an
+ * icon file is read from where the package keeps it, that the engine's native files load from where the
+ * package put them, and that a model the package was given is found, is the file that was listed, and is one
+ * the engine reads from where the package keeps it.
  */
 const smoke = process.env['ORIEL_SMOKE'] === '1';
 /** Long enough for a system that looks native files over the first time they are loaded: a quarter of a minute. */
@@ -105,6 +108,8 @@ function settledAi(ai: Services['ai']): Promise<AiState> {
  * The second half of the smoke start: whether the engine starts, and what became of the models the package was
  * given. `oriel:smoke:models 1 stories-260k ready` says that one model came with this copy, that this computer
  * is offered it, and that its file hashed to what the package listed. `oriel:smoke:models 0`: none came with it.
+ * `oriel:smoke:model-ok stories-260k` then says that the host's engine read that file and has the model in
+ * memory: the host is another process than this one, and on a Mac it answers to the system for itself.
  */
 async function smokeEngine(ai: Services['ai']): Promise<void> {
   const device = await ai.probe();
@@ -116,11 +121,75 @@ async function smokeEngine(ai: Services['ai']): Promise<void> {
   const { model, status } = await settledAi(ai);
   const count = shippedModels().length;
   // A model without a source is one that came with Oriel. Its id is one the list's rules let through.
+  if (model?.source !== null) {
+    console.log(`oriel:smoke:models ${count}`);
+    return;
+  }
+  console.log(`oriel:smoke:models ${count} ${model.id} ${status.kind}`);
+  if (status.kind === 'ready') {
+    console.log(`oriel:smoke:model-${(await ai.warm()) ? 'ok' : 'failed'} ${model.id}`);
+  }
+}
+
+/** How long the credits' tab may take to load: a file of 5.6 MB from beside the archive. */
+const CREDITS_TIMEOUT_MS = 15_000;
+
+/**
+ * The licences' part of the smoke start: how many parts the list that came with the package holds
+ * (`oriel:smoke:licences 123`), then the credits opened in a tab as the window UI's request opens them, and
+ * `oriel:smoke:credits-ok` once that tab's document has loaded with Chromium's title for it, "Credits": the
+ * document beside the archive is the pinned one (`licences/credits.ts`), and a tab loads it from there.
+ * `oriel:smoke:credits-failed` otherwise, with the reason on stderr: `oriel:smoke:credits not there` when the
+ * app has no credits or not the pinned ones, or a tab's error code with Chromium's words for it
+ * (`oriel:smoke:credits -6 ERR_FILE_NOT_FOUND`).
+ */
+async function smokeLicences(services: Services, windows: WindowManager): Promise<void> {
+  const list = services.licences.list();
   console.log(
-    model?.source === null
-      ? `oriel:smoke:models ${count} ${model.id} ${status.kind}`
-      : `oriel:smoke:models ${count}`,
+    `oriel:smoke:licences ${list.groups.reduce((parts, group) => parts + group.entries.length, 0)}`,
   );
+  const url = services.licences.creditsUrl();
+  const tabs = windows.current()?.tabs;
+  if (url === null || tabs === undefined) {
+    console.error(`oriel:smoke:credits ${url === null ? 'not there' : 'no window'}`);
+    console.log('oriel:smoke:credits-failed');
+    return;
+  }
+  const id = tabs.open(url, { afterId: tabs.activeId() ?? undefined });
+  const started = Date.now();
+  for (;;) {
+    const tab = tabs.state().tabs.find((each) => each.id === id);
+    const { kind } = tab?.content ?? { kind: 'gone' };
+    if (tab && kind === 'web' && !tab.loading && tab.title === 'Credits') {
+      console.log('oriel:smoke:credits-ok');
+      return;
+    }
+    if (!tab || kind !== 'web' || Date.now() - started > CREDITS_TIMEOUT_MS) {
+      // What the tab came to, for whoever reads why: an error's code and Chromium's words for it.
+      const content = tab?.content;
+      const reason =
+        content?.kind === 'error'
+          ? `${content.code} ${content.description}`
+          : `${kind}, ${tab?.loading ? 'loading' : 'loaded'}, title ${JSON.stringify(tab?.title)}`;
+      console.error(`oriel:smoke:credits ${reason}`);
+      console.log('oriel:smoke:credits-failed');
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+/**
+ * The icon this run shows itself, as a picture: the system has Oriel's icon wherever a package can carry it,
+ * and a run fills in the rest (`windows/app-icon.ts`). A file that is missing or is no picture gives an empty
+ * one, and Electron's own icon stays where it is.
+ */
+function ownIcon(): { readonly where: 'window' | 'dock'; readonly image: NativeImage } | null {
+  const { window, dock } = appIcons(platform, isPackaged(app.isPackaged));
+  const [where, name] = window !== null ? (['window', window] as const) : (['dock', dock] as const);
+  return name === null
+    ? null
+    : { where, image: nativeImage.createFromPath(path.join(ICONS_FOLDER, name)) };
 }
 
 async function start(): Promise<void> {
@@ -131,11 +200,17 @@ async function start(): Promise<void> {
       app.exit(1);
     }, SMOKE_TIMEOUT_MS);
   }
+  const icon = ownIcon();
+  const shown = icon !== null && !icon.image.isEmpty();
+  if (shown && icon.where === 'dock') {
+    app.dock?.setIcon(icon.image);
+  }
 
   // The services, the saved session and the windows need each other: the windows are made first, and look the
   // others up late.
   const windows: WindowManager = createWindowManager({
     platform,
+    icon: shown && icon.where === 'window' ? icon.image : null,
     services: () => services,
     session: () => session,
     workAreas: () => screen.getAllDisplays().map((display) => display.workArea),
@@ -143,7 +218,14 @@ async function start(): Promise<void> {
     onUiReady() {
       if (smoke) {
         console.log('oriel:smoke:ok');
-        void smokeEngine(services.ai).then(() => app.quit());
+        if (icon !== null) {
+          // `0x0`: the file was not there, or was no picture.
+          const { width, height } = icon.image.getSize();
+          console.log(`oriel:smoke:icon ${icon.where} ${width}x${height}`);
+        }
+        void smokeEngine(services.ai)
+          .then(() => smokeLicences(services, windows))
+          .then(() => app.quit());
       }
     },
   });

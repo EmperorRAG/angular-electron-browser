@@ -31,6 +31,15 @@ async function openDownloads(page, mock) {
   await page.locator(`${DOWNLOADS} h1`).waitFor();
 }
 
+/** The Downloads page asks before it takes the download that still runs (seed-d1) off its list. */
+async function removeRunning(page, mock) {
+  await openDownloads(page, mock);
+  await page
+    .locator(DOWNLOADS)
+    .getByRole('button', { name: 'Remove from list: tide-tables-2027.pdf' })
+    .click();
+}
+
 /**
  * The Bookmarks page on show. The bookmarks bar above it lists the same folders and bookmarks under the same
  * names, so whatever a state looks for by name it looks for in here.
@@ -350,28 +359,18 @@ export const STATES = [
     proof: `${DOWNLOADS} >> role=button[name="Remove from list: ${LONG_FILE}"]`,
   },
   {
-    // A file that can run programs is opened only after the person has said so (shared/confirm.ts).
-    name: 'downloads, asking before a file that can run programs is opened',
-    steps: async (page, mock) => {
-      await openDownloads(page, mock);
-      await page
-        .locator(DOWNLOADS)
-        .getByRole('button', { name: 'orchard-notes-setup.dmg', exact: true })
-        .click();
-    },
-    proof: 'mat-dialog-container[role=alertdialog]',
+    // Nothing brings an entry back, so a download that still runs is removed only after the person has said so
+    // (shared/confirm.ts). The question before a file that can run programs is opened is not here: the main
+    // process asks it, in a dialog of the system's own.
+    name: 'downloads, asking before a download that still runs is removed',
+    steps: removeRunning,
+    proof: 'role=alertdialog[name="Remove a download that has not finished?"]',
   },
   {
-    name: 'downloads, asking before a file that can run programs is opened, in the smallest window',
+    name: 'downloads, asking before a download that still runs is removed, in the smallest window',
     viewport: NARROW,
-    steps: async (page, mock) => {
-      await openDownloads(page, mock);
-      await page
-        .locator(DOWNLOADS)
-        .getByRole('button', { name: 'orchard-notes-setup.dmg', exact: true })
-        .click();
-    },
-    proof: 'mat-dialog-container[role=alertdialog]',
+    steps: removeRunning,
+    proof: 'role=alertdialog[name="Remove a download that has not finished?"]',
   },
   {
     // With nothing listed there is nothing finished either, so "Clear finished" shows as unavailable.

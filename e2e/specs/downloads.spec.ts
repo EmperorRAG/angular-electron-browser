@@ -7,11 +7,14 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import {
+  chooseMenuItem,
   expect,
   giveFocus,
   invoke,
   launchApp,
+  MOD,
   pageByUrl,
+  pressKey,
   SITE,
   slice,
   test,
@@ -24,6 +27,7 @@ const CONTEXT = `${SITE}/context`;
 const REPORT = `${SITE}/download/report.txt`;
 const SLOW = `${SITE}/download/slow.bin`;
 const NO_LENGTH = `${SITE}/download/no-length.bin`;
+const INSTALL = `${SITE}/download/install.sh`;
 const KIB = 1024;
 const SHOW_DOWNLOADS = { label: 'Show downloads', command: 'open.downloads' };
 /** News of a download that its row in the list tells too. */
@@ -82,6 +86,18 @@ async function quarantineOf(file: string): Promise<string> {
       file,
     ]);
     return stdout.trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * The mark Windows keeps on a file from the internet, or `''` when the file has none. It is a stream of its own
+ * beside the file's content, named after the file with `:Zone.Identifier`.
+ */
+async function zoneOf(file: string): Promise<string> {
+  try {
+    return await readFile(`${file}:Zone.Identifier`, 'utf8');
   } catch {
     return '';
   }
@@ -163,6 +179,78 @@ async function recordShell(app: ElectronApplication): Promise<() => Promise<stri
   });
   return () => app.evaluate(() => (globalThis as unknown as { shellCalls: string[] }).shellCalls);
 }
+
+const OPEN = 0;
+const CANCEL = 1;
+/** The question before a file that can run programs is opened, as the main process hands it to the system. */
+const OPEN_QUESTION =
+  'warning: Open “install.sh”? Files of this kind can run programs on your computer or change how it is set' +
+  ' up. Open it only if you trust where it came from. [Open | Cancel], Enter: Cancel, Escape: Cancel';
+
+/** What the main process keeps of the questions it was to put before a file is opened. */
+interface OpenScope {
+  openAsked?: { readonly question: string; readonly window: unknown }[];
+  /** The questions that wait for their answer. */
+  openHeld?: ((answer: { response: number; checkboxChecked: boolean }) => void)[];
+}
+
+/**
+ * The question before a file that can run programs is opened is a native dialog, and a test cannot press its
+ * buttons. This stands in for it: it notes what was asked, and on which window, and answers with the button the
+ * test chose: at once, or (`'later'`) when `answerHeld` says so.
+ */
+async function answerOpenWith(
+  app: ElectronApplication,
+  button: typeof OPEN | typeof CANCEL | 'later',
+): Promise<void> {
+  await app.evaluate(({ dialog }, answer) => {
+    const scope = globalThis as unknown as OpenScope;
+    const asked = (scope.openAsked ??= []);
+    const held = (scope.openHeld ??= []);
+    (
+      dialog as unknown as { showMessageBox: (...args: unknown[]) => Promise<unknown> }
+    ).showMessageBox = (...args) => {
+      const options = args.at(-1) as {
+        readonly type: string;
+        readonly message: string;
+        readonly detail: string;
+        readonly buttons: readonly string[];
+        readonly defaultId: number;
+        readonly cancelId: number;
+      };
+      const { buttons } = options;
+      asked.push({
+        question:
+          `${options.type}: ${options.message} ${options.detail} [${buttons.join(' | ')}],` +
+          ` Enter: ${buttons[options.defaultId]}, Escape: ${buttons[options.cancelId]}`,
+        window: args.length === 2 ? (args[0] as { readonly id?: unknown }).id : undefined,
+      });
+      return answer === 'later'
+        ? new Promise((resolve) => held.push(resolve))
+        : Promise.resolve({ response: answer, checkboxChecked: false });
+    };
+  }, button);
+}
+
+/** The questions put so far, in order. */
+const openAsked = (app: ElectronApplication): Promise<string[]> =>
+  app.evaluate(() =>
+    ((globalThis as unknown as OpenScope).openAsked ?? []).map((each) => each.question),
+  );
+
+/** The window each question was put on, by the number Electron gave the window. */
+const openAskedOn = (app: ElectronApplication): Promise<unknown[]> =>
+  app.evaluate(() =>
+    ((globalThis as unknown as OpenScope).openAsked ?? []).map((each) => each.window),
+  );
+
+/** Answers the questions that were held back. */
+const answerHeld = (app: ElectronApplication, button: typeof OPEN | typeof CANCEL): Promise<void> =>
+  app.evaluate((_electron, response) => {
+    for (const answer of ((globalThis as unknown as OpenScope).openHeld ?? []).splice(0)) {
+      answer({ response, checkboxChecked: false });
+    }
+  }, button);
 
 /** One page menu as the main process built it: its items (`-` for a separator) and where it was to open. */
 interface CaughtMenu {
@@ -325,7 +413,6 @@ test.describe('downloads', () => {
       receivedBytes: size,
       totalBytes: size,
       bytesPerSecond: 0,
-      risky: false,
     });
     expect(await readFile(path.join(folderOf(profile), 'report.txt'), 'utf8')).toBe(text);
 
@@ -439,6 +526,49 @@ test.describe('downloads', () => {
     const when = Number.parseInt((await quarantineOf(file)).split(';')[1] ?? '', 16);
     expect(when).toBeGreaterThanOrEqual(before - 1);
     expect(when).toBeLessThanOrEqual(Math.floor(Date.now() / 1000));
+  });
+
+  test('on Windows, a finished download carries the system’s mark for a file from the internet', async ({
+    profile,
+  }) => {
+    test.skip(
+      process.platform !== 'win32',
+      'Only Windows keeps this mark, in a stream beside the file. Chromium writes it.',
+    );
+    // The fixture site under a name that is not this computer's: where the mark goes by where a file came
+    // from, a file from 127.0.0.1 is no file from the internet.
+    const elsewhere = `http://downloads.oriel-test.example:${new URL(SITE).port}`;
+    const app = await launchApp(profile, {}, [
+      '--host-resolver-rules=MAP downloads.oriel-test.example 127.0.0.1',
+    ]);
+    try {
+      const ui = await uiOf(app);
+      await go(ui, `${elsewhere}/download/report.txt`);
+      const first = await newest(ui, 1);
+      await inState(ui, first.id, 'complete');
+      // Zone 3 is the internet: with it the system checks a program before it first runs.
+      await expect
+        .poll(() => zoneOf(path.join(folderOf(profile), 'report.txt')))
+        .toMatch(/^\[ZoneTransfer\]\r?\nZoneId=3\r?\n/);
+
+      // A private window's file is as much a file from the internet, and its mark does not say from where:
+      // nothing of what a private window did is written down.
+      await invoke(ui, 'command:run', { id: 'window.newPrivate' });
+      await expect.poll(() => windowUis(app).length).toBe(2);
+      const privateUi = windowUis(app).find((page) => page !== ui);
+      if (!privateUi) {
+        throw new Error('The private window did not open.');
+      }
+      await privateUi.waitForSelector('ori-root [role="tab"]');
+      await go(privateUi, `${elsewhere}/download/report.txt`);
+      const second = await newest(privateUi, 1);
+      await inState(privateUi, second.id, 'complete');
+      const mark = (): Promise<string> => zoneOf(path.join(folderOf(profile), 'report (1).txt'));
+      await expect.poll(mark).toMatch(/^\[ZoneTransfer\]\r?\nZoneId=3\r?\n/);
+      expect(await mark()).not.toContain('oriel-test');
+    } finally {
+      await app.close();
+    }
   });
 
   test('news of a download is told in a window of its own profile, and in no other', async ({
@@ -563,6 +693,113 @@ test.describe('downloads', () => {
       error: 'The file was moved or deleted.',
     });
     expect(await calls()).toHaveLength(2);
+  });
+
+  test('a file that can run programs is opened only after a yes, to a question of the system’s own', async ({
+    app,
+    ui,
+    uiErrors,
+  }) => {
+    const calls = await recordShell(app);
+    await go(ui, INSTALL);
+    const { id } = await newest(ui, 1);
+    await inState(ui, id, 'complete');
+
+    // From the file's name in the toolbar's list, as a person opens it.
+    await answerOpenWith(app, CANCEL);
+    await ui.getByRole('button', { name: /^Downloads/ }).click();
+    const popup = ui.getByRole('dialog', { name: 'Downloads' });
+    await popup.getByRole('button', { name: 'install.sh', exact: true }).click();
+    await expect.poll(() => openAsked(app)).toEqual([OPEN_QUESTION]);
+    // The question is the main process's. The window UI puts none of its own.
+    await expect(ui.locator('mat-dialog-container')).toHaveCount(0);
+    await ui.keyboard.press('Escape');
+    await expect(popup).toBeHidden();
+
+    // A no opened nothing, and is not remembered: the next request asks again.
+    expect(await calls()).toEqual([]);
+    await answerOpenWith(app, OPEN);
+    await invoke(ui, 'downloads:open', { id });
+    await expect.poll(calls).toHaveLength(1);
+    expect(await openAsked(app)).toEqual([OPEN_QUESTION, OPEN_QUESTION]);
+
+    // A file that runs nothing is opened without a question.
+    await go(ui, REPORT);
+    const report = await newest(ui, 2);
+    await inState(ui, report.id, 'complete');
+    await invoke(ui, 'downloads:open', { id: report.id });
+    await expect.poll(calls).toHaveLength(2);
+    expect((await calls()).map((call) => `${call.slice(0, 5)}${path.basename(call)}`)).toEqual([
+      'open install.sh',
+      'open report.txt',
+    ]);
+    expect(await openAsked(app)).toHaveLength(2);
+    expect(uiErrors).toEqual([]);
+  });
+
+  test('no shortcut works behind the question', async ({ app, ui }) => {
+    await go(ui, INSTALL);
+    const { id } = await newest(ui, 1);
+    await inState(ui, id, 'complete');
+    const tabCount = async (): Promise<number> => (await slice(ui, 'tabs')).tabs.length;
+
+    await answerOpenWith(app, 'later');
+    await invoke(ui, 'downloads:open', { id });
+    expect(await openAsked(app)).toHaveLength(1);
+
+    // What a shortcut would close or leave is out of reach behind the question.
+    await pressKey(app, UI, 'T', MOD);
+    await chooseMenuItem(app, 'tab.new', true);
+    await invoke(ui, 'state:get'); // whatever the keys did has happened by now
+    expect(await tabCount()).toBe(1);
+
+    await answerHeld(app, CANCEL);
+    await invoke(ui, 'state:get');
+    await pressKey(app, UI, 'T', MOD);
+    await expect.poll(tabCount).toBe(2);
+  });
+
+  test('a window that closes takes its question with it, and nobody has said yes', async ({
+    app,
+    ui,
+  }) => {
+    const calls = await recordShell(app);
+    await go(ui, INSTALL);
+    const { id } = await newest(ui, 1);
+    await inState(ui, id, 'complete');
+    await invoke(ui, 'command:run', { id: 'window.new' });
+    await expect.poll(() => windowUis(app).length).toBe(2);
+    const other = windowUis(app).find((page) => page !== ui);
+    if (!other) {
+      throw new Error('The second window has no UI.');
+    }
+
+    // The question stays open on the first window. Asking for the same file again, from either window, puts
+    // no second question.
+    await answerOpenWith(app, 'later');
+    await invoke(ui, 'downloads:open', { id });
+    await invoke(ui, 'downloads:open', { id });
+    await invoke(other, 'downloads:open', { id });
+    expect(await openAsked(app)).toHaveLength(1);
+
+    // The first window closes with its question open. The file is not held for good: asked for in the other
+    // window, it is asked about there.
+    await answerOpenWith(app, OPEN);
+    await invoke(ui, 'command:run', { id: 'window.close' }).catch(() => undefined);
+    await expect.poll(() => windowUis(app).length).toBe(1);
+    expect(await calls()).toEqual([]);
+    await invoke(other, 'downloads:open', { id });
+    await expect.poll(calls).toHaveLength(1);
+    expect(await openAsked(app)).toHaveLength(2);
+    const [first, second] = await openAskedOn(app);
+    expect(typeof first).toBe('number');
+    expect(typeof second).toBe('number');
+    expect(second).not.toBe(first);
+
+    // A late answer for the window that is gone opens nothing more.
+    await answerHeld(app, OPEN);
+    await invoke(other, 'state:get');
+    expect(await calls()).toHaveLength(1);
   });
 
   test('the list is still there after the browser has been closed and opened again', async ({

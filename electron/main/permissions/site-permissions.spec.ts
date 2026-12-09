@@ -1,6 +1,7 @@
 import type { OriPermissionKind, PermissionSetting, SitePermissionsState } from '@oriel/contract';
 import { describe, expect, it } from 'vitest';
 import {
+  keepsAnswersFor,
   NO_SITE_PERMISSIONS,
   readSitePermissions,
   settingOf,
@@ -20,6 +21,24 @@ function remembered(
     NO_SITE_PERMISSIONS,
   );
 }
+
+describe('keepsAnswersFor', () => {
+  it('keeps answers for a site that came over https, and for a page on this computer', () => {
+    for (const origin of [MEET, 'https://meet.example:8443', 'http://localhost:4200']) {
+      expect(keepsAnswersFor(origin), origin).toBe(true);
+    }
+  });
+
+  it('keeps none for a page opened from a file: its origin is every file on this computer', () => {
+    expect(keepsAnswersFor('file://')).toBe(false);
+  });
+
+  it('keeps none for whoever may hold no permission at all', () => {
+    for (const origin of ['http://meet.example', 'oriel://settings', 'null', '', 'meet.example']) {
+      expect(keepsAnswersFor(origin), origin).toBe(false);
+    }
+  });
+});
 
 describe('withSetting', () => {
   it('remembers an answer for a site', () => {
@@ -47,13 +66,11 @@ describe('withSetting', () => {
     const state = remembered(
       ['https://zoo.example', 'location', 'allow'],
       ['http://localhost:4200', 'notifications', 'block'],
-      ['file:///Users/someone/page.html', 'camera', 'allow'],
       ['https://Zoo.example:8443', 'location', 'block'],
       ['https://xn--bcher-kva.example', 'clipboard', 'allow'],
       [MEET, 'camera', 'allow'],
     );
     expect(state.sites.map((site) => site.origin)).toEqual([
-      'file://',
       'http://localhost:4200',
       'https://meet.example',
       'https://xn--bcher-kva.example',
@@ -103,6 +120,24 @@ describe('withSetting', () => {
     }
   });
 
+  it('remembers nothing for a page opened from a file, by any of its addresses', () => {
+    const state = remembered([MEET, 'camera', 'allow']);
+    for (const origin of [
+      'file://',
+      'file:///',
+      'file:///Users/someone/page.html',
+      'file:///C:/Users/someone/page.html',
+      'FILE:///Users/someone/page.html',
+      'blob:file:///2f1c',
+    ]) {
+      expect(withSetting(state, origin, 'camera', 'allow'), origin).toBe(state);
+      expect(withSetting(state, origin, 'camera', 'block'), origin).toBe(state);
+      expect(withSetting(NO_SITE_PERMISSIONS, origin, 'camera', 'allow'), origin).toBe(
+        NO_SITE_PERMISSIONS,
+      );
+    }
+  });
+
   it('remembers nothing under a name that is no kind of permission', () => {
     const state = remembered([MEET, 'camera', 'allow']);
     for (const name of ['screen', '__proto__', 'constructor', 'toString', '']) {
@@ -145,6 +180,8 @@ describe('withoutSite', () => {
       'null',
       'not an origin',
       'http://meet.example',
+      'file://',
+      'file:///Users/someone/page.html',
     ]) {
       expect(withoutSite(state, origin), origin).toBe(state);
     }
@@ -157,7 +194,6 @@ describe('readSitePermissions', () => {
     const state = remembered(
       [MEET, 'camera', 'allow'],
       [MEET, 'microphone', 'block'],
-      ['file:///a.html', 'notifications', 'allow'],
       ['http://localhost:4200', 'clipboard', 'block'],
     );
     expect(readSitePermissions(JSON.parse(JSON.stringify(state)))).toEqual(state);
@@ -248,11 +284,21 @@ describe('readSitePermissions', () => {
       ],
     };
     expect(readSitePermissions(saved)).toEqual({
-      sites: [
-        { origin: 'file://', grants },
-        { origin: 'http://[::1]:3000', grants },
-      ],
+      sites: [{ origin: 'http://[::1]:3000', grants }],
     });
+  });
+
+  it('drops what an earlier Oriel kept for local files', () => {
+    const saved = {
+      sites: [
+        { origin: 'file://', grants: { camera: 'allow', location: 'block' } },
+        { origin: MAPS, grants: { location: 'allow' } },
+      ],
+    };
+    expect(readSitePermissions(saved)).toEqual({
+      sites: [{ origin: MAPS, grants: { location: 'allow' } }],
+    });
+    expect(readSitePermissions({ sites: [saved.sites[0]] })).toBe(NO_SITE_PERMISSIONS);
   });
 
   it('drops kinds and answers it does not know, and a site left with none', () => {

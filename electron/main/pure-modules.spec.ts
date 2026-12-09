@@ -91,8 +91,11 @@ describe('module boundaries', () => {
       'electron/main/sessions/ui-protocol.ts',
       'electron/main/sessions/url-policy.ts',
       'electron/main/sessions/user-agent.ts',
+      'electron/main/windows/app-icon.ts',
+      'electron/main/windows/fullscreen-notice.ts',
       'electron/main/windows/layout.ts',
       'electron/main/windows/page-area.ts',
+      'electron/main/windows/ui-wait.ts',
       'electron/main/ipc/publisher.ts',
       'electron/main/store.ts',
       'electron/main/app/quit-hold.ts',
@@ -107,6 +110,7 @@ describe('module boundaries', () => {
       'electron/main/commands/menu-template.ts',
       'electron/main/commands/shortcuts.ts',
       'electron/main/downloads/file-name.ts',
+      'electron/main/downloads/open-question.ts',
       'electron/main/downloads/quarantine.ts',
       'electron/main/history/frecency.ts',
       'electron/main/ipc/throttle.ts',
@@ -145,6 +149,8 @@ describe('module boundaries', () => {
       'electron/main/ai/model-download.ts',
       'electron/main/ai/model-store.ts',
       'electron/main/ai/shipped-store.ts',
+      'electron/main/licences/licences.ts',
+      'electron/main/licences/credits.ts',
     ];
     for (const file of pure) {
       expect(asksForElectron(readFileSync(path.join(ROOT, file), 'utf8')), file).toBe(false);

@@ -29,6 +29,8 @@ const FROM_HOST: readonly FromHost[] = [
   { type: 'idle' },
   { type: 'pong', progress: 0 },
   { type: 'pong', progress: 8192 },
+  { type: 'warmed', ok: true },
+  { type: 'warmed', ok: false },
 ];
 
 const MODEL = { path: '/data/oriel/models/small.gguf', format: 'gemma4', contextTokens: 8192 };
@@ -42,6 +44,7 @@ const FROM_MAIN: readonly FromMain[] = [
   { type: 'revoke', origin: 'https://notes.example', webContentsIds: [7, 9] },
   { type: 'unload' },
   { type: 'ping' },
+  { type: 'warm' },
 ];
 
 /** Things that are no message at all, whoever sends them. */
@@ -132,6 +135,11 @@ describe('isFromHost', () => {
       { type: 'pong', progress: '7' },
       { type: 'pong', progress: Number.NaN },
       { type: 'pong', progress: Number.MAX_SAFE_INTEGER + 1 },
+      // A yes or a no, and nothing that could be taken for either.
+      { type: 'warmed' },
+      { type: 'warmed', ok: 1 },
+      { type: 'warmed', ok: 'true' },
+      { type: 'warmed', ok: null },
     ];
     for (const value of refused) {
       expect(isFromHost(value), JSON.stringify(value)).toBe(false);

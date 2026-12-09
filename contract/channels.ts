@@ -9,6 +9,7 @@ import type {
 } from '../projects/oriel-ui/src/lib/models';
 import type { CommandId } from './commands';
 import type { HistoryIndexEntry, HistoryPage, HistoryQuery } from './history';
+import type { LicenceList } from './licences';
 import type { Settings } from './settings';
 import type { PageInsets, PermissionSetting, Snapshot, StateEvent } from './state';
 
@@ -117,6 +118,12 @@ export interface Invokes {
   'layout:insets': [PageInsets, void];
   /** Raise the UI above the page, or lower it again. Resolves once main has re-stacked the views. */
   'layout:overlay': [OverlayRequest, OverlayAnswer];
+  /**
+   * The UI has drawn itself for this change of its view's size (`WindowState.viewChange`): as the notice of a
+   * page that has the whole screen, or as the window's own parts again. Main brings the view into sight only
+   * when it has heard this: a view goes on showing its old picture until it has drawn a new one.
+   */
+  'layout:drawn': [{ readonly change: number }, void];
   /** Move keyboard focus into the page. */
   'focus:page': [undefined, void];
 
@@ -185,7 +192,11 @@ export interface Invokes {
   'downloads:cancel': [ItemRef, void];
   /** Starts a failed or cancelled download again. */
   'downloads:retry': [ItemRef, void];
-  /** Opens the file with the system's app for it. The UI asks first when the download is `risky`. */
+  /**
+   * Opens the file with the system's app for it. Before a file of a kind that can run programs, the main
+   * process asks the person in a dialog of the system's own, and the UI asks nothing: the answer here comes at
+   * once and says nothing about what the person chose.
+   */
   'downloads:open': [ItemRef, void];
   'downloads:show': [ItemRef, void];
   /** Takes one download off the list. The file stays. */
@@ -229,6 +240,16 @@ export interface Invokes {
   'ai:remove': [undefined, void];
   /** Starts the model again after it stopped working (`AiStatus` `stopped`). */
   'ai:restart': [undefined, void];
+
+  /** Everything Oriel is made of and ships with, by group, without the licences' texts. */
+  'licences:list': [undefined, LicenceList];
+  /** The licence text of one part of that list, as plain text. `null`: the list has no such part. */
+  'licences:text': [ItemRef, string | null];
+  /**
+   * Opens Chromium's own credits in a new tab of this window: one long document that the browser loads itself,
+   * so the UI is handed no address and no text. `false`: this Oriel has none to open.
+   */
+  'licences:credits': [undefined, boolean];
 
   /** Runs a command from the table in `commands.ts`, as if its shortcut had been pressed. */
   'command:run': [{ readonly id: CommandId }, void];
@@ -307,6 +328,7 @@ export const INVOKE_CHANNELS = [
   'app:info',
   'layout:insets',
   'layout:overlay',
+  'layout:drawn',
   'focus:page',
   'tab:new',
   'tab:close',
@@ -358,6 +380,9 @@ export const INVOKE_CHANNELS = [
   'ai:cancel',
   'ai:remove',
   'ai:restart',
+  'licences:list',
+  'licences:text',
+  'licences:credits',
   'command:run',
 ] as const satisfies readonly InvokeChannel[];
 

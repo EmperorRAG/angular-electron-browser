@@ -102,6 +102,15 @@ export const STATES = [
     proof: `${NEW_TAB} h2:text-is("Bookmarks")`,
   },
   {
+    // A pressed tile is darker than a resting one, and its address is judged on it.
+    name: 'new tab page with a tile pressed',
+    steps: async (page) => {
+      await page.locator(`${NEW_TAB} .new-tab__tile`).first().hover();
+      await page.mouse.down();
+    },
+    proof: `${NEW_TAB} .new-tab__tile:active`,
+  },
+  {
     name: 'new tab page with nothing to show',
     steps: async (page, mock) => {
       await mock.set('bookmarks', { items: [] });

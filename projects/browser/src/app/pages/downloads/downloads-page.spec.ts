@@ -40,7 +40,6 @@ function download(
     totalBytes: 1_000,
     startedAt: at(7, 9),
     bytesPerSecond: 0,
-    risky: false,
     ...patch,
   };
 }
@@ -73,7 +72,6 @@ const SETUP = download({
   fileName: 'notes-setup.dmg',
   url: 'https://notes.example/download/notes-setup.dmg',
   startedAt: at(6, 23, 30),
-  risky: true,
 });
 const MAP = download({
   id: 'd5',

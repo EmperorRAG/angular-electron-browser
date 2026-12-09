@@ -14,13 +14,17 @@ const MENU = ['region'];
 /** A window too narrow for every bookmark, and too short for the whole popup. */
 const SMALL = { width: 480, height: 360 };
 
-/** A bookmark or a folder on the bar. The band's copy for measuring is hidden, so it never matches. */
+/** A bookmark or a folder on the bar. The bar's ruler, for measuring, is hidden: it never matches. */
 const onBar = (name) => `ori-bookmarks-band >> role=button[name="${name}"]`;
 const dialog = (name) => `role=dialog[name="${name}"]`;
 
-/** Opens the popup with the button at the start of the address bar, as a person does. */
+/**
+ * Opens the popup with the button at the start of the address bar, as a person does. The button then says that
+ * the dialog it opens is open: a state is not reached without that.
+ */
 async function openSiteInfo(page) {
   await page.locator('ori-omnibox button').first().click();
+  await page.waitForSelector('ori-omnibox button[aria-haspopup="dialog"][aria-expanded="true"]');
 }
 
 export const STATES = [
@@ -122,14 +126,12 @@ export const STATES = [
   {
     name: 'site information for a local file',
     skip: WEB_PAGE,
+    // No answer is kept for a page opened from a file: the popup says that it is asked each time, and why.
     steps: async (page, mock) => {
-      await mock.set('sitePermissions', {
-        sites: [{ origin: 'file://', grants: { clipboard: 'allow' } }],
-      });
       await mock.invoke('nav:go', { id: 'mock-1', url: 'file:///Users/sam/tide-notes.html' });
       await openSiteInfo(page);
     },
-    proof: `${dialog('This file')} >> text="These answers apply to every file on this computer."`,
+    proof: `${dialog('This file')} >> text=/^Oriel asks each time a file wants a permission\\./`,
   },
   {
     name: 'site information for an Oriel page',

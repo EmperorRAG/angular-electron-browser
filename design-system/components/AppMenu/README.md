@@ -16,5 +16,5 @@ The browser's main menu: a Material menu where every command shows its shortcut 
 ## Rules
 
 - `oriShortcutScope="none"` only **announces** the shortcut (`aria-keyshortcuts`). Register the real handler once, globally, with `oriShortcut` or an Electron accelerator.
-- Hide the visible hint from assistive technology (`aria-hidden="true"`) so the shortcut isn't read twice. `.ori-menu-shortcut` right-aligns it in monospace.
+- Hide the visible hint from assistive technology (`aria-hidden="true"`) so the shortcut isn't read twice. `.ori-menu-shortcut` right-aligns it in monospace, in the muted text colour. While its item is hovered or focused the hint takes the item's own text colour: on the item's state layer the muted colour falls short of 7:1.
 - Group commands with `mat-divider`. Labels are sentence case and start with a verb or noun, with no ellipsis unless a dialog follows.

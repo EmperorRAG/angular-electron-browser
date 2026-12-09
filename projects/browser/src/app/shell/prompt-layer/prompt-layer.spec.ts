@@ -137,6 +137,34 @@ describe('PromptLayer', () => {
     expect(sent('layout:overlay')).toEqual([]);
   });
 
+  // The class takes the layer's box away (prompt-layer.scss). A box over the page area, however empty, lies
+  // over the text of Oriel's own pages, and axe-core cannot judge the contrast of a text under one.
+  it('lies over the page area only while a question waits', async () => {
+    const fixture = await render();
+    const layer = need(fixture, 'ori-prompt-layer');
+    expect(layer.classList).toContain('prompt-layer--idle');
+
+    // From the moment a page asks, before the window UI is above the page and the question drawn.
+    mockBridge().set('prompts', { prompts: [permission] });
+    fixture.detectChanges();
+    expect(find(fixture, 'ori-permission-prompt')).toBeNull();
+    expect(layer.classList).not.toContain('prompt-layer--idle');
+    await settle(fixture);
+    expect(layer.classList).not.toContain('prompt-layer--idle');
+
+    // Put aside, the question waits behind the toolbar's button, and the page area is clear again.
+    escape(need(fixture, 'ori-permission-prompt'));
+    await settle(fixture);
+    expect(find(fixture, 'ori-permission-prompt')).toBeNull();
+    expect(layer.classList).toContain('prompt-layer--idle');
+
+    // And so it is when the page's question has gone.
+    await ask(fixture, external);
+    expect(layer.classList).not.toContain('prompt-layer--idle');
+    await ask(fixture);
+    expect(layer.classList).toContain('prompt-layer--idle');
+  });
+
   it('asks for the window UI to be put above the page, and shows the question only once it is', async () => {
     const fixture = await render();
 
@@ -223,6 +251,29 @@ describe('PromptLayer', () => {
       await settle(fixture);
 
       expect(sent('prompt:permission')).toEqual([{ id: 'seed-p1', allow: true, remember: false }]);
+    });
+
+    it('names the site that asks by its host exactly, as Settings lists the answer it keeps', async () => {
+      const fixture = await render({ ...permission, origin: 'https://www.maps.example:8443' });
+
+      expect(need(fixture, 'ori-permission-prompt').querySelector('h2')?.textContent?.trim()).toBe(
+        'www.maps.example:8443 wants to',
+      );
+    });
+
+    it('calls a page opened from a file "This file", and offers nothing to remember for it', async () => {
+      // As the main process asks for such a page: under the origin every local file shares, never to be kept.
+      const fixture = await render({ ...permission, origin: 'file://', rememberable: false });
+      const question = need(fixture, 'ori-permission-prompt');
+
+      expect(question.querySelector('h2')?.textContent?.trim()).toBe('This file wants to');
+      expect(question.textContent).toContain('Know your location');
+      expect(find(fixture, 'ori-permission-prompt mat-checkbox')).toBeNull();
+      button(fixture, 'Allow').click();
+      await settle(fixture);
+
+      expect(sent('prompt:permission')).toEqual([{ id: 'seed-p1', allow: true, remember: false }]);
+      expect(mockBridge().slice('sitePermissions').sites).toEqual([]);
     });
 
     it('is put aside, unanswered, by Escape', async () => {
@@ -606,6 +657,22 @@ describe('PromptLayer', () => {
       expect(announce).toHaveBeenCalledTimes(1);
       expect(announce).toHaveBeenCalledWith(
         'Open another app? mail.example wants to open this mailto link in another app: mailto:crew@radio.example. Press F6 to answer.',
+        'assertive',
+        10_000,
+      );
+    });
+
+    it('says "This file" for a page opened from a file, as the question shows it', async () => {
+      const fixture = await render();
+      const announce = vi.spyOn(TestBed.inject(LiveAnnouncer), 'announce');
+      (document.activeElement as HTMLElement | null)?.blur();
+      vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+
+      await ask(fixture, { ...permission, origin: 'file://', rememberable: false });
+
+      expect(announce).toHaveBeenCalledTimes(1);
+      expect(announce).toHaveBeenCalledWith(
+        'This file wants to: Know your location. Press F6 to answer.',
         'assertive',
         10_000,
       );

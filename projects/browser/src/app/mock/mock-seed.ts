@@ -53,7 +53,6 @@ export const SEED_DOWNLOADS: readonly DownloadState[] = [
     totalBytes: 8_200_000,
     startedAt: SEED_NOW - 2 * MINUTE,
     bytesPerSecond: 420_000,
-    risky: false,
   },
   {
     id: 'seed-d2',
@@ -64,7 +63,6 @@ export const SEED_DOWNLOADS: readonly DownloadState[] = [
     totalBytes: 48_213,
     startedAt: SEED_NOW - 3 * HOUR,
     bytesPerSecond: 0,
-    risky: false,
   },
   {
     id: 'seed-d3',
@@ -75,7 +73,6 @@ export const SEED_DOWNLOADS: readonly DownloadState[] = [
     totalBytes: 61_000_000,
     startedAt: SEED_NOW - DAY,
     bytesPerSecond: 0,
-    risky: true,
   },
   {
     id: 'seed-d4',
@@ -87,7 +84,6 @@ export const SEED_DOWNLOADS: readonly DownloadState[] = [
     error: 'The connection was lost.',
     startedAt: SEED_NOW - 2 * DAY,
     bytesPerSecond: 0,
-    risky: false,
   },
   {
     id: 'seed-d5',
@@ -98,7 +94,6 @@ export const SEED_DOWNLOADS: readonly DownloadState[] = [
     totalBytes: 0,
     startedAt: SEED_NOW - 5 * MINUTE,
     bytesPerSecond: 0,
-    risky: false,
   },
 ];
 

@@ -8,6 +8,7 @@ import { MatFormField, MatLabel } from '@angular/material/form-field';
 import { MatIcon } from '@angular/material/icon';
 import { MatSelect } from '@angular/material/select';
 import { OriClearDataRange, OriClearDataRequest } from '../models';
+import { OriOpensToChoose } from '../select/opens-to-choose';
 
 /**
  * “Clear browsing data” — the confirmation step for an action that cannot be undone (WCAG 3.3.4 / 3.3.6:
@@ -20,6 +21,10 @@ import { OriClearDataRange, OriClearDataRequest } from '../models';
  *
  * The form is a Signal Form: one `signal()` model, a schema with a cross-field rule, `[formField]` on Material
  * controls and `[formRoot]` for submission.
+ *
+ * The title, content and actions stay in Material's dialog column (the host and the form draw no box), so in a
+ * short window the content scrolls between the title and the buttons. Give the dialog a `maxHeight` no taller
+ * than the window, such as `calc(100vh - 32px)`, and they stay in sight.
  */
 @Component({
   selector: 'ori-clear-data-dialog',
@@ -36,6 +41,7 @@ import { OriClearDataRange, OriClearDataRequest } from '../models';
     MatSelect,
     MatOption,
     MatIcon,
+    OriOpensToChoose,
   ],
   templateUrl: './clear-data-dialog.html',
   styleUrl: './clear-data-dialog.scss',

@@ -11,7 +11,7 @@ import {
   type SitePermissionsState,
 } from '@oriel/contract';
 import { permissionOrigin } from './origin';
-import { isTrustworthyOrigin } from './policy';
+import { FILE_ORIGIN, isTrustworthyOrigin } from './policy';
 
 const SETTINGS: readonly PermissionSetting[] = ['allow', 'block'];
 
@@ -27,16 +27,25 @@ function isSetting(value: unknown): value is PermissionSetting {
 }
 
 /**
+ * Whether an answer can be kept for this origin. A site that may hold no permission at all has nothing to
+ * remember. And no answer is kept for a page opened from a file: to Chromium every local file is one site, so
+ * an answer kept for one file would be an answer for every file on this computer, the next download included.
+ * Such a page is asked each time.
+ */
+export function keepsAnswersFor(origin: string): boolean {
+  return origin !== FILE_ORIGIN && isTrustworthyOrigin(origin);
+}
+
+/**
  * The origin an answer is kept under, or `null` when none can be kept for this text. An address is cut down to
- * its origin (`https://example.com/`, as Chromium writes origins, is `https://example.com`); a site that may
- * hold no permission at all has nothing to remember.
+ * its origin (`https://example.com/`, as Chromium writes origins, is `https://example.com`).
  */
 function storedOrigin(text: string): string | null {
   if (text.length > MAX_ORIGIN_LENGTH) {
     return null;
   }
   const origin = permissionOrigin(text);
-  return origin !== null && isTrustworthyOrigin(origin) ? origin : null;
+  return origin !== null && keepsAnswersFor(origin) ? origin : null;
 }
 
 /** The remembered answer for one site and one permission, if there is one. */
@@ -71,8 +80,8 @@ function sorted(sites: readonly SitePermissions[]): readonly SitePermissions[] {
 
 /**
  * The state with one answer remembered, or forgotten when `setting` is `ask`. A site with no answer left is no
- * longer listed. Returns the very same state when nothing changes: an origin that can hold no permission, an
- * answer that is already there, or nothing to forget.
+ * longer listed. Returns the very same state when nothing changes: an origin no answer is kept for, an answer
+ * that is already there, or nothing to forget.
  */
 export function withSetting(
   state: SitePermissionsState,
@@ -112,7 +121,8 @@ export function withoutSite(state: SitePermissionsState, origin?: string): SiteP
 /**
  * What a saved document still says, read as if a stranger had written it. Only what this module could have
  * written itself survives: an origin exactly as it is stored, the known kinds, and `allow` or `block`. A site
- * listed twice keeps its first entry. Anything else is dropped, piece by piece, without a word.
+ * listed twice keeps its first entry. Anything else is dropped, piece by piece, without a word: so is what an
+ * earlier Oriel kept for local files.
  */
 export function readSitePermissions(saved: unknown): SitePermissionsState {
   if (!isRecord(saved) || !Array.isArray(saved['sites'])) {

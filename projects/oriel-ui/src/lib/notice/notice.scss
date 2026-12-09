@@ -1,0 +1,10 @@
+// The words, then the buttons, in one row, as in Material's own simple snack bar.
+:host {
+  display: flex;
+  align-items: center;
+}
+
+// A word longer than the line breaks: a file name or a web address must not push the buttons out of sight.
+.ori-notice__label {
+  overflow-wrap: anywhere;
+}

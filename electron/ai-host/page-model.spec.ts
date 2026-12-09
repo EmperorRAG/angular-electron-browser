@@ -61,6 +61,7 @@ function sessionsWith(conversation: Partial<Conversation>): Sessions {
     create: () => Promise.resolve(whole),
     revoke: () => undefined,
     unload: () => Promise.resolve(),
+    warm: () => Promise.resolve(true),
   };
 }
 

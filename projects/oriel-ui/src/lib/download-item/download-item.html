@@ -47,43 +47,30 @@
 </div>
 
 <div class="ori-download-item__actions">
-  @switch (d.state) {
-    @case ('in-progress') {
-      <button matIconButton type="button" [attr.aria-label]="'Pause ' + d.fileName" matTooltip="Pause" (click)="pause.emit(d.id)">
-        <mat-icon svgIcon="ori:pause" aria-hidden="true" />
-      </button>
-      <button matIconButton type="button" [attr.aria-label]="'Cancel ' + d.fileName" matTooltip="Cancel" (click)="cancel.emit(d.id)">
-        <mat-icon svgIcon="ori:close" aria-hidden="true" />
-      </button>
-    }
-    @case ('paused') {
-      <button matIconButton type="button" [attr.aria-label]="'Resume ' + d.fileName" matTooltip="Resume" (click)="resume.emit(d.id)">
-        <mat-icon svgIcon="ori:play_arrow" aria-hidden="true" />
-      </button>
-      <button matIconButton type="button" [attr.aria-label]="'Cancel ' + d.fileName" matTooltip="Cancel" (click)="cancel.emit(d.id)">
-        <mat-icon svgIcon="ori:close" aria-hidden="true" />
-      </button>
-    }
-    @case ('complete') {
-      <button
-        matIconButton
-        type="button"
-        [attr.aria-label]="'Show ' + d.fileName + ' in folder'"
-        matTooltip="Show in folder"
-        (click)="showInFolder.emit(d.id)"
-      >
-        <mat-icon svgIcon="ori:folder_open" aria-hidden="true" />
-      </button>
-    }
-    @case ('failed') {
-      <button matIconButton type="button" [attr.aria-label]="'Retry ' + d.fileName" matTooltip="Retry" (click)="retry.emit(d.id)">
-        <mat-icon svgIcon="ori:replay" aria-hidden="true" />
-      </button>
-    }
-    @case ('cancelled') {
-      <button matIconButton type="button" [attr.aria-label]="'Retry ' + d.fileName" matTooltip="Retry" (click)="retry.emit(d.id)">
-        <mat-icon svgIcon="ori:replay" aria-hidden="true" />
-      </button>
-    }
+  <!-- One element in every state, so focus on it survives a change of state. -->
+  @let step = primary();
+  <button
+    #primaryButton
+    matIconButton
+    type="button"
+    class="ori-download-item__primary"
+    [attr.aria-label]="step.name"
+    [matTooltip]="step.tooltip"
+    (click)="runPrimary()"
+  >
+    <mat-icon [svgIcon]="step.icon" aria-hidden="true" />
+  </button>
+  @if (active()) {
+    <button
+      #cancelButton
+      matIconButton
+      type="button"
+      class="ori-download-item__cancel"
+      [attr.aria-label]="'Cancel ' + d.fileName"
+      matTooltip="Cancel"
+      (click)="cancel.emit(d.id)"
+    >
+      <mat-icon svgIcon="ori:close" aria-hidden="true" />
+    </button>
   }
 </div>

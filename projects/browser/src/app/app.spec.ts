@@ -44,6 +44,26 @@ describe('App', () => {
     expect(channels).toContain('layout:insets');
   });
 
+  it("takes the window's parts out of reach while a page has the whole screen, and not the notice of it", async () => {
+    const fixture = await render();
+    const bridge = mockBridge();
+    const shell = fixture.nativeElement.querySelector('.shell') as HTMLElement;
+    const notice = fixture.nativeElement.querySelector('ori-fullscreen-notice') as HTMLElement;
+    expect(shell.hasAttribute('inert')).toBe(false);
+    expect(shell.querySelector('[role="tab"]')).not.toBeNull();
+
+    bridge.set('window', { ...bridge.slice('window'), pageFullscreen: true });
+    await fixture.whenStable();
+    expect(shell.hasAttribute('inert')).toBe(true);
+    // The notice is a status message for a screen reader: it lies beside the shell, never inside what is inert.
+    expect(notice.closest('[inert]')).toBeNull();
+    expect((fixture.nativeElement as HTMLElement).hasAttribute('inert')).toBe(false);
+
+    bridge.set('window', { ...bridge.slice('window'), pageFullscreen: false });
+    await fixture.whenStable();
+    expect(shell.hasAttribute('inert')).toBe(false);
+  });
+
   it('follows the main process when the active tab changes there', async () => {
     const fixture = await render();
     const bridge = mockBridge();
@@ -66,6 +86,128 @@ describe('App', () => {
     const go = mockBridge().calls.find((call) => call.channel === 'nav:go');
     // Marked as typed: only the address bar says so, and the history weighs the visit by it.
     expect(go?.arg).toEqual({ id: 'mock-1', url: 'https://example.com/page', typed: true });
+  });
+
+  it('offers suggestions for what the address bar’s form holds, and none once the address changes', async () => {
+    const fixture = await render();
+    const input = fixture.nativeElement.querySelector('input[role="combobox"]') as HTMLInputElement;
+    const options = (): string[] =>
+      [...fixture.nativeElement.querySelectorAll('[role="option"]')].map(
+        (option) => (option as HTMLElement).textContent?.trim() ?? '',
+      );
+    input.focus();
+    input.value = 'tide';
+    input.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(options()[0]).toContain('tide — search');
+
+    await mockBridge().invoke('nav:go', { id: 'mock-1', url: 'https://example.com/' });
+    await fixture.whenStable();
+    expect(options()).toEqual([]);
+    expect(input.value).toBe('https://example.com/');
+
+    // The form's model was emptied with the new address: the list has nothing of "tide" left to open with.
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await fixture.whenStable();
+    expect(options()).toEqual([]);
+  });
+
+  it('switches to an open tab chosen in the address bar, loads nothing, and sends the keyboard into its page', async () => {
+    const fixture = await render();
+    const bridge = mockBridge();
+    const radio = await bridge.invoke('tab:new', {
+      url: 'https://harbour-radio.example/schedule',
+      background: true,
+    });
+    await fixture.whenStable();
+    const input = fixture.nativeElement.querySelector('input[role="combobox"]') as HTMLInputElement;
+    input.focus();
+    input.value = 'harbour';
+    input.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    const option = [...fixture.nativeElement.querySelectorAll('[role="option"]')].find(
+      (each: HTMLElement) => each.textContent?.includes('Switch to tab'),
+    ) as HTMLElement;
+    expect(option.textContent).toContain('harbour-radio.example');
+
+    option.click();
+    const channels = (): string[] => bridge.calls.map((call) => call.channel);
+    // Once main has answered, so for the page of the tab switched to: the new tab page it came from has none.
+    await vi.waitFor(() => expect(channels()).toContain('focus:page'));
+    await fixture.whenStable();
+
+    expect(bridge.slice('tabs').activeId).toBe(radio);
+    expect(channels()).not.toContain('nav:go');
+    expect(document.activeElement).not.toBe(input);
+    expect(input.value).toBe('harbour-radio.example/schedule');
+  });
+
+  it.each([
+    ['has gone', false],
+    ['is not the one on show when the main process has answered', true],
+  ])(
+    'leaves the keyboard where it is when the tab chosen in the address bar %s',
+    async (_why, answer) => {
+      const fixture = await render();
+      const bridge = mockBridge();
+      await bridge.invoke('tab:new', {
+        url: 'https://harbour-radio.example/schedule',
+        background: true,
+      });
+      await fixture.whenStable();
+      const input = fixture.nativeElement.querySelector(
+        'input[role="combobox"]',
+      ) as HTMLInputElement;
+      input.focus();
+      input.value = 'harbour';
+      input.dispatchEvent(new Event('input'));
+      await fixture.whenStable();
+      const option = [...fixture.nativeElement.querySelectorAll('[role="option"]')].find(
+        (each: HTMLElement) => each.textContent?.includes('Switch to tab'),
+      ) as HTMLElement;
+      const enter = vi.spyOn(TestBed.inject(PageLanding), 'enter');
+      // The main process answers, and shows no other tab: the one chosen was closed meanwhile, or another
+      // took its place at once.
+      const invoke = vi.spyOn(bridge, 'invoke').mockResolvedValueOnce(answer);
+
+      option.click();
+      await new Promise((resolve) => setTimeout(resolve));
+      await fixture.whenStable();
+
+      expect(invoke.mock.calls[0]?.[0]).toBe('tab:activate');
+      expect(bridge.slice('tabs').activeId).toBe('mock-1');
+      expect(enter).not.toHaveBeenCalled();
+    },
+  );
+
+  it('says on the site-information button whether its dialog is open', async () => {
+    const fixture = await render();
+    await mockBridge().invoke('tab:new', { url: 'https://example.com/' });
+    await fixture.whenStable();
+    const button = fixture.nativeElement.querySelector('ori-omnibox button') as HTMLButtonElement;
+    expect(button.getAttribute('aria-haspopup')).toBe('dialog');
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+
+    button.click();
+    await fixture.whenStable();
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('announces the keys of the address bar on this platform, and leaves listening to the main process', async () => {
+    const fixture = await render();
+    const input = fixture.nativeElement.querySelector('input[role="combobox"]') as HTMLInputElement;
+    // The mock is a Linux window.
+    expect(input.getAttribute('aria-keyshortcuts')).toBe('Control+L Alt+D');
+    const other = document.body.appendChild(document.createElement('input'));
+    other.focus();
+
+    other.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'd', altKey: true, bubbles: true, cancelable: true }),
+    );
+    await fixture.whenStable();
+
+    expect(document.activeElement).toBe(other);
+    other.remove();
   });
 
   it('opens the site information from the address bar, and closes it from there again', async () => {

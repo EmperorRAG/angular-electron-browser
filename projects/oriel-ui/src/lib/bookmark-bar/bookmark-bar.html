@@ -1,31 +1,53 @@
-<div ngToolbar class="ori-bookmark-bar__items" [attr.aria-label]="label()">
-  @for (bookmark of bookmarks(); track bookmark.id) {
-    @if (bookmark.children) {
-      <button
-        matButton
-        ngToolbarWidget
-        type="button"
-        class="ori-bookmark"
-        [matMenuTriggerFor]="folderMenu"
-        [matMenuTriggerData]="{ $implicit: bookmark }"
-      >
-        <mat-icon svgIcon="ori:folder" aria-hidden="true" />
-        <span class="ori-bookmark__title">{{ bookmark.title }}</span>
-      </button>
-    } @else {
-      <button
-        matButton
-        ngToolbarWidget
-        type="button"
-        class="ori-bookmark"
-        [matTooltip]="bookmark.url | oriDisplayUrl"
-        (click)="openBookmark.emit(bookmark)"
-      >
-        <img [oriFavicon]="bookmark.favicon" />
+<!-- One toolbar at a time: it is drawn again when it has lost its Tab stop (keepStop). -->
+@for (drawing of [drawings()]; track drawing) {
+  <div #items ngToolbar class="ori-bookmark-bar__items" [attr.aria-label]="label()">
+    @for (bookmark of shown(); track bookmark.id) {
+      @if (bookmark.children) {
+        <button
+          matButton
+          ngToolbarWidget
+          type="button"
+          class="ori-bookmark"
+          [matMenuTriggerFor]="folderMenu"
+          [matMenuTriggerData]="{ $implicit: bookmark }"
+          (focus)="noteStop(bookmark)"
+        >
+          <mat-icon svgIcon="ori:folder" aria-hidden="true" />
+          <span class="ori-bookmark__title">{{ bookmark.title }}</span>
+        </button>
+      } @else {
+        <button
+          matButton
+          ngToolbarWidget
+          type="button"
+          class="ori-bookmark"
+          [matTooltip]="bookmark.url | oriDisplayUrl"
+          (focus)="noteStop(bookmark)"
+          (click)="openBookmark.emit(bookmark)"
+        >
+          <img [oriFavicon]="bookmark.favicon" />
+          <span class="ori-bookmark__title">{{ bookmark.title }}</span>
+        </button>
+      }
+    }
+  </div>
+}
+
+<!-- The ruler: every item and the folder for the rest, each as wide as it would be with room to spare. Never
+     seen, heard or focused. Its icons are all the same size, so it loads no site's icon. -->
+<div class="ori-bookmark-bar__ruler" inert>
+  <div #ruler class="ori-bookmark-bar__items">
+    @for (bookmark of measured(); track bookmark.id) {
+      <button matButton type="button" class="ori-bookmark">
+        @if (bookmark.children) {
+          <mat-icon svgIcon="ori:folder" aria-hidden="true" />
+        } @else {
+          <img [oriFavicon]="null" />
+        }
         <span class="ori-bookmark__title">{{ bookmark.title }}</span>
       </button>
     }
-  }
+  </div>
 </div>
 
 <mat-menu #folderMenu="matMenu" class="ori-bookmark-menu">

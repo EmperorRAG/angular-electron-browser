@@ -233,6 +233,9 @@ test.describe('the last session', () => {
     const app = await launchApp(profile);
     const ui = await uiOf(app);
     await visit(app, ui, HELLO);
+    // What a page is called arrives a moment after the page, and is part of what is kept of a tab: a way out
+    // taken before it keeps the tab without one.
+    await expect.poll(() => tabsIn(ui)).toEqual([`> Hello fixture ${HELLO}`]);
     const running = app.process();
     const left = app.waitForEvent('close', { timeout: 20_000 });
     // In one turn of the main process, so that no write that was waiting anyway can have put it on disk: a new

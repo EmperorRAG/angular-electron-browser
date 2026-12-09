@@ -183,9 +183,20 @@ export const STATES = [
     proof: 'role=menu[name="Oriel menu"] >> role=menuitem[name="Print"][disabled]',
   },
   {
+    // The focused item has a state layer, and its shortcut hint is judged on it.
     name: 'Oriel menu opened by its command',
     skip: OVER_OWN_PAGE,
     steps: async (page, mock) => mock.emit('command', { id: 'menu.open', from: 'page' }),
     proof: 'role=menu[name="Oriel menu"] >> [role=menuitem]:focus',
+  },
+  {
+    // The same under the pointer: a hovered item has a lighter state layer of its own.
+    name: 'Oriel menu with the pointer on an item',
+    skip: OVER_OWN_PAGE,
+    steps: async (page) => {
+      await action(page, 'Oriel menu').click();
+      await page.getByRole('menuitem', { name: 'New window' }).hover();
+    },
+    proof: 'role=menu[name="Oriel menu"] >> [role=menuitem]:hover:has(kbd)',
   },
 ];

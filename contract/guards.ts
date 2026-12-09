@@ -71,6 +71,8 @@ const distance: Guard = (value) =>
 const index: Guard = (value) =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_INSET;
 const time: Guard = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const count: Guard = (value) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 /** Text that may be empty. */
 function text(max = MAX_TEXT_LENGTH): Guard {
@@ -127,6 +129,7 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
 
   'layout:insets': shape({ top: distance, right: distance, bottom: distance, left: distance }),
   'layout:overlay': shape({ open: flag, modal: optional(flag) }),
+  'layout:drawn': shape({ change: count }),
   'focus:page': nothing,
 
   'tab:new': optional(
@@ -215,6 +218,10 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
   'ai:cancel': nothing,
   'ai:remove': nothing,
   'ai:restart': nothing,
+
+  'licences:list': nothing,
+  'licences:text': itemRef,
+  'licences:credits': nothing,
 
   'command:run': shape({ id: isCommandId }),
 };

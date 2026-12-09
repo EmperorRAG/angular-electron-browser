@@ -1,9 +1,12 @@
 <!-- ori-omnibox template (Angular 22 control flow) -->
 @if (security() === 'insecure') {
   <button
+    #siteInfoTrigger
     matButton
     type="button"
     class="ori-omnibox__chip ori-omnibox__chip--warning"
+    aria-haspopup="dialog"
+    [attr.aria-expanded]="siteInfoExpanded()"
     [attr.aria-label]="securityInfo().label"
     (click)="siteInfo.emit()"
   >
@@ -12,9 +15,12 @@
   </button>
 } @else {
   <button
+    #siteInfoTrigger
     matIconButton
     type="button"
     class="ori-omnibox__chip"
+    aria-haspopup="dialog"
+    [attr.aria-expanded]="siteInfoExpanded()"
     [attr.aria-label]="securityInfo().label"
     [matTooltip]="securityInfo().label"
     (click)="siteInfo.emit()"
@@ -38,7 +44,8 @@
   (valueChange)="onText($event)"
   [(expanded)]="expanded"
   oriAutoSelect
-  [oriShortcut]="'Mod+L Alt+D'"
+  [oriShortcut]="shortcut()"
+  [oriShortcutScope]="shortcutScope()"
   (oriShortcutTriggered)="focus()"
   (focus)="editing.set(true)"
   (blur)="stopEditing()"
@@ -65,14 +72,19 @@
           <div
             ngOption
             class="ori-omnibox__option"
-            [value]="option.suggestion.url"
+            [class.ori-omnibox__option--tab]="option.suggestion.kind === 'tab'"
+            [value]="option.suggestion.id"
             [label]="option.suggestion.url"
-            (click)="pick(option.suggestion.url)"
+            (click)="choose(option.suggestion)"
           >
             <span class="ori-omnibox__visually-hidden">{{ option.kind }}: </span>
             <mat-icon [svgIcon]="option.icon" aria-hidden="true" />
             <span class="ori-omnibox__option-title">{{ option.suggestion.title }}</span>
             <span class="ori-omnibox__option-url">{{ option.suggestion.url | oriDisplayUrl }}</span>
+            @if (option.suggestion.kind === 'tab') {
+              <!-- Said already: the option's name starts with it. -->
+              <span class="ori-omnibox__option-tag" aria-hidden="true">{{ option.kind }}</span>
+            }
           </div>
         }
       </div>

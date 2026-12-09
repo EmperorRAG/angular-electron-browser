@@ -53,6 +53,8 @@ export function existingFolder(folder: string): string {
 /**
  * Puts the system's mark for a file from the internet on `file` (see `quarantine.ts`), in the name of the app
  * `agent`. Only macOS has such a mark that Chromium does not put on by itself: elsewhere this does nothing.
+ * Windows has one too, the `Zone.Identifier` stream beside the file, and Chromium writes it in Electron as well:
+ * an end-to-end test on Windows reads it back (`e2e/specs/downloads.spec.ts`).
  *
  * It settles whatever comes of it, and says in the log when the mark is not on: a file on a disk that takes no
  * such mark is still the person's download.

@@ -195,6 +195,9 @@ export function createHost(deps: HostDeps): Host {
         case 'ping':
           deps.post({ type: 'pong', progress: reached() });
           break;
+        case 'warm':
+          void sessions.warm().then((ok) => deps.post({ type: 'warmed', ok }));
+          break;
       }
     },
 

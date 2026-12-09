@@ -71,7 +71,10 @@ export class SiteInfo {
 
   /** Whether the popup shows. The address bar's lock opens it; closing it sets this back to `false`. */
   readonly open = model(false);
-  /** The address bar: the popup opens under its start. */
+  /**
+   * The address bar's site-information button: the popup opens under it, and gives focus back to it. The
+   * address bar draws a new one when the connection changes kind, and this follows.
+   */
   readonly anchor = input<HTMLElement | null>(null);
 
   private readonly panel = viewChild('panel', { read: ElementRef<HTMLElement> });
@@ -85,7 +88,7 @@ export class SiteInfo {
    */
   protected readonly opened = computed(() => {
     // Only opening and closing are followed: the button and the key are read once, at the moment it opens.
-    const origin = this.open() ? untracked(() => this.button()) : null;
+    const origin = this.open() ? untracked(() => this.anchor()) : null;
     return origin ? { origin, key: untracked(() => this.facts().key) } : null;
   });
 
@@ -103,15 +106,6 @@ export class SiteInfo {
     if (!inPanel && !popup.origin.contains(to)) {
       this.open.set(false); // focus is where the person put it, and stays there
     }
-  }
-
-  /**
-   * The site-information button of the address bar. The address bar does not hand it out, and makes a new one
-   * when the connection changes kind, so it is looked up each time it is needed.
-   */
-  private button(): HTMLElement | null {
-    const anchor = this.anchor();
-    return anchor?.querySelector<HTMLElement>('button') ?? anchor;
   }
 
   /** Closes the popup from here. Focus goes back to the button first, while it is known where focus was. */
@@ -132,7 +126,7 @@ export class SiteInfo {
     const active = this.document.activeElement;
     const inPanel = this.panel()?.nativeElement.contains(active) ?? false;
     if (!active || active === this.document.body || inPanel) {
-      this.button()?.focus();
+      this.anchor()?.focus();
     }
   }
 

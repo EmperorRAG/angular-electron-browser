@@ -13,10 +13,9 @@ import { MatFormField } from '@angular/material/form-field';
 import { MatIcon } from '@angular/material/icon';
 import { MatOption, MatSelect, type MatSelectChange } from '@angular/material/select';
 import { PERMISSION_KINDS, type PermissionSetting } from '@oriel/contract';
-import type { OriPermissionKind } from 'oriel-ui';
+import { OriOpensToChoose, type OriPermissionKind } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { Confirm } from '../../shared/confirm';
-import { OpensToChoose } from '../../shared/opens-to-choose';
 import { PERMISSION_CHOICES } from '../../shared/permission-choices';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
@@ -67,19 +66,16 @@ interface Leaving {
   readonly next: string | null;
 }
 
-const FILE_ORIGIN = 'file://';
 const WEB_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:']);
 
 /**
  * A site as people read it, and as the permission prompt named it: its host, with its port when it has one, and
  * never its scheme. An answer is remembered for an origin (a scheme, a host and a port), so two origins must
  * never read as one: `www.` stays, because `https://www.radio.example` has answers of its own, and a site
- * reached over plain `http:` is marked `insecure`. `file://` stands for every file on this computer.
+ * reached over plain `http:` is marked `insecure`. No local file is listed: the main process keeps no answer
+ * for a page opened from one.
  */
 function siteOf(origin: string): Pick<Site, 'name' | 'insecure'> {
-  if (origin === FILE_ORIGIN) {
-    return { name: 'Local files', insecure: false };
-  }
   const url = URL.canParse(origin) ? new URL(origin) : null;
   return url && WEB_PROTOCOLS.has(url.protocol)
     ? { name: url.host, insecure: url.protocol === 'http:' }
@@ -102,7 +98,7 @@ let nextId = 0;
  */
 @Component({
   selector: 'ori-site-permissions',
-  imports: [MatButton, MatFormField, MatIcon, MatOption, MatSelect, OpensToChoose],
+  imports: [MatButton, MatFormField, MatIcon, MatOption, MatSelect, OriOpensToChoose],
   templateUrl: './site-permissions.html',
   styleUrl: './site-permissions.scss',
 })

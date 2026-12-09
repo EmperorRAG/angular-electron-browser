@@ -12,8 +12,12 @@
 //
 // The browser, axe, the page listeners, the open-state runner and the keyboard contracts come from
 // tools/a11y-kit.mjs, which the browser's own gate (tools/a11y-browser.mjs) shares.
-import { axe, checkState, failures, finish, launchChromium, settle, tabStripContract, toolbarContract, watchPage } from './a11y-kit.mjs';
+import { axe, checkState, failures, finish, launchChromium, settle, surfaces, tabStripContract, toolbarContract, watchPage } from './a11y-kit.mjs';
 import { buildSite, serve, SITE, THEMES } from './site.mjs';
+
+// The BrowserChrome preview shows a permission prompt over its stand-in for a page, as the browser shows one over
+// a page: the stand-in's text under it is not judged.
+surfaces.push('.page__prompt');
 
 const PAGE_LEVEL = ['page-has-heading-one', 'region', 'landmark-one-main'];
 
@@ -53,13 +57,24 @@ const STATES = [
     await p.waitForTimeout(300);
     await p.keyboard.press('ArrowDown');
   }, '[role=listbox]'],
+  ['Omnibox', 'tab suggestion active', async (p) => {
+    await p.locator('ori-omnibox input').first().click();
+    await p.keyboard.type('tide');
+    await p.waitForTimeout(300);
+    await p.keyboard.press('ArrowDown');
+  }, '.ori-omnibox__option--tab[data-active=true]'],
   ['AppMenu', 'menu open', async (p) => p.getByRole('button', { name: 'Oriel menu' }).click(), '[role=menu]'],
+  // The focused item has a state layer, and its shortcut hint is judged on it.
+  ['AppMenu', 'menu opened with the keyboard', async (p) => {
+    await p.getByRole('button', { name: 'Oriel menu' }).focus();
+    await p.keyboard.press('Enter');
+  }, '[role=menu] [role=menuitem]:focus:has(kbd)'],
   ['TabStrip', 'context menu open', async (p) => {
     await p.getByRole('tab', { name: 'Weekend plans' }).click();
     await p.locator('[role=tab]').nth(1).dispatchEvent('contextmenu');
   }, '[role=menu]'],
   ['ClearDataDialog', 'dialog open', async (p) => p.getByRole('button', { name: 'Open as a dialog' }).click(), 'mat-dialog-container'],
-  ['Snackbar', 'snack bar shown', async (p) => p.getByRole('button', { name: 'Close a tab' }).click(), 'mat-snack-bar-container'],
+  ['Snackbar', 'snack bar shown', async (p) => p.getByRole('button', { name: 'Close a tab' }).click(), 'mat-snack-bar-container ori-notice .ori-notice__dismiss'],
   ['ToolbarAction', 'tooltip on focus', async (p) => p.keyboard.press('Tab'), '.mat-mdc-tooltip'],
   ['SettingsForm', 'errors shown', async (p) => {
     await p.getByLabel('Homepage').fill('notes');

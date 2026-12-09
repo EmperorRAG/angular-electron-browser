@@ -16,7 +16,7 @@
 // The gate fails when it cannot be sure: no index.html, no script in it or a script written into it, a file that
 // is missing or cannot be parsed, an import that leaves the build, and a page that is defined in no file at all.
 // It prints `check-chunks: …` for each problem and exits 1, or prints
-// `Chunks: 5 pages, none in the 1 file the app starts with.`
+// `Chunks: 6 pages, none in the 1 file the app starts with.`
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -34,6 +34,7 @@ export const PAGES = [
   'ori-bookmarks-page',
   'ori-downloads-page',
   'ori-settings-page',
+  'ori-licences-page',
 ];
 const SCRIPT_FILE = /\.m?js$/;
 

@@ -9,6 +9,7 @@ import { UiCommands } from '../../../commands/ui-commands';
 import { DOWNLOAD_ITEM_ACTION, DownloadActions } from '../../../shared/download-actions';
 import { ListFocus } from '../../../shared/list-focus';
 import { BrowserState } from '../../../state/browser-state';
+import { DownloadsOnShow } from '../../../state/downloads-on-show';
 import { TOOLBAR_POPUP, ToolbarPopup } from '../popup/popup';
 import { tooltipSide } from '../tooltip-side';
 
@@ -52,6 +53,7 @@ export class DownloadsAction {
   private readonly state = inject(BrowserState);
   private readonly commands = inject(UiCommands);
   private readonly actions = inject(DownloadActions);
+  private readonly onShow = inject(DownloadsOnShow);
   protected readonly side = tooltipSide();
   protected readonly popup = TOOLBAR_POPUP;
   protected readonly titleId = `ori-downloads-popup-title-${nextId++}`;
@@ -67,6 +69,8 @@ export class DownloadsAction {
   /** Their ids, in the order they are listed: where focus goes from one that leaves the list. */
   protected readonly listed = computed(() => this.newest().map((download) => download.id));
   protected readonly itemAction = DOWNLOAD_ITEM_ACTION;
+  /** The rows say a download's news, except over the Downloads page, whose own rows say it. */
+  protected readonly announce = computed(() => !this.onShow.page());
   /** "Show all downloads": where focus goes when the list has emptied under it. */
   protected readonly allButton = viewChild('all', { read: ElementRef<HTMLElement> });
   private readonly running = computed(() =>

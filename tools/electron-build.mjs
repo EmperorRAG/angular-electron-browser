@@ -11,11 +11,23 @@
 //
 // The AI host leaves the engine's library (`node-llama-cpp`) out of its bundle: that library is an ES module
 // with native files beside it, so the host loads it from node_modules when it runs.
-import { rmSync } from 'node:fs';
+//
+// The icon files that a run shows itself go beside the bundles, in dist/electron/icons/: the main process
+// finds them from where it runs (electron/main/windows/app-icon.ts says which run shows which).
+import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { build, context } from 'esbuild';
 
 const OUT = 'dist/electron';
+/** Made by `npm run app-icon`, and committed. The .icns is not among them: only a package uses that one. */
+const ICONS = ['oriel.png', 'oriel-mac.png', 'oriel.ico'];
+
+export function copyIcons() {
+  mkdirSync(`${OUT}/icons`, { recursive: true });
+  for (const name of ICONS) {
+    copyFileSync(`electron/icons/${name}`, `${OUT}/icons/${name}`);
+  }
+}
 
 export function targets(dev = false) {
   const shared = {
@@ -59,6 +71,7 @@ export function targets(dev = false) {
 
 /** Rebuilds on every change. `onEnd(name, result)` runs after each build, the first one included. */
 export async function watch(onEnd) {
+  copyIcons();
   const contexts = await Promise.all(
     Object.entries(targets(true)).map(([name, options]) =>
       context({
@@ -79,5 +92,6 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       rmSync(`${outfile}.map`, { force: true });
     }
   }
+  copyIcons();
   await Promise.all(Object.values(targets(dev)).map((options) => build(options)));
 }

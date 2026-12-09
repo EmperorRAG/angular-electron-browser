@@ -1,4 +1,4 @@
-import type { WebContents } from 'electron';
+import type { NativeImage, WebContents } from 'electron';
 import type { CommandId, NoticeEvent, OrielPlatform } from '@oriel/contract';
 import type { Services, TabOwner } from '../services';
 import {
@@ -20,6 +20,8 @@ const CASCADE = 24;
 
 export interface WindowManagerDeps {
   readonly platform: OrielPlatform;
+  /** The icon every window is given, where the system has none for them (`app-icon.ts`). */
+  readonly icon: NativeImage | null;
   /** The services need the windows (which tab asked?) and the windows need the services: this is read late. */
   readonly services: () => Services;
   readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
@@ -101,6 +103,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
           services,
           profile: services.profile(options.private ?? false),
           platform: deps.platform,
+          icon: deps.icon,
           runCommand: deps.runCommand,
           openWindow: (wanted) => manager.open(wanted),
           onUiReady: deps.onUiReady,

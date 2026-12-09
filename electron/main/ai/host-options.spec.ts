@@ -168,9 +168,29 @@ describe('hostStart', () => {
     expect(hostStart(facts({ environment: { ORIEL_AI_ENGINE: 'scripted' } })).args).toEqual([]);
   });
 
+  it('has the host answer to macOS for itself: what the person allowed Oriel is not the host’s to use', () => {
+    expect(hostStart(facts({ platform: 'darwin' })).options.disclaim).toBe(true);
+    // Whatever the browser was started with says nothing about it.
+    expect(
+      hostStart(facts({ platform: 'darwin', environment: SECRETS, scripted: true })).options
+        .disclaim,
+    ).toBe(true);
+  });
+
+  it.each(['linux', 'win32'])(
+    'does not name that option on %s, where Electron has none',
+    (platform) => {
+      expect(hostStart(facts({ platform })).options).not.toHaveProperty('disclaim');
+    },
+  );
+
   it('gives Electron exactly these options, and no other', () => {
-    expect(Object.keys(hostStart(facts()).options).sort()).toEqual([
+    const base = ['cwd', 'env', 'serviceName', 'stdio'];
+    expect(Object.keys(hostStart(facts({ platform: 'linux' })).options).sort()).toEqual(base);
+    expect(Object.keys(hostStart(facts({ platform: 'win32' })).options).sort()).toEqual(base);
+    expect(Object.keys(hostStart(facts({ platform: 'darwin' })).options).sort()).toEqual([
       'cwd',
+      'disclaim',
       'env',
       'serviceName',
       'stdio',

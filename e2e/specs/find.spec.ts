@@ -37,7 +37,7 @@ async function openFind(app: ElectronApplication, ui: Page, url: string) {
   await chooseMenuItem(app, 'find.open', true);
   const field = ui.getByRole('searchbox', { name: 'Find in page' });
   await expect(field).toBeFocused();
-  return { field, count: ui.locator('ori-find-bar [role="status"]') };
+  return { field, count: ui.locator('ori-find-bar .ori-find-bar__count') };
 }
 
 test.describe('find in page', () => {
@@ -89,6 +89,40 @@ test.describe('find in page', () => {
     expect((await slice(ui, 'tabs')).tabs[0]?.find).toBeNull();
   });
 
+  test('Find next and Find previous step from the page, and the bar says where they landed', async ({
+    app,
+    ui,
+    focus,
+  }) => {
+    void focus;
+    const page = await show(app, ui, LONG);
+    const { field, count } = await openFind(app, ui, LONG);
+    await field.pressSequentially('lighthouse');
+    await expect(count).toHaveText('1 of 5');
+    const said = ui.locator('.cdk-live-announcer-element');
+    await expect(said).toHaveText('1 of 5');
+    const first = await activeId(ui);
+
+    // Another tab and back: the bar is drawn anew with the tab's words and count, which are no news.
+    await invoke(ui, 'tab:new', { url: HELLO });
+    await expect.poll(() => stackTop(app)).toBe(HELLO);
+    await invoke(ui, 'tab:activate', { id: first });
+    await expect(count).toHaveText('1 of 5');
+
+    // The shortcut, pressed in the page: the step is made and said, and the keyboard is still in the page.
+    await giveFocus(app, LONG);
+    await chooseMenuItem(app, 'find.next', true);
+    await expect(count).toHaveText('2 of 5');
+    await expect(said).toHaveText('2 of 5');
+    await expect.poll(() => hasFocus(app, LONG)).toBe(true);
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+
+    await chooseMenuItem(app, 'find.previous', true);
+    await expect(count).toHaveText('1 of 5');
+    await expect(said).toHaveText('1 of 5');
+    await expect.poll(() => hasFocus(app, LONG)).toBe(true);
+  });
+
   test('the bar stays open on the next page, which is searched once it has loaded', async ({
     app,
     ui,
@@ -103,7 +137,7 @@ test.describe('find in page', () => {
 
     // The new page has arrived and is still loading: nothing is known about it yet, and nothing is claimed.
     await expect.poll(async () => (await slice(ui, 'tabs')).tabs[0]?.find?.searching).toBe('page');
-    await expect(count).toBeHidden();
+    await expect(count).toHaveText('');
     await expect(field).toHaveValue('lighthouse');
     // Loaded: it has the word once.
     await expect(count).toHaveText('1 of 1');

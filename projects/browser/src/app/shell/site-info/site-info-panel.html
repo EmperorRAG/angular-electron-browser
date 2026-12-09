@@ -41,9 +41,6 @@
           </li>
         }
       </ul>
-      @if (facts().permissionsNote; as note) {
-        <p class="site-info-panel__detail">{{ note }}</p>
-      }
     } @else {
       <p class="site-info-panel__detail">{{ facts().noPermissions }}</p>
     }

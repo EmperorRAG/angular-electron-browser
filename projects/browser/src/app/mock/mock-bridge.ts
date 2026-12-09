@@ -48,6 +48,7 @@ import {
   type WindowState,
 } from '@oriel/contract';
 import { ORIEL_BRIDGE } from '../bridge/bridge';
+import { MOCK_CREDITS_URL, MOCK_LICENCES, mockLicenceText } from './mock-licences';
 
 export interface MockCall {
   readonly channel: InvokeChannel;
@@ -90,6 +91,8 @@ const MOCK_WINDOW: WindowState = {
   focused: true,
   fullscreen: false,
   pageFullscreen: false,
+  fullscreenNotice: null,
+  viewChange: 0,
   titleBar: { start: 0, end: 0 },
   backdrop: 'transparent',
 };
@@ -106,6 +109,9 @@ export const MOCK_MODEL: AiModel = {
 
 /** How many matches the mock "finds" for any words. */
 const FOUND = 3;
+
+/** The origin every local file shares. The main process keeps no answer for it: such a page is asked each time. */
+const FILE_ORIGIN = 'file://';
 
 function titleOf(url: string): string {
   return URL.canParse(url) ? new URL(url).hostname || url : url;
@@ -366,6 +372,8 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
 
     'layout:insets': () => undefined,
     'layout:overlay': () => ({ backdrop: null }),
+    // No view changes size here: a tab of a browser is as large as it is.
+    'layout:drawn': () => undefined,
     'focus:page': () => {
       // As the main process does: the keyboard moves only when the active tab shows a web page, and the page
       // then says that it has it. There is no page view here, so this document keeps the browser's own focus.
@@ -522,6 +530,8 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     'downloads:cancel': ({ id }) => patchDownload(id, { state: 'cancelled', bytesPerSecond: 0 }),
     'downloads:retry': ({ id }) =>
       patchDownload(id, { state: 'in-progress', receivedBytes: 0, error: undefined }),
+    // The main process asks, in a dialog of the system's own, before it opens a file that can run programs.
+    // There is no such dialog here, and nothing to open either.
     'downloads:open': () => undefined,
     'downloads:show': () => undefined,
     'downloads:remove': ({ id }) =>
@@ -536,7 +546,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     'prompt:permission': ({ id, allow, remember }) => {
       const prompt = slices.prompts.prompts.find((each) => each.id === id);
       dropPrompt(id);
-      if (prompt?.kind === 'permission' && remember) {
+      if (prompt?.kind === 'permission' && prompt.rememberable && remember) {
         handlers['permissions:set']({
           origin: prompt.origin,
           permission: prompt.permission,
@@ -549,6 +559,9 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     'prompt:cancel': ({ id }) => dropPrompt(id),
 
     'permissions:set': ({ origin, permission, setting }) => {
+      if (origin === FILE_ORIGIN) {
+        return; // as the main process: no answer is kept for a page opened from a file
+      }
       const { sites } = slices.sitePermissions;
       const grants = { ...sites.find((site) => site.origin === origin)?.grants };
       if (setting === 'ask') {
@@ -663,6 +676,15 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       if (status.kind === 'stopped') {
         set('ai', { model, status: { kind: 'ready' } });
       }
+    },
+
+    'licences:list': () => MOCK_LICENCES,
+    'licences:text': ({ id }) => mockLicenceText(id),
+    // As the main process does: a new tab right after the page that asks, at an address the UI never names.
+    'licences:credits': () => {
+      const id = openTab(MOCK_CREDITS_URL, false, slices.tabs.activeId ?? undefined);
+      patchTab(id, { title: 'Credits' });
+      return true;
     },
 
     'command:run': ({ id }) => runCommand(id),

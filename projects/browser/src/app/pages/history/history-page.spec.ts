@@ -51,6 +51,8 @@ const PRIVATE_WINDOW: WindowState = {
   focused: true,
   fullscreen: false,
   pageFullscreen: false,
+  fullscreenNotice: null,
+  viewChange: 0,
   titleBar: { start: 0, end: 0 },
   backdrop: 'transparent',
 };

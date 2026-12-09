@@ -148,9 +148,13 @@ function keyName(key: string): string {
  * - Not when it typed ASCII punctuation where a US keyboard has a letter. A layout that puts punctuation there
  *   has, as a rule, the letter on another key, and that key is the shortcut's: Dvorak types "q" where a US
  *   keyboard has X. Greek and Hebrew are the exceptions, with punctuation at Q or W and no Latin letter for it.
- *   Nothing here can tell them from Dvorak, so their press is nobody's here either. It goes on to the page and
- *   then to the application menu, whose shortcuts the system reads with the layout: the worst that happens is
- *   that a page keeps a key it should not get, never that a tab closes for a comma.
+ *   Nothing tells them from Dvorak: with Ctrl, Greek's key at Q and Programmer Dvorak's semicolon are one and
+ *   the same press, and Chromium's layout map (`navigator.keyboard`) describes the first installed layout that
+ *   types a to z, not the layout in use. So their press is nobody's here either. It goes on to the page and
+ *   then to the application menu, which on Linux goes by Chromium's key code: Q and W for Hebrew's keys, the
+ *   semicolon's for Greek's key at Q, which therefore runs no command. The worst that happens is that a page
+ *   keeps a key it should not get, or that a shortcut does nothing, never that a tab closes for a comma. macOS
+ *   has none of this: with Command, its Greek and Hebrew layouts type the Latin letter.
  * - Any other press has only its position to go by: a letter of another script, a dead key, and punctuation
  *   where a US keyboard has a digit or punctuation (AZERTY types "&" where the 1 is).
  */

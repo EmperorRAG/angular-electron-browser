@@ -1,10 +1,21 @@
 /**
- * What the address bar offers while someone types: first what Enter does, then the bookmarks and the history that
- * match. Pure, and quick enough to run on every keystroke.
+ * What the address bar offers while someone types: first what Enter does, then the open tabs, the bookmarks and
+ * the history that match. Pure, and quick enough to run on every keystroke.
  */
-import type { OriBookmark, OriSuggestion } from '../projects/oriel-ui/src/lib/models';
+import type {
+  OriBookmark,
+  OriSuggestion,
+  OriTabSuggestion,
+} from '../projects/oriel-ui/src/lib/models';
 import type { HistoryIndexEntry } from './history';
 import { resolveNavigation, searchText, searchUrl } from './navigation';
+
+/** A tab of the window, as much of it as the address bar needs. */
+export interface SuggestTab {
+  readonly id: string;
+  readonly title: string;
+  readonly url: string;
+}
 
 export interface SuggestSources {
   readonly history: readonly HistoryIndexEntry[];
@@ -12,9 +23,15 @@ export interface SuggestSources {
   readonly bookmarks: readonly OriBookmark[];
   /** Search address with `%s` where the query goes. */
   readonly searchTemplate: string;
+  /** The window's tabs that show a web page, in strip order. */
+  readonly tabs: readonly SuggestTab[];
+  /** The tab the person types in. It is never offered. */
+  readonly activeTabId: string | null;
 }
 
 export const MAX_SUGGESTIONS = 8;
+/** At most this many suggestions are open tabs. */
+export const MAX_TAB_SUGGESTIONS = 3;
 
 /**
  * What one step of match quality is worth next to frecency. A score counts as its base-2 logarithm, so a better
@@ -23,6 +40,8 @@ export const MAX_SUGGESTIONS = 8;
 const QUALITY_WEIGHT = 4;
 /** What being a bookmark adds to a score: one visit made just now, on the scale of `frecency`. */
 const BOOKMARK_BONUS = 100;
+/** What being open in a tab adds to a score, on top of the address's own: one recent visit more again. */
+const TAB_BONUS = 100;
 /** Longer text, or text with more words, is a paste or an essay: it is not looked up in the lists. */
 const MAX_MATCH_LENGTH = 2048;
 const MAX_TERMS = 16;
@@ -58,17 +77,38 @@ interface BookmarkedPage {
   readonly titles: string;
 }
 
-interface Candidate {
+interface PageCandidate {
   readonly kind: 'bookmark' | 'history';
+  readonly key: string;
   readonly url: string;
   readonly title: string;
   readonly rank: number;
+}
+
+interface TabCandidate {
+  readonly kind: 'tab';
+  readonly key: string;
+  /** In the parser's form. */
+  readonly url: string;
+  readonly title: string;
+  readonly rank: number;
+  readonly tabId: string;
+}
+
+type Candidate = PageCandidate | TabCandidate;
+
+/** A tab that may be offered, with its address in the parser's form. */
+interface OpenTab {
+  readonly tab: SuggestTab;
+  readonly url: string;
 }
 
 interface Matches {
   readonly candidates: readonly Candidate[];
   /** The title the typed address is known by, when it is bookmarked or in the history. */
   readonly typedTitle: string;
+  /** The tab open on the typed address. */
+  readonly typedTab: TabCandidate | null;
 }
 
 /**
@@ -77,16 +117,23 @@ interface Matches {
  * - Nothing typed gives no suggestions, and so does a limit below one.
  * - The first is what Enter does (`resolveNavigation`): the address, or a search. After an address comes a search
  *   for the same text. An address that is bookmarked or in the history carries its title.
- * - Then come the bookmarks and the history in which every word typed is found, in the title or in the address,
- *   in any case and with or without accents. Text that starts with `?` asks for a search and nothing else.
+ * - Then come the open tabs, the bookmarks and the history in which every word typed is found, in the title or in
+ *   the address, in any case and with or without accents. Text that starts with `?` asks for a search and nothing
+ *   else.
  * - Best first: a word that starts the host (`www.` aside) counts for more than one that starts a later part of
  *   the address or a word of the title, and that for more than one found anywhere else. Frecency orders what
  *   matches about as well, a bookmark is worth one recent visit more, and what is still level goes shorter
  *   address first, then alphabetically.
- * - An address is listed once: as the bookmark when it is in the history too, and whether or not its path ends
- *   with a slash. Only `http:`, `https:` and `file:` addresses with no sign-in are listed, in the parser's form.
- *   History addresses are compared as stored, which is the form Chromium reports them in.
- * - Ids are unique in the list, the same every time for the same address, and safe as DOM ids.
+ * - An open tab is worth what its address is worth, and one recent visit more. It takes the place of the bookmark
+ *   or the history entry of its address. The active tab is never offered; two tabs on one address are one entry
+ *   (the first in the strip); at most `MAX_TAB_SUGGESTIONS` are listed. When the typed address is open in a tab,
+ *   that tab comes after the address, which Enter still loads in this tab.
+ * - An address is listed once: as the tab when it is open, as the bookmark when it is in the history too, and
+ *   whether or not its path ends with a slash. Only `http:`, `https:` and `file:` addresses with no sign-in are
+ *   listed, in the parser's form. History addresses are compared as stored, which is the form Chromium reports
+ *   them in.
+ * - Ids are unique in the list, the same every time for the same address, and safe as DOM ids. A tab's id is not
+ *   its address's id: the typed address and its tab are both listed.
  */
 export function suggest(
   text: string,
@@ -102,7 +149,7 @@ export function suggest(
   const words = searchText(typed);
   const isAddress = navigation.kind === 'url';
   const terms = termsOf(typed);
-  const { candidates, typedTitle } = matchesOf(
+  const { candidates, typedTitle, typedTab } = matchesOf(
     terms,
     isAddress ? addressKey(navigation.url) : null,
     sources,
@@ -116,6 +163,9 @@ export function suggest(
   const first: readonly OriSuggestion[] = isAddress
     ? [
         { id: URL_ID, kind: 'url', title: typedTitle || navigation.url, url: navigation.url },
+        ...(typedTab
+          ? [tabRow(typedTab, idFor(tabKeyOf(typedTab.key), new Set([URL_ID, SEARCH_ID])))]
+          : []),
         search,
       ]
     : [search];
@@ -139,19 +189,25 @@ function termsOf(typed: string): readonly Term[] {
     : [...texts].map((term) => ({ text: term, bounded: !isLetterOrDigit(term.charCodeAt(0)) }));
 }
 
-/** Every bookmark and history entry that holds all the terms, ranked, and the title of the typed address. */
+/**
+ * Every open tab, bookmark and history entry that holds all the terms, ranked; the title of the typed address;
+ * and the tab open on it.
+ */
 function matchesOf(
   terms: readonly Term[],
   typedKey: string | null,
   sources: SuggestSources,
 ): Matches {
   if (terms.length === 0 && typedKey === null) {
-    return { candidates: [], typedTitle: '' };
+    return { candidates: [], typedTitle: '', typedTab: null };
   }
   const bookmarks = bookmarkedPages(sources.bookmarks);
+  const tabs = openTabs(sources.tabs, sources.activeTabId);
   // The history rows of bookmarked addresses: each is folded into its bookmark.
   const visits = new Map<string, HistoryIndexEntry>();
-  const candidates: Candidate[] = [];
+  // The history rows of addresses open in a tab: the tab is worth what they are.
+  const tabVisits = new Map<string, HistoryIndexEntry>();
+  const candidates: PageCandidate[] = [];
   let typedTitle = '';
 
   for (const entry of sources.history) {
@@ -159,6 +215,12 @@ function matchesOf(
       continue;
     }
     const key = addressKey(entry.url);
+    if (tabs.has(key)) {
+      const other = tabVisits.get(key);
+      if (!other || scoreOf(entry) > scoreOf(other)) {
+        tabVisits.set(key, entry);
+      }
+    }
     if (bookmarks.has(key)) {
       const other = visits.get(key);
       if (!other || scoreOf(entry) > scoreOf(other)) {
@@ -171,6 +233,7 @@ function matchesOf(
       if (quality > 0) {
         candidates.push({
           kind: 'history',
+          key,
           url: entry.url,
           title: entry.title.trim() || entry.url,
           rank: rankOf(quality, scoreOf(entry)),
@@ -191,13 +254,80 @@ function matchesOf(
     if (quality > 0) {
       candidates.push({
         kind: 'bookmark',
+        key,
         url: page.url,
         title: title || page.url,
         rank: rankOf(quality, (visit ? scoreOf(visit) : 0) + BOOKMARK_BONUS),
       });
     }
   }
-  return { candidates, typedTitle };
+
+  const { offered, typedTab } = tabMatches(terms, typedKey, tabs, tabVisits, bookmarks);
+  // A tab that is offered takes the place of the bookmark or the history entry of its address.
+  const replaced = new Set(offered.map((tab) => tab.key));
+  return {
+    candidates: [...offered, ...candidates.filter((candidate) => !replaced.has(candidate.key))],
+    typedTitle,
+    typedTab,
+  };
+}
+
+/**
+ * The open tabs to offer, best first: those that hold all the terms, and the one on the typed address whatever
+ * it holds. That one is listed after the address, and counts among the `MAX_TAB_SUGGESTIONS`.
+ */
+function tabMatches(
+  terms: readonly Term[],
+  typedKey: string | null,
+  tabs: ReadonlyMap<string, OpenTab>,
+  visits: ReadonlyMap<string, HistoryIndexEntry>,
+  bookmarks: ReadonlyMap<string, BookmarkedPage>,
+): { readonly offered: readonly TabCandidate[]; readonly typedTab: TabCandidate | null } {
+  let typedTab: TabCandidate | null = null;
+  const matching: TabCandidate[] = [];
+  for (const [key, { tab, url }] of tabs) {
+    const visit = visits.get(key);
+    const page = bookmarks.get(key);
+    const titles = [fold(tab.title), page?.titles ?? '', visit ? fold(visit.title) : ''].join('\n');
+    const quality = qualityOf(terms, addressText(url), titles);
+    if (key !== typedKey && quality === 0) {
+      continue;
+    }
+    const candidate: TabCandidate = {
+      kind: 'tab',
+      key,
+      url,
+      title: tab.title.trim() || url,
+      rank: rankOf(quality, (visit ? scoreOf(visit) : 0) + (page ? BOOKMARK_BONUS : 0) + TAB_BONUS),
+      tabId: tab.id,
+    };
+    if (key === typedKey) {
+      typedTab = candidate;
+    } else {
+      matching.push(candidate);
+    }
+  }
+  const room = MAX_TAB_SUGGESTIONS - (typedTab ? 1 : 0);
+  return { offered: matching.sort(byRank).slice(0, room), typedTab };
+}
+
+/** The tabs that may be offered, by address key: never the active one, and one for an address, the first. */
+function openTabs(
+  tabs: readonly SuggestTab[],
+  activeTabId: string | null,
+): ReadonlyMap<string, OpenTab> {
+  const open = new Map<string, OpenTab>();
+  for (const tab of tabs) {
+    const url = tab.id !== activeTabId && LISTED_ADDRESS.test(tab.url) ? canonical(tab.url) : null;
+    if (url === null) {
+      continue;
+    }
+    const key = addressKey(url);
+    if (!open.has(key)) {
+      open.set(key, { tab, url });
+    }
+  }
+  return open;
 }
 
 /**
@@ -244,34 +374,56 @@ function bookmarkedPages(tree: readonly OriBookmark[]): ReadonlyMap<string, Book
   return pages;
 }
 
-/** The lead entries followed by the best candidates: one entry for an address, one id for an entry. */
+/**
+ * The lead entries followed by the best candidates: one entry for an address, one id for an entry. A tab is an
+ * entry of its own beside the entry of its address.
+ */
 function listed(
   first: readonly OriSuggestion[],
   candidates: readonly Candidate[],
   max: number,
 ): readonly OriSuggestion[] {
   const list = [...first];
-  const keys = new Set(list.map((entry) => addressKey(entry.url)));
+  const keys = new Set(list.map(keyOf));
   const ids = new Set(list.map((entry) => entry.id));
   for (const candidate of [...candidates].sort(byRank)) {
     if (list.length >= max) {
       break;
     }
     // Only what is about to be listed is parsed: parsing the whole history on every keystroke is the slow part.
-    const url = chosenAddress(candidate.url);
+    // A tab's address was parsed when the tab was looked at, and choosing a tab loads nothing.
+    const url = candidate.kind === 'tab' ? candidate.url : chosenAddress(candidate.url);
     if (url === null) {
       continue;
     }
-    const key = addressKey(url);
+    const key = candidate.kind === 'tab' ? tabKeyOf(addressKey(url)) : addressKey(url);
     if (keys.has(key)) {
       continue;
     }
     const id = idFor(key, ids);
     keys.add(key);
     ids.add(id);
-    list.push({ id, kind: candidate.kind, title: candidate.title, url });
+    list.push(
+      candidate.kind === 'tab'
+        ? tabRow(candidate, id)
+        : { id, kind: candidate.kind, title: candidate.title, url },
+    );
   }
   return list;
+}
+
+/** What makes two entries one: their address, and for a tab that it is a tab. */
+function keyOf(entry: OriSuggestion): string {
+  const key = addressKey(entry.url);
+  return entry.kind === 'tab' ? tabKeyOf(key) : key;
+}
+
+function tabKeyOf(key: string): string {
+  return `tab ${key}`;
+}
+
+function tabRow(candidate: TabCandidate, id: string): OriTabSuggestion {
+  return { id, kind: 'tab', title: candidate.title, url: candidate.url, tabId: candidate.tabId };
 }
 
 /** Best first; then the shorter address; then alphabetically, so the order never depends on the input order. */

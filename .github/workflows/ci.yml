@@ -20,8 +20,8 @@ jobs:
   verify:
     name: Build, checks and unit tests
     runs-on: ubuntu-24.04
-    # The run takes about 19 minutes on a hosted runner, 15 of them in the window UI's accessibility gate.
-    timeout-minutes: 40
+    # Most of the run is the window UI's accessibility gate: every state in four themes, each page down to its end.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -48,7 +48,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-26]
+        # Each system is named by its version, never by `-latest`: the name of a check is what the ruleset on
+        # `main` requires, and a version that moves would move under it.
+        os: [ubuntu-24.04, macos-26, windows-2025]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -84,31 +86,5 @@ jobs:
         if: failure()
         with:
           name: e2e-${{ matrix.os }}
-          path: test-results/
-          retention-days: 7
-
-  e2e-windows:
-    name: End to end (windows, may fail)
-    runs-on: windows-latest
-    timeout-minutes: 30
-    # Nobody has run Oriel on Windows yet: this job reports, it does not gate.
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npx install-electron
-      - run: npm run build
-      - run: npm run e2e
-      - name: Package and smoke start
-        if: ${{ !cancelled() }}
-        run: npm run check:package
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: e2e-windows
           path: test-results/
           retention-days: 7

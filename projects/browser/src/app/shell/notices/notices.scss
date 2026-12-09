@@ -33,20 +33,5 @@ ori-notices .mat-mdc-snack-bar-handset .mat-mdc-snack-bar-container {
   width: auto;
 }
 
-// The snack bar is drawn in the inverse colours, where the focus ring of every other control (primary) all but
-// disappears: 1.1 to 1.4 to 1 against it. Its action's ring is the inverse primary, at least 7 to 1 on the snack
-// bar in all four themes.
-ori-notices .mat-mdc-snack-bar-container {
-  --mat-focus-indicator-border-color: var(--mat-sys-inverse-primary);
-}
-
-// A word longer than the line breaks: a file name or a web address must not push the action out of the window.
-ori-notices .mat-mdc-snack-bar-label {
-  overflow-wrap: anywhere;
-}
-
-// The snack bar's content (notice-bar.ts): the words, then what there is to press, in one row.
-ori-notices .notice-bar {
-  display: flex;
-  align-items: center;
-}
+// What the snack bar holds is the library's `OriNotice`, which lays out its words and buttons, and the theme
+// (`component-overrides()`) draws the focus ring of its buttons in the inverse primary.

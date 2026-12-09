@@ -24,6 +24,7 @@ const VALID: { readonly [K in InvokeChannel]: InvokeArg<K> } = {
   'app:info': undefined,
   'layout:insets': { top: 109.5, right: 0, bottom: 0, left: 0 },
   'layout:overlay': { open: true },
+  'layout:drawn': { change: 1 },
   'focus:page': undefined,
   'tab:new': { url: 'https://example.com/', background: true },
   'tab:close': { id: 'tab-1' },
@@ -75,6 +76,9 @@ const VALID: { readonly [K in InvokeChannel]: InvokeArg<K> } = {
   'ai:cancel': undefined,
   'ai:remove': undefined,
   'ai:restart': undefined,
+  'licences:list': undefined,
+  'licences:text': { id: 'engine-12' },
+  'licences:credits': undefined,
   'command:run': { id: 'tab.new' },
 };
 

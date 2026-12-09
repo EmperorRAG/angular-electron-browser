@@ -1,6 +1,7 @@
 import {
   type ContextMenuParams,
   type Input,
+  type InputEvent,
   type NavigationEntry,
   type Session,
   type WebContents,
@@ -75,13 +76,21 @@ export interface TabControllerDeps {
    */
   readonly onKey: (input: Input) => boolean;
   /**
+   * Chromium sent a page something the person did with the keyboard, a mouse, a finger or a pen. Escape that
+   * takes the screen back from a page is not among it: Chromium keeps that key for itself.
+   */
+  readonly onInput: (tabId: string, input: InputEvent) => void;
+  /**
    * A page asks the person before it is left (`beforeunload`), usually because it holds work that is not saved.
    * `closing`: its tab is being closed; otherwise the tab is going elsewhere or reloading. `true` lets the page
    * go. The page waits for the answer, so it has to be there when this returns.
    */
   readonly confirmLeave: (page: { readonly title: string; readonly closing: boolean }) => boolean;
-  /** The page on show took the whole screen (a video, a game), or gave it back. */
-  readonly onPageFullscreen: (fullscreen: boolean) => void;
+  /**
+   * The page on show took the whole screen (a video, a game), or gave it back. `url`: the address of the page
+   * that took it, as its tab shows it.
+   */
+  readonly onPageFullscreen: (fullscreen: boolean, url: string | null) => void;
   /**
    * The window takes time to go into full screen and to come out of it, as macOS has it do. A page that gives
    * the screen back on the way is not told so by Electron, and has to be told afterwards (`settleFullscreen`).
@@ -433,7 +442,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
     const full = page?.fullscreen ?? false;
     if (full !== fullscreen) {
       fullscreen = full;
-      deps.onPageFullscreen(full);
+      deps.onPageFullscreen(full, full && page ? page.url : null);
     }
     settle(false);
     if (page?.wantsFocus) {
@@ -742,6 +751,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       ) {
         tab.lastInputAt = now();
       }
+      deps.onInput(tab.id, input);
     });
     contents.on('enter-html-full-screen', () => {
       tab.fullscreen = true;
@@ -754,7 +764,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       sync();
     });
     // A page with work that is not saved may ask before it is left (`beforeunload`). Electron wants the answer
-    // before this listener returns, which is why this is the browser's one native dialog.
+    // before this listener returns, which is why the question is a native dialog that the main process waits in.
     contents.on('will-prevent-unload', (event) => {
       const closing = tab.closing !== null;
       // The person sees the page they are asked about.

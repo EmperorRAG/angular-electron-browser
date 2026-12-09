@@ -37,9 +37,9 @@ async function render(providers: Provider[] = []) {
     /** The snack bar's text, or null while there is none in the band. */
     shown: () => band.querySelector('[matSnackBarLabel]')?.textContent?.trim() ?? null,
     /** The notice's one action in words. */
-    action: () => band.querySelector('button.notice-bar__action') as HTMLButtonElement,
+    action: () => band.querySelector('button.ori-notice__action') as HTMLButtonElement,
     /** The button that sends the notice off. */
-    dismiss: () => band.querySelector('button.notice-bar__dismiss') as HTMLButtonElement,
+    dismiss: () => band.querySelector('button.ori-notice__dismiss') as HTMLButtonElement,
     async show(notice: Notice) {
       notifier.show(notice);
       await pass();
@@ -287,6 +287,36 @@ describe('Notices', () => {
       await pass();
 
       expect(shown()).toBe('Downloaded harbour-map.png');
+    });
+  });
+
+  describe('what the band does itself is not taken for the person’s doing', () => {
+    it('when a newer notice takes the place of one', async () => {
+      const { show, undo } = await render();
+      const run = vi.fn();
+      const sent = vi.spyOn(TestBed.inject(PageLanding), 'enter');
+      await show(undo(run));
+
+      await show(PLAIN);
+      await pass(500);
+
+      expect(run).not.toHaveBeenCalled();
+      expect(sent).not.toHaveBeenCalled();
+    });
+
+    it('when the notice is taken away from elsewhere', async () => {
+      const { notifier, shown, show } = await render();
+      const sent = vi.spyOn(TestBed.inject(PageLanding), 'enter');
+      await show(PLAIN);
+      const dismissing = vi.spyOn(notifier, 'dismiss');
+
+      notifier.dismiss();
+      await pass(500);
+
+      expect(shown()).toBeNull();
+      // Once, by whoever took it away: the band does not hear it as the person's and dismiss it again.
+      expect(dismissing).toHaveBeenCalledOnce();
+      expect(sent).not.toHaveBeenCalled();
     });
   });
 

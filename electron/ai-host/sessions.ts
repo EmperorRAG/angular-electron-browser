@@ -140,6 +140,11 @@ export interface Sessions {
   revoke(origin: string, webContentsIds: readonly number[]): void;
   /** Lets go of the model in memory. Conversations stay. */
   unload(): Promise<void>;
+  /**
+   * Puts the model in memory now, when its turn comes, as the first conversation would have it done, and
+   * resolves with whether it is there. It reads no page's text, so it is nobody's work.
+   */
+  warm(): Promise<boolean>;
 }
 
 interface State {
@@ -715,5 +720,16 @@ export function createSessions(deps: SessionsDeps): Sessions {
     },
 
     unload: letGo,
+
+    warm() {
+      return queue
+        .run('', async () => {
+          await loaded();
+          // Nobody may ever ask for it: it is let go of after the same while as after a piece of work.
+          restAfterWork();
+          return true;
+        })
+        .catch(() => false);
+    },
   };
 }

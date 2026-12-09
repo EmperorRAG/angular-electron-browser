@@ -6,6 +6,15 @@
   pointer-events: none;
 }
 
+// With no question waiting, the layer is not there at all. A box over the whole page area lies over every text
+// of Oriel's own pages, even when it is empty and takes no presses, and axe-core cannot judge the contrast of a
+// text that something lies over: it reports the text as not judged, and fails nothing. For as long as this box
+// was always there, no text of the page area was ever measured. The accessibility gate now sets an empty box
+// aside and judges again (tools/a11y-kit.mjs), which it would have to do here for every text in every state.
+:host(.prompt-layer--idle) {
+  display: none;
+}
+
 // The question sits at the top of the page area, at the start side, under the start of the address bar: the
 // address bar says which site is asking. The toolbar's back, forward and reload buttons take the first 144px;
 // in a window too narrow for that, the question moves towards the edge instead of being cut off.

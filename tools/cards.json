@@ -3,7 +3,7 @@
   {"name":"TabStrip","group":"Browser chrome","bundle":true,"height":120},
   {"name":"NavToolbar","group":"Browser chrome","bundle":true,"height":120},
   {"name":"Omnibox","group":"Browser chrome","bundle":true,"height":420},
-  {"name":"BookmarkBar","group":"Browser chrome","bundle":true,"height":200},
+  {"name":"BookmarkBar","group":"Browser chrome","bundle":true,"height":380},
   {"name":"FindBar","group":"Browser chrome","bundle":true,"height":120},
   {"name":"PermissionPrompt","group":"Prompts & feedback","bundle":true,"height":300},
   {"name":"DownloadItem","group":"Prompts & feedback","bundle":true,"height":340},

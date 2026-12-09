@@ -466,7 +466,8 @@ describe('permission requests', () => {
     expect(asked()).toEqual([
       notifications(),
       { ...notifications('tab-2'), origin: 'http://127.0.0.1:4310', permission: 'location' },
-      { ...notifications('tab-3'), origin: 'file://', permission: 'location' },
+      // A page opened from a file is asked too, without the offer to remember.
+      { ...notifications('tab-3', false), origin: 'file://', permission: 'location' },
     ]);
   });
 
@@ -621,6 +622,127 @@ describe('a question that main asks for itself', () => {
     answer(true, true);
     await expect(asking).resolves.toBe('allow');
     expect(permissions.get()).toEqual({ sites: [] });
+  });
+
+  it('offers no remembering for a page opened from a file, and keeps nothing for it', async () => {
+    const { permissions, asked, answer, writes } = setUp();
+    const asking = permissions.request('tab-1', 'file://', 'language-model');
+    await settled();
+    expect(asked()).toEqual([{ ...model('tab-1', false), origin: 'file://' }]);
+    answer(true, true);
+    await expect(asking).resolves.toBe('allow');
+    expect(permissions.get()).toEqual({ sites: [] });
+    expect(writes).toEqual([]);
+  });
+});
+
+describe('a page opened from a file', () => {
+  const FILE = 'file:///Users/someone/page.html';
+  const question = (permission: string) => ({
+    ...notifications('tab-1', false),
+    origin: 'file://',
+    permission,
+  });
+
+  it('is asked each time, without the offer to remember, and no answer is kept', async () => {
+    const { tab, request, asked, answer, permissions, writes } = setUp();
+    const contents = tab(FILE, 'tab-1', { origin: 'file://' });
+
+    const first = request(contents, 'notifications');
+    await settled();
+    expect(asked()).toEqual([question('notifications')]);
+    // A window that sends "remember" anyway is not obeyed.
+    answer(true, true);
+    await settled();
+    expect(first).toEqual([true]);
+
+    // Another file is the same site to Chromium: it is asked for itself.
+    const other = tab('file:///Users/someone/Downloads/invoice.html', 'tab-1', {
+      origin: 'file://',
+    });
+    const second = request(other, 'notifications');
+    await settled();
+    expect(asked()).toEqual([question('notifications')]);
+    expect(second).toEqual([]);
+    answer(false, true);
+    await settled();
+    expect(second).toEqual([false]);
+
+    // A no is not kept either: the next request asks again.
+    const third = request(contents, 'notifications');
+    await settled();
+    expect(asked()).toEqual([question('notifications')]);
+    expect(third).toEqual([]);
+
+    expect(permissions.get()).toEqual({ sites: [] });
+    expect(writes).toEqual([]);
+  });
+
+  it('asks about the camera and the microphone each time, both', async () => {
+    const { tab, request, asked, answer } = setUp();
+    const contents = tab(FILE, 'tab-1', { origin: 'file://' });
+    for (const round of [1, 2]) {
+      const granted = request(contents, 'media', { mediaTypes: ['video', 'audio'] });
+      await settled();
+      expect(asked(), `round ${round}`).toEqual([question('camera')]);
+      answer(true, true);
+      await settled();
+      expect(asked(), `round ${round}`).toEqual([question('microphone')]);
+      answer(true, true);
+      await settled();
+      expect(granted, `round ${round}`).toEqual([true]);
+    }
+  });
+
+  it('gets nothing from what an earlier Oriel kept for local files', async () => {
+    const { tab, request, check, asked, permissions, writes } = setUp({
+      saved: {
+        sites: [
+          { origin: 'file://', grants: { notifications: 'allow', location: 'block' } },
+          { origin: SITE, grants: { camera: 'allow' } },
+        ],
+      },
+    });
+    expect(permissions.get()).toEqual({ sites: [{ origin: SITE, grants: { camera: 'allow' } }] });
+    const contents = tab(FILE, 'tab-1', { origin: 'file://' });
+
+    // The kept yes no longer answers, and the kept no no longer refuses without a question.
+    expect(check(contents, 'notifications', 'file:///')).toBe(false);
+    expect(check(null, 'notifications', 'file://')).toBe(false);
+    const notify = request(contents, 'notifications');
+    await settled();
+    expect(notify).toEqual([]);
+    expect(asked()).toEqual([question('notifications')]);
+    const locate = request(contents, 'geolocation');
+    await settled();
+    expect(locate).toEqual([]);
+    expect(asked()).toEqual([question('notifications'), question('location')]);
+    expect(writes).toEqual([]);
+  });
+
+  it('cannot be given an answer from Settings or the site information either', () => {
+    const { permissions, writes } = setUp();
+    const heard: SitePermissionsState[] = [];
+    permissions.subscribe((state) => heard.push(state));
+    permissions.set({ origin: 'file://', permission: 'camera', setting: 'allow' });
+    permissions.set({ origin: FILE, permission: 'camera', setting: 'block' });
+    expect(permissions.get()).toEqual({ sites: [] });
+    expect(writes).toEqual([]);
+    expect(heard).toEqual([]);
+  });
+
+  it('never passes a check for what a person decides, whatever was answered', async () => {
+    const { tab, request, check, answer } = setUp();
+    const contents = tab(FILE, 'tab-1', { origin: 'file://' });
+    const granted = request(contents, 'notifications');
+    await settled();
+    answer(true, true);
+    await settled();
+    expect(granted).toEqual([true]);
+    expect(check(contents, 'notifications', 'file:///')).toBe(false);
+    expect(check(null, 'notifications', 'file://')).toBe(false);
+    // What needs no question still passes.
+    expect(check(contents, 'fullscreen', 'file:///')).toBe(true);
   });
 });
 

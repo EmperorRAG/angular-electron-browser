@@ -22,7 +22,9 @@ import { existingFolder, fileExists, freeBytes, markAsDownloaded } from '../down
 import { createFavicons, type Favicons } from '../favicons/favicons';
 import { createNoHistory } from '../history/history-store';
 import { openHistory } from '../history/open-history';
-import { isPackaged, SHIPPED_MODELS_LIST, shippedModelsFolder } from '../paths';
+import { createCredits } from '../licences/credits';
+import { createLicences } from '../licences/licences';
+import { isPackaged, licenceFilesFor, SHIPPED_MODELS_LIST, shippedModelsFolder } from '../paths';
 import { createPermissions } from '../permissions/permissions';
 import { createExternalOpener } from '../prompts/external';
 import { createPromptQueue } from '../prompts/prompt-queue';
@@ -110,6 +112,24 @@ export function shippedModels(): readonly ShippedModel[] {
   return [];
 }
 
+/** The largest list of licences read: every text of every part comes to a few hundred kilobytes. */
+const MAX_LICENCES_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The list of licences as the build wrote it, parsed and nothing more: `licences/licences.ts` decides what of it
+ * is a list. `undefined` when there is none to read, as in a checkout that was never built.
+ */
+function licencesFile(file: string): unknown {
+  try {
+    if (statSync(file).size <= MAX_LICENCES_BYTES) {
+      return JSON.parse(readFileSync(file, 'utf8')) as unknown;
+    }
+  } catch {
+    // Not there, not JSON: no list either way.
+  }
+  return undefined;
+}
+
 /** Call once, after the app is ready. */
 export function createServices(deps: ServicesDeps): Services {
   const { storage } = deps;
@@ -166,6 +186,15 @@ export function createServices(deps: ServicesDeps): Services {
         isPackaged(app.isPackaged) ? undefined : process.env['ORIEL_AI_PING_MS'],
       ),
     }),
+  });
+  // Only an unpackaged Oriel takes the folder a test names: `licenceFilesFor` says why.
+  const licenceFiles = licenceFilesFor(
+    isPackaged(app.isPackaged),
+    process.env['ORIEL_LICENCES_DIR'],
+  );
+  const licences = createLicences({
+    read: () => licencesFile(licenceFiles.list),
+    creditsUrl: createCredits(licenceFiles).url,
   });
   let normal: Profile | undefined;
   let privateProfile: Profile | undefined;
@@ -227,6 +256,7 @@ export function createServices(deps: ServicesDeps): Services {
     prompts,
     ai,
     favicons,
+    licences,
     storage,
     uiSession,
     notify: deps.notify,

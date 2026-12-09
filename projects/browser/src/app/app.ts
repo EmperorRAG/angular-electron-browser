@@ -3,14 +3,14 @@ import {
   afterRenderEffect,
   Component,
   computed,
-  ElementRef,
   inject,
   linkedSignal,
   signal,
   untracked,
   viewChild,
 } from '@angular/core';
-import { type OriTabMove, parseInternalUrl, resolveNavigation } from '@oriel/contract';
+import { form, FormField } from '@angular/forms/signals';
+import { commandKeys, type OriTabMove, parseInternalUrl, resolveNavigation } from '@oriel/contract';
 import { OriNavToolbar, OriOmnibox, OriTabStrip } from 'oriel-ui';
 import { AddressSuggestions } from './address/suggestions';
 import { ORIEL_BRIDGE } from './bridge/bridge';
@@ -21,6 +21,7 @@ import { PageHost } from './pages/page-host/page-host';
 import { BookmarksBand } from './shell/bookmarks-band/bookmarks-band';
 import { Dialogs } from './shell/dialogs/dialogs';
 import { FindBand } from './shell/find-band/find-band';
+import { FullscreenNotice } from './shell/fullscreen-notice/fullscreen-notice';
 import { Notices } from './shell/notices/notices';
 import { PageSlot } from './shell/page-slot';
 import { withPageIcons } from './shell/page-icons';
@@ -31,7 +32,8 @@ import { BrowserState } from './state/browser-state';
 
 /**
  * The window UI: the tab strip, the toolbar with the address bar, the bookmarks bar and the bands around the
- * page, laid out around the area where the active tab's page shows.
+ * page, laid out around the area where the active tab's page shows. That is the shell. Beside it stands the
+ * notice of a page that has the whole screen, which is all the UI draws while it shows.
  */
 @Component({
   selector: 'ori-root',
@@ -39,6 +41,7 @@ import { BrowserState } from './state/browser-state';
     OriTabStrip,
     OriNavToolbar,
     OriOmnibox,
+    FormField,
     OmniboxRaise,
     PageSlot,
     PageHost,
@@ -49,14 +52,10 @@ import { BrowserState } from './state/browser-state';
     Notices,
     SiteInfo,
     Dialogs,
+    FullscreenNotice,
   ],
   templateUrl: './app.html',
   styleUrl: './app.scss',
-  host: {
-    // A page that has the whole screen covers the window UI. Until it gives the screen back, nothing here can
-    // be reached, by the keyboard or by assistive technology: acting on what cannot be seen helps nobody.
-    '[attr.inert]': "pageFullscreen() ? '' : null",
-  },
 })
 export class App {
   private readonly bridge = inject(ORIEL_BRIDGE);
@@ -64,8 +63,7 @@ export class App {
   private readonly commands = inject(UiCommands);
   private readonly suggester = inject(AddressSuggestions);
   private readonly landing = inject(PageLanding);
-  private readonly omnibox = viewChild.required(OriOmnibox);
-  protected readonly omniboxElement = viewChild(OriOmnibox, { read: ElementRef<HTMLElement> });
+  protected readonly omnibox = viewChild.required(OriOmnibox);
   protected readonly siteInfoOpen = signal(false);
   /** The address bar's site-information button opens the popup, and closes it when it is open. */
   protected toggleSiteInfo(): void {
@@ -81,7 +79,14 @@ export class App {
   protected readonly active = this.state.activeTab;
   /** Follows the main process, and shows a click at once while its answer is on the way. */
   protected readonly selectedId = linkedSignal(() => this.state.activeId() ?? undefined);
-  protected readonly query = signal('');
+  /** What is typed in the address bar: empty while nobody is editing, and again once the address changes. */
+  protected readonly query = linkedSignal({ source: () => this.address(), computation: () => '' });
+  /** The address bar is a Signal Forms control bound to `query`. */
+  protected readonly addressForm = form(this.query);
+  /** The keys that go to the address bar on this platform. Main dispatches them; the bar only announces them. */
+  protected readonly addressKeys = computed(() =>
+    commandKeys('address.focus', this.state.window().platform),
+  );
   /** What the address bar offers for the text typed so far. */
   protected readonly suggestions = computed(() => this.suggester.matching(this.query()));
   /** A web page is showing: the page area holds the tab's native view, not something the UI draws. */
@@ -121,14 +126,28 @@ export class App {
     }
   });
 
-  protected activate(id: string | undefined): void {
+  /** Resolves whether the tab was made the active one. */
+  protected activate(id: string | undefined): Promise<boolean> {
     if (!id || id === this.state.activeId()) {
-      return;
+      return Promise.resolve(false);
     }
     this.selectedId.set(id);
-    void this.bridge.invoke('tab:activate', { id }).then((found) => {
+    return this.bridge.invoke('tab:activate', { id }).then((found) => {
       if (!found) {
         this.selectedId.set(this.state.activeId() ?? undefined);
+      }
+      return found;
+    });
+  }
+
+  /**
+   * An open tab chosen in the address bar: it is shown, and the keyboard goes into its page. The main process
+   * publishes the new active tab before it answers, so the page area is the new tab's by then.
+   */
+  protected switchToTab(id: string): void {
+    void this.activate(id).then((found) => {
+      if (found && this.state.activeId() === id) {
+        this.landing.enter();
       }
     });
   }

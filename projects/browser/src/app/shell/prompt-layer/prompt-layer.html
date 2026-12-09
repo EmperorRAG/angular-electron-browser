@@ -14,7 +14,7 @@
           <ori-permission-prompt
             #question
             class="prompt-layer__question"
-            [origin]="prompt.origin"
+            [origin]="askerName(prompt.origin)"
             [permission]="prompt.permission"
             [rememberable]="prompt.rememberable"
             (decided)="decide(prompt.id, prompt.rememberable, $event)"

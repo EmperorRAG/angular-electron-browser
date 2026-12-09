@@ -12,6 +12,7 @@ import type {
   HistoryIndexEntry,
   HistoryPage,
   HistoryQuery,
+  LicenceList,
   NewBookmark,
   NewBookmarkFolder,
   NoticeEvent,
@@ -91,6 +92,13 @@ export interface HistoryStore {
   close(): void;
 }
 
+/**
+ * Asks the person whether a downloaded file of a kind that can run programs is to be opened, and resolves
+ * `true` only for a yes. The window that was asked to open the file puts the question, in a dialog of the
+ * system's own.
+ */
+export type ConfirmOpen = (fileName: string) => Promise<boolean>;
+
 export interface Downloads extends Store<DownloadsState> {
   /** Starts following a session's downloads. */
   watch(session: Session): void;
@@ -98,8 +106,11 @@ export interface Downloads extends Store<DownloadsState> {
   resume(id: string): void;
   cancel(id: string): void;
   retry(id: string): void;
-  /** Opens the file with the system's app for it. */
-  open(id: string): void;
+  /**
+   * Opens the file with the system's app for it. A file of a kind that can run programs, or change how the
+   * computer is set up, is opened only after `confirm` has said yes.
+   */
+  open(id: string, confirm: ConfirmOpen): void;
   /** Shows the file in the system's file manager. */
   show(id: string): void;
   /** Takes one download off the list; the file stays. A running download is cancelled first. */
@@ -182,6 +193,11 @@ export interface Ai extends Store<AiState> {
    * computes on (`metal`, `cpu`), or with `null` when the engine does not start. For the packaging check.
    */
   probe(): Promise<string | null>;
+  /**
+   * Has that process put the offered model in memory now, whatever the setting says, and resolves with whether
+   * it is there. For the packaging check: no page can bring it about.
+   */
+  warm(): Promise<boolean>;
   /** The pages of this profile may reach the model from now on, each by what its person allows the page's site. */
   attach(profile: Pick<Profile, 'session' | 'permissions'>): void;
   /** The profile is over: its pages reach no model any more, and what was answered once in it is forgotten. */
@@ -191,6 +207,19 @@ export interface Ai extends Store<AiState> {
    * runs the model.
    */
   close(): void;
+}
+
+/** What Oriel is made of and ships with, and the licence each part comes under: what the licences page shows. */
+export interface Licences {
+  /** The parts by group, without their texts. An Oriel whose list cannot be read has an empty one. */
+  list(): LicenceList;
+  /** The licence text of one part, by the id the list gives the part. `null`: the list has no such part. */
+  text(id: string): string | null;
+  /**
+   * The address of this Oriel's own copy of Chromium's credits, for a tab to load. `null`: it has none. The
+   * address stays in the main process: the window UI asks for the credits and is told whether a tab has them.
+   */
+  creditsUrl(): string | null;
 }
 
 /** A page wants to open an address that belongs to another app: `mailto:`, `tel:`, an app's own scheme. */
@@ -229,6 +258,7 @@ export interface Services {
   readonly ai: Ai;
   /** The normal profile's site icons. Bookmarks show them in every window, a private one too. */
   readonly favicons: Favicons;
+  readonly licences: Licences;
   readonly storage: Storage;
   /** The window UI's own session. */
   readonly uiSession: Session;

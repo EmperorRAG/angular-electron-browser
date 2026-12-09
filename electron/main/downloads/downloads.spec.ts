@@ -2,6 +2,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { DownloadState, NoticeEvent } from '@oriel/contract';
 import type { Timers } from '../ipc/throttle';
+import type { ConfirmOpen, Downloads } from '../services';
 import { createDownloads, type DownloadItemLike, type DownloadSessionLike } from './downloads';
 
 /** An absolute folder on whichever system runs the specs. */
@@ -126,6 +127,16 @@ interface SetupOptions {
    * (`'rejects'`, `'throws'`), or not at all, as on a system that has no such mark.
    */
   readonly mark?: 'held' | 'rejects' | 'throws';
+  /** `'throws'`: the question before a file is opened cannot even be put. */
+  readonly question?: 'throws';
+}
+
+/** A question put before a file is opened, as the window that asks would hold it. */
+interface Question {
+  readonly fileName: string;
+  readonly answer: (open: boolean) => void;
+  /** The question ends without an answer: its window could not show it. */
+  readonly fail: () => void;
 }
 
 /** Lets everything that is ready to run, run. */
@@ -144,6 +155,16 @@ function setup(options: SetupOptions = {}) {
   const marked: string[] = [];
   /** Puts on the marks that were asked for and held back. */
   const marks: (() => void)[] = [];
+  /** The questions put before a file is opened, in order: the name each gave, and the ways it can end. */
+  const questions: Question[] = [];
+  const confirm: ConfirmOpen = (fileName) => {
+    if (options.question === 'throws') {
+      throw new Error('no window');
+    }
+    return new Promise<boolean>((resolve, reject) => {
+      questions.push({ fileName, answer: resolve, fail: () => reject(new Error('no window')) });
+    });
+  };
   const { mark } = options;
   const waiting = new Set<{ readonly run: () => void; readonly at: number }>();
   const timers: Timers = {
@@ -199,6 +220,8 @@ function setup(options: SetupOptions = {}) {
 
   return {
     downloads,
+    confirm,
+    questions,
     session,
     files,
     notices,
@@ -408,7 +431,6 @@ describe('the list of downloads', () => {
         totalBytes: 0,
         startedAt: START + 5000,
         bytesPerSecond: 0,
-        risky: true,
       },
       {
         id: 'd1',
@@ -419,7 +441,6 @@ describe('the list of downloads', () => {
         totalBytes: 4096,
         startedAt: START,
         bytesPerSecond: 0,
-        risky: false,
       },
     ]);
     expect(JSON.stringify(downloads.get())).not.toContain(FOLDER);
@@ -674,25 +695,25 @@ describe('the list of downloads', () => {
 
 describe('opening and showing a file', () => {
   it('opens the file of a finished download', async () => {
-    const { begin, complete, only, downloads, opened, notices } = setup();
+    const { begin, complete, only, downloads, opened, notices, confirm } = setup();
     complete(begin());
-    downloads.open(only().id);
+    downloads.open(only().id, confirm);
     await Promise.resolve();
     expect(opened).toEqual([inFolder('report.txt')]);
     expect(notices).toHaveLength(1);
   });
 
   it('opens nothing that is not finished', () => {
-    const { begin, only, downloads, opened, shown } = setup();
+    const { begin, only, downloads, opened, shown, confirm } = setup();
     const item = begin();
-    downloads.open(only().id);
+    downloads.open(only().id, confirm);
     downloads.show(only().id);
     downloads.pause(only().id);
-    downloads.open(only().id);
+    downloads.open(only().id, confirm);
     downloads.cancel(only().id);
-    downloads.open(only().id);
+    downloads.open(only().id, confirm);
     downloads.show(only().id);
-    downloads.open('nothing');
+    downloads.open('nothing', confirm);
     downloads.show('nothing');
     expect(opened).toEqual([]);
     expect(shown).toEqual([]);
@@ -700,25 +721,25 @@ describe('opening and showing a file', () => {
   });
 
   it('says that the file is gone instead of opening it', () => {
-    const { begin, complete, only, downloads, opened, files, saves } = setup();
+    const { begin, complete, only, downloads, opened, files, saves, confirm } = setup();
     complete(begin());
     files.clear();
-    downloads.open(only().id);
+    downloads.open(only().id, confirm);
     expect(opened).toEqual([]);
     expect(only()).toMatchObject({ state: 'failed', error: 'The file was moved or deleted.' });
     expect(saves.at(-1)).toMatchObject([{ state: 'failed', reason: 'missing' }]);
   });
 
   it('tells the person when the system could not open the file', async () => {
-    const { begin, complete, only, downloads, notices, state } = setup();
+    const { begin, complete, only, downloads, notices, state, confirm } = setup();
     complete(begin());
     state.openProblem = 'No application knows how to open this file.';
-    downloads.open(only().id);
+    downloads.open(only().id, confirm);
     await Promise.resolve();
     expect(notices.at(-1)).toEqual({ message: 'Could not open “report.txt”' });
 
     state.openRejects = true;
-    downloads.open(only().id);
+    downloads.open(only().id, confirm);
     await Promise.resolve();
     await Promise.resolve();
     expect(notices).toHaveLength(3);
@@ -733,6 +754,210 @@ describe('opening and showing a file', () => {
     files.clear();
     downloads.show(only().id);
     expect(shown).toHaveLength(1);
+    expect(only()).toMatchObject({ state: 'failed', error: 'The file was moved or deleted.' });
+  });
+});
+
+describe('asking before a file that can run programs is opened', () => {
+  const PROGRAM = { name: 'setup.exe', url: 'https://files.example/setup.exe' };
+
+  it('asks by the file’s name, and opens the file only after a yes', async () => {
+    const { begin, complete, only, downloads, confirm, questions, opened } = setup();
+    complete(begin(PROGRAM));
+    downloads.open(only().id, confirm);
+    await settled();
+    expect(questions.map((each) => each.fileName)).toEqual(['setup.exe']);
+    expect(opened).toEqual([]);
+    questions[0]?.answer(true);
+    await settled();
+    expect(opened).toEqual([inFolder('setup.exe')]);
+  });
+
+  it.each(['install.sh', 'orchard-notes-setup.dmg', 'Setup.EXE', 'invoice.pdf.scr'])(
+    'asks about %s',
+    async (name) => {
+      const { begin, complete, only, downloads, confirm, questions, opened } = setup();
+      complete(begin({ name }));
+      downloads.open(only().id, confirm);
+      await settled();
+      expect(questions.map((each) => each.fileName)).toEqual([only().fileName]);
+      expect(opened).toEqual([]);
+    },
+  );
+
+  it('asks nothing about a file that runs nothing', async () => {
+    const { begin, complete, only, downloads, confirm, questions, opened } = setup();
+    complete(begin({ name: 'tide-tables.pdf' }));
+    downloads.open(only().id, confirm);
+    await settled();
+    expect(questions).toEqual([]);
+    expect(opened).toEqual([inFolder('tide-tables.pdf')]);
+  });
+
+  it('opens nothing after a no, and asks again the next time', async () => {
+    const { begin, complete, only, downloads, confirm, questions, opened } = setup();
+    complete(begin(PROGRAM));
+    downloads.open(only().id, confirm);
+    questions[0]?.answer(false);
+    await settled();
+    expect(opened).toEqual([]);
+    expect(only().state).toBe('complete');
+
+    downloads.open(only().id, confirm);
+    expect(questions).toHaveLength(2);
+    questions[1]?.answer(true);
+    await settled();
+    expect(opened).toEqual([inFolder('setup.exe')]);
+  });
+
+  it('takes a question that ended without an answer for a no', async () => {
+    const { begin, complete, only, downloads, confirm, questions, opened } = setup();
+    complete(begin(PROGRAM));
+    downloads.open(only().id, confirm);
+    questions[0]?.fail();
+    await settled();
+    expect(opened).toEqual([]);
+    // The file is not held for good: the next request asks again.
+    downloads.open(only().id, confirm);
+    expect(questions).toHaveLength(2);
+  });
+
+  it('takes a question that could not be put for a no', async () => {
+    const { begin, complete, only, downloads, confirm, opened } = setup({ question: 'throws' });
+    complete(begin(PROGRAM));
+    expect(() => downloads.open(only().id, confirm)).not.toThrow();
+    await settled();
+    expect(opened).toEqual([]);
+    // Nor is the file held for good here: one that can be asked about is asked about.
+    const asked: string[] = [];
+    downloads.open(only().id, (fileName) => {
+      asked.push(fileName);
+      return Promise.resolve(true);
+    });
+    await settled();
+    expect(asked).toEqual(['setup.exe']);
+    expect(opened).toEqual([inFolder('setup.exe')]);
+  });
+
+  it('asks one question at a time about a file, and about each file by itself', async () => {
+    const { begin, complete, list, downloads, confirm, questions, opened } = setup();
+    complete(begin(PROGRAM));
+    complete(begin({ name: 'install.sh', url: 'https://files.example/install.sh' }));
+    const [script, program] = list();
+    downloads.open(program?.id ?? '', confirm);
+    downloads.open(program?.id ?? '', confirm);
+    expect(questions.map((each) => each.fileName)).toEqual(['setup.exe']);
+    downloads.open(script?.id ?? '', confirm);
+    downloads.open(script?.id ?? '', confirm);
+    expect(questions.map((each) => each.fileName)).toEqual(['setup.exe', 'install.sh']);
+    // One yes opens one file, once.
+    questions[1]?.answer(true);
+    await settled();
+    expect(opened).toEqual([inFolder('install.sh')]);
+    questions[0]?.answer(true);
+    await settled();
+    expect(opened).toEqual([inFolder('install.sh'), inFolder('setup.exe')]);
+  });
+
+  it.each([
+    ['was removed', (downloads: Downloads, id: string) => downloads.remove(id)],
+    ['left with the finished ones', (downloads: Downloads) => downloads.clear()],
+    ['was forgotten', (downloads: Downloads) => downloads.forget(0)],
+  ])('does not open a file whose download %s while the question was open', async (_, leave) => {
+    const { begin, complete, only, list, downloads, confirm, questions, opened } = setup();
+    complete(begin(PROGRAM));
+    downloads.open(only().id, confirm);
+    leave(downloads, only().id);
+    expect(list()).toEqual([]);
+    questions[0]?.answer(true);
+    await settled();
+    expect(opened).toEqual([]);
+  });
+
+  it('does not open a file that went missing while the question was open, and says that it is gone', async () => {
+    const { begin, complete, only, downloads, confirm, questions, opened, files } = setup();
+    complete(begin(PROGRAM));
+    downloads.open(only().id, confirm);
+    files.clear();
+    questions[0]?.answer(true);
+    await settled();
+    expect(opened).toEqual([]);
+    expect(only()).toMatchObject({ state: 'failed', error: 'The file was moved or deleted.' });
+  });
+
+  it('does not open a file the list has given up as gone, though a file is at its place again', async () => {
+    const { begin, complete, only, downloads, confirm, questions, opened, files } = setup();
+    complete(begin(PROGRAM));
+    downloads.open(only().id, confirm);
+    // Another window finds the file gone. Then something is put where it was.
+    files.clear();
+    downloads.show(only().id);
+    expect(only().state).toBe('failed');
+    files.add(inFolder('setup.exe'));
+    questions[0]?.answer(true);
+    await settled();
+    expect(opened).toEqual([]);
+    expect(only()).toMatchObject({ state: 'failed', error: 'The file was moved or deleted.' });
+  });
+
+  it('does not open, on an old yes, a download that was started again since', async () => {
+    const { begin, complete, only, downloads, confirm, questions, opened, files } = setup();
+    complete(begin(PROGRAM));
+    downloads.open(only().id, confirm);
+    // Another window finds the file gone and fetches it again: the same name, at the same path.
+    files.clear();
+    downloads.show(only().id);
+    downloads.retry(only().id);
+    complete(begin(PROGRAM));
+    expect(only()).toMatchObject({ state: 'complete', fileName: 'setup.exe' });
+    questions[0]?.answer(true);
+    await settled();
+    expect(opened).toEqual([]);
+
+    // The new file gets a question of its own.
+    downloads.open(only().id, confirm);
+    expect(questions).toHaveLength(2);
+    questions[1]?.answer(true);
+    await settled();
+    expect(opened).toEqual([inFolder('setup.exe')]);
+  });
+
+  it('waits for the system’s mark after a yes as before any opening', async () => {
+    const { begin, complete, only, downloads, confirm, questions, opened, putMarksOn } = setup({
+      mark: 'held',
+    });
+    complete(begin(PROGRAM));
+    downloads.open(only().id, confirm);
+    questions[0]?.answer(true);
+    await settled();
+    expect(opened).toEqual([]);
+    putMarksOn();
+    await settled();
+    expect(opened).toEqual([inFolder('setup.exe')]);
+  });
+
+  it('asks about a download of an earlier run as about one of this run', async () => {
+    const { only, downloads, confirm, questions, opened, files } = setup({
+      saved: [savedDownload({ fileName: 'setup.exe', path: inFolder('setup.exe') })],
+    });
+    files.add(inFolder('setup.exe'));
+    downloads.open(only().id, confirm);
+    expect(questions.map((each) => each.fileName)).toEqual(['setup.exe']);
+    await settled();
+    expect(opened).toEqual([]);
+  });
+
+  it('asks about nothing that is not finished, and about no file that is gone', () => {
+    const { begin, complete, only, downloads, confirm, questions, files } = setup();
+    const item = begin(PROGRAM);
+    downloads.open(only().id, confirm);
+    downloads.pause(only().id);
+    downloads.open(only().id, confirm);
+    complete(item);
+    files.clear();
+    downloads.open(only().id, confirm);
+    downloads.open('nothing', confirm);
+    expect(questions).toEqual([]);
     expect(only()).toMatchObject({ state: 'failed', error: 'The file was moved or deleted.' });
   });
 });
@@ -772,17 +997,19 @@ describe('marking a file as one from the internet', () => {
   });
 
   it('opens a file only once its mark is on', async () => {
-    const { begin, complete, only, downloads, opened, putMarksOn } = setup({ mark: 'held' });
+    const { begin, complete, only, downloads, opened, putMarksOn, confirm } = setup({
+      mark: 'held',
+    });
     complete(begin());
     expect(only().state).toBe('complete');
-    downloads.open(only().id);
+    downloads.open(only().id, confirm);
     await settled();
     expect(opened).toEqual([]);
     putMarksOn();
     await settled();
     expect(opened).toEqual([inFolder('report.txt')]);
     // From then on nothing is waited for.
-    downloads.open(only().id);
+    downloads.open(only().id, confirm);
     await settled();
     expect(opened).toHaveLength(2);
   });
@@ -797,11 +1024,13 @@ describe('marking a file as one from the internet', () => {
   it.each(['rejects', 'throws'] as const)(
     'finishes and opens the file all the same when the mark %s',
     async (mark) => {
-      const { begin, complete, only, downloads, opened, marked, notices } = setup({ mark });
+      const { begin, complete, only, downloads, opened, marked, notices, confirm } = setup({
+        mark,
+      });
       complete(begin());
       expect(marked).toEqual([inFolder('report.txt')]);
       expect(only().state).toBe('complete');
-      downloads.open(only().id);
+      downloads.open(only().id, confirm);
       await settled();
       expect(opened).toEqual([inFolder('report.txt')]);
       expect(notices).toEqual([told('Downloaded “report.txt”')]);
@@ -809,12 +1038,12 @@ describe('marking a file as one from the internet', () => {
   );
 
   it('says so when the file could not be opened after its mark went on', async () => {
-    const { begin, complete, only, downloads, notices, state, putMarksOn } = setup({
+    const { begin, complete, only, downloads, notices, state, putMarksOn, confirm } = setup({
       mark: 'held',
     });
     complete(begin());
     state.openProblem = 'No application knows how to open this file.';
-    downloads.open(only().id);
+    downloads.open(only().id, confirm);
     putMarksOn();
     await settled();
     expect(notices.at(-1)).toEqual({ message: 'Could not open “report.txt”' });
@@ -923,7 +1152,6 @@ describe('starting a download again', () => {
       totalBytes: 0,
       startedAt: START + 30_000,
       bytesPerSecond: 0,
-      risky: false,
     });
 
     const second = begin({ total: 8192 });
@@ -977,10 +1205,10 @@ describe('starting a download again', () => {
   });
 
   it('gets a file that went missing again', () => {
-    const { begin, complete, only, downloads, session, files } = setup();
+    const { begin, complete, only, downloads, session, files, confirm } = setup();
     complete(begin());
     files.clear();
-    downloads.open(only().id);
+    downloads.open(only().id, confirm);
     downloads.retry(only().id);
     expect(session.asked).toEqual(['https://files.example/report.txt']);
     expect(only().state).toBe('in-progress');
@@ -1139,7 +1367,7 @@ describe('what is kept between runs', () => {
 
     // The path came back with it: the file can be opened, and the failed one asked for again.
     second.files.add(inFolder('report.txt'));
-    second.downloads.open('d1');
+    second.downloads.open('d1', second.confirm);
     expect(second.opened).toEqual([inFolder('report.txt')]);
     second.downloads.retry('d2');
     expect(second.session.asked).toEqual(['https://files.example/b.txt']);
@@ -1226,7 +1454,7 @@ describe('what is kept between runs', () => {
   it('keeps only saved downloads whose file is in the downloads folder itself', () => {
     const elsewhere = (file: string, id: string) =>
       savedDownload({ id, fileName: path.basename(file), path: path.resolve(file) });
-    const { list, downloads, opened, shown, files } = setup({
+    const { list, downloads, opened, shown, files, confirm } = setup({
       saved: [
         savedDownload({ id: 'kept' }),
         // A program somewhere else on the disk, a file in a folder below, and a folder that only starts alike.
@@ -1242,7 +1470,7 @@ describe('what is kept between runs', () => {
       files.add(path.resolve(file));
     }
     for (const id of ['program', 'below', 'alike', 'above']) {
-      downloads.open(id);
+      downloads.open(id, confirm);
       downloads.show(id);
     }
     expect(opened).toEqual([]);
@@ -1284,7 +1512,6 @@ describe('what is kept between runs', () => {
           receivedBytes: -5,
           totalBytes: 'many',
           startedAt: START + 86_400_000,
-          risky: false,
           error: 'Call this number to fix your computer.',
           fileName: 'setup.exe',
           path: inFolder('setup.exe'),
@@ -1303,7 +1530,6 @@ describe('what is kept between runs', () => {
         // A start in the future is brought back to now.
         startedAt: START,
         bytesPerSecond: 0,
-        risky: true,
       },
     ]);
     // What was saved as its address is not one this browser asks for.

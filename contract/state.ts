@@ -5,6 +5,7 @@
 import type {
   OriBookmark,
   OriDownload,
+  OriFindSearching,
   OriPermissionKind,
   OriSecurityState,
   OriTabData,
@@ -78,7 +79,7 @@ export interface FindState {
    * - `page`: the tab went to another page, which is searched once it has loaded.
    * "No matches" is true only once this is `false`.
    */
-  readonly searching: false | 'query' | 'page';
+  readonly searching: OriFindSearching;
 }
 
 /** One tab. `OriTabData` is what the tab strip renders; the rest drives the toolbar and the page area. */
@@ -103,6 +104,14 @@ export interface TabsState {
   readonly canReopenClosed: boolean;
 }
 
+export interface FullscreenNotice {
+  /**
+   * Whose page has the screen, as an origin: the tab's own site (`https://example.com`), `file://` for a file on
+   * the computer, `null` for a page that has none (`about:blank`).
+   */
+  readonly origin: string | null;
+}
+
 export interface WindowState {
   readonly platform: OrielPlatform;
   readonly private: boolean;
@@ -110,6 +119,20 @@ export interface WindowState {
   readonly fullscreen: boolean;
   /** A page is in HTML fullscreen (a video, for example) and covers the whole window. */
   readonly pageFullscreen: boolean;
+  /**
+   * The person is being told that a page has the whole screen, and how to get it back: the notice is up from
+   * the moment the page takes the screen until the person's next key or pointer press. `null`: no notice.
+   *
+   * While it is up, the window UI's view is no larger than the notice and lies above the page, and the UI draws
+   * the notice and nothing else.
+   */
+  readonly fullscreenNotice: FullscreenNotice | null;
+  /**
+   * Counts the changes of the window UI's view between the window's size and the notice's. Main makes each
+   * change behind a page that covers the view, and brings the view into sight again when the UI has answered
+   * the count: it has drawn itself for it (`layout:drawn`).
+   */
+  readonly viewChange: number;
   /** Width the window controls take at each end of the title bar, in CSS pixels. Both are 0 in fullscreen. */
   readonly titleBar: { readonly start: number; readonly end: number };
   /**
@@ -129,8 +152,6 @@ export interface DownloadState extends OriDownload {
   readonly startedAt: number;
   /** Bytes per second right now; 0 when nothing is arriving. */
   readonly bytesPerSecond: number;
-  /** The file can run code when opened, so the UI asks before opening it. */
-  readonly risky: boolean;
 }
 
 export interface DownloadsState {
@@ -144,10 +165,10 @@ export type Prompt =
       readonly kind: 'permission';
       readonly id: string;
       readonly tabId: string;
-      /** `https://example.com`: who is asking. */
+      /** `https://example.com`: who is asking. `file://` for a page opened from a file. */
       readonly origin: string;
       readonly permission: OriPermissionKind;
-      /** `false` in a private window: nothing is remembered there. */
+      /** `false` in a private window and for a page opened from a file: no answer is kept for either. */
       readonly rememberable: boolean;
     }
   | {
@@ -191,7 +212,7 @@ export type PermissionSetting = 'allow' | 'block';
 
 /** What one site has been allowed or refused. A permission that is absent is asked for each time. */
 export interface SitePermissions {
-  /** `https://example.com`, or `file://` for every local file. */
+  /** `https://example.com`. Never a local file: a page opened from one is asked each time. */
   readonly origin: string;
   readonly grants: { readonly [K in OriPermissionKind]?: PermissionSetting };
 }

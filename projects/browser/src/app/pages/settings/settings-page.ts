@@ -14,9 +14,11 @@ import {
 import { form, FormField, FormRoot, submit, type ValidationError } from '@angular/forms/signals';
 import { MatButton } from '@angular/material/button';
 import { MatError, MatFormField, MatHint, MatLabel } from '@angular/material/form-field';
+import { MatIcon } from '@angular/material/icon';
 import { MatInput } from '@angular/material/input';
 import { MatOption, MatSelect } from '@angular/material/select';
 import {
+  internalUrl,
   SEARCH_ENGINE_IDS,
   SEARCH_ENGINES,
   SETTING_NAMES,
@@ -24,12 +26,12 @@ import {
   type Settings,
   type TabState,
 } from '@oriel/contract';
-import { OriKeys, OriShortcut, OriThemePicker } from 'oriel-ui';
+import { OriKeys, OriOpensToChoose, OriShortcut, OriThemePicker } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { UiCommands } from '../../commands/ui-commands';
 import { Confirm } from '../../shared/confirm';
-import { OpensToChoose } from '../../shared/opens-to-choose';
 import { PageHeading } from '../../shared/page-heading';
+import { PageLink } from '../../shared/page-link';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
 import {
@@ -65,7 +67,7 @@ let nextId = 0;
 /**
  * The Settings page: a form over a copy of the settings the main process holds. A switch or a choice is saved
  * the moment it changes, a text field when the person leaves it or presses Enter. Under the form are the
- * answers remembered for sites, the versions, and the way back to the defaults.
+ * answers remembered for sites, the versions and the licences, and the way back to the defaults.
  */
 @Component({
   selector: 'ori-settings-page',
@@ -77,15 +79,17 @@ let nextId = 0;
     MatError,
     MatFormField,
     MatHint,
+    MatIcon,
     MatInput,
     MatLabel,
     MatOption,
     MatSelect,
     OnDeviceAi,
-    OpensToChoose,
     OriKeys,
+    OriOpensToChoose,
     OriShortcut,
     OriThemePicker,
+    PageLink,
     SettingsSwitch,
     SitePermissionList,
   ],
@@ -113,6 +117,8 @@ export class SettingsPage {
     name: id === 'custom' ? 'Custom' : SEARCH_ENGINES[id].name,
   }));
   protected readonly clearDataKeys = computed(() => this.commands.keys('data.clear'));
+  /** The Licences page, under "About Oriel". It has no command: the link is the way there. */
+  protected readonly licencesUrl = internalUrl('licences');
 
   /**
    * The settings whose value on this page is the person's own for now: text they are typing or that has a

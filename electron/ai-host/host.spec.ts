@@ -518,6 +518,57 @@ describe('the host', () => {
     expect(made.posted.at(-1)).toEqual({ type: 'engine', state: 'failed', problem: 'model' });
   });
 
+  it('puts the model in memory when main asks it to, after asking whether it may read the file', async () => {
+    const scripted = createScriptedEngine({ wait: () => Promise.resolve() });
+    const load = vi.spyOn(scripted, 'load');
+    const made = setup(scripted);
+    await made.host.start();
+    made.host.receive({ type: 'config', model: MODEL });
+    made.posted.length = 0;
+    made.hold();
+    made.host.receive({ type: 'warm' });
+    await settle();
+    // The engine has read nothing: the question is with main.
+    expect(made.posted).toEqual([{ type: 'load', id: expect.any(Number) as number }]);
+    expect(load).not.toHaveBeenCalled();
+    made.host.receive({ type: 'answer', id: made.own[0]?.id, allowed: true });
+    await settle();
+    expect(load).toHaveBeenCalledWith(MODEL);
+    // It is nobody's work: no site is named for it.
+    expect(made.posted.slice(1)).toEqual([{ type: 'warmed', ok: true }]);
+  });
+
+  it('answers main no when it has no model to put in memory, or may not read its file', async () => {
+    const none = setup();
+    await none.host.start();
+    none.posted.length = 0;
+    none.host.receive({ type: 'warm' });
+    await settle();
+    expect(none.posted).toEqual([{ type: 'warmed', ok: false }]);
+
+    const refused = await running();
+    refused.hold();
+    refused.host.receive({ type: 'warm' });
+    await settle();
+    refused.host.receive({ type: 'answer', id: refused.own[0]?.id, allowed: false });
+    await settle();
+    expect(refused.posted.at(-1)).toEqual({ type: 'warmed', ok: false });
+  });
+
+  it('answers main no, and says that the model failed, when the file cannot be loaded', async () => {
+    const scripted = createScriptedEngine({ wait: () => Promise.resolve() });
+    const made = setup({ ...scripted, load: () => Promise.reject(new Error('no model')) });
+    await made.host.start();
+    made.host.receive({ type: 'config', model: MODEL });
+    made.posted.length = 0;
+    made.host.receive({ type: 'warm' });
+    await settle();
+    expect(made.posted.filter((message) => message.type !== 'load')).toEqual([
+      { type: 'engine', state: 'failed', problem: 'model' },
+      { type: 'warmed', ok: false },
+    ]);
+  });
+
   it('drops what is no message of main’s', async () => {
     const made = await running();
     const wrong: unknown[] = [

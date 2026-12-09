@@ -7,6 +7,7 @@ Three standalone, pure pipes for the things a browser shows all day.
 | `oriDisplayUrl` | `{{ 'https://www.docs.example/guide?tab=forms' \| oriDisplayUrl }}` | `docs.example/guide?tab=forms` |
 | `oriDisplayUrl: 'host'` | `{{ url \| oriDisplayUrl: 'host' }}` | `docs.example` |
 | `oriBytes` | `{{ 4200000 \| oriBytes }}` | `4.2 MB` (locale-aware, `LOCALE_ID`) |
+| `oriBytes` | `{{ 999 \| oriBytes }}` | `999 bytes`. Whole bytes are spelt out: `0 bytes`, `1 byte` |
 | `oriKeys` | `{{ 'Mod+Shift+T' \| oriKeys }}` | `Ctrl+Shift+T` / `⇧⌘T` |
 
 ## Rules
