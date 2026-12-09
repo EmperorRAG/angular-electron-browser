@@ -133,8 +133,9 @@ test.describe('the Licences page', () => {
     await expect(oriel).toHaveAttribute('aria-expanded', 'true');
     const region = ui.getByRole('region', { name: /^Oriel/ });
     await expect(region.locator('.licences__text')).toContainText('Copyright (c) 2026 EmperorRAG');
-    // As the file has it, line by line: the text is drawn as it is, never as markup.
-    const license = readFileSync(path.join(ROOT, 'LICENSE'), 'utf8').trim();
+    // As the file has it, line by line: the text is drawn as it is, never as markup. The build writes every
+    // text with plain line ends, and a checkout on Windows may end this file's lines the Windows way.
+    const license = readFileSync(path.join(ROOT, 'LICENSE'), 'utf8').replace(/\r\n?/g, '\n').trim();
     expect(await region.locator('.licences__text').textContent()).toBe(license);
   });
 

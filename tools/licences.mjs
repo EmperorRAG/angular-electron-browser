@@ -27,7 +27,9 @@
 // Chromium's credits are Electron's dist/LICENSES.chromium.html, copied with three changes: `lang` on <html>, the
 // two style sheets that load only in Chrome taken out, and one <style> that makes the document readable without
 // them. Each thing changed must be there as expected, or the build stops: an Electron upgrade that changes the
-// file is looked at, not passed on half changed. Beside the copy goes its pin, credits.json: the copy's size and
+// file is looked at, not passed on half changed. Electron's build for Windows ends the document's lines as
+// Windows does, the others as Unix does: the copy has Unix's on every system, so the same document is looked
+// for and written everywhere. Beside the copy goes its pin, credits.json: the copy's size and
 // its SHA-256. The main process gives a tab the document only while it is the pinned one
 // (electron/main/licences/credits.ts), and a package keeps the pin inside its archive and the document beside it
 // (tools/package.mjs). Without Electron's binary (node_modules/electron/dist), as in CI's build job, the list is
@@ -577,9 +579,11 @@ const count = (text, part) => text.split(part).length - 1;
 
 /**
  * The copy of Chromium's credits that Oriel shows, and how many projects they name. Fails when the document is
- * not exactly as expected, before or after the change.
+ * not exactly as expected, before or after the change. `source` is the document as Electron ships it, whose
+ * lines end as its system ends them: the copy's end as Unix ends them.
  */
-export function creditsCopy(html) {
+export function creditsCopy(source) {
+  const html = source.replace(/\r\n?/g, '\n');
   const problems = [];
   const once = (part, what) => {
     const times = count(html, part);
