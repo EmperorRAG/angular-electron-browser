@@ -94,12 +94,36 @@
 //                             `slow` serves every file at 4 KiB a second. Any other name is a 404
 //   /packs/<run>/requests     the requests of that run as JSON, oldest first: [{"path": "de-en.model.zst",
 //                             "range": "bytes=100-" or null}]
+//   /pictures/<page>?run=<run>
+//                             pages for picture translation, in Japanese, whose pictures are drawn for the reader that
+//                             answers by rule (`electron/engines/reader-scripted.ts`). PICTURE_PAGES below lists them
+//                             and what each is for. <run> (letters, digits, _ and -, as a test picks it) is put into the
+//                             address of every picture, so that the requests of one test are kept apart
+//   /pictures/img/<name>.png?run=<run>
+//                             a PNG this server draws: white, with rectangles of the reader's key colours. DRAWINGS
+//                             below has each name's size and rectangles. `secret.png` answers 403 unless the request
+//                             carries the cookie `pictures=1` or a `Referer` of this site under either of its names
+//   /pictures/info            DRAWINGS as JSON: {"<name>": {"width", "height", "regions": [{"colour", "x", "y", "w",
+//                             "h"}]}}
+//   /pictures/cookie-set      sets the cookie `pictures=1; Path=/; SameSite=None; Secure`
+//   /pictures/requests?run=<run>
+//                             the requests for pictures of that run as JSON, oldest first: [{"name": "three.png",
+//                             "host", "cookie", "referer", "accept", "acceptEncoding", "userAgent", "fetchDest"}], each
+//                             header null when the request had none
+//   /readers/info             {"<id>": {"file", "sizeBytes", "sha256"}} of the four files of the tests' picture reader
+//                             for Japanese (`ja.detector`, `ja.encoder`, `ja.decoder`, `ja.vocab`): made from a fixed
+//                             seed, no model
+//   /readers/<run>/<file>     a reader's file by its name on the disk (`ja.detector.onnx`, `ja.vocab.txt`), with
+//                             `Range` (206, or 416 past the end). A run whose id starts with `wrong` serves the detector
+//                             with one byte changed: only the hash tells. One whose id starts with `slow` serves every
+//                             file at 4 KiB a second. Any other name is a 404
+//   /readers/<run>/requests   the requests of that run as JSON, oldest first: [{"path": "ja.vocab.txt", "range"}]
 //   anything else             404, "Not found"
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { zstdCompressSync } from 'node:zlib';
+import { crc32, deflateSync, zstdCompressSync } from 'node:zlib';
 
 export const FIXTURE_PORT = Number(process.env.ORIEL_FIXTURE_PORT ?? 4310);
 
@@ -1066,6 +1090,370 @@ function packRoute({ request, response, url }) {
   }
 }
 
+// -------------------------------------------------------------------------------------------------------------
+// Pictures, for picture translation.
+
+/**
+ * The colours the reader that answers by rule reads, each channel above 250 or under 6, and what it reads in each:
+ * red `こんにちは` (the tests' engine makes it "hello"), green `世界` ("world"), blue `猫` ("cat"), yellow
+ * `<b>猫</b>` (markup, which must arrive as text), cyan `猫` after 1.5 seconds, and magenta a read that fails.
+ */
+const KEY_COLOURS = {
+  red: [255, 0, 0],
+  green: [0, 255, 0],
+  blue: [0, 0, 255],
+  yellow: [255, 255, 0],
+  cyan: [0, 255, 255],
+  magenta: [255, 0, 255],
+};
+
+/**
+ * The pictures this server draws, by name: white, with one rectangle of each key colour named. The reader that
+ * answers by rule reads each rectangle as one line, so a picture's lines are known before it is read. Rectangles
+ * of one picture lie in bands of their own, so that every reading order puts them from the top.
+ */
+const DRAWINGS = {
+  // "hello", "world", "cat".
+  three: {
+    width: 480,
+    height: 360,
+    regions: [
+      { colour: 'red', x: 60, y: 30, w: 360, h: 80 },
+      { colour: 'green', x: 60, y: 140, w: 360, h: 80 },
+      { colour: 'blue', x: 60, y: 250, w: 360, h: 80 },
+    ],
+  },
+  // "world".
+  green: { width: 240, height: 180, regions: [{ colour: 'green', x: 40, y: 50, w: 160, h: 80 }] },
+  // "<b>cat</b>", which is text.
+  markup: {
+    width: 480,
+    height: 240,
+    regions: [{ colour: 'yellow', x: 60, y: 60, w: 360, h: 120 }],
+  },
+  // "cat", 1.5 seconds a picture.
+  slow: { width: 320, height: 240, regions: [{ colour: 'cyan', x: 40, y: 60, w: 240, h: 120 }] },
+  // The reader fails.
+  crash: {
+    width: 320,
+    height: 240,
+    regions: [{ colour: 'magenta', x: 40, y: 60, w: 240, h: 120 }],
+  },
+  // "hello", for whoever may fetch it.
+  secret: { width: 320, height: 240, regions: [{ colour: 'red', x: 40, y: 60, w: 240, h: 120 }] },
+  // Too small to be read: 64 pixels each way.
+  small: { width: 64, height: 64, regions: [{ colour: 'red', x: 8, y: 8, w: 48, h: 48 }] },
+  // Ten times as long as it is wide: a strip, which is not read.
+  strip: { width: 200, height: 2000, regions: [{ colour: 'red', x: 20, y: 100, w: 160, h: 200 }] },
+};
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** One chunk of a PNG: its length, its type, its data and the CRC of type and data. */
+function pngChunk(type, data) {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(data.length, 0);
+  head.write(type, 4, 'latin1');
+  const tail = Buffer.alloc(4);
+  tail.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0);
+  return Buffer.concat([head, data, tail]);
+}
+
+/** A drawing as a PNG: 8-bit RGB, no filter, no interlace. */
+function drawPng({ width, height, regions }) {
+  const row = 1 + width * 3;
+  // White, and each row's filter byte (0, none) at its start.
+  const pixels = Buffer.alloc(row * height, 0xff);
+  for (let y = 0; y < height; y++) {
+    pixels[y * row] = 0;
+  }
+  for (const { colour, x, y, w, h } of regions) {
+    const [red, green, blue] = KEY_COLOURS[colour];
+    for (let line = y; line < y + h; line++) {
+      for (let column = x; column < x + w; column++) {
+        const at = line * row + 1 + column * 3;
+        pixels[at] = red;
+        pixels[at + 1] = green;
+        pixels[at + 2] = blue;
+      }
+    }
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8; // bits a channel
+  header[9] = 2; // RGB; compression, filter and interlace stay 0
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', deflateSync(pixels)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+/** Each drawing's PNG, by name, made the first time it is asked for. */
+const PNGS = new Map();
+function pngOf(name) {
+  if (!PNGS.has(name)) {
+    PNGS.set(name, drawPng(DRAWINGS[name]));
+  }
+  return PNGS.get(name);
+}
+
+/** A run id as tests pick them, or `null` for anything else. */
+const runOf = (url) => {
+  const run = url.searchParams.get('run') ?? '';
+  return /^[\w-]{1,64}$/.test(run) ? run : null;
+};
+
+/**
+ * `<img>` of a drawing at its own size, with the run in its address: from this site, or from `host` (`http://…`).
+ * `n` makes the address of each copy of one drawing its own.
+ */
+function drawing(name, run, { id, host = '', n } = {}) {
+  const { width, height } = DRAWINGS[name];
+  const query = [run === null ? '' : `run=${run}`, n === undefined ? '' : `n=${n}`]
+    .filter(Boolean)
+    .join('&');
+  const src = `${host}/pictures/img/${name}.png${query ? `?${query}` : ''}`;
+  return `<img id="${id}" src="${src}" width="${width}" height="${height}" alt="">`;
+}
+
+/** A Japanese page of pictures, with the text a page translation changes: "cat、hello、world。". */
+const picturesIn = (body) =>
+  pageIn('ja', 'こんにちは、世界。', `<p id="cat">猫、こんにちは、世界。</p>${body}`);
+
+/** Draws `three`'s rectangles on the canvas `#drawn`: what the page draws, the page itself may read. */
+const CANVAS_SCRIPT = `
+  const canvas = document.getElementById('drawn');
+  const context = canvas.getContext('2d');
+  const colours = ${JSON.stringify(KEY_COLOURS)};
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  for (const { colour, x, y, w, h } of ${JSON.stringify(DRAWINGS.three.regions)}) {
+    context.fillStyle = 'rgb(' + colours[colour].join(', ') + ')';
+    context.fillRect(x, y, w, h);
+  }
+`;
+
+/**
+ * The pages for picture translation, by name: each makes its page for a run, with `other` the address of this site
+ * under its other name. All but `canvas` are declared Japanese. What each picture reads is in DRAWINGS.
+ */
+const PICTURE_PAGES = {
+  // Two pictures of the page's own site, one of them in a <picture>, and two that are not read: one too small,
+  // one a strip. Read: `#first` "hello", "world", "cat", and `#second` "world".
+  own: (run) =>
+    picturesIn(
+      `<p>${drawing('three', run, { id: 'first' })}</p>` +
+        `<p>${drawing('small', run, { id: 'small' })}</p>` +
+        `<p><picture id="framed">${drawing('green', run, { id: 'second' })}</picture></p>` +
+        `<p>${drawing('strip', run, { id: 'strip' })}</p>`,
+    ),
+  // One picture from the other name, another site: the page may show it, not read it. Main fetches it again.
+  cross: (run, other) =>
+    picturesIn(`<p>${drawing('three', run, { id: 'first', host: other })}</p>`),
+  // A picture of the page's site, and one of the other name that its server gives only with the cookie, or to a
+  // page of this site: main's fetch carries neither, so it is skipped and counted.
+  cookie: (run, other) =>
+    picturesIn(
+      `<p>${drawing('three', run, { id: 'first' })}</p>` +
+        `<p>${drawing('secret', run, { id: 'secret', host: other })}</p>`,
+    ),
+  // No language declared and no kana: Oriel cannot tell it. Its canvas is drawn as `three`.
+  canvas: () =>
+    pageIn(
+      null,
+      'Canvas',
+      '<p>The picture below is drawn by the page.</p>' +
+        '<p><canvas id="drawn" width="480" height="360"></canvas></p>' +
+        `<script>${CANVAS_SCRIPT}</script>`,
+    ),
+  // `three` under the strictest policy a page of pictures can have (the route sends it).
+  strict: (run) => picturesIn(`<p>${drawing('three', run, { id: 'first' })}</p>`),
+  // "<b>cat</b>".
+  markup: (run) => picturesIn(`<p>${drawing('markup', run, { id: 'first' })}</p>`),
+  // Six pictures that take 1.5 seconds each.
+  slow: (run) =>
+    picturesIn(
+      Array.from(
+        { length: 6 },
+        (_, index) => `<p>${drawing('slow', run, { id: `slow-${index + 1}`, n: index + 1 })}</p>`,
+      ).join(''),
+    ),
+  // A picture the reader fails on.
+  crash: (run) => picturesIn(`<p>${drawing('crash', run, { id: 'first' })}</p>`),
+  // Thirty pictures: more than one press reads.
+  many: (run) =>
+    picturesIn(
+      Array.from(
+        { length: 30 },
+        (_, index) => `<p>${drawing('green', run, { id: `many-${index + 1}`, n: index + 1 })}</p>`,
+      ).join(''),
+    ),
+  // No picture that is read: only one too small.
+  empty: (run) => picturesIn(`<p>${drawing('small', run, { id: 'small' })}</p>`),
+};
+
+/** The requests of each run for pictures, by run id. Both listeners share them. */
+const PICTURE_REQUESTS = new Map();
+
+/** Whether a request for `secret.png` may have it: with the cookie, or from a page of this site. */
+function mayHaveSecret(request) {
+  const cookies = (request.headers.cookie ?? '').split(';').map((each) => each.trim());
+  if (cookies.includes('pictures=1')) {
+    return true;
+  }
+  const from = URL.parse(request.headers.referer ?? '');
+  const port = String(request.socket.localPort);
+  return (
+    from !== null &&
+    from.protocol === 'http:' &&
+    from.port === port &&
+    ['127.0.0.1', 'localhost', '[::1]'].includes(from.hostname)
+  );
+}
+
+/** A drawing as a PNG, its request noted under its run. */
+function servePicture(request, response, name, run) {
+  if (!Object.hasOwn(DRAWINGS, name)) {
+    send(response, 404, page('Not found'));
+    return;
+  }
+  if (run !== null) {
+    const log = PICTURE_REQUESTS.get(run) ?? [];
+    PICTURE_REQUESTS.set(run, log);
+    const header = (key) => request.headers[key] ?? null;
+    log.push({
+      name: `${name}.png`,
+      host: header('host'),
+      cookie: header('cookie'),
+      referer: header('referer'),
+      accept: header('accept'),
+      acceptEncoding: header('accept-encoding'),
+      userAgent: header('user-agent'),
+      fetchDest: header('sec-fetch-dest'),
+    });
+  }
+  if (name === 'secret' && !mayHaveSecret(request)) {
+    send(response, 403, page('Forbidden'));
+    return;
+  }
+  const png = pngOf(name);
+  sendFile(response, 'image/png', png, { 'content-length': png.length });
+}
+
+/** A page of PICTURE_PAGES for its run, with this site's other name. */
+function servePicturePage(request, response, name, run) {
+  if (!Object.hasOwn(PICTURE_PAGES, name)) {
+    send(response, 404, page('Not found'));
+    return;
+  }
+  const other = (request.headers.host ?? '').startsWith('localhost') ? '127.0.0.1' : 'localhost';
+  const html = PICTURE_PAGES[name](run, `http://${other}:${request.socket.localPort}`);
+  const policy = { 'content-security-policy': "default-src 'none'; img-src 'self'" };
+  send(response, 200, html, name === 'strict' ? policy : {});
+}
+
+/** Everything under /pictures/: the pages, the pictures, what was asked, the cookie. */
+function pictureRoute({ request, response, url }) {
+  const run = runOf(url);
+  const picture = /^\/pictures\/img\/(\w{1,32})\.png$/.exec(url.pathname);
+  if (picture) {
+    servePicture(request, response, picture[1], run);
+  } else if (url.pathname === '/pictures/info') {
+    sendJson(response, DRAWINGS);
+  } else if (url.pathname === '/pictures/requests') {
+    sendJson(response, (run && PICTURE_REQUESTS.get(run)) ?? []);
+  } else if (url.pathname === '/pictures/cookie-set') {
+    send(response, 200, page('Cookie set', '<p>This site has the cookie for its pictures.</p>'), {
+      'set-cookie': 'pictures=1; Path=/; SameSite=None; Secure',
+    });
+  } else {
+    servePicturePage(request, response, url.pathname.slice('/pictures/'.length), run);
+  }
+}
+
+/** The tests' picture reader for Japanese: each file's id, its name on the disk and its length. */
+const READER_FILES = [
+  { id: 'ja.detector', file: 'ja.detector.onnx', length: 48 * KIB },
+  { id: 'ja.encoder', file: 'ja.encoder.onnx', length: 64 * KIB },
+  { id: 'ja.decoder', file: 'ja.decoder.onnx', length: 32 * KIB },
+  { id: 'ja.vocab', file: 'ja.vocab.txt', length: 8 * KIB },
+];
+/** The requests of each run for a reader's files, by run id. Both listeners share them. */
+const READER_REQUESTS = new Map();
+
+let readerBytes;
+/**
+ * Each file of the reader by its name on the disk, made the first time it is asked for: bytes from a fixed seed,
+ * and for the vocabulary one made-up token a line. No model, nothing ONNX Runtime could load.
+ */
+function readerFiles() {
+  readerBytes ??= new Map(
+    READER_FILES.map(({ id, file, length }, index) => {
+      const bytes = file.endsWith('.txt')
+        ? Buffer.from(
+            Array.from({ length: length / 8 }, (_, at) => `tok${String(at).padStart(4, '0')}`).join(
+              '\n',
+            ) + '\n',
+          ).subarray(0, length)
+        : seededBytes(0x52454144 + index, length);
+      return [file, { id, bytes }];
+    }),
+  );
+  return readerBytes;
+}
+
+/** The bytes a run serves for a reader's file: in a run whose id starts with `wrong`, the detector's has one changed. */
+function readerBytesFor(run, file, bytes) {
+  if (!run.startsWith('wrong') || !file.endsWith('.detector.onnx')) {
+    return bytes;
+  }
+  const changed = Buffer.from(bytes);
+  changed[changed.length >> 1] ^= 0xff;
+  return changed;
+}
+
+/** Everything under /readers/: what the files are, a file, and what a run asked. */
+function readerRoute({ request, response, url }) {
+  if (url.pathname === '/readers/info') {
+    const info = [...readerFiles()].map(([file, { id, bytes }]) => [
+      id,
+      { file, sizeBytes: bytes.length, sha256: sha256(bytes) },
+    ]);
+    sendJson(response, Object.fromEntries(info));
+    return;
+  }
+  const found = /^\/readers\/([\w-]{1,64})\/(?:(requests)|([\w.-]{1,64}))$/.exec(url.pathname);
+  if (!found) {
+    send(response, 404, page('Not found'));
+    return;
+  }
+  const [, run, requests, name] = found;
+  if (requests) {
+    sendJson(response, READER_REQUESTS.get(run) ?? []);
+    return;
+  }
+  const log = READER_REQUESTS.get(run) ?? [];
+  READER_REQUESTS.set(run, log);
+  log.push({ path: name, range: request.headers.range ?? null });
+  const file = readerFiles().get(name);
+  if (!file) {
+    send(response, 404, page('Not found'));
+    return;
+  }
+  const body = headForRange(request, response, readerBytesFor(run, name, file.bytes));
+  if (!body) {
+    return;
+  }
+  if (run.startsWith('slow')) {
+    trickleBytes(response, body, 512, 125);
+  } else {
+    response.end(body);
+  }
+}
+
 export function createFixtureServer() {
   return http.createServer((request, response) => {
     const url = URL.parse(request.url ?? '/', `http://127.0.0.1:${FIXTURE_PORT}`);
@@ -1083,6 +1471,14 @@ export function createFixtureServer() {
     }
     if (url.pathname.startsWith('/packs/')) {
       packRoute({ request, response, url });
+      return;
+    }
+    if (url.pathname.startsWith('/pictures/')) {
+      pictureRoute({ request, response, url });
+      return;
+    }
+    if (url.pathname.startsWith('/readers/')) {
+      readerRoute({ request, response, url });
       return;
     }
     const route = ROUTES[url.pathname];
