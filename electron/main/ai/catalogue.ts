@@ -181,11 +181,14 @@ export function pickModel(offered: readonly OfferedModel[]): OfferedModel | null
 }
 
 /**
- * The models that may check a translated page (`checks.ts`): Google's Gemma 4 E4B. A check is work of Oriel's
- * own on text of pages the person never allowed for the model, so it is given only to a model whose tokenizer
- * and turns were read for it: E4B's, as the catalogue pins it.
+ * The models that may check a translated page (`checks.ts`): Google's Gemma 4 E4B and E2B. A check is work of
+ * Oriel's own on text of pages the person never allowed for the model, so it is given only to a model whose
+ * tokenizer and turns were read for it: E4B's file as the catalogue pins it, read whole for the markers on
+ * 9 December 2026. E2B's header, as the catalogue pins it, holds E4B's tokenizer byte for byte (every
+ * `tokenizer.*` entry: tokens, their types and scores, the merges, the chat template and the special ids), so
+ * what was read of E4B's holds for it. A model joins this list only after the same reading.
  */
-export const CHECK_MODEL_IDS: readonly string[] = ['gemma-4-e4b'];
+export const CHECK_MODEL_IDS: readonly string[] = ['gemma-4-e4b', 'gemma-4-e2b'];
 
 /**
  * Whether the model in use may check a translated page: it is one of `CHECK_MODEL_IDS`, written in Gemma 4's

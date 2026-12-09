@@ -592,17 +592,19 @@ describe('isCheckModel', () => {
     throw new Error('the catalogue lists E4B, E4B Heretic and E2B');
   }
 
-  it('is Google’s Gemma 4 E4B as Oriel’s catalogue pins it', () => {
+  it('is Google’s Gemma 4 E4B or E2B as Oriel’s catalogue pins it', () => {
     expect(isCheckModel(e4b, CATALOGUE)).toBe(true);
+    // E2B's tokenizer is E4B's, byte for byte.
+    expect(isCheckModel(e2b, CATALOGUE)).toBe(true);
   });
 
   it('is no model when none is in use', () => {
     expect(isCheckModel(null, CATALOGUE)).toBe(false);
   });
 
-  it('is never E4B Heretic, nor E2B', () => {
+  it('is never E4B Heretic', () => {
     expect(isCheckModel(heretic, CATALOGUE)).toBe(false);
-    expect(isCheckModel(e2b, CATALOGUE)).toBe(false);
+    expect(isCheckModel({ ...heretic, pick: 'auto' }, CATALOGUE)).toBe(false);
   });
 
   it('is never a file the person added, whatever it says of itself', () => {
@@ -616,8 +618,9 @@ describe('isCheckModel', () => {
     expect(isCheckModel(came, CATALOGUE)).toBe(false);
   });
 
-  it('is never an entry with E4B’s id and another hash than the catalogue pins', () => {
+  it('is never an entry with E4B’s or E2B’s id and another hash than the catalogue pins', () => {
     expect(isCheckModel({ ...e4b, sha256: 'b'.repeat(64) }, CATALOGUE)).toBe(false);
+    expect(isCheckModel({ ...e2b, sha256: e4b.sha256 }, CATALOGUE)).toBe(false);
   });
 
   it('is an entry of the tests’ catalogue under E4B’s id only by that catalogue’s own pin', () => {
