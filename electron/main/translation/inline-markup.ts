@@ -42,8 +42,12 @@ const ENTITIES: readonly (readonly [string, string])[] = [
 ];
 /** What follows a `&` that begins an entity, or something that looks like one: a name or a number. */
 const ENTITY_START = /[#A-Za-z0-9]/;
-/** A place with no text in the source may receive this in the answer, and nothing else. It is dropped. */
+/** A place with no text in the source may receive this in the answer, and nothing else. */
 const BLANK = /^\s*$/u;
+/** One character of white space. */
+const BLANK_CHAR = /^\s$/u;
+/** A text that holds a character other than white space. */
+const SOLID = /\S/u;
 
 const escapeText = (text: string): string => text.replace(/[&<>]/g, (c) => ESCAPES[c] ?? c);
 
@@ -103,26 +107,81 @@ export function encode(parts: readonly Part[]): string {
  * was sent with other words.
  *
  * The tags of `parts` cut the unit into places: one before the first tag and one after each. A place holds
- * the source's one text there, or none. The answer must hold exactly the tags that were sent, in their order,
- * and text may move between places: a place that had a text and gets none in the answer gets the empty
- * string; text in a place that had none (there is nothing to write it into) refuses the answer, unless it is
- * white space only, which is dropped. Outside the tags only the entities of `ENTITIES` are read: a `<` that is
- * not the next tag, a bare `>` and a `&` before anything that could begin another entity each refuse it.
+ * the source's one text there, or none. The answer must hold exactly the tags that were sent, in their order.
+ * Outside the tags only the entities of `ENTITIES` are read: a `<` that is not the next tag, a bare `>` and a
+ * `&` before anything that could begin another entity each refuse the answer. Text may move between places,
+ * and the engine does move it, so the texts are then settled by these rules:
+ *
+ * - A place that had a text and gets none in the answer gets the empty string, or one space where the source
+ *   text was white space alone.
+ * - Text in a place that had none refuses the answer (there is nothing to write it into), unless it is white
+ *   space alone. That becomes one space at the end of the text before it in the unit, unless that text ends
+ *   in white space already; where no text comes before, one space at the start of the next text, unless that
+ *   text starts with white space. An element side by side with another keeps the space between them.
+ * - An element that held a character other than white space, at any depth inside it, and holds none in the
+ *   answer refuses it: a link must not lose its words. The unit then goes text by text.
  */
 export function decode(answer: string, parts: readonly Part[]): readonly string[] | null {
   if (!canEncode(parts)) return null;
-  const { tags, textOf, texts } = planOf(parts);
-  const out = new Array<string>(texts).fill('');
-  let place = 0;
+  const plan = planOf(parts);
+  const answered = readPlaces(answer, plan);
+  return answered === null ? null : settle(answered, plan);
+}
+
+/** What the answer to a unit must hold, and what each of its places held in the source. */
+interface Plan {
+  /** The tags in order: an opening tag's number as it is written, and `null` to close. */
+  readonly tags: readonly (string | null)[];
+  /** For each place, the index of its text among the unit's texts, or -1. */
+  readonly textOf: readonly number[];
+  /** For each place, its source text holds a character other than white space. */
+  readonly solid: readonly boolean[];
+  /** For each place, its source text is white space alone. */
+  readonly blank: readonly boolean[];
+  /** For each element, the places inside it, at any depth: `first` to `last`. */
+  readonly elements: readonly { readonly first: number; readonly last: number }[];
+}
+
+function planOf(parts: readonly Part[]): Plan {
+  const tags: (string | null)[] = [];
+  const textOf: number[] = [-1];
+  const solid: boolean[] = [false];
+  const blank: boolean[] = [false];
+  const elements: { first: number; last: number }[] = [];
+  const open: number[] = [];
+  let texts = 0;
+  for (const part of parts) {
+    if (typeof part === 'string') {
+      const place = tags.length;
+      textOf[place] = texts++;
+      solid[place] = SOLID.test(part);
+      blank[place] = part !== '' && !solid[place];
+      continue;
+    }
+    if (part > 0) open.push(tags.length + 1);
+    else elements.push({ first: open.pop() ?? 0, last: tags.length });
+    tags.push(part > 0 ? String(part) : null);
+    textOf.push(-1);
+    solid.push(false);
+    blank.push(false);
+  }
+  return { tags, textOf, solid, blank, elements };
+}
+
+/**
+ * The answer's text in each place, its entities read, or `null` when the answer holds anything but the tags
+ * that were sent, in their order, and the five entities, or text in a place that had none.
+ */
+function readPlaces(answer: string, plan: Plan): string[] | null {
+  const { tags, textOf } = plan;
+  const answered: string[] = [];
   let pieces: string[] = [];
   /** Ends the current place. False when it holds text that has nowhere to go. */
   const endPlace = (): boolean => {
     const text = pieces.join('');
     pieces = [];
-    const index = textOf[place] ?? -1;
-    if (index >= 0) out[index] = text;
-    else if (!BLANK.test(text)) return false;
-    place += 1;
+    if ((textOf[answered.length] ?? -1) < 0 && !BLANK.test(text)) return false;
+    answered.push(text);
     return true;
   };
 
@@ -132,6 +191,7 @@ export function decode(answer: string, parts: readonly Part[]): readonly string[
     const where = found.index;
     pieces.push(answer.slice(at, where));
     if (found[0] === '<') {
+      const place = answered.length;
       const tag = readTag(answer, where);
       if (tag === null || place >= tags.length || tag.open !== tags[place] || !endPlace()) {
         return null;
@@ -149,31 +209,36 @@ export function decode(answer: string, parts: readonly Part[]): readonly string[
     special.lastIndex = at;
   }
   pieces.push(answer.slice(at));
-  return place === tags.length && endPlace() ? out : null;
+  return answered.length === tags.length && endPlace() ? answered : null;
 }
 
-/**
- * What the answer to `parts` must hold. `tags`: its tags in order, an opening tag's number as it is written
- * and `null` to close. `textOf`: for each place, the index of its text among the unit's texts, or -1.
- */
-function planOf(parts: readonly Part[]): {
-  readonly tags: readonly (string | null)[];
-  readonly textOf: readonly number[];
-  readonly texts: number;
-} {
-  const tags: (string | null)[] = [];
-  const textOf: number[] = [-1];
-  let texts = 0;
-  for (const part of parts) {
-    if (typeof part === 'string') {
-      textOf[tags.length] = texts++;
-    } else {
-      tags.push(part > 0 ? String(part) : null);
-      textOf.push(-1);
-    }
+/** The unit's texts from the answer's places, by the rules of `decode`. */
+function settle(answered: readonly string[], plan: Plan): string[] | null {
+  const held = answered.map((text) => SOLID.test(text));
+  const holds = (flags: readonly boolean[], first: number, last: number): boolean =>
+    flags.slice(first, last + 1).includes(true);
+  for (const { first, last } of plan.elements) {
+    if (holds(plan.solid, first, last) && !holds(held, first, last)) return null;
   }
-  return { tags, textOf, texts };
+
+  const out: string[] = [];
+  let spaceFirst = false;
+  answered.forEach((text, place) => {
+    if ((plan.textOf[place] ?? -1) >= 0) {
+      const own = text === '' && plan.blank[place] ? ' ' : text;
+      out.push(spaceFirst && !startsBlank(own) ? ` ${own}` : own);
+      spaceFirst = false;
+    } else if (text !== '') {
+      const before = out.length - 1;
+      if (before < 0) spaceFirst = true;
+      else if (!endsBlank(out[before] ?? '')) out[before] += ' ';
+    }
+  });
+  return out;
 }
+
+const startsBlank = (text: string): boolean => BLANK_CHAR.test(text.charAt(0));
+const endsBlank = (text: string): boolean => BLANK_CHAR.test(text.charAt(text.length - 1));
 
 /** The tag of Oriel's that begins at `at`: `open` is its number as written, or `null` for a closing tag. */
 function readTag(
