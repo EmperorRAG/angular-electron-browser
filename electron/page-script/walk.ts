@@ -179,6 +179,8 @@ function inDocument(document: Document, node: Node): boolean {
   if (node === document) {
     return true;
   }
+  // The climb below refuses a node of another document too, since it never reaches `document`; these two
+  // checks answer at once for a node that is out of the document or in another one, without the climb.
   if (!node.isConnected || node.ownerDocument !== document) {
     return false;
   }
