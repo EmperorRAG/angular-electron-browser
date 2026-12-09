@@ -5,7 +5,7 @@ Written by Claude Code, last on 9 December 2026, with pull request #3. "I" is Cl
 ## Where things stand
 
 - **Pull request #1** is merged (8 December): the browser and the on-device model.
-- **Pull request #2** (`feat/todo-round`) holds the round this file listed on 8 December, except its section 6. Once it is merged, `main` has all of it:
+- **Pull request #2** is merged (9 December): the round this file listed on 8 December, except its section 6. `main` has all of it:
   - Seven of the twelve decisions, built: the notice when a page takes the whole screen (1), the main process asks before a risky download opens (2), Signal Forms for the find field and the address field (3), the application id `io.github.emperorrag.oriel` and Oriel's own icon (4), a page opened from a file is asked every time (5), the Licences page (9) and "Switch to tab" (10). Decision 7 is in on trial (section 3).
   - The MIT licence for Oriel's own code.
   - The Windows job gates: "End to end (windows-2025)".
@@ -22,8 +22,8 @@ Written by Claude Code, last on 9 December 2026, with pull request #3. "I" is Cl
 
 ## 1. Merge
 
-- [ ] **Pull request #2**, with "Create a merge commit": the branch holds three merges of helper branches, which "Rebase and merge" would take apart.
-- [ ] Then **pull request #3**, the same way. Until #2 is merged it shows #2's commits as well. Tell me when #2 is merged: `feat/model-choice` then takes `main` in.
+- [x] **Pull request #2** is merged (9 December, with a merge commit).
+- [ ] **Pull request #3**, with "Create a merge commit" as well. It is a draft: press "Ready for review" first. `feat/model-choice` has taken `main` in, so the pull request lists its own commits alone.
 
 ## 2. Try it
 
