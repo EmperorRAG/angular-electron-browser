@@ -1,13 +1,18 @@
 /**
- * The language model on this computer, put together: which model the computer is offered, where its file stands
- * (`model-store.ts`), the process that runs it (`host-supervisor.ts`) and who may use it (`ai-gate.ts`). This
- * module holds no rule of its own. It says to each part what the others found out, and publishes the `ai` slice.
+ * The language model on this computer, put together: which models the computer is offered and which of them it
+ * uses, where each one's file stands (`model-store.ts`), the process that runs the one in use
+ * (`host-supervisor.ts`) and who may use it (`ai-gate.ts`). This module holds no rule of its own. It says to
+ * each part what the others found out, and publishes the `ai` slice.
+ *
+ * The model in use is the one the person chose, and the one Oriel picked while the person chose none. Every
+ * offered model has its file looked after, so that one can be fetched while another answers.
  *
  * The host runs while the person has the feature switched on, so that a computer the engine cannot run on is
  * known before anybody fetches gigabytes for it. It is told which file to load only once that file is checked,
  * and told to let go of it as soon as it is not. It asks again each time its engine is about to read the file,
  * and the file is looked at again before the answer. Switching the feature off ends the process, and with it
- * every conversation.
+ * every conversation. So does another model coming into use: no conversation goes on with a model it did not
+ * begin with.
  *
  * Pure: Electron's parts are handed in (`host-parts.ts`). `S` is a session and `P` the host process, and
  * nothing in here looks into either.
@@ -47,11 +52,11 @@ export interface AiHostParts<S, P extends HostProcess> {
 }
 
 export interface AiDeps<S, P extends HostProcess> {
-  /** How much memory the computer has, in bytes. It decides which model the computer is offered. */
+  /** How much memory the computer has, in bytes. It decides which models the computer is offered. */
   readonly totalMemory: number;
   /** The models to choose from. `CATALOGUE` unless an unpackaged Oriel was given one (`app/services.ts`). */
   readonly catalogue?: readonly CatalogueModel[];
-  /** Keeps the offered model's file (`model-store.ts`). `null`: there is nowhere to keep it, so none is fetched. */
+  /** Keeps the file of a model to fetch (`model-store.ts`). `null`: there is nowhere to keep one, so none is fetched. */
   readonly files: ((model: CatalogueModel) => ModelStore) | null;
   /**
    * The models that came with this copy of Oriel, and what looks after the file of one (`shipped-store.ts`).
@@ -61,6 +66,11 @@ export interface AiDeps<S, P extends HostProcess> {
     readonly models: readonly ShippedModel[];
     readonly files: (model: ShippedModel) => ModelStore;
   };
+  /**
+   * The model the person chose, by its id, and the empty text while Oriel is to pick. An id that names no model
+   * this computer is offered counts as none. Without it Oriel always picks.
+   */
+  readonly chosen?: Store<string>;
   /** Whether the person has switched the feature on. */
   readonly enabled: Store<boolean>;
   readonly host: AiHostParts<S, P>;
@@ -85,7 +95,7 @@ export interface AiService<S> extends Store<AiState> {
    */
   probe(): Promise<string | null>;
   /**
-   * Has the host put the offered model in memory now, whatever the setting says, and resolves with whether it
+   * Has the host put the model in use in memory now, whatever the setting says, and resolves with whether it
    * is there: the engine runs, the model's file is the checked one, and the engine could read it. The
    * packaging check asks this of a packaged Oriel: it is the one place where a host reads a model from where
    * a package keeps it.
@@ -98,10 +108,37 @@ export interface AiService<S> extends Store<AiState> {
 
 export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiService<S> {
   const { host } = deps;
-  const model = pickModel(
-    offeredModels(deps.totalMemory, deps.catalogue ?? CATALOGUE, deps.shipped?.models),
+  const offered = offeredModels(
+    deps.totalMemory,
+    deps.catalogue ?? CATALOGUE,
+    deps.shipped?.models,
   );
-  const files = model ? keeper(deps, model) : null;
+  /** The model Oriel picks while the person has chosen none. */
+  const picked = pickModel(offered);
+
+  /** The model to use: the one the person chose, when this computer is offered it, and else Oriel's pick. */
+  function modelToUse(): OfferedModel | null {
+    const id = deps.chosen?.get() ?? '';
+    return (id === '' ? undefined : offered.find((each) => each.id === id)) ?? picked;
+  }
+
+  /** The model in use. */
+  let model = modelToUse();
+  /**
+   * What looks after each offered model's file, by the model's id. A model without one has no place on this
+   * disk. The file of the model in use is taken up first: whatever the stores do one after another begins
+   * with it.
+   */
+  const stores = new Map<string, ModelStore>();
+  for (const each of model ? [model, ...offered.filter((other) => other !== model)] : offered) {
+    const store = keeper(deps, each);
+    if (store) {
+      stores.set(each.id, store);
+    }
+  }
+  const storeOf = (of: OfferedModel | null): ModelStore | null => (of && stores.get(of.id)) ?? null;
+  /** What looks after the file of the model in use. */
+  let files = storeOf(model);
 
   /** The sessions whose pages may reach the model. */
   const sessions = new Set<S>();
@@ -141,16 +178,19 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     telling += 1;
     const mine = telling;
     configured = false;
-    if (!listening || !files || !model) {
+    // The model in use now: by the time the file has been looked at, another may be.
+    const of = model;
+    const store = files;
+    if (!listening || !store || !of) {
       return;
     }
-    const usable = files.get().kind === 'ready' && (await files.confirm());
+    const usable = store.get().kind === 'ready' && (await store.confirm());
     if (mine !== telling) {
       return;
     }
-    const path = usable ? files.path() : null;
+    const path = usable ? store.path() : null;
     const named: HostModel | null =
-      path === null ? null : { path, format: model.format, contextTokens: model.contextTokens };
+      path === null ? null : { path, format: of.format, contextTokens: of.contextTokens };
     configured = supervisor.send({ type: 'config', model: named }) && named !== null;
   }
 
@@ -166,9 +206,10 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
   async function mayLoad(id: number): Promise<void> {
     const asker = listening;
     const mine = telling;
+    const store = files;
     let allowed = false;
     try {
-      allowed = configured && files !== null && (await files.confirm());
+      allowed = configured && store !== null && (await store.confirm());
     } catch {
       // A file that cannot be looked at is not the checked one.
     }
@@ -265,11 +306,33 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     }
   }
 
-  /** The host runs while the feature is on and there is a model that could be kept here, and for a probe. */
+  /** The host runs while the feature is on and the model in use could be kept here, and for a probe. */
   function follow(): void {
     supervisor.want(
       !closed && !unusable && (probing > 0 || (files !== null && deps.enabled.get())),
     );
+  }
+
+  /**
+   * Takes another model into use when the person's choice names another. The host that answered with the model
+   * before ends, and with it every conversation and whatever was still being found out for that model (`down`).
+   * The host that starts in its place hears of the new model alone.
+   */
+  function rechoose(): void {
+    const next = modelToUse();
+    if (next === model) {
+      return;
+    }
+    const ran = supervisor.get().kind !== 'off';
+    model = next;
+    files = storeOf(next);
+    fileReady = files?.get().kind === 'ready';
+    follow();
+    if (ran) {
+      // Nothing happens here when the host is not wanted any more: `follow` has ended it then.
+      supervisor.restart();
+    }
+    publish();
   }
 
   supervisor.subscribe((state) => {
@@ -280,15 +343,21 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     }
     publish();
   });
-  const stopFiles = files?.subscribe((file) => {
-    const nowReady = file.kind === 'ready';
-    if (nowReady !== fileReady) {
-      fileReady = nowReady;
-      retell();
-    }
-    publish();
-  });
+  const stopFiles = [...stores.values()].map((store) =>
+    store.subscribe((file) => {
+      // Only the file of the model in use is the host's business.
+      if (store === files) {
+        const nowReady = file.kind === 'ready';
+        if (nowReady !== fileReady) {
+          fileReady = nowReady;
+          retell();
+        }
+      }
+      publish();
+    }),
+  );
   const stopEnabled = deps.enabled.subscribe(follow);
+  const stopChosen = deps.chosen?.subscribe(rechoose);
   follow();
 
   function probe(): Promise<string | null> {
@@ -391,16 +460,21 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     close() {
       closed = true;
       stopEnabled();
-      stopFiles?.();
+      stopChosen?.();
+      for (const stop of stopFiles) {
+        stop();
+      }
       supervisor.close();
-      files?.close();
+      for (const store of stores.values()) {
+        store.close();
+      }
     },
   };
 }
 
 /**
- * What looks after the offered model's file, or `null` when there is nothing that could (no folder to fetch
- * into) or it cannot be made: the browser starts without a model then.
+ * What looks after an offered model's file, or `null` when there is nothing that could (no folder to fetch
+ * into) or it cannot be made: the browser goes without that model then.
  */
 function keeper<S, P extends HostProcess>(
   deps: AiDeps<S, P>,
