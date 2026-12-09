@@ -44,10 +44,11 @@
             </p>
           }
         </div>
-        @if (view.action; as action) {
+        @for (action of view.actions; track action) {
           <!--
             One button for each row, named by its words and then by the language, and described by where the
-            language's files stand. A button that does something else is another button: focus moves to it.
+            language's files stand. A button that does something else is another button: focus moves to it, and
+            it is announced.
           -->
           <button
             type="button"
@@ -56,7 +57,7 @@
             [matButton]="action === 'remove' ? 'text' : 'outlined'"
             [attr.aria-label]="actions[action].name(view.name)"
             [attr.aria-describedby]="describedBy(view)"
-            (click)="act(view)"
+            (click)="act(action, view)"
           >
             {{ actions[action].label }}
           </button>

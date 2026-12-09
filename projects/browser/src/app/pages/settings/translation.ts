@@ -1,4 +1,4 @@
-import { Component, computed, inject, input, linkedSignal, signal, untracked } from '@angular/core';
+import { Component, computed, inject, input, linkedSignal, signal } from '@angular/core';
 import { MatButton } from '@angular/material/button';
 import { MatCheckbox, type MatCheckboxChange } from '@angular/material/checkbox';
 import { MatIcon } from '@angular/material/icon';
@@ -13,6 +13,7 @@ import { Notifier } from '../../state/notifier';
 import {
   alwaysRefused,
   LANGUAGE_ACTIONS,
+  type LanguageActionId,
   type LanguageChannel,
   languagesNews,
   languagesPhase,
@@ -84,7 +85,7 @@ export class TranslationLanguages {
   protected readonly announcement = linkedSignal<LanguagesState, string>({
     source: this.moment,
     computation: (now, previous) =>
-      previous ? untracked(() => languagesNews(previous.source, now, languageName)) : '',
+      previous ? languagesNews(previous.source, now, languageName) : '',
   });
 
   /** "Always translate" for each language whose request is on its way, by code. */
@@ -106,13 +107,13 @@ export class TranslationLanguages {
     return this.asked().get(view.from)?.always ?? view.always;
   }
 
-  protected act(view: LanguageView): void {
-    const { action } = view;
+  protected act(action: LanguageActionId, view: LanguageView): void {
     if (action === 'remove') {
       void this.remove(view);
-    } else if (action) {
-      void this.request(LANGUAGE_ACTIONS[action].channel, view, LANGUAGE_ACTIONS[action].refused());
+      return;
     }
+    const { channel, refused } = LANGUAGE_ACTIONS[action];
+    void this.request(channel, view, refused());
   }
 
   /**

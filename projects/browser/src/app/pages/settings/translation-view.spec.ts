@@ -39,19 +39,22 @@ describe('languageView', () => {
     expect(view({ kind: 'absent' })).toMatchObject({
       state: 'Not downloaded',
       reason: null,
-      action: 'download',
+      actions: ['download'],
     });
   });
 
   it('says how far a download has got in whole per cent, and offers Cancel', () => {
     expect(view({ kind: 'downloading', receivedBytes: 9_700_000 })).toMatchObject({
       state: 'Downloading, 40%',
-      action: 'cancel',
+      actions: ['cancel'],
     });
   });
 
   it('offers Remove for files on this computer', () => {
-    expect(view({ kind: 'ready' })).toMatchObject({ state: 'On this computer', action: 'remove' });
+    expect(view({ kind: 'ready' })).toMatchObject({
+      state: 'On this computer',
+      actions: ['remove'],
+    });
   });
 
   it('says that a download failed, why, and offers Download again', () => {
@@ -65,7 +68,7 @@ describe('languageView', () => {
       expect(view({ kind: 'failed', reason }), reason).toMatchObject({
         state: 'Download failed',
         reason: words,
-        action: 'download',
+        actions: ['download'],
       });
     }
   });
@@ -77,7 +80,7 @@ describe('languageView', () => {
       { kind: 'ready' },
       { kind: 'failed', reason: 'network' },
     ] as const) {
-      expect(view(files, false).action, files.kind).toBeNull();
+      expect(view(files, false).actions, files.kind).toEqual([]);
     }
     expect(view({ kind: 'ready' }, false).state).toBe('On this computer');
   });
@@ -133,7 +136,7 @@ describe('languagesView', () => {
   it('gives no button anywhere in a private window', () => {
     const state = { ...languages(pair({ kind: 'absent' })), canChange: false };
 
-    expect(languagesView(state, name, bytes).map((each) => each.action)).toEqual([null]);
+    expect(languagesView(state, name, bytes).map((each) => each.actions)).toEqual([[]]);
   });
 });
 

@@ -82,8 +82,11 @@ export interface LanguageView {
   readonly state: string;
   /** Why a download failed, in a sentence, or `null`. */
   readonly reason: string | null;
-  /** The row's one button, or `null` where languages cannot be changed. */
-  readonly action: LanguageActionId | null;
+  /**
+   * The row's button: one, or none where languages cannot be changed. A button that does something else is
+   * another button, so that focus moves to it and it is announced.
+   */
+  readonly actions: readonly LanguageActionId[];
   /** "Always translate" is set for it in the main process. */
   readonly always: boolean;
 }
@@ -134,7 +137,7 @@ export function languageView(
     size: bytes(pair.sizeBytes),
     state: stateOf(files, pair.sizeBytes),
     reason: files.kind === 'failed' ? FAILURES[files.reason] : null,
-    action: canChange ? actionOf(files) : null,
+    actions: canChange ? [actionOf(files)] : [],
     always: pair.always,
   };
 }
