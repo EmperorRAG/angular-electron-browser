@@ -404,12 +404,16 @@ describe('translate', () => {
 
   it('does nothing while working or fetching', async () => {
     const t = setup();
-    t.pages.show('tab1');
-    t.pages.holds.pictures = new Promise(() => undefined);
-    t.pictures.translate('tab1', 'ja');
+    t.pages.show('tab1', [1]);
+    const reading = held<void>();
+    t.pages.holds.pixels = reading.promise;
     t.pictures.translate('tab1', 'ja');
     await t.drain();
-    expect(t.pages.log).toEqual(['pictures t1']);
+    t.pictures.translate('tab1', 'ja');
+    reading.release();
+    await t.drain();
+    expect(t.pages.log).toEqual(['pictures t1', 'pixels t1 1', 'overlay t1 1']);
+    expect(t.state('tab1').phase).toBe('done');
 
     const u = setup({ readers: [ABSENT] });
     u.pages.show('tab1');
@@ -429,9 +433,13 @@ describe('translate', () => {
     );
     // The page has more pictures now: the next run reads those without an overlay.
     t.pages.documents.set('tab1', { ...document, pictures: [1, 2, 3, 4], more: false });
+    const seen: number[] = [];
+    t.pictures.onChange((tabId) => seen.push(t.state(tabId).lines));
     t.pictures.translate('tab1', 'ja');
     expect(t.state('tab1')).toEqual(state({ phase: 'working', from: 'ja', lines: 6 }));
     await t.drain();
+    // Told as they grow: the earlier runs' lines, and this run's on top.
+    expect(seen).toEqual([6, 6, 8, 8]);
     expect(t.state('tab1')).toEqual(
       state({ phase: 'done', from: 'ja', done: 1, total: 1, lines: 8 }),
     );

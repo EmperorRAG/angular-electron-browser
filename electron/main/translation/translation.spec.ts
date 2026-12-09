@@ -1683,3 +1683,77 @@ describe('the service', () => {
     }
   });
 });
+
+describe('a tab’s page, for the pictures', () => {
+  it('is nothing for a tab not known, before its document holds a token, once gone, or once closed', async () => {
+    const t = setup();
+    expect(t.translation.pageOf('nobody')).toBeNull();
+    t.script.hold(true, ['probe']);
+    const waiting = await t.open();
+    expect(t.translation.pageOf(waiting.id)).toBeNull();
+    t.script.hold(false);
+    const tab = await t.open();
+    expect(t.translation.pageOf(tab.id)).toMatchObject({
+      facts: tab.facts,
+      door: tab.door,
+      token: 't2',
+    });
+    t.translation.pageGone(tab.id);
+    expect(t.translation.pageOf(tab.id)).toBeNull();
+    const other = await t.open();
+    t.translation.close();
+    expect(t.translation.pageOf(other.id)).toBeNull();
+  });
+
+  it('runs a call in the tab’s turn, after the calls the tab made before', async () => {
+    const t = setup();
+    const tab = await t.open();
+    const gate = held<unknown>();
+    t.script.holds.collect = gate.promise;
+    t.translation.translate(tab.id, 'de');
+    await settle();
+    const page = t.translation.pageOf(tab.id);
+    const order: string[] = [];
+    t.script.onAnswered((line) => order.push(line));
+    const answer = page?.call(new AbortController().signal, () => {
+      order.push('pictures');
+      return Promise.resolve(7);
+    });
+    await settle();
+    expect(order).toEqual([]);
+    gate.release(undefined);
+    expect(await answer).toBe(7);
+    expect(order).toEqual(['collect t1', 'pictures']);
+  });
+
+  it('answers a call with nothing once the tab is in another document, or its signal was aborted before its turn', async () => {
+    const t = setup();
+    const tab = await t.open();
+    const page = t.translation.pageOf(tab.id);
+    let runs = 0;
+    const work = (): Promise<number> => {
+      runs += 1;
+      return Promise.resolve(1);
+    };
+    const stopped = new AbortController();
+    stopped.abort();
+    expect(await page?.call(stopped.signal, work)).toBeNull();
+    // The tab's frame shows another document, which takes a token of its own.
+    t.script.show(tab.door);
+    t.translation.pageReady(tab.facts, tab.door);
+    await t.drain();
+    expect(t.translation.pageOf(tab.id)?.token).toBe('t2');
+    expect(await page?.call(new AbortController().signal, work)).toBeNull();
+    expect(runs).toBe(0);
+    expect(await t.translation.pageOf(tab.id)?.call(new AbortController().signal, work)).toBe(1);
+  });
+
+  it('answers a call that rejects with nothing', async () => {
+    const t = setup();
+    const tab = await t.open();
+    const page = t.translation.pageOf(tab.id);
+    expect(
+      await page?.call(new AbortController().signal, () => Promise.reject(new Error('gone'))),
+    ).toBeNull();
+  });
+});
