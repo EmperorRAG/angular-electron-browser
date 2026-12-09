@@ -16,7 +16,10 @@
  *   open shadow root, which holds the text as text. The root adopts one constructed stylesheet and each box is
  *   placed through CSSOM: no `style` attribute is written as markup, and no `<style>` element is made;
  * - while a host is shown, one `ResizeObserver`, which keeps the hosts over their pictures and removes a host
- *   whose picture has gone.
+ *   whose picture has gone;
+ * - on each `<img>` that has a host, a `load` and an `error` listener of the script's own, added with the host
+ *   and removed with it: an `<img>` that loads another picture (a reader that turns its page by its `src`, at
+ *   the same size, which the observer does not see) loses the old picture's host at once.
  */
 import type { MakeWatch, PictureLayout, SizeWatch } from './layout';
 import { PAGE_LIMITS } from './page-shapes';
@@ -103,6 +106,8 @@ interface Listed {
 /** A host shown over a picture. */
 interface Overlay extends Listed {
   readonly host: HTMLElement;
+  /** The `load` and `error` listener on an `<img>`. */
+  readonly heard: () => void;
   /** The element the picture's offsets are measured from, watched with the picture. */
   container: Element | null;
 }
@@ -478,6 +483,8 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     }
     overlays.delete(id);
     overlay.host.remove();
+    overlay.element.removeEventListener('load', overlay.heard);
+    overlay.element.removeEventListener('error', overlay.heard);
     watchOff(overlay.element);
     watchOff(overlay.container);
   }
@@ -500,6 +507,23 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     }
     if (overlays.size === 0) {
       stopWatching();
+    }
+  }
+
+  /**
+   * An `<img>` with a host loaded a picture, or failed to: when it shows another address than the host was
+   * made for, the host goes. A listener's call, so it never throws into the page's frame.
+   */
+  function heard(id: number, overlay: Overlay): void {
+    try {
+      if (srcOf(overlay.element) !== overlay.src) {
+        remove(id);
+        if (overlays.size === 0) {
+          stopWatching();
+        }
+      }
+    } catch {
+      // The next call or change tidies.
     }
   }
 
@@ -580,8 +604,19 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     }
     const host = hostOf(shown, styles);
     parent.insertBefore(host, anchor.nextSibling);
-    const made: Overlay = { element: picture.element, src: picture.src, host, container: null };
-    overlays.set(shown.id, made);
+    const id = shown.id;
+    const made: Overlay = {
+      element: picture.element,
+      src: picture.src,
+      host,
+      heard: () => heard(id, made),
+      container: null,
+    };
+    overlays.set(id, made);
+    if (isImage(made.element)) {
+      made.element.addEventListener('load', made.heard);
+      made.element.addEventListener('error', made.heard);
+    }
     watch ??= deps.watch(changed);
     watchOn(made.element);
     place(made);

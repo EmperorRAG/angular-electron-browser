@@ -10,8 +10,9 @@
  * move and remove no node, and set no other attribute.
  *
  * What the pictures' calls make: a canvas for each `pixels`, which never joins the page; one host element
- * after each picture that shows translated text, which they keep after it and remove again; and, while a
- * host is shown, one `ResizeObserver`. They change no node of the page's.
+ * after each picture that shows translated text, which they keep after it and remove again; while a host is
+ * shown, one `ResizeObserver`; and on each `<img>` with a host, a `load` and an `error` listener, which take
+ * the host away when the `<img>` loads another picture. They change no node of the page's.
  */
 import {
   browserPictureLayout,
