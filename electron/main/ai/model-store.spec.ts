@@ -20,6 +20,7 @@ import { readAiDocument } from './ai-document';
 import type { FileState } from './ai-state';
 import type { CatalogueModel } from './catalogue';
 import { FIRST_WAIT_MS } from './download-rules';
+import { createModelLines } from './job-line';
 import type { Hop, HopAnswer } from './model-download';
 import { createModelStore, type ModelStore, type ModelStoreDeps } from './model-store';
 
@@ -596,5 +597,249 @@ describe('close', () => {
     expect(store.get()).toEqual({ kind: 'downloading', receivedBytes: 3072 });
     expect(statSync(part()).size).toBe(3072);
     expect(storeWith(server().hop).get()).toEqual({ kind: 'partial', receivedBytes: 3072 });
+  });
+});
+
+describe('several models, one line for fetching and one for hashing', () => {
+  /** A second model with the same bytes under another name: what is pinned is the bytes. */
+  const SECOND: CatalogueModel = {
+    ...MODEL,
+    id: 'fieldwork-second',
+    name: 'Fieldwork Second',
+    file: 'fieldwork-second.gguf',
+  };
+  const secondFile = (): string => path.join(folder, SECOND.file);
+  const secondPart = (): string => `${secondFile()}.part`;
+
+  /** A server that answers no request until the test opens it, and the requests it was sent. */
+  function heldServer() {
+    let open: () => void = () => undefined;
+    const opened = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const inner = server();
+    const hop: Hop = async (url, request) => {
+      await Promise.race([
+        opened,
+        new Promise((_, reject) =>
+          request.signal.addEventListener('abort', () => reject(new Error('net::ERR_ABORTED'))),
+        ),
+      ]);
+      return inner.hop(url, request);
+    };
+    return { hop, ranges: inner.ranges, open: () => open() };
+  }
+
+  /** A job in a line that ends when the test says so. */
+  function heldJob() {
+    let end: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => {
+      end = resolve;
+    });
+    return { job: () => done, end: () => end() };
+  }
+
+  it('fetches one file at a time: a second download says that it waits, and begins when the first has arrived', async () => {
+    const lines = createModelLines();
+    const slow = heldServer();
+    const quick = server();
+    put(secondPart(), BYTES.subarray(0, 2048));
+    const first = storeWith(slow.hop, { lines });
+    const second = storeWith(quick.hop, { lines, model: SECOND });
+    expect(second.get()).toEqual({ kind: 'partial', receivedBytes: 2048 });
+
+    first.download();
+    // The line was free: nothing is said of waiting, not even for an instant.
+    expect(first.get()).toEqual({ kind: 'downloading', receivedBytes: 0 });
+    const seen: FileState['kind'][] = [];
+    second.subscribe((state) => seen.push(state.kind));
+    second.download();
+    // What an earlier try kept of it is still said.
+    expect(second.get()).toEqual({ kind: 'waiting', receivedBytes: 2048 });
+    await pause();
+    expect(second.get()).toEqual({ kind: 'waiting', receivedBytes: 2048 });
+    expect(quick.ranges).toEqual([]);
+    expect(second.path()).toBeNull();
+
+    slow.open();
+    expect(await until(first, kind('ready'))).toEqual({ kind: 'ready' });
+    expect(await until(second, kind('ready'))).toEqual({ kind: 'ready' });
+    // It went on from its part, once, and said each step on the way.
+    expect(quick.ranges).toEqual(['bytes=2048-']);
+    expect(seen[0]).toBe('waiting');
+    expect(seen[1]).toBe('downloading');
+    expect(seen.at(-2)).toBe('checking');
+    expect(seen.at(-1)).toBe('ready');
+    expect(new Uint8Array(readFileSync(secondFile()))).toEqual(BYTES);
+    // Both lines are free again, once the last job has tidied up after itself.
+    await vi.waitFor(() => expect(lines.fetch.idle() && lines.hash.idle()).toBe(true));
+  });
+
+  it('stops a download that waits: it keeps its part, leaves the line, and can be asked for again', async () => {
+    const lines = createModelLines();
+    const slow = heldServer();
+    const quick = server();
+    put(secondPart(), BYTES.subarray(0, 2048));
+    const first = storeWith(slow.hop, { lines });
+    const second = storeWith(quick.hop, { lines, model: SECOND });
+    first.download();
+    second.download();
+    expect(second.get().kind).toBe('waiting');
+
+    second.cancel();
+    expect(second.get()).toEqual({ kind: 'partial', receivedBytes: 2048 });
+    slow.open();
+    await until(first, kind('ready'));
+    await pause();
+    // Its turn never came.
+    expect(quick.ranges).toEqual([]);
+    expect(second.get()).toEqual({ kind: 'partial', receivedBytes: 2048 });
+    expect(statSync(secondPart()).size).toBe(2048);
+
+    second.download();
+    expect(second.get()).toEqual({ kind: 'downloading', receivedBytes: 2048 });
+    await until(second, kind('ready'));
+    expect(quick.ranges).toEqual(['bytes=2048-']);
+  });
+
+  it('fetches a file once that was asked for, stopped and asked for again while it waited', async () => {
+    const lines = createModelLines();
+    const slow = heldServer();
+    const quick = server();
+    const first = storeWith(slow.hop, { lines });
+    const second = storeWith(quick.hop, { lines, model: SECOND });
+    first.download();
+    second.download();
+    second.cancel();
+    expect(second.get()).toEqual({ kind: 'absent' });
+    second.download();
+    expect(second.get()).toEqual({ kind: 'waiting', receivedBytes: 0 });
+
+    slow.open();
+    await until(second, kind('ready'));
+    expect(quick.ranges).toEqual([null]);
+  });
+
+  it('removes what is there of a file that waits, without waiting for the download before it', async () => {
+    const lines = createModelLines();
+    const slow = heldServer();
+    const quick = server();
+    put(secondPart(), BYTES.subarray(0, 2048));
+    const first = storeWith(slow.hop, { lines });
+    const second = storeWith(quick.hop, { lines, model: SECOND });
+    first.download();
+    second.download();
+
+    second.remove();
+    expect(second.get()).toEqual({ kind: 'absent' });
+    // The first download is still held: the part goes all the same.
+    await onDisk(() => expect(existsSync(secondPart())).toBe(false));
+    expect(first.get()).toEqual({ kind: 'downloading', receivedBytes: 0 });
+    slow.open();
+    await until(first, kind('ready'));
+    await pause();
+    expect(quick.ranges).toEqual([]);
+    expect(second.get()).toEqual({ kind: 'absent' });
+  });
+
+  it('lets go of the line when the browser quits while a download waits', async () => {
+    const lines = createModelLines();
+    const slow = heldServer();
+    const quick = server();
+    const first = storeWith(slow.hop, { lines });
+    const second = storeWith(quick.hop, { lines, model: SECOND });
+    first.download();
+    second.download();
+    second.close();
+    slow.open();
+    await until(first, kind('ready'));
+    await pause();
+    expect(quick.ranges).toEqual([]);
+    await vi.waitFor(() => expect(lines.fetch.idle()).toBe(true));
+  });
+
+  it('hashes one file at a time, in the order the files were taken up', async () => {
+    const lines = createModelLines();
+    const held = heldJob();
+    void lines.hash.run(new AbortController().signal, held.job);
+    put(file(), BYTES);
+    put(secondFile(), BYTES);
+    const first = storeWith(server().hop, { lines });
+    const second = storeWith(server().hop, { lines, model: SECOND });
+    const order: string[] = [];
+    first.subscribe((state) => order.push(`first ${state.kind}`));
+    second.subscribe((state) => order.push(`second ${state.kind}`));
+    await pause();
+    // Neither is read while the line is taken, and neither may be used.
+    expect(first.get()).toEqual({ kind: 'checking' });
+    expect(second.get()).toEqual({ kind: 'checking' });
+    expect(readAiDocument(record.read()).checked.size).toBe(0);
+
+    held.end();
+    await until(second, kind('ready'));
+    expect(order).toEqual(['first ready', 'second ready']);
+    await vi.waitFor(() => expect(lines.hash.idle()).toBe(true));
+  });
+
+  it('keeps no hash waiting for a download: a file is checked while another model’s is fetched', async () => {
+    const lines = createModelLines();
+    const slow = heldServer();
+    put(secondFile(), BYTES);
+    const first = storeWith(slow.hop, { lines });
+    first.download();
+    // A whole file found at the start is hashed, and one whose time has changed is hashed again.
+    const second = storeWith(server().hop, { lines, model: SECOND });
+    expect(await until(second, kind('ready'))).toEqual({ kind: 'ready' });
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(secondFile(), later, later);
+    expect(second.unchanged()).toBe(false);
+    expect(await second.confirm()).toBe(true);
+    expect(first.get()).toEqual({ kind: 'downloading', receivedBytes: 0 });
+    slow.open();
+    await until(first, kind('ready'));
+  });
+
+  it('answers no for a file whose second look is stopped while it waits to be hashed', async () => {
+    const lines = createModelLines();
+    const store = storeWith(server().hop, { lines });
+    store.download();
+    await until(store, kind('ready'));
+    const later = new Date(Date.now() + 60_000);
+    utimesSync(file(), later, later);
+    const held = heldJob();
+    void lines.hash.run(new AbortController().signal, held.job);
+
+    const answer = store.confirm();
+    expect(store.get()).toEqual({ kind: 'checking' });
+    await pause();
+    expect(store.get()).toEqual({ kind: 'checking' });
+    store.remove();
+    // The answer does not wait for the line: the look left it.
+    expect(await answer).toBe(false);
+    expect(store.get()).toEqual({ kind: 'absent' });
+    await onDisk(() => expect(existsSync(file())).toBe(false));
+    held.end();
+  });
+
+  it('hashes what a download brought in the line for hashing, and lets the next download begin meanwhile', async () => {
+    const lines = createModelLines();
+    const held = heldJob();
+    void lines.hash.run(new AbortController().signal, held.job);
+    const first = storeWith(server().hop, { lines });
+    const second = storeWith(server().hop, { lines, model: SECOND });
+    first.download();
+    second.download();
+    expect(second.get().kind).toBe('waiting');
+    // Both arrive, one after the other, while nothing can be hashed.
+    await until(first, kind('checking'));
+    await until(second, kind('checking'));
+    await pause();
+    expect(first.get()).toEqual({ kind: 'checking' });
+    expect(second.get()).toEqual({ kind: 'checking' });
+    expect(lines.fetch.idle()).toBe(true);
+
+    held.end();
+    expect(await until(first, kind('ready'))).toEqual({ kind: 'ready' });
+    expect(await until(second, kind('ready'))).toEqual({ kind: 'ready' });
   });
 });

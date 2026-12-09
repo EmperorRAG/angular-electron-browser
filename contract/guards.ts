@@ -214,10 +214,11 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
     downloads: flag,
   }),
 
-  'ai:download': nothing,
-  'ai:cancel': nothing,
-  'ai:remove': nothing,
-  'ai:restart': nothing,
+  'ai:download': itemRef,
+  'ai:cancel': itemRef,
+  'ai:remove': itemRef,
+  'ai:restart': itemRef,
+  'ai:add-file': nothing,
 
   'licences:list': nothing,
   'licences:text': itemRef,

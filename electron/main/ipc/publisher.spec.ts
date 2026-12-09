@@ -28,7 +28,7 @@ const INITIAL: Slices = {
   prompts: { prompts: [] },
   settings: DEFAULT_SETTINGS,
   sitePermissions: { sites: [] },
-  ai: { model: null, status: { kind: 'absent' } },
+  ai: { models: [], chosen: null, picked: null, active: null, canAdd: false },
 };
 
 /** Another value for every slice. */
@@ -51,7 +51,7 @@ const CHANGED: Slices = {
   },
   settings: { ...DEFAULT_SETTINGS, restoreTabs: !DEFAULT_SETTINGS.restoreTabs },
   sitePermissions: { sites: [{ origin: 'https://meet.example', grants: { camera: 'allow' } }] },
-  ai: { model: null, status: { kind: 'unusable' } },
+  ai: { models: [], chosen: null, picked: null, active: null, canAdd: true },
 };
 
 function setUp(initial: Slices = { ...INITIAL }) {

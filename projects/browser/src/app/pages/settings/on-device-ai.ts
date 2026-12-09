@@ -10,7 +10,14 @@ import {
 import { MatButton } from '@angular/material/button';
 import { MatIcon } from '@angular/material/icon';
 import { MatProgressBar } from '@angular/material/progress-bar';
-import type { AiDownloadFailure, AiModel, AiState, AiStatus, InvokeChannel } from '@oriel/contract';
+import type {
+  AiDownloadFailure,
+  AiModel,
+  AiModelState,
+  AiState,
+  AiStatus,
+  InvokeChannel,
+} from '@oriel/contract';
 import { OriBytes } from 'oriel-ui';
 import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { Confirm } from '../../shared/confirm';
@@ -36,7 +43,8 @@ const ACTIONS = {
   Record<string, { label: string; part: 'main' | 'remove'; channel: AiChannel }>
 >;
 
-type AiChannel = Extract<InvokeChannel, `ai:${string}`>;
+/** The requests about one model, which each name it by its id. */
+type AiChannel = Exclude<Extract<InvokeChannel, `ai:${string}`>, 'ai:add-file'>;
 export type AiActionId = keyof typeof ACTIONS;
 
 /** A refused request, in one sentence and the next step. */
@@ -65,12 +73,22 @@ function failure(reason: AiDownloadFailure, source: string | null): string {
   }
 }
 
+/**
+ * The model this section shows, and where it stands: the one in use, or the first this computer is offered
+ * while none is in use. `null`: this computer is offered none.
+ */
+export function shownModel({ models, active }: AiState): AiModelState | null {
+  return models.find(({ model }) => model.id === active) ?? models[0] ?? null;
+}
+
 /** How much of the model's file is on this computer. */
 export function bytesOnDisk(model: AiModel, status: AiStatus): number {
   switch (status.kind) {
+    case 'waiting':
     case 'downloading':
     case 'partial':
     case 'failed':
+    case 'copying':
       return status.receivedBytes;
     case 'checking':
     case 'ready':
@@ -114,17 +132,19 @@ export type AiView =
  * What the section shows under the switch, from the `ai` slice and the switch. The model shows while the switch is
  * on, and also while anything of its file is on the disk, so that it can be removed with the switch off.
  */
-export function aiView({ model, status }: AiState, switchedOn: boolean, bytes: Bytes): AiView {
-  if (!model) {
+export function aiView(state: AiState, switchedOn: boolean, bytes: Bytes): AiView {
+  const shown = shownModel(state);
+  if (!shown) {
     return { kind: 'note', text: 'This computer has too little memory to run an AI model.' };
   }
+  const { model, status } = shown;
   if (status.kind === 'unusable') {
     return { kind: 'note', text: 'On-device AI cannot run on this computer.' };
   }
   if (!switchedOn && status.kind === 'absent') {
     return { kind: 'nothing' };
   }
-  const shipped = model.source === null;
+  const shipped = model.origin === 'shipped';
   const size = bytes(model.sizeBytes);
   const kept = (received: number): string => `${bytes(received)} of ${size}`;
   const removable = !shipped;
@@ -147,11 +167,26 @@ export function aiView({ model, status }: AiState, switchedOn: boolean, bytes: B
         model.source ? `Not downloaded. The file comes from ${model.source}.` : 'Not downloaded.',
         ['download'],
       );
+    case 'waiting':
+      return view(
+        status.receivedBytes > 0
+          ? `Waiting for another download to finish. ${kept(status.receivedBytes)} is on this computer.`
+          : 'Waiting for another download to finish.',
+        ['cancel'],
+      );
     case 'downloading':
       return view(kept(status.receivedBytes), ['cancel'], {
         progress: {
           percent: percentOf(status.receivedBytes, model.sizeBytes),
           label: `Downloading ${model.name}`,
+          valueText: kept(status.receivedBytes),
+        },
+      });
+    case 'copying':
+      return view(kept(status.receivedBytes), [], {
+        progress: {
+          percent: percentOf(status.receivedBytes, model.sizeBytes),
+          label: `Copying ${model.name}`,
           valueText: kept(status.receivedBytes),
         },
       });
@@ -188,12 +223,17 @@ function percentOf(received: number, size: number): number {
   return size > 0 ? Math.min(100, Math.max(0, Math.round((received / size) * 100))) : 0;
 }
 
-/** Where the model stands, as one word: a change of it is news. A download that moves on is not. */
-function phaseOf({ model, status }: AiState): string {
-  if (!model) {
+/**
+ * Which model the section shows and where it stands, in a few words: a change of it is news. A download that
+ * moves on is not.
+ */
+function phaseOf(state: AiState): string {
+  const shown = shownModel(state);
+  if (!shown) {
     return 'none';
   }
-  return status.kind === 'failed' ? `failed ${status.reason}` : status.kind;
+  const { model, status } = shown;
+  return `${model.id} ${status.kind === 'failed' ? `failed ${status.reason}` : status.kind}`;
 }
 
 /**
@@ -202,15 +242,21 @@ function phaseOf({ model, status }: AiState): string {
  * has got: that is on the page, and said at every change it would drown everything else.
  */
 export function aiNews(before: AiState, now: AiState): string {
-  const model = now.model;
-  if (!model) {
+  const shown = shownModel(now);
+  const shownBefore = shownModel(before);
+  // Another model in its place is no change of this one's state.
+  if (!shown || shownBefore?.model.id !== shown.model.id) {
     return '';
   }
-  const was = before.status.kind;
-  const status = now.status;
+  const { model, status } = shown;
+  const was = shownBefore.status.kind;
   switch (status.kind) {
+    case 'waiting':
+      return 'Waiting for another download to finish';
     case 'downloading':
       return status.receivedBytes > 0 ? 'Download continued' : 'Download started';
+    case 'copying':
+      return 'Copying the file';
     case 'partial':
       return 'Download stopped';
     case 'failed':
@@ -222,7 +268,7 @@ export function aiNews(before: AiState, now: AiState): string {
     case 'stopped':
       return 'The model stopped working.';
     case 'absent':
-      if (was === 'downloading') {
+      if (was === 'downloading' || was === 'waiting') {
         return 'Download stopped';
       }
       return was === 'unusable' ? '' : `${model.name} removed from this computer`;
@@ -306,7 +352,7 @@ export class OnDeviceAi {
       return;
     }
     const { channel } = ACTIONS[id];
-    void this.request(channel, REFUSED[channel]);
+    void this.request(channel, view.model, REFUSED[channel]);
   }
 
   /** Remove deletes a file that takes a long time to fetch again: it asks first. */
@@ -318,14 +364,17 @@ export class OnDeviceAi {
       destructive: true,
     });
     if (sure) {
-      await this.request('ai:remove', `${model.name} was not removed. Try again.`);
+      await this.request('ai:remove', model, `${model.name} was not removed. Try again.`);
     }
   }
 
-  /** Asks the main process for a change. How it goes is in the `ai` slice; a refusal is said in a notice. */
-  private async request(channel: AiChannel, refused: string): Promise<void> {
+  /**
+   * Asks the main process for a change to a model. How it goes is in the `ai` slice; a refusal is said in a
+   * notice.
+   */
+  private async request(channel: AiChannel, model: AiModel, refused: string): Promise<void> {
     try {
-      await this.bridge.invoke(channel);
+      await this.bridge.invoke(channel, { id: model.id });
     } catch {
       this.notifier.show({ message: refused });
     }

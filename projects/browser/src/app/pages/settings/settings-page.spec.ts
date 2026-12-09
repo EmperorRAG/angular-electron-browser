@@ -10,7 +10,7 @@ import {
 } from '@oriel/contract';
 import { leaveAsChromium } from '../../../testing/leaving-focus';
 import { mockBridge } from '../../../testing/mock';
-import { MOCK_MODEL } from '../../mock/mock-bridge';
+import { mockAi } from '../../mock/mock-bridge';
 import { Confirm, type ConfirmRequest } from '../../shared/confirm';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
@@ -721,7 +721,7 @@ describe('SettingsPage', () => {
     afterEach(() => asBefore());
 
     it('puts focus on the section’s heading when the model leaves with it', async () => {
-      mockBridge().set('ai', { model: MOCK_MODEL, status: { kind: 'ready' } });
+      mockBridge().set('ai', mockAi({ kind: 'ready' }));
       const fixture = await render();
       const remove = button(fixture, 'Remove');
 
@@ -735,7 +735,7 @@ describe('SettingsPage', () => {
     });
 
     it('keeps the model on show when the switch is turned off with its file on the disk', async () => {
-      mockBridge().set('ai', { model: MOCK_MODEL, status: { kind: 'ready' } });
+      mockBridge().set('ai', mockAi({ kind: 'ready' }));
       publish({ onDeviceAi: true });
       const fixture = await render();
 

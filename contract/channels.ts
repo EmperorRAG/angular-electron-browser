@@ -11,7 +11,7 @@ import type { CommandId } from './commands';
 import type { HistoryIndexEntry, HistoryPage, HistoryQuery } from './history';
 import type { LicenceList } from './licences';
 import type { Settings } from './settings';
-import type { PageInsets, PermissionSetting, Snapshot, StateEvent } from './state';
+import type { AiAddResult, PageInsets, PermissionSetting, Snapshot, StateEvent } from './state';
 
 export interface TabRef {
   readonly id: string;
@@ -229,17 +229,33 @@ export interface Invokes {
   'data:clear': [OriClearDataRequest, void];
 
   /**
-   * Fetches the file of this computer's model (`AiState.model`), or goes on with a download that stopped.
-   * Resolves once main has taken the request up: how far the download is and how it ends is in the `ai`
-   * slice. Nothing but this request ever starts the download; a page cannot.
+   * Fetches the file of one of this computer's models (`AiState.models`), or goes on with a download that
+   * stopped. Resolves once main has taken the request up: how far the download is and how it ends is in the
+   * `ai` slice. Nothing but this request ever starts a download; a page cannot.
    */
-  'ai:download': [undefined, void];
-  /** Stops the download. What has arrived stays on the disk for `ai:download` to go on from. */
-  'ai:cancel': [undefined, void];
-  /** Deletes the model's file, or what has arrived of it. The UI asks the person first. */
-  'ai:remove': [undefined, void];
+  'ai:download': [ItemRef, void];
+  /**
+   * Stops the model's download, or takes it out of the line it waits in. What has arrived stays on the disk
+   * for `ai:download` to go on from. For a file the person added it stops the copy, and the model is gone
+   * from the list.
+   */
+  'ai:cancel': [ItemRef, void];
+  /**
+   * Deletes the model's file, or what has arrived of it. The UI asks the person first. A model the person
+   * added leaves the list with its file: Oriel's copy is deleted, never the file it was copied from. When
+   * the model was the chosen one, the setting `aiModel` goes back to Oriel's pick.
+   */
+  'ai:remove': [ItemRef, void];
   /** Starts the model again after it stopped working (`AiStatus` `stopped`). */
-  'ai:restart': [undefined, void];
+  'ai:restart': [ItemRef, void];
+  /**
+   * Adds a model from a file of the person's own. Main shows the system's dialog for a file, reads how the
+   * file begins, and asks the person in a dialog of its own, naming the file and what it found. Then it starts
+   * a copy into Oriel's folder and resolves: the model is in `AiState.models` from then on, and the copy is
+   * what gets checked and used. Neither the file's path nor a word the file says of itself reaches the UI.
+   * Only while `AiState.canAdd`.
+   */
+  'ai:add-file': [undefined, AiAddResult];
 
   /** Everything Oriel is made of and ships with, by group, without the licences' texts. */
   'licences:list': [undefined, LicenceList];
@@ -380,6 +396,7 @@ export const INVOKE_CHANNELS = [
   'ai:cancel',
   'ai:remove',
   'ai:restart',
+  'ai:add-file',
   'licences:list',
   'licences:text',
   'licences:credits',

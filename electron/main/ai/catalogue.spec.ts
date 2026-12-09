@@ -185,7 +185,9 @@ describe('describeModel', () => {
       publisher: 'Fieldwork',
       licence: 'Apache License 2.0',
       sizeBytes: 1024,
+      origin: 'fetched',
       source: 'models.example',
+      note: null,
     });
   });
 
@@ -196,8 +198,20 @@ describe('describeModel', () => {
       publisher: 'Fieldwork',
       licence: 'Apache License 2.0',
       sizeBytes: 1024,
+      origin: 'shipped',
       source: null,
+      note: null,
     });
+  });
+
+  it('passes on what the list says a person should know of a model, of either kind', () => {
+    const note = 'A changed copy of Fieldwork Large. Made by somebody else.';
+    expect(describeModel({ ...model('large', GIB), note }).note).toBe(note);
+    expect(describeModel({ ...shipped('large', GIB), note }).note).toBe(note);
+    // Who may pick a model is not the window UI's business: the slice says which one Oriel picks.
+    expect(describeModel({ ...model('large', GIB), pick: 'chosen' })).toEqual(
+      describeModel(model('large', GIB)),
+    );
   });
 
   it('tells a model to fetch from one that came with Oriel by its address alone', () => {
@@ -288,6 +302,31 @@ describe('readCatalogue', () => {
     }
   });
 
+  it('reads what a person should know of a model, as text of a sentence or two', () => {
+    const note = 'A changed copy of Fieldwork Small. Made by somebody else.';
+    expect(readCatalogue([entry({ note })])?.[0]?.note).toBe(note);
+    expect(readCatalogue([entry({ note: 'n'.repeat(400) })])).toHaveLength(1);
+    const plain = readCatalogue([entry()])?.[0];
+    expect(plain && 'note' in plain).toBe(false);
+    const refused: readonly unknown[] = [
+      '',
+      '   ',
+      'n'.repeat(401),
+      'one line\nand another',
+      'a tab\there',
+      'ends in a bell\u0007',
+      7,
+      true,
+      null,
+      undefined,
+      ['A note.'],
+      { text: 'A note.' },
+    ];
+    for (const claimed of refused) {
+      expect(readCatalogue([entry({ note: claimed })]), JSON.stringify(claimed)).toBeNull();
+    }
+  });
+
   it('refuses an entry with a field too many or one missing', () => {
     expect(readCatalogue([entry({ extra: true })])).toBeNull();
     const { contextTokens: _dropped, ...missing } = entry();
@@ -318,6 +357,14 @@ describe('readShipped', () => {
     expect(readShipped([entry({ pick: 'auto' })])).toEqual([entry()]);
     expect(readShipped([entry({ pick: 'anyone' })])).toBeNull();
     expect(readShipped([entry({ pick: undefined })])).toBeNull();
+  });
+
+  it('reads what a person should know of a model that came with Oriel, as a catalogue does', () => {
+    const note = 'A changed copy of the stories model.';
+    expect(readShipped([entry({ note })])).toEqual([entry({ note })]);
+    expect(readShipped([entry({ note: '' })])).toBeNull();
+    expect(readShipped([entry({ note: 'n'.repeat(401) })])).toBeNull();
+    expect(readShipped([entry({ note: undefined })])).toBeNull();
   });
 
   it('takes no model with an address: what came with Oriel is not fetched', () => {

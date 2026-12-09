@@ -1,43 +1,87 @@
 import { TestBed } from '@angular/core/testing';
-import type { AiState, AiStatus } from '@oriel/contract';
+import { type AiModel, type AiStatus, DEFAULT_SETTINGS } from '@oriel/contract';
 import { BrowserState } from '../state/browser-state';
-import { createMockBridge, MOCK_MODEL, type MockBridge } from './mock-bridge';
+import { createMockBridge, MOCK_MODEL, mockAi, type MockBridge } from './mock-bridge';
 
-function mockWith(status: AiStatus, model: AiState['model'] = MOCK_MODEL): MockBridge {
-  return createMockBridge({ slices: { ai: { model, status } } });
+const ID = MOCK_MODEL.id;
+/** A second model this computer is offered, smaller than the first. */
+const SMALL: AiModel = { ...MOCK_MODEL, id: 'gemma-4-e2b', name: 'Gemma 4 E2B' };
+/** One that came with Oriel. */
+const SHIPPED: AiModel = { ...MOCK_MODEL, id: 'shipped', origin: 'shipped', source: null };
+
+function mockWith(status: AiStatus, model: AiModel | null = MOCK_MODEL): MockBridge {
+  return createMockBridge({ slices: { ai: mockAi(status, model) } });
 }
 
+/** A computer that is offered several models, each where the test says. Oriel picks the first. */
+function mockOf(...models: readonly (readonly [AiModel, AiStatus])[]): MockBridge {
+  return createMockBridge({
+    slices: {
+      ai: {
+        ...mockAi({ kind: 'absent' }, models[0]?.[0] ?? null),
+        models: models.map(([model, status]) => ({ model, status })),
+      },
+    },
+  });
+}
+
+/** Where a model of the mock stands. */
+const standing = (mock: MockBridge, id: string = ID): AiStatus | undefined =>
+  mock.slice('ai').models.find((each) => each.model.id === id)?.status;
+
 describe('the mock bridge and the model on this computer', () => {
-  it('offers a model with nothing of it on the disk', () => {
+  it('offers one model, which Oriel picks, with nothing of it on the disk', () => {
     expect(createMockBridge().slice('ai')).toEqual({
-      model: MOCK_MODEL,
-      status: { kind: 'absent' },
+      models: [{ model: MOCK_MODEL, status: { kind: 'absent' } }],
+      chosen: null,
+      picked: ID,
+      active: ID,
+      canAdd: false,
+    });
+  });
+
+  it('describes a computer that is offered no model', () => {
+    expect(mockAi({ kind: 'absent' }, null)).toEqual({
+      models: [],
+      chosen: null,
+      picked: null,
+      active: null,
+      canAdd: false,
     });
   });
 
   it('starts a download, stops it with what has arrived, and goes on from there', async () => {
     const mock = createMockBridge();
 
-    await mock.invoke('ai:download');
-    expect(mock.slice('ai').status).toEqual({ kind: 'downloading', receivedBytes: 0 });
+    await mock.invoke('ai:download', { id: ID });
+    expect(standing(mock)).toEqual({ kind: 'downloading', receivedBytes: 0 });
 
-    mock.set('ai', { model: MOCK_MODEL, status: { kind: 'downloading', receivedBytes: 2_000 } });
-    await mock.invoke('ai:cancel');
-    expect(mock.slice('ai').status).toEqual({ kind: 'partial', receivedBytes: 2_000 });
+    mock.set('ai', mockAi({ kind: 'downloading', receivedBytes: 2_000 }));
+    await mock.invoke('ai:cancel', { id: ID });
+    expect(standing(mock)).toEqual({ kind: 'partial', receivedBytes: 2_000 });
 
-    await mock.invoke('ai:download');
-    expect(mock.slice('ai').status).toEqual({ kind: 'downloading', receivedBytes: 2_000 });
+    await mock.invoke('ai:download', { id: ID });
+    expect(standing(mock)).toEqual({ kind: 'downloading', receivedBytes: 2_000 });
+  });
+
+  it('leaves nothing behind when a download is stopped before anything arrived', async () => {
+    const mock = createMockBridge();
+    await mock.invoke('ai:download', { id: ID });
+    await mock.invoke('ai:cancel', { id: ID });
+    expect(standing(mock)).toEqual({ kind: 'absent' });
   });
 
   it('tries a failed download again from what was kept', async () => {
     const mock = mockWith({ kind: 'failed', reason: 'network', receivedBytes: 700 });
-    await mock.invoke('ai:download');
-    expect(mock.slice('ai').status).toEqual({ kind: 'downloading', receivedBytes: 700 });
+    await mock.invoke('ai:download', { id: ID });
+    expect(standing(mock)).toEqual({ kind: 'downloading', receivedBytes: 700 });
   });
 
   it('starts no download where there is nothing to fetch', async () => {
     const settled: readonly AiStatus[] = [
+      { kind: 'waiting', receivedBytes: 5 },
       { kind: 'downloading', receivedBytes: 5 },
+      { kind: 'copying', receivedBytes: 5 },
       { kind: 'checking' },
       { kind: 'ready' },
       { kind: 'stopped' },
@@ -45,22 +89,23 @@ describe('the mock bridge and the model on this computer', () => {
     ];
     for (const status of settled) {
       const mock = mockWith(status);
-      await mock.invoke('ai:download');
-      expect(mock.slice('ai').status, status.kind).toEqual(status);
+      await mock.invoke('ai:download', { id: ID });
+      expect(standing(mock), status.kind).toEqual(status);
     }
     const none = mockWith({ kind: 'absent' }, null);
-    await none.invoke('ai:download');
-    expect(none.slice('ai')).toEqual({ model: null, status: { kind: 'absent' } });
+    await none.invoke('ai:download', { id: ID });
+    expect(none.slice('ai')).toEqual(mockAi({ kind: 'absent' }, null));
   });
 
-  it('cancels only a download that is under way', async () => {
+  it('cancels only a download that is under way, or waits to be', async () => {
     const mock = mockWith({ kind: 'ready' });
-    await mock.invoke('ai:cancel');
-    expect(mock.slice('ai').status).toEqual({ kind: 'ready' });
+    await mock.invoke('ai:cancel', { id: ID });
+    expect(standing(mock)).toEqual({ kind: 'ready' });
   });
 
   it('removes the file, or what has arrived of it', async () => {
     const onDisk: readonly AiStatus[] = [
+      { kind: 'waiting', receivedBytes: 5 },
       { kind: 'downloading', receivedBytes: 5 },
       { kind: 'partial', receivedBytes: 5 },
       { kind: 'failed', reason: 'space', receivedBytes: 5 },
@@ -70,45 +115,245 @@ describe('the mock bridge and the model on this computer', () => {
     ];
     for (const status of onDisk) {
       const mock = mockWith(status);
-      await mock.invoke('ai:remove');
-      expect(mock.slice('ai').status, status.kind).toEqual({ kind: 'absent' });
+      await mock.invoke('ai:remove', { id: ID });
+      expect(standing(mock), status.kind).toEqual({ kind: 'absent' });
     }
   });
 
   it('leaves a model that came with Oriel where it is', async () => {
-    const mock = mockWith({ kind: 'ready' }, { ...MOCK_MODEL, source: null });
-    await mock.invoke('ai:remove');
-    expect(mock.slice('ai').status).toEqual({ kind: 'ready' });
+    const mock = mockWith({ kind: 'ready' }, SHIPPED);
+    await mock.invoke('ai:remove', { id: SHIPPED.id });
+    expect(standing(mock, SHIPPED.id)).toEqual({ kind: 'ready' });
   });
 
   it('starts the model again only after it stopped', async () => {
     const stopped = mockWith({ kind: 'stopped' });
-    await stopped.invoke('ai:restart');
-    expect(stopped.slice('ai').status).toEqual({ kind: 'ready' });
+    await stopped.invoke('ai:restart', { id: ID });
+    expect(standing(stopped)).toEqual({ kind: 'ready' });
 
     const absent = mockWith({ kind: 'absent' });
-    await absent.invoke('ai:restart');
-    expect(absent.slice('ai').status).toEqual({ kind: 'absent' });
+    await absent.invoke('ai:restart', { id: ID });
+    expect(standing(absent)).toEqual({ kind: 'absent' });
   });
 
-  it('refuses a request that carries anything, as the main process does', async () => {
-    const mock = createMockBridge();
-    const sent = mock.invoke as (channel: string, arg: unknown) => Promise<unknown>;
-    for (const channel of ['ai:download', 'ai:cancel', 'ai:remove', 'ai:restart']) {
-      await expect(sent(channel, { url: 'https://models.example/any.gguf' })).rejects.toThrow(
-        'the argument is not valid',
-      );
+  it('does nothing for a request that names no model of this computer', async () => {
+    const mock = mockWith({ kind: 'partial', receivedBytes: 5 });
+    const before = mock.slice('ai');
+    for (const channel of ['ai:download', 'ai:cancel', 'ai:remove', 'ai:restart'] as const) {
+      await mock.invoke(channel, { id: 'no-such-model' });
     }
-    expect(mock.slice('ai').status).toEqual({ kind: 'absent' });
+    expect(mock.slice('ai')).toBe(before);
+  });
+
+  it('refuses a request that names no model at all, or carries anything else, as the main process does', async () => {
+    const mock = createMockBridge();
+    const sent = mock.invoke as (channel: string, arg?: unknown) => Promise<unknown>;
+    for (const channel of ['ai:download', 'ai:cancel', 'ai:remove', 'ai:restart']) {
+      await expect(sent(channel), channel).rejects.toThrow('the argument is not valid');
+      await expect(
+        sent(channel, { url: 'https://models.example/any.gguf' }),
+        channel,
+      ).rejects.toThrow('the argument is not valid');
+    }
+    expect(standing(mock)).toEqual({ kind: 'absent' });
+  });
+
+  it('adds no file of the person’s own, and says that none can be added', async () => {
+    const mock = createMockBridge();
+    expect(mock.slice('ai').canAdd).toBe(false);
+    await expect(mock.invoke('ai:add-file')).rejects.toThrow('no file can be added here');
+  });
+});
+
+describe('the mock bridge and several models', () => {
+  it('moves only the model a request names', async () => {
+    const mock = mockOf([MOCK_MODEL, { kind: 'ready' }], [SMALL, { kind: 'absent' }]);
+
+    await mock.invoke('ai:download', { id: SMALL.id });
+    expect(standing(mock, SMALL.id)).toEqual({ kind: 'downloading', receivedBytes: 0 });
+    expect(standing(mock)).toEqual({ kind: 'ready' });
+
+    await mock.invoke('ai:remove', { id: ID });
+    expect(standing(mock)).toEqual({ kind: 'absent' });
+    expect(standing(mock, SMALL.id)).toEqual({ kind: 'downloading', receivedBytes: 0 });
+  });
+
+  it('fetches one file at a time: a second download waits with what it has kept', async () => {
+    const mock = mockOf(
+      [MOCK_MODEL, { kind: 'absent' }],
+      [SMALL, { kind: 'partial', receivedBytes: 300 }],
+    );
+
+    await mock.invoke('ai:download', { id: ID });
+    await mock.invoke('ai:download', { id: SMALL.id });
+
+    expect(standing(mock)).toEqual({ kind: 'downloading', receivedBytes: 0 });
+    expect(standing(mock, SMALL.id)).toEqual({ kind: 'waiting', receivedBytes: 300 });
+  });
+
+  it('starts the download that waited longest when the one under way is stopped or removed', async () => {
+    const third: AiModel = { ...MOCK_MODEL, id: 'third' };
+    for (const end of ['ai:cancel', 'ai:remove'] as const) {
+      const mock = mockOf(
+        [third, { kind: 'absent' }],
+        [SMALL, { kind: 'absent' }],
+        [MOCK_MODEL, { kind: 'absent' }],
+      );
+      // Asked for in another order than the list has them.
+      await mock.invoke('ai:download', { id: ID });
+      await mock.invoke('ai:download', { id: SMALL.id });
+      await mock.invoke('ai:download', { id: third.id });
+
+      await mock.invoke(end, { id: ID });
+
+      expect(standing(mock), end).toEqual({ kind: 'absent' });
+      expect(standing(mock, SMALL.id), end).toEqual({ kind: 'downloading', receivedBytes: 0 });
+      expect(standing(mock, third.id), end).toEqual({ kind: 'waiting', receivedBytes: 0 });
+    }
+  });
+
+  it('lets a waiting download leave the line, and starts nothing in its place', async () => {
+    const mock = mockOf(
+      [MOCK_MODEL, { kind: 'absent' }],
+      [SMALL, { kind: 'partial', receivedBytes: 300 }],
+    );
+    await mock.invoke('ai:download', { id: ID });
+    await mock.invoke('ai:download', { id: SMALL.id });
+
+    await mock.invoke('ai:cancel', { id: SMALL.id });
+
+    expect(standing(mock, SMALL.id)).toEqual({ kind: 'partial', receivedBytes: 300 });
+    expect(standing(mock)).toEqual({ kind: 'downloading', receivedBytes: 0 });
+
+    // It left the line: when the first is stopped, nothing starts.
+    await mock.invoke('ai:cancel', { id: ID });
+    expect(standing(mock, SMALL.id)).toEqual({ kind: 'partial', receivedBytes: 300 });
+  });
+
+  it('puts a download that left the line and was asked for again behind those that kept waiting', async () => {
+    const third: AiModel = { ...MOCK_MODEL, id: 'third' };
+    for (const leave of ['ai:cancel', 'ai:remove'] as const) {
+      const mock = mockOf(
+        [SMALL, { kind: 'partial', receivedBytes: 300 }],
+        [third, { kind: 'absent' }],
+        [MOCK_MODEL, { kind: 'absent' }],
+      );
+      await mock.invoke('ai:download', { id: ID });
+      await mock.invoke('ai:download', { id: SMALL.id });
+      await mock.invoke('ai:download', { id: third.id });
+
+      await mock.invoke(leave, { id: SMALL.id });
+      await mock.invoke('ai:download', { id: SMALL.id });
+      await mock.invoke('ai:cancel', { id: ID });
+
+      expect(standing(mock, third.id), leave).toEqual({ kind: 'downloading', receivedBytes: 0 });
+      expect(standing(mock, SMALL.id)?.kind, leave).toBe('waiting');
+    }
+  });
+
+  it('starts a download that was only said to wait, once the one before it is stopped', async () => {
+    const mock = mockOf(
+      [MOCK_MODEL, { kind: 'downloading', receivedBytes: 10 }],
+      [SMALL, { kind: 'waiting', receivedBytes: 300 }],
+    );
+
+    await mock.invoke('ai:cancel', { id: ID });
+
+    expect(standing(mock)).toEqual({ kind: 'partial', receivedBytes: 10 });
+    expect(standing(mock, SMALL.id)).toEqual({ kind: 'downloading', receivedBytes: 300 });
+  });
+});
+
+describe('the mock bridge and the model the person chose', () => {
+  const two = (): MockBridge => mockOf([MOCK_MODEL, { kind: 'ready' }], [SMALL, { kind: 'ready' }]);
+
+  it('makes the model the setting names the chosen one and the one in use', async () => {
+    const mock = two();
+    expect(mock.slice('ai')).toMatchObject({ chosen: null, picked: ID, active: ID });
+
+    const saved = await mock.invoke('settings:set', { aiModel: SMALL.id });
+
+    expect(saved.aiModel).toBe(SMALL.id);
+    expect(mock.slice('ai')).toMatchObject({ chosen: SMALL.id, picked: ID, active: SMALL.id });
+  });
+
+  it('lets Oriel pick again when the setting is emptied, or everything is set back', async () => {
+    const emptied = two();
+    await emptied.invoke('settings:set', { aiModel: SMALL.id });
+    await emptied.invoke('settings:set', { aiModel: '' });
+    expect(emptied.slice('ai')).toMatchObject({ chosen: null, active: ID });
+
+    const reset = two();
+    await reset.invoke('settings:set', { aiModel: SMALL.id });
+    await reset.invoke('settings:reset');
+    expect(reset.slice('ai')).toMatchObject({ chosen: null, active: ID });
+    expect(reset.slice('settings')).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('takes a choice that names no model of this computer as none, and sets it back', async () => {
+    const mock = two();
+
+    const saved = await mock.invoke('settings:set', {
+      aiModel: 'no-such-model',
+      showHomeButton: true,
+    });
+
+    expect(saved).toEqual({ ...DEFAULT_SETTINGS, showHomeButton: true });
+    expect(mock.slice('settings')).toBe(saved);
+    expect(mock.slice('ai')).toMatchObject({ chosen: null, active: ID });
+  });
+
+  it('leaves the slice alone when a setting changes that is not about the model', async () => {
+    const mock = two();
+    const before = mock.slice('ai');
+    await mock.invoke('settings:set', { showHomeButton: true });
+    expect(mock.slice('ai')).toBe(before);
+  });
+
+  it('sets the choice back when the chosen model’s file is removed, and Oriel picks again', async () => {
+    const mock = two();
+    await mock.invoke('settings:set', { aiModel: SMALL.id });
+
+    await mock.invoke('ai:remove', { id: SMALL.id });
+
+    expect(standing(mock, SMALL.id)).toEqual({ kind: 'absent' });
+    expect(mock.slice('settings').aiModel).toBe('');
+    expect(mock.slice('ai')).toMatchObject({ chosen: null, picked: ID, active: ID });
+  });
+
+  it('keeps the choice when another model’s file is removed', async () => {
+    const mock = two();
+    await mock.invoke('settings:set', { aiModel: SMALL.id });
+
+    await mock.invoke('ai:remove', { id: ID });
+
+    expect(mock.slice('settings').aiModel).toBe(SMALL.id);
+    expect(mock.slice('ai')).toMatchObject({ chosen: SMALL.id, active: SMALL.id });
+  });
+
+  it('keeps a chosen model that came with Oriel, which is never removed', async () => {
+    const mock = mockOf([MOCK_MODEL, { kind: 'ready' }], [SHIPPED, { kind: 'ready' }]);
+    await mock.invoke('settings:set', { aiModel: SHIPPED.id });
+
+    await mock.invoke('ai:remove', { id: SHIPPED.id });
+
+    expect(mock.slice('settings').aiModel).toBe(SHIPPED.id);
+    expect(mock.slice('ai')).toMatchObject({ chosen: SHIPPED.id, active: SHIPPED.id });
   });
 });
 
 describe('BrowserState', () => {
-  it('shows the model as the main process last described it', async () => {
+  it('shows the models as the main process last described them', async () => {
     const state = TestBed.inject(BrowserState);
-    expect(state.ai()).toEqual({ model: null, status: { kind: 'absent' } });
+    expect(state.ai()).toEqual({
+      models: [],
+      chosen: null,
+      picked: null,
+      active: null,
+      canAdd: false,
+    });
 
     await state.load();
-    expect(state.ai()).toEqual({ model: MOCK_MODEL, status: { kind: 'absent' } });
+    expect(state.ai()).toEqual(mockAi({ kind: 'absent' }));
   });
 });

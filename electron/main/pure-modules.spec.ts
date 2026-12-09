@@ -146,6 +146,7 @@ describe('module boundaries', () => {
       'electron/main/ai/host-supervisor.ts',
       'electron/main/ai/host-options.ts',
       'electron/main/ai/download-rules.ts',
+      'electron/main/ai/job-line.ts',
       'electron/main/ai/model-files.ts',
       'electron/main/ai/model-download.ts',
       'electron/main/ai/model-store.ts',

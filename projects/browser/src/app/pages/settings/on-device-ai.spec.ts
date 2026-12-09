@@ -2,7 +2,7 @@ import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import type { AiModel, AiStatus, InvokeChannel } from '@oriel/contract';
 import { leaveAsChromium } from '../../../testing/leaving-focus';
 import { mockBridge } from '../../../testing/mock';
-import { MOCK_MODEL } from '../../mock/mock-bridge';
+import { MOCK_MODEL, mockAi } from '../../mock/mock-bridge';
 import { Confirm, type ConfirmRequest } from '../../shared/confirm';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
@@ -12,7 +12,7 @@ type Section = ComponentFixture<OnDeviceAi>;
 
 /** 1.2 GB of the model's 5.2 GB. */
 const SOME = 1_200_000_000;
-const SHIPPED: AiModel = { ...MOCK_MODEL, source: null };
+const SHIPPED: AiModel = { ...MOCK_MODEL, origin: 'shipped', source: null };
 
 /** Stands in for the confirm dialog: keeps what was asked and answers as the test says. */
 class FakeConfirm {
@@ -33,7 +33,7 @@ async function settled(fixture: Section): Promise<void> {
 
 /** The main process says where the model stands. */
 const publish = (status: AiStatus, model: AiModel | null = MOCK_MODEL): void =>
-  mockBridge().set('ai', { model, status });
+  mockBridge().set('ai', mockAi(status, model));
 
 async function render(
   status: AiStatus,
@@ -169,6 +169,50 @@ describe('OnDeviceAi', () => {
       }
     });
 
+    it('is the model in use, where this computer is offered several', async () => {
+      const small: AiModel = { ...MOCK_MODEL, id: 'gemma-4-e2b', name: 'Gemma 4 E2B' };
+      mockBridge().set('ai', {
+        ...mockAi({ kind: 'absent' }),
+        models: [
+          { model: MOCK_MODEL, status: { kind: 'absent' } },
+          { model: small, status: { kind: 'ready' } },
+        ],
+        picked: MOCK_MODEL.id,
+        chosen: small.id,
+        active: small.id,
+      });
+      await TestBed.inject(BrowserState).load();
+      const fixture = TestBed.createComponent(OnDeviceAi);
+      fixture.componentRef.setInput('switchedOn', true);
+      await settled(fixture);
+
+      expect(words(modelName(fixture))).toBe('Gemma 4 E2B');
+      expect(statusLine(fixture)).toBe('Ready');
+
+      button(fixture, 'Remove').click();
+      await settled(fixture);
+      expect(mockBridge().calls.at(-1)).toEqual({ channel: 'ai:remove', arg: { id: small.id } });
+    });
+
+    it('is the first model this computer is offered, while none is in use', async () => {
+      mockBridge().set('ai', { ...mockAi({ kind: 'absent' }), picked: null, active: null });
+      await TestBed.inject(BrowserState).load();
+      const fixture = TestBed.createComponent(OnDeviceAi);
+      fixture.componentRef.setInput('switchedOn', true);
+      await settled(fixture);
+
+      expect(words(modelName(fixture))).toBe('Gemma 4 E4B');
+      expect(labels(fixture)).toEqual(['Download']);
+
+      // A request names the model on show, in use or not.
+      button(fixture, 'Download').click();
+      await settled(fixture);
+      expect(mockBridge().calls.at(-1)).toEqual({
+        channel: 'ai:download',
+        arg: { id: MOCK_MODEL.id },
+      });
+    });
+
     it('is a group named by the model', async () => {
       const fixture = await render({ kind: 'absent' });
 
@@ -226,10 +270,28 @@ describe('OnDeviceAi', () => {
         actions: [['Download', 'ai:download']],
       },
       {
+        name: 'waiting, nothing kept',
+        status: { kind: 'waiting', receivedBytes: 0 },
+        line: 'Waiting for another download to finish.',
+        actions: [['Cancel', 'ai:cancel']],
+      },
+      {
+        name: 'waiting, something kept',
+        status: { kind: 'waiting', receivedBytes: SOME },
+        line: 'Waiting for another download to finish. 1.2 GB of 5.2 GB is on this computer.',
+        actions: [['Cancel', 'ai:cancel']],
+      },
+      {
         name: 'downloading',
         status: { kind: 'downloading', receivedBytes: SOME },
         line: '1.2 GB of 5.2 GB',
         actions: [['Cancel', 'ai:cancel']],
+      },
+      {
+        name: 'copying',
+        status: { kind: 'copying', receivedBytes: SOME },
+        line: '1.2 GB of 5.2 GB',
+        actions: [],
       },
       {
         name: 'partial',
@@ -336,6 +398,8 @@ describe('OnDeviceAi', () => {
         await settled(fixture);
 
         expect(sent()).toEqual([channel]);
+        // Each request names the model it is about.
+        expect(mockBridge().calls.at(-1)).toEqual({ channel, arg: { id: MOCK_MODEL.id } });
       },
     );
 
@@ -601,6 +665,43 @@ describe('OnDeviceAi', () => {
       await settled(fixture);
 
       expect(words(region(fixture))).toBe(said);
+    });
+
+    it('says that a download waits its turn, that it then starts, and that a waiting one was stopped', async () => {
+      const fixture = await render({ kind: 'partial', receivedBytes: SOME });
+
+      publish({ kind: 'waiting', receivedBytes: SOME });
+      await settled(fixture);
+      expect(words(region(fixture))).toBe('Waiting for another download to finish');
+
+      publish({ kind: 'downloading', receivedBytes: SOME });
+      await settled(fixture);
+      expect(words(region(fixture))).toBe('Download continued');
+
+      publish({ kind: 'waiting', receivedBytes: 0 });
+      await settled(fixture);
+      publish({ kind: 'absent' });
+      await settled(fixture);
+      expect(words(region(fixture))).toBe('Download stopped');
+    });
+
+    it('says that a file is being copied', async () => {
+      const fixture = await render({ kind: 'absent' });
+
+      publish({ kind: 'copying', receivedBytes: 0 });
+      await settled(fixture);
+
+      expect(words(region(fixture))).toBe('Copying the file');
+    });
+
+    it('says nothing when another model takes the place of the one on show', async () => {
+      const fixture = await render({ kind: 'downloading', receivedBytes: SOME });
+
+      publish({ kind: 'ready' }, { ...MOCK_MODEL, id: 'gemma-4-e2b', name: 'Gemma 4 E2B' });
+      await settled(fixture);
+
+      expect(words(modelName(fixture))).toBe('Gemma 4 E2B');
+      expect(words(region(fixture))).toBe('');
     });
 
     it('says that the model was removed, and that it stopped working', async () => {

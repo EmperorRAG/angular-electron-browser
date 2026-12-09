@@ -77,6 +77,49 @@ describe('settings', () => {
     }
   });
 
+  it('lets Oriel pick the model until the person names one, and takes only what could be a model’s id', () => {
+    expect(DEFAULT_SETTINGS.aiModel).toBe('');
+    for (const id of [
+      'gemma-4-e4b',
+      'own-3f9c1e',
+      'a',
+      '0',
+      'stories-260k',
+      `a${'b'.repeat(63)}`,
+    ]) {
+      expect(sanitizeSettings({ aiModel: id }).aiModel, id).toBe(id);
+    }
+    // Back to Oriel's pick.
+    const chosen = { ...DEFAULT_SETTINGS, aiModel: 'gemma-4-e2b' };
+    expect(sanitizeSettings({ aiModel: '' }, chosen).aiModel).toBe('');
+    // Anything else leaves the choice as it was: a file on disk names no model by a path or by markup.
+    const refused: readonly unknown[] = [
+      ' ',
+      'Gemma-4-E4B',
+      ' gemma-4-e4b',
+      'gemma-4-e4b ',
+      '-gemma',
+      '.gemma',
+      '../models/any.gguf',
+      'gemma 4',
+      'gemma_4',
+      `a${'b'.repeat(64)}`,
+      '<b>gemma</b>',
+      7,
+      null,
+      true,
+      ['gemma-4-e4b'],
+      { id: 'gemma-4-e4b' },
+    ];
+    for (const claimed of refused) {
+      expect(sanitizeSettings({ aiModel: claimed }).aiModel, JSON.stringify(claimed)).toBe('');
+      expect(sanitizeSettings({ aiModel: claimed }, chosen).aiModel, JSON.stringify(claimed)).toBe(
+        'gemma-4-e2b',
+      );
+    }
+    expect(sanitizeSettings({}, chosen).aiModel).toBe('gemma-4-e2b');
+  });
+
   it('keeps the base value of a field that is missing or wrong', () => {
     const base = { ...DEFAULT_SETTINGS, restoreTabs: false, appearance: 'light' as const };
     expect(sanitizeSettings({ homepage: 7, appearance: 'pink' }, base)).toEqual(base);

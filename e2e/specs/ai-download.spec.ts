@@ -57,7 +57,7 @@ async function underWay(ui: Page): Promise<void> {
   await expect
     .poll(async () => {
       const now = await status(ui);
-      return now.kind === 'downloading' && now.receivedBytes > 0;
+      return now?.kind === 'downloading' && now.receivedBytes > 0;
     }, DOWNLOAD)
     .toBe(true);
 }
@@ -71,20 +71,30 @@ test.describe("the model's file", () => {
     const env = await catalogueFor(profile, id, 'model.gguf');
     await run(profile, env, async (_app, ui) => {
       expect(await slice(ui, 'ai')).toEqual({
-        model: {
-          id: MODEL_ID,
-          name: 'Fixture Small',
-          publisher: 'Fieldwork',
-          licence: 'Apache License 2.0',
-          sizeBytes: info.sizeBytes,
-          source: new URL(SITE).host,
-        },
-        status: { kind: 'absent' },
+        models: [
+          {
+            model: {
+              id: MODEL_ID,
+              name: 'Fixture Small',
+              publisher: 'Fieldwork',
+              licence: 'Apache License 2.0',
+              sizeBytes: info.sizeBytes,
+              origin: 'fetched',
+              source: new URL(SITE).host,
+              note: null,
+            },
+            status: { kind: 'absent' },
+          },
+        ],
+        chosen: null,
+        picked: MODEL_ID,
+        active: MODEL_ID,
+        canAdd: false,
       });
       // Nothing is fetched until the person asks.
       expect(await requestsOf(id)).toEqual([]);
 
-      await invoke(ui, 'ai:download');
+      await invoke(ui, 'ai:download', { id: MODEL_ID });
       await expect.poll(() => status(ui), DOWNLOAD).toEqual({ kind: 'ready' });
       const file = path.join(modelsOf(profile), FILE);
       expect(filesIn(modelsOf(profile))).toEqual([FILE]);
@@ -113,14 +123,14 @@ test.describe("the model's file", () => {
     const env = await catalogueFor(profile, id, 'slow.gguf');
     const part = path.join(modelsOf(profile), PART);
     await run(profile, env, async (_app, ui) => {
-      await invoke(ui, 'ai:download');
+      await invoke(ui, 'ai:download', { id: MODEL_ID });
       await underWay(ui);
-      await invoke(ui, 'ai:cancel');
+      await invoke(ui, 'ai:cancel', { id: MODEL_ID });
       // What the slice says was kept is what is on the disk.
       await expect
         .poll(async () => {
           const now = await status(ui);
-          return now.kind === 'partial' && now.receivedBytes === statSync(part).size;
+          return now?.kind === 'partial' && now.receivedBytes === statSync(part).size;
         })
         .toBe(true);
       const kept = statSync(part).size;
@@ -130,7 +140,7 @@ test.describe("the model's file", () => {
       expect(statSync(part).size).toBe(kept);
       expect(await status(ui)).toEqual({ kind: 'partial', receivedBytes: kept });
 
-      await invoke(ui, 'ai:download');
+      await invoke(ui, 'ai:download', { id: MODEL_ID });
       await expect.poll(() => status(ui), DOWNLOAD).toEqual({ kind: 'ready' });
       expect((await requestsOf(id)).slice(-2)).toEqual([
         { path: 'pinned/slow.gguf', range: `bytes=${kept}-` },
@@ -146,7 +156,7 @@ test.describe("the model's file", () => {
     const id = newRun();
     const env = await catalogueFor(profile, id, 'drop.gguf');
     await run(profile, env, async (_app, ui) => {
-      await invoke(ui, 'ai:download');
+      await invoke(ui, 'ai:download', { id: MODEL_ID });
       await expect.poll(() => status(ui), DOWNLOAD).toEqual({ kind: 'ready' });
       const seen = await requestsOf(id);
       expect(seen.map((each) => each.path)).toEqual([
@@ -167,7 +177,7 @@ test.describe("the model's file", () => {
   }) => {
     const env = await catalogueFor(profile, newRun(), 'other.gguf');
     await run(profile, env, async (_app, ui) => {
-      await invoke(ui, 'ai:download');
+      await invoke(ui, 'ai:download', { id: MODEL_ID });
       await expect
         .poll(() => status(ui), DOWNLOAD)
         .toEqual({ kind: 'failed', reason: 'mismatch', receivedBytes: 0 });
@@ -180,7 +190,7 @@ test.describe("the model's file", () => {
     const id = newRun();
     const env = await catalogueFor(profile, id, 'missing.gguf');
     await run(profile, env, async (_app, ui) => {
-      await invoke(ui, 'ai:download');
+      await invoke(ui, 'ai:download', { id: MODEL_ID });
       await expect
         .poll(() => status(ui), DOWNLOAD)
         .toEqual({ kind: 'failed', reason: 'gone', receivedBytes: 0 });
@@ -197,7 +207,7 @@ test.describe("the model's file", () => {
     const env = await catalogueFor(profile, id, 'slow.gguf');
     const part = path.join(modelsOf(profile), PART);
     await run(profile, env, async (_app, ui) => {
-      await invoke(ui, 'ai:download');
+      await invoke(ui, 'ai:download', { id: MODEL_ID });
       await underWay(ui);
     });
     const kept = statSync(part).size;
@@ -206,7 +216,7 @@ test.describe("the model's file", () => {
 
     await run(profile, env, async (_app, ui) => {
       expect(await status(ui)).toEqual({ kind: 'partial', receivedBytes: kept });
-      await invoke(ui, 'ai:download');
+      await invoke(ui, 'ai:download', { id: MODEL_ID });
       await expect.poll(() => status(ui), DOWNLOAD).toEqual({ kind: 'ready' });
     });
     expect((await requestsOf(id)).slice(-2)).toEqual([
@@ -223,7 +233,7 @@ test.describe("the model's file", () => {
     const id = newRun();
     const env = await catalogueFor(profile, id, 'model.gguf');
     await run(profile, env, async (_app, ui) => {
-      await invoke(ui, 'ai:download');
+      await invoke(ui, 'ai:download', { id: MODEL_ID });
       await expect.poll(() => status(ui), DOWNLOAD).toEqual({ kind: 'ready' });
     });
     const asked = (await requestsOf(id)).length;
@@ -235,7 +245,7 @@ test.describe("the model's file", () => {
       // Found as it was checked: nothing fetched, nothing hashed.
       expect(await requestsOf(id)).toHaveLength(asked);
 
-      await invoke(ui, 'ai:remove');
+      await invoke(ui, 'ai:remove', { id: MODEL_ID });
       expect(await status(ui)).toEqual({ kind: 'absent' });
       await expect.poll(() => existsSync(file)).toBe(false);
       expect(filesIn(modelsOf(profile))).toEqual([]);

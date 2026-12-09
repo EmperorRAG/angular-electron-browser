@@ -37,7 +37,7 @@ import {
   test as base,
   UI,
 } from '../support/app';
-import { catalogueFor, DOWNLOAD, modelStatus, newRun } from '../support/model';
+import { catalogueFor, DOWNLOAD, MODEL_ID, modelStatus, newRun } from '../support/model';
 
 /**
  * The language model as a page meets it: Chromium's own Prompt API (`LanguageModel`), answered by the AI host,
@@ -91,14 +91,14 @@ test.describe('the language model', () => {
     await expect.poll(() => hostPids(app)).toHaveLength(1);
     expect(await availability(page)).toBe('unavailable');
 
-    await invoke(ui, 'ai:download');
+    await invoke(ui, 'ai:download', { id: MODEL_ID });
     await expect.poll(() => modelStatus(ui), DOWNLOAD).toEqual({ kind: 'ready' });
     await available(page);
     // Being told so asks the person nothing.
     expect(await prompts(ui)).toEqual([]);
 
     // The file is removed: there is no model again.
-    await invoke(ui, 'ai:remove');
+    await invoke(ui, 'ai:remove', { id: MODEL_ID });
     await expect.poll(() => availability(page)).toBe('unavailable');
   });
 

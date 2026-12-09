@@ -14,8 +14,15 @@ import {
   state,
   switchOn,
 } from '../support/ai';
-import { expect, invoke, launchApp, slice, test as base } from '../support/app';
-import { catalogueFor, modelStatus, newRun, runApp, tinyCatalogueFor } from '../support/model';
+import { expect, invoke, launchApp, test as base } from '../support/app';
+import {
+  catalogueFor,
+  MODEL_ID,
+  modelStatus,
+  newRun,
+  runApp,
+  tinyCatalogueFor,
+} from '../support/model';
 
 /**
  * The engine that runs a model: llama.cpp in the AI host, as a packaged Oriel runs it, with nothing answered by
@@ -102,7 +109,7 @@ test.describe('the engine', () => {
 
     // The engine ran where it belongs, and is still there.
     expect(await hostPids(app)).toHaveLength(1);
-    expect((await slice(ui, 'ai')).status).toEqual({ kind: 'ready' });
+    expect(await modelStatus(ui)).toEqual({ kind: 'ready' });
   });
 });
 
@@ -127,7 +134,7 @@ test.describe('the engine and a file that is no model', () => {
       expect(await availability(page)).toBe('unavailable');
 
       // The person tries again in Settings: the host is back, with the same file.
-      await invoke(ui, 'ai:restart');
+      await invoke(ui, 'ai:restart', { id: MODEL_ID });
       await expect.poll(() => modelStatus(ui)).toEqual({ kind: 'ready' });
       await expect.poll(() => hostPids(app)).toHaveLength(1);
       await available(page, ENGINE);

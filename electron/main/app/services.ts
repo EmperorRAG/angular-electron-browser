@@ -13,6 +13,7 @@ import {
 } from '../ai/catalogue';
 import { createHostParts } from '../ai/host-parts';
 import { pingEveryOf } from '../ai/host-supervisor';
+import { createModelLines } from '../ai/job-line';
 import { createModelStore } from '../ai/model-store';
 import { createNetHop } from '../ai/net-hop';
 import { createShippedStore } from '../ai/shipped-store';
@@ -146,6 +147,8 @@ export function createServices(deps: ServicesDeps): Services {
   const prompts = createPromptQueue();
   const catalogue = modelCatalogue();
   const storageFolder = storage.folder;
+  // One file is fetched at a time and one is hashed at a time, whichever models they belong to.
+  const lines = createModelLines();
   const ai: Ai = createAi({
     totalMemory: totalmem(),
     catalogue: catalogue.models,
@@ -161,6 +164,7 @@ export function createServices(deps: ServicesDeps): Services {
               hop: createNetHop(),
               rule: { loopbackHttp: catalogue.test },
               freeBytes,
+              lines,
             }),
     shipped: {
       models: shippedModels(),
@@ -169,8 +173,14 @@ export function createServices(deps: ServicesDeps): Services {
           model,
           folder: shippedModelsFolder(),
           record: storage.file('ai'),
+          lines,
         }),
     },
+    chosen: {
+      get: () => settings.get().aiModel,
+      subscribe: (listener) => settings.subscribe((value) => listener(value.aiModel)),
+    },
+    unchoose: () => void settings.set({ aiModel: '' }),
     enabled: {
       get: () => settings.get().onDeviceAi,
       subscribe: (listener) => settings.subscribe((value) => listener(value.onDeviceAi)),

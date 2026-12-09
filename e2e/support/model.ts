@@ -1,7 +1,7 @@
 import type { ElectronApplication, Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { AiStatus } from '@oriel/contract';
+import type { AiModelState, AiStatus } from '@oriel/contract';
 import { launchApp, SITE, slice, uiOf } from './app';
 
 /**
@@ -89,8 +89,15 @@ export function tinyCatalogueFor(profile: string, run: string): Record<string, s
   });
 }
 
-/** Where the model stands, as the main process says it now. */
-export const modelStatus = async (ui: Page): Promise<AiStatus> => (await slice(ui, 'ai')).status;
+/** The model in use and where it stands, as the main process says it now. `undefined`: no model is in use. */
+export async function modelInUse(ui: Page): Promise<AiModelState | undefined> {
+  const state = await slice(ui, 'ai');
+  return state.models.find(({ model }) => model.id === state.active);
+}
+
+/** Where the model in use stands. A test's catalogue lists one model, which is then the one Oriel picks. */
+export const modelStatus = async (ui: Page): Promise<AiStatus | undefined> =>
+  (await modelInUse(ui))?.status;
 
 /** Starts the browser on `profile`, hands its window UI to `work`, and quits it as a person does. */
 export async function runApp<T>(

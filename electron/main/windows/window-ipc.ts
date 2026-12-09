@@ -140,10 +140,14 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
 
     'data:clear': (request) => clearBrowsingData(request, profile),
 
-    'ai:download': () => services.ai.download(),
-    'ai:cancel': () => services.ai.cancel(),
-    'ai:remove': () => services.ai.remove(),
-    'ai:restart': () => services.ai.restart(),
+    'ai:download': ({ id }) => services.ai.download(id),
+    'ai:cancel': ({ id }) => services.ai.cancel(id),
+    'ai:remove': ({ id }) => services.ai.remove(id),
+    'ai:restart': ({ id }) => services.ai.restart(id),
+    // Not built yet, and `AiState.canAdd` says so: a request that comes anyway is answered with an error.
+    'ai:add-file': () => {
+      throw new Error('ai:add-file: no file can be added here');
+    },
 
     'licences:list': () => services.licences.list(),
     'licences:text': ({ id }) => services.licences.text(id),

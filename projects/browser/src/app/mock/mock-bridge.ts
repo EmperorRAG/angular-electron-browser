@@ -8,6 +8,9 @@ import type { Provider } from '@angular/core';
 import {
   activeAfterClose,
   type AiModel,
+  type AiModelState,
+  type AiState,
+  type AiStatus,
   CLEAR_DATA_RANGE_MS,
   type CommandId,
   COMMANDS,
@@ -104,8 +107,36 @@ export const MOCK_MODEL: AiModel = {
   publisher: 'Google',
   licence: 'Apache License 2.0',
   sizeBytes: 5_154_941_280,
+  origin: 'fetched',
   source: 'huggingface.co',
+  note: null,
 };
+
+/**
+ * The `ai` slice of a computer that is offered one model, which Oriel picks for it, or none at all (`null`).
+ * The mock starts from it, and a test or a state that is about one model sets it.
+ */
+export function mockAi(status: AiStatus, model: AiModel | null = MOCK_MODEL): AiState {
+  return model
+    ? {
+        models: [{ model, status }],
+        chosen: null,
+        picked: model.id,
+        active: model.id,
+        canAdd: false,
+      }
+    : { models: [], chosen: null, picked: null, active: null, canAdd: false };
+}
+
+/** Whether a model's file is being fetched, or waits to be. */
+const fetches = (
+  status: AiStatus,
+): status is Extract<AiStatus, { kind: 'downloading' | 'waiting' }> =>
+  status.kind === 'downloading' || status.kind === 'waiting';
+
+/** Where a model stands once its download was stopped: with what arrived of its file, or with nothing. */
+const kept = (receivedBytes: number): AiStatus =>
+  receivedBytes > 0 ? { kind: 'partial', receivedBytes } : { kind: 'absent' };
 
 /** How many matches the mock "finds" for any words. */
 const FOUND = 3;
@@ -180,7 +211,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     prompts: { prompts: [] },
     settings: DEFAULT_SETTINGS,
     sitePermissions: { sites: [] },
-    ai: { model: MOCK_MODEL, status: { kind: 'absent' } },
+    ai: mockAi({ kind: 'absent' }),
     ...options.slices,
     tabs: { tabs: first, activeId: first[0]?.id ?? null, canReopenClosed: false },
   };
@@ -194,6 +225,61 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
   function emit<K extends EventChannel>(channel: K, payload: Events[K]): void {
     for (const listener of [...listeners[channel]]) {
       listener(payload);
+    }
+  }
+
+  /**
+   * The models whose files were asked for here while another was being fetched, in that order. One that waits
+   * no longer (it was stopped, or its file removed) counts for nothing, and joins at the end when asked again.
+   */
+  let fetchLine: readonly string[] = [];
+
+  function leaveLine(id: string): void {
+    fetchLine = fetchLine.filter((each) => each !== id);
+  }
+
+  const modelState = (id: string): AiModelState | undefined =>
+    slices.ai.models.find((each) => each.model.id === id);
+
+  function setModelStatus(id: string, status: AiStatus): void {
+    set('ai', {
+      ...slices.ai,
+      models: slices.ai.models.map((each) => (each.model.id === id ? { ...each, status } : each)),
+    });
+  }
+
+  /** Starts the download that has waited longest, once none is under way, as the main process's line does. */
+  function fetchNext(): void {
+    const { models } = slices.ai;
+    if (models.some(({ status }) => status.kind === 'downloading')) {
+      return;
+    }
+    const waiting = models.filter(({ status }) => status.kind === 'waiting');
+    // Those that were asked for here come first, in that order; one that was only set to wait comes after.
+    const asked = fetchLine.find((id) => waiting.some(({ model }) => model.id === id));
+    const next = waiting.find(({ model }) => model.id === asked) ?? waiting[0];
+    if (next?.status.kind === 'waiting') {
+      leaveLine(next.model.id);
+      setModelStatus(next.model.id, {
+        kind: 'downloading',
+        receivedBytes: next.status.receivedBytes,
+      });
+    }
+  }
+
+  /**
+   * Brings the slice in line with the setting `aiModel`, as the main process does: the model it names is the
+   * chosen one and the one in use, and a choice that names no model of this computer counts as none and is
+   * set back.
+   */
+  function settleChoice(): void {
+    const wanted = slices.settings.aiModel;
+    const chosen = modelState(wanted) ? wanted : null;
+    if (wanted !== '' && chosen === null) {
+      set('settings', { ...slices.settings, aiModel: '' });
+    }
+    if (chosen !== slices.ai.chosen) {
+      set('ai', { ...slices.ai, chosen, active: chosen ?? slices.ai.picked });
     }
   }
 
@@ -592,10 +678,12 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         throw new Error(`Settings were not saved. ${problems.join(' ')}`);
       }
       set('settings', next);
-      return next;
+      settleChoice();
+      return slices.settings;
     },
     'settings:reset': () => {
       set('settings', DEFAULT_SETTINGS);
+      settleChoice();
       return DEFAULT_SETTINGS;
     },
 
@@ -646,36 +734,57 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       }
     },
 
-    // Nothing is fetched and no model runs here. Each request moves the state as the main process would;
-    // how far a download has got, and how it ends, is for whoever drives the mock to say (`set('ai', …)`).
-    'ai:download': () => {
-      const { model, status } = slices.ai;
+    // Nothing is fetched and no model runs here. Each request moves the model it names as the main process
+    // would, and one that names no model of this computer does nothing. How far a download has got, and how
+    // it ends, is for whoever drives the mock to say (`set('ai', …)`).
+    'ai:download': ({ id }) => {
+      const status = modelState(id)?.status;
       if (
-        model &&
+        status &&
         (status.kind === 'absent' || status.kind === 'partial' || status.kind === 'failed')
       ) {
         const receivedBytes = status.kind === 'absent' ? 0 : status.receivedBytes;
-        set('ai', { model, status: { kind: 'downloading', receivedBytes } });
+        // One file is fetched at a time: behind another, this one waits its turn.
+        const behind = slices.ai.models.some(({ status: other }) => fetches(other));
+        leaveLine(id);
+        if (behind) {
+          fetchLine = [...fetchLine, id];
+        }
+        setModelStatus(id, { kind: behind ? 'waiting' : 'downloading', receivedBytes });
       }
     },
-    'ai:cancel': () => {
-      const { model, status } = slices.ai;
-      if (status.kind === 'downloading') {
-        set('ai', { model, status: { kind: 'partial', receivedBytes: status.receivedBytes } });
+    'ai:cancel': ({ id }) => {
+      const status = modelState(id)?.status;
+      if (status && fetches(status)) {
+        setModelStatus(id, kept(status.receivedBytes));
+        fetchNext();
       }
     },
-    'ai:remove': () => {
-      const { model, status } = slices.ai;
-      // A file that came with Oriel is part of it, and stays. Without an engine nothing is on the disk.
-      if (model?.source && status.kind !== 'absent' && status.kind !== 'unusable') {
-        set('ai', { model, status: { kind: 'absent' } });
+    'ai:remove': ({ id }) => {
+      const entry = modelState(id);
+      // A file that came with Oriel is part of it, and stays.
+      if (entry?.model.origin !== 'fetched') {
+        return;
+      }
+      // Without an engine nothing is said of what is on the disk.
+      if (entry.status.kind !== 'absent' && entry.status.kind !== 'unusable') {
+        setModelStatus(id, { kind: 'absent' });
+        fetchNext();
+      }
+      // The choice goes with the file: Oriel picks again.
+      if (slices.settings.aiModel === id) {
+        set('settings', { ...slices.settings, aiModel: '' });
+        settleChoice();
       }
     },
-    'ai:restart': () => {
-      const { model, status } = slices.ai;
-      if (status.kind === 'stopped') {
-        set('ai', { model, status: { kind: 'ready' } });
+    'ai:restart': ({ id }) => {
+      if (modelState(id)?.status.kind === 'stopped') {
+        setModelStatus(id, { kind: 'ready' });
       }
+    },
+    // No file of the person's own can be added here (`canAdd` says so), and the main process refuses as well.
+    'ai:add-file': () => {
+      throw new Error('ai:add-file: no file can be added here');
     },
 
     'licences:list': () => MOCK_LICENCES,

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { PermissionSetting, SitePermissionsState } from '@oriel/contract';
+import type {
+  AiModelState,
+  AiState,
+  AiStatus,
+  PermissionSetting,
+  SitePermissionsState,
+} from '@oriel/contract';
 import type { Caller, FromMain } from '../../ai-host/protocol';
 import { createStore } from '../store';
 import { type AiService, createAi } from './ai';
@@ -30,6 +36,15 @@ type Session = 'normal' | 'private';
 
 /** Lets everything that is ready to run, run. */
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** The model in use as a slice has it, and where it stands. `undefined`: the computer is offered none. */
+const inUse = (state: AiState): AiModelState | undefined =>
+  state.models.find(({ model }) => model.id === state.active);
+/** Where the model in use stands. */
+const standing = (ai: { get(): AiState }): AiStatus | undefined => inUse(ai.get())?.status;
+/** Where each model stands, by its id, in the order the slice lists them. */
+const standings = (ai: { get(): AiState }): (readonly [string, string])[] =>
+  ai.get().models.map(({ model, status }) => [model.id, status.kind]);
 
 /** A store of the file that notes what it was asked. `file` is where it says the checked file is. */
 function fakeFiles(initial: FileState = { kind: 'absent' }, file = FILE) {
@@ -130,6 +145,8 @@ function setup(
     readonly catalogue?: readonly CatalogueModel[];
     /** What the person chose at the start. Without it the person can choose nothing. */
     readonly chosen?: string;
+    /** Whether a choice can be set back to none. It can, unless this says no. */
+    readonly unchoose?: false;
     /** Files of their own for some models, by id. The other models of the catalogue share `files`. */
     readonly own?: Readonly<Record<string, ReturnType<typeof fakeFiles>>>;
   } = {},
@@ -138,6 +155,12 @@ function setup(
   const shipped = fakeFiles(options.shippedFile ?? { kind: 'checking' });
   const enabled = createStore(options.enabled ?? true);
   const chosen = createStore(options.chosen ?? '');
+  /** The choices that were set back to none, as they stood then. */
+  const unchosen: string[] = [];
+  const unchoose = (): void => {
+    unchosen.push(chosen.get());
+    chosen.set('');
+  };
   /** The ids of the models whose files were taken up, in that order. */
   const kept: string[] = [];
   const keep = (from: ReturnType<typeof fakeFiles>, model: OfferedModel): ModelStore => {
@@ -168,6 +191,7 @@ function setup(
       ? { shipped: { models: options.shipped, files: (model) => keep(shipped, model) } }
       : {}),
     ...(options.chosen === undefined ? {} : { chosen }),
+    ...(options.chosen === undefined || options.unchoose === false ? {} : { unchoose }),
     enabled,
     host: {
       fork: () => {
@@ -190,13 +214,14 @@ function setup(
     },
   });
   const told: unknown[] = [];
-  ai.subscribe((value) => told.push(value.status));
+  ai.subscribe((value) => told.push(inUse(value)?.status));
   return {
     ai,
     files,
     shipped,
     enabled,
     chosen,
+    unchosen,
     kept,
     hosts,
     registered,
@@ -233,28 +258,67 @@ describe('createAi', () => {
   it('keeps the file of the model the computer is offered, and says where it stands', () => {
     const { ai, files, told } = setup({ file: { kind: 'partial', receivedBytes: 300 } });
     expect(files.made).toEqual([MODEL]);
-    expect(ai.get().status).toEqual({ kind: 'partial', receivedBytes: 300 });
+    expect(standing(ai)).toEqual({ kind: 'partial', receivedBytes: 300 });
     files.state.set({ kind: 'downloading', receivedBytes: 500 });
     files.state.set({ kind: 'ready' });
     expect(told).toEqual([{ kind: 'downloading', receivedBytes: 500 }, { kind: 'ready' }]);
-    expect(ai.get().model?.id).toBe('fieldwork-small');
+    expect(ai.get()).toEqual({
+      models: [
+        {
+          model: {
+            id: 'fieldwork-small',
+            name: 'Fieldwork Small',
+            publisher: 'Fieldwork',
+            licence: 'Apache License 2.0',
+            sizeBytes: 1000,
+            origin: 'fetched',
+            source: 'models.example',
+            note: null,
+          },
+          status: { kind: 'ready' },
+        },
+      ],
+      chosen: null,
+      picked: 'fieldwork-small',
+      active: 'fieldwork-small',
+      canAdd: false,
+    });
   });
 
   it('passes the person’s requests to the file, and stops it when the browser quits', () => {
     const { ai, files } = setup({ enabled: false });
-    ai.download();
-    ai.cancel();
-    ai.remove();
+    ai.download('fieldwork-small');
+    ai.cancel('fieldwork-small');
+    ai.remove('fieldwork-small');
     ai.close();
     expect(files.asked).toEqual(['download', 'cancel', 'remove', 'close']);
+  });
+
+  it('does nothing for a request that names no model the computer is offered', () => {
+    const { ai, files, hosts } = setup({ file: { kind: 'ready' } });
+    for (const id of ['fieldwork-large', '', 'FIELDWORK-SMALL', '__proto__', 'constructor']) {
+      ai.download(id);
+      ai.cancel(id);
+      ai.remove(id);
+      ai.restart(id);
+    }
+    expect(files.asked).toEqual([]);
+    expect(hosts).toHaveLength(1);
+    expect(hosts[0]?.killed).toBe(false);
   });
 
   it('keeps no file and starts no host for a computer offered no model', () => {
     const { ai, files, hosts } = setup({ memory: 1000 });
     expect(files.made).toEqual([]);
-    expect(ai.get()).toEqual({ model: null, status: { kind: 'absent' } });
-    ai.download();
-    ai.restart();
+    expect(ai.get()).toEqual({
+      models: [],
+      chosen: null,
+      picked: null,
+      active: null,
+      canAdd: false,
+    });
+    ai.download('fieldwork-small');
+    ai.restart('fieldwork-small');
     ai.close();
     expect(files.asked).toEqual([]);
     expect(hosts).toEqual([]);
@@ -263,9 +327,9 @@ describe('createAi', () => {
   it('stays absent, with no host, when there is nowhere to keep the file', () => {
     for (const files of ['none', 'broken'] as const) {
       const { ai, hosts } = setup({ files });
-      expect(ai.get().status).toEqual({ kind: 'absent' });
-      expect(() => ai.download()).not.toThrow();
-      expect(ai.get().status).toEqual({ kind: 'absent' });
+      expect(standing(ai)).toEqual({ kind: 'absent' });
+      expect(() => ai.download('fieldwork-small')).not.toThrow();
+      expect(standing(ai)).toEqual({ kind: 'absent' });
       expect(hosts).toEqual([]);
     }
   });
@@ -286,26 +350,32 @@ describe('a model that came with Oriel', () => {
     // The model to fetch is offered as well, and its file looked after: the person may come to choose it.
     expect(files.made).toEqual([MODEL]);
     expect(kept).toEqual(['fieldwork-shipped', 'fieldwork-small']);
-    expect(ai.get()).toEqual({
+    expect(inUse(ai.get())).toEqual({
       model: {
         id: 'fieldwork-shipped',
         name: 'Fieldwork Small',
         publisher: 'Fieldwork',
         licence: 'Apache License 2.0',
         sizeBytes: 1000,
+        origin: 'shipped',
         source: null,
+        note: null,
       },
       status: { kind: 'checking' },
     });
+    expect(standings(ai)).toEqual([
+      ['fieldwork-shipped', 'checking'],
+      ['fieldwork-small', 'absent'],
+    ]);
     shipped.state.set({ kind: 'ready' });
-    expect(ai.get().status).toEqual({ kind: 'ready' });
+    expect(standing(ai)).toEqual({ kind: 'ready' });
   });
 
   it('leaves a computer too small for it the model it can fetch', () => {
     const { ai, files, shipped } = setup({ shipped: [{ ...SHIPPED, minMemoryBytes: 8000 }] });
     expect(shipped.made).toEqual([]);
     expect(files.made).toEqual([MODEL]);
-    expect(ai.get().model?.source).toBe('models.example');
+    expect(inUse(ai.get())?.model.source).toBe('models.example');
   });
 
   it('is offered where nothing could be fetched', () => {
@@ -314,7 +384,7 @@ describe('a model that came with Oriel', () => {
       shippedFile: { kind: 'ready' },
       files: 'none',
     });
-    expect(ai.get().status).toEqual({ kind: 'ready' });
+    expect(standing(ai)).toEqual({ kind: 'ready' });
     expect(hosts).toHaveLength(1);
   });
 
@@ -329,18 +399,48 @@ describe('a model that came with Oriel', () => {
 
   it('is said to have stopped when its file is not the listed one, and asking again looks at the file', () => {
     const { ai, shipped } = setup({ shipped: [SHIPPED], shippedFile: NOT_THE_FILE });
-    expect(ai.get().status).toEqual({ kind: 'stopped' });
-    ai.restart();
+    expect(standing(ai)).toEqual({ kind: 'stopped' });
+    ai.restart('fieldwork-shipped');
     expect(shipped.asked).toEqual(['download']);
     shipped.state.set({ kind: 'checking' });
-    expect(ai.get().status).toEqual({ kind: 'checking' });
+    expect(standing(ai)).toEqual({ kind: 'checking' });
     shipped.state.set({ kind: 'ready' });
-    expect(ai.get().status).toEqual({ kind: 'ready' });
+    expect(standing(ai)).toEqual({ kind: 'ready' });
+  });
+
+  it('has its file looked at again while another model is in use, and the host is left alone', () => {
+    const { ai, files, shipped, hosts } = setup({
+      shipped: [SHIPPED],
+      shippedFile: NOT_THE_FILE,
+      file: { kind: 'ready' },
+      chosen: 'fieldwork-small',
+    });
+    expect(standings(ai)).toEqual([
+      ['fieldwork-shipped', 'stopped'],
+      ['fieldwork-small', 'ready'],
+    ]);
+    ai.restart('fieldwork-shipped');
+    expect(shipped.asked).toEqual(['download']);
+    expect(files.asked).toEqual([]);
+    expect(hosts).toHaveLength(1);
+    expect(hosts[0]?.killed).toBe(false);
+  });
+
+  it('is never removed, and stays the person’s choice when they ask for that', () => {
+    const { ai, shipped, unchosen } = setup({
+      shipped: [SHIPPED],
+      shippedFile: { kind: 'ready' },
+      chosen: 'fieldwork-shipped',
+    });
+    ai.remove('fieldwork-shipped');
+    expect(shipped.asked).toEqual([]);
+    expect(unchosen).toEqual([]);
+    expect(ai.get()).toMatchObject({ chosen: 'fieldwork-shipped', active: 'fieldwork-shipped' });
   });
 
   it('is the only kind whose file is looked at when the model is started again', () => {
     const { ai, files } = setup({ file: { kind: 'ready' } });
-    ai.restart();
+    ai.restart('fieldwork-small');
     expect(files.asked).not.toContain('download');
   });
 });
@@ -396,27 +496,87 @@ describe('the model in use', () => {
 
   it('is Oriel’s pick while the person has chosen none, and every offered model’s file is looked after', () => {
     const { ai, kept } = three();
-    expect(ai.get().model?.id).toBe('fieldwork-large');
+    expect(ai.get().active).toBe('fieldwork-large');
     // The file of the model in use is taken up before the others, which follow in the catalogue's order.
     expect(kept).toEqual(['fieldwork-large', 'fieldwork-asked', 'fieldwork-small']);
   });
 
   it('is the model the person chose, also one that Oriel would never pick', async () => {
     const { ai, kept, up } = three({ chosen: 'fieldwork-asked' });
-    expect(ai.get().model?.id).toBe('fieldwork-asked');
+    expect(ai.get().active).toBe('fieldwork-asked');
     expect(kept).toEqual(['fieldwork-asked', 'fieldwork-large', 'fieldwork-small']);
     const host = await up();
     expect(host.posted).toEqual([{ type: 'config', model: asked }]);
   });
 
-  it('is Oriel’s pick when the choice names no model this computer is offered', () => {
+  it('is Oriel’s pick when the choice names no model this computer is offered, and the choice is set back', () => {
     for (const chosen of ['fieldwork-gone', 'FIELDWORK-LARGE', ' ', '__proto__']) {
-      expect(three({ chosen }).ai.get().model?.id, chosen).toBe('fieldwork-large');
+      const all = three({ chosen });
+      expect(all.ai.get(), chosen).toMatchObject({ chosen: null, active: 'fieldwork-large' });
+      expect(all.unchosen, chosen).toEqual([chosen]);
+      expect(all.chosen.get(), chosen).toBe('');
     }
     // A computer with too little memory for the chosen model is not offered it.
     const small = setup({ catalogue: CATALOGUE, chosen: 'fieldwork-asked', memory: 2500 });
-    expect(small.ai.get().model?.id).toBe('fieldwork-small');
+    expect(small.ai.get().active).toBe('fieldwork-small');
     expect(small.kept).toEqual(['fieldwork-small']);
+    expect(small.unchosen).toEqual(['fieldwork-asked']);
+    // A choice that names an offered model stands, and so does no choice.
+    expect(three({ chosen: 'fieldwork-small' }).unchosen).toEqual([]);
+    expect(three().unchosen).toEqual([]);
+    // Where nothing can set a choice back, one that names nothing counts as none all the same.
+    const fixed = setup({ catalogue: CATALOGUE, chosen: 'fieldwork-gone', unchoose: false });
+    expect(fixed.ai.get()).toMatchObject({ chosen: null, active: 'fieldwork-large' });
+    expect(fixed.chosen.get()).toBe('fieldwork-gone');
+  });
+
+  it('says in the slice which model the person chose, which one Oriel picks, and which is in use', () => {
+    const { ai, chosen } = three();
+    expect(ai.get().models.map(({ model }) => model.id)).toEqual([
+      'fieldwork-asked',
+      'fieldwork-large',
+      'fieldwork-small',
+    ]);
+    expect(ai.get()).toMatchObject({
+      chosen: null,
+      picked: 'fieldwork-large',
+      active: 'fieldwork-large',
+      canAdd: false,
+    });
+    chosen.set('fieldwork-asked');
+    expect(ai.get()).toMatchObject({
+      chosen: 'fieldwork-asked',
+      picked: 'fieldwork-large',
+      active: 'fieldwork-asked',
+    });
+    chosen.set('fieldwork-large');
+    expect(ai.get()).toMatchObject({ chosen: 'fieldwork-large', active: 'fieldwork-large' });
+    // Back to no choice. The model in use stays the same one, and the slice says whose choice it is now.
+    chosen.set('');
+    expect(ai.get()).toMatchObject({
+      chosen: null,
+      picked: 'fieldwork-large',
+      active: 'fieldwork-large',
+    });
+  });
+
+  it('is no model, and no host runs, while the computer is offered only what a person must choose', async () => {
+    const { ai, chosen, hosts, up } = setup({
+      catalogue: [ASKED],
+      file: { kind: 'ready' },
+      chosen: '',
+    });
+    expect(ai.get()).toMatchObject({ chosen: null, picked: null, active: null });
+    expect(standings(ai)).toEqual([['fieldwork-asked', 'ready']]);
+    expect(hosts).toEqual([]);
+    chosen.set('fieldwork-asked');
+    expect(ai.get()).toMatchObject({
+      chosen: 'fieldwork-asked',
+      picked: null,
+      active: 'fieldwork-asked',
+    });
+    const host = await up();
+    expect(host.posted).toEqual([{ type: 'config', model: { ...asked, path: FILE } }]);
   });
 
   it('changes with the choice: the host ends, and the one that starts hears of the new model alone', async () => {
@@ -427,7 +587,7 @@ describe('the model in use', () => {
     first.say({ type: 'ask', id: 1, op: 'create', caller: caller() });
 
     chosen.set('fieldwork-small');
-    expect(ai.get().model?.id).toBe('fieldwork-small');
+    expect(ai.get().active).toBe('fieldwork-small');
     // Every conversation ends with the process that held it, and its pages are sent to nobody meanwhile.
     expect(first.killed).toBe(true);
     expect(registered.at(-1)).toEqual(['normal', null]);
@@ -443,7 +603,7 @@ describe('the model in use', () => {
 
     // Back to no choice: Oriel's pick again, and a third host.
     chosen.set('');
-    expect(ai.get().model?.id).toBe('fieldwork-large');
+    expect(ai.get().active).toBe('fieldwork-large');
     expect(second.killed).toBe(true);
     const third = await up();
     expect(third.posted).toEqual([{ type: 'config', model: large }]);
@@ -451,11 +611,15 @@ describe('the model in use', () => {
   });
 
   it('stays, with its host, when the choice changes to what is in use already', async () => {
-    const { chosen, hosts, up } = three();
+    const { ai, chosen, unchosen, hosts, up } = three();
     const host = await up();
     // Oriel's pick, now chosen by name, and then a name that counts as none.
     chosen.set('fieldwork-large');
     chosen.set('fieldwork-gone');
+    // A choice that names nothing is set back when it is made later, as it is when it is found at the start.
+    expect(unchosen).toEqual(['fieldwork-gone']);
+    expect(chosen.get()).toBe('');
+    expect(ai.get()).toMatchObject({ chosen: null, active: 'fieldwork-large' });
     chosen.set('');
     await settle();
     expect(hosts).toHaveLength(1);
@@ -466,39 +630,51 @@ describe('the model in use', () => {
   it('changes without a host while the feature is off, and the host that starts later hears of it', async () => {
     const { ai, chosen, enabled, hosts, up } = three({ enabled: false });
     chosen.set('fieldwork-asked');
-    expect(ai.get().model?.id).toBe('fieldwork-asked');
+    expect(ai.get().active).toBe('fieldwork-asked');
     expect(hosts).toEqual([]);
     enabled.set(true);
     const host = await up();
     expect(host.posted).toEqual([{ type: 'config', model: asked }]);
   });
 
-  it('says where its own file stands, and tells the host of no other model’s file', async () => {
-    const { ai, own, up, told } = three({ small: { kind: 'absent' } });
+  it('says where every model’s file stands, and tells the host of the file of the model in use alone', async () => {
+    const { ai, own, up } = three({ small: { kind: 'absent' } });
     const host = await up();
     host.posted.length = 0;
-    told.length = 0;
-    // A model that is not in use is fetched and checked meanwhile.
+    expect(standings(ai)).toEqual([
+      ['fieldwork-asked', 'ready'],
+      ['fieldwork-large', 'ready'],
+      ['fieldwork-small', 'absent'],
+    ]);
+    // A model that is not in use is fetched and checked meanwhile, and the slice follows it.
+    const small = (): unknown => ai.get().models[2]?.status;
+    own['fieldwork-small'].state.set({ kind: 'waiting', receivedBytes: 0 });
+    expect(small()).toEqual({ kind: 'waiting', receivedBytes: 0 });
     own['fieldwork-small'].state.set({ kind: 'downloading', receivedBytes: 10 });
+    expect(small()).toEqual({ kind: 'downloading', receivedBytes: 10 });
     own['fieldwork-small'].state.set({ kind: 'checking' });
+    expect(small()).toEqual({ kind: 'checking' });
     own['fieldwork-small'].state.set({ kind: 'ready' });
     own['fieldwork-asked'].state.set({ kind: 'absent' });
     await settle();
     expect(host.posted).toEqual([]);
-    expect(told).toEqual([]);
-    expect(ai.get().status).toEqual({ kind: 'ready' });
+    expect(standings(ai)).toEqual([
+      ['fieldwork-asked', 'absent'],
+      ['fieldwork-large', 'ready'],
+      ['fieldwork-small', 'ready'],
+    ]);
     // The file of the model in use is the host's business.
     own['fieldwork-large'].state.set({ kind: 'absent' });
     await settle();
     expect(host.posted).toEqual([{ type: 'config', model: null }]);
-    expect(told).toEqual([{ kind: 'absent' }]);
+    expect(standing(ai)).toEqual({ kind: 'absent' });
   });
 
   it('goes by the new model’s file from the change on', async () => {
     const { ai, chosen, own, up } = three({ small: { kind: 'absent' } });
     await up();
     chosen.set('fieldwork-small');
-    expect(ai.get().status).toEqual({ kind: 'absent' });
+    expect(standing(ai)).toEqual({ kind: 'absent' });
     const host = await up();
     expect(host.posted).toEqual([{ type: 'config', model: null }]);
     // The file of the model before is nobody's business any more.
@@ -546,19 +722,89 @@ describe('the model in use', () => {
     expect(second.posted).toEqual([{ type: 'config', model: named }]);
   });
 
-  it('takes the person’s requests for its own file, and lets go of every file when the browser quits', () => {
+  it('takes each request to the file of the model it names, whichever is in use, and lets go of every file when the browser quits', () => {
     const { ai, chosen, own } = three({ enabled: false });
-    ai.download();
+    ai.download('fieldwork-small');
+    ai.cancel('fieldwork-asked');
     chosen.set('fieldwork-small');
-    ai.cancel();
-    ai.remove();
+    ai.download('fieldwork-large');
+    ai.remove('fieldwork-asked');
     ai.close();
     expect(own['fieldwork-large'].asked).toEqual(['download', 'close']);
-    expect(own['fieldwork-small'].asked).toEqual(['cancel', 'remove', 'close']);
-    expect(own['fieldwork-asked'].asked).toEqual(['close']);
+    expect(own['fieldwork-small'].asked).toEqual(['download', 'close']);
+    expect(own['fieldwork-asked'].asked).toEqual(['cancel', 'remove', 'close']);
     // The choice is nobody's business after that.
     chosen.set('fieldwork-asked');
-    expect(ai.get().model?.id).toBe('fieldwork-small');
+    expect(ai.get().active).toBe('fieldwork-small');
+  });
+
+  it('goes back to Oriel’s pick when the file of the chosen model is removed', async () => {
+    const { ai, chosen, unchosen, own, hosts, up } = three({ chosen: 'fieldwork-asked' });
+    const first = await up();
+    // What the host had to know of the file was asked when it started.
+    own['fieldwork-asked'].asked.length = 0;
+    // Another model's file goes: the choice stands, and so does the host.
+    ai.remove('fieldwork-small');
+    expect(own['fieldwork-small'].asked).toEqual(['remove']);
+    expect(unchosen).toEqual([]);
+    expect(first.killed).toBe(false);
+
+    ai.remove('fieldwork-asked');
+    expect(own['fieldwork-asked'].asked).toEqual(['remove']);
+    expect(unchosen).toEqual(['fieldwork-asked']);
+    expect(chosen.get()).toBe('');
+    expect(ai.get()).toMatchObject({
+      chosen: null,
+      picked: 'fieldwork-large',
+      active: 'fieldwork-large',
+    });
+    // Another model is in use now, so another host answers.
+    expect(first.killed).toBe(true);
+    const second = await up();
+    expect(second.posted).toEqual([{ type: 'config', model: large }]);
+    expect(hosts).toHaveLength(2);
+  });
+
+  it('stays Oriel’s pick when that model’s file is removed: there is no choice to set back', async () => {
+    const { ai, unchosen, own, hosts, up } = three();
+    await up();
+    own['fieldwork-large'].asked.length = 0;
+    ai.remove('fieldwork-large');
+    expect(own['fieldwork-large'].asked).toEqual(['remove']);
+    expect(unchosen).toEqual([]);
+    expect(ai.get().active).toBe('fieldwork-large');
+    expect(hosts).toHaveLength(1);
+  });
+
+  it('is the only model whose host a request to start again touches', async () => {
+    const { ai, hosts, up } = three();
+    const first = await up();
+    ai.restart('fieldwork-small');
+    ai.restart('fieldwork-asked');
+    expect(hosts).toHaveLength(1);
+    expect(first.killed).toBe(false);
+    ai.restart('fieldwork-large');
+    expect(first.killed).toBe(true);
+    expect(hosts).toHaveLength(2);
+  });
+
+  it('is the only model said to have stopped, while an engine that cannot run here is said of every one', async () => {
+    const stopped = three();
+    (await stopped.up()).say({ type: 'engine', state: 'failed', problem: 'model' });
+    expect(standings(stopped.ai)).toEqual([
+      ['fieldwork-asked', 'ready'],
+      ['fieldwork-large', 'stopped'],
+      ['fieldwork-small', 'ready'],
+    ]);
+
+    const unusable = three();
+    unusable.hosts[0]?.say({ type: 'ready' });
+    unusable.hosts[0]?.say({ type: 'engine', state: 'failed', problem: 'native' });
+    expect(standings(unusable.ai)).toEqual([
+      ['fieldwork-asked', 'unusable'],
+      ['fieldwork-large', 'unusable'],
+      ['fieldwork-small', 'unusable'],
+    ]);
   });
 
   it('has no host while the chosen model has no place on the disk, and one again when another is chosen', async () => {
@@ -589,14 +835,12 @@ describe('the model in use', () => {
         after: () => () => undefined,
       },
     });
-    expect(ai.get()).toMatchObject({
-      model: { id: 'fieldwork-asked' },
-      status: { kind: 'absent' },
-    });
+    expect(ai.get()).toMatchObject({ chosen: 'fieldwork-asked', active: 'fieldwork-asked' });
+    expect(standing(ai)).toEqual({ kind: 'absent' });
     expect(hosts).toEqual([]);
     chosen.set('fieldwork-small');
     expect(hosts).toHaveLength(1);
-    expect(ai.get().status).toEqual({ kind: 'ready' });
+    expect(standing(ai)).toEqual({ kind: 'ready' });
     chosen.set('fieldwork-asked');
     expect(hosts[0]?.killed).toBe(true);
     expect(hosts).toHaveLength(1);
@@ -607,12 +851,12 @@ describe('the model in use', () => {
     const { ai, chosen, hosts, up } = three();
     const host = await up();
     host.say({ type: 'engine', state: 'failed', problem: 'model' });
-    expect(ai.get().status).toEqual({ kind: 'stopped' });
+    expect(standing(ai)).toEqual({ kind: 'stopped' });
     chosen.set('fieldwork-small');
     expect(hosts).toHaveLength(2);
     const second = await up();
     expect(second.posted).toEqual([{ type: 'config', model: named }]);
-    expect(ai.get().status).toEqual({ kind: 'ready' });
+    expect(standing(ai)).toEqual({ kind: 'ready' });
   });
 });
 
@@ -964,14 +1208,14 @@ describe('an engine in trouble', () => {
     hosts[0]?.say({ type: 'ready' });
     hosts[0]?.say({ type: 'engine', state: 'failed', problem: 'native' });
     expect(hosts[0]?.killed).toBe(true);
-    expect(ai.get().status).toEqual({ kind: 'unusable' });
+    expect(standing(ai)).toEqual({ kind: 'unusable' });
     expect(told).toEqual([{ kind: 'unusable' }]);
 
-    ai.restart();
+    ai.restart('fieldwork-small');
     enabled.set(false);
     enabled.set(true);
     expect(hosts).toHaveLength(1);
-    expect(ai.get().status).toEqual({ kind: 'unusable' });
+    expect(standing(ai)).toEqual({ kind: 'unusable' });
   });
 
   it('is said to have stopped when the model cannot be loaded, and starts again when the person asks', async () => {
@@ -979,11 +1223,11 @@ describe('an engine in trouble', () => {
     const host = await up();
     host.say({ type: 'engine', state: 'failed', problem: 'model' });
     expect(host.killed).toBe(true);
-    expect(ai.get().status).toEqual({ kind: 'stopped' });
+    expect(standing(ai)).toEqual({ kind: 'stopped' });
 
-    ai.restart();
+    ai.restart('fieldwork-small');
     expect(hosts).toHaveLength(2);
-    expect(ai.get().status).toEqual({ kind: 'ready' });
+    expect(standing(ai)).toEqual({ kind: 'ready' });
     expect(told).toEqual([{ kind: 'stopped' }, { kind: 'ready' }]);
     const next = await up();
     expect(next.posted).toEqual([{ type: 'config', model: named }]);
@@ -996,7 +1240,7 @@ describe('an engine in trouble', () => {
     first.exit();
     // Its pages are sent to nobody while there is no host.
     expect(registered.at(-1)).toEqual(['normal', null]);
-    expect(ai.get().status).toEqual({ kind: 'ready' });
+    expect(standing(ai)).toEqual({ kind: 'ready' });
     expect(wait()).toBe(RESTART_DELAYS_MS[0]);
     const second = await up();
     expect(registered.at(-1)).toEqual(['normal', 1]);
@@ -1007,7 +1251,7 @@ describe('an engine in trouble', () => {
       wait();
     }
     hosts.at(-1)?.exit();
-    expect(ai.get().status).toEqual({ kind: 'stopped' });
+    expect(standing(ai)).toEqual({ kind: 'stopped' });
     expect(told).toEqual([{ kind: 'stopped' }]);
   });
 
@@ -1015,7 +1259,7 @@ describe('an engine in trouble', () => {
     const { ai, up, told } = setup();
     const host = await up();
     host.say({ type: 'engine', state: 'failed', problem: 'model' });
-    expect(ai.get().status).toEqual({ kind: 'absent' });
+    expect(standing(ai)).toEqual({ kind: 'absent' });
     expect(told).toEqual([]);
   });
 });
@@ -1034,7 +1278,7 @@ describe('a probe of the engine', () => {
 
   it('needs no model: a computer that is offered none is probed all the same', async () => {
     const { ai, hosts, up } = setup({ memory: 1000 });
-    expect(ai.get().model).toBeNull();
+    expect(ai.get().models).toEqual([]);
     const probe = ai.probe();
     await up();
     await expect(probe).resolves.toBe('metal');
@@ -1227,7 +1471,7 @@ describe('quitting', () => {
     // Nothing starts after that.
     enabled.set(false);
     enabled.set(true);
-    ai.restart();
+    ai.restart('fieldwork-small');
     expect(hosts).toHaveLength(1);
   });
 

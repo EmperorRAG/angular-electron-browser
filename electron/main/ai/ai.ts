@@ -5,7 +5,8 @@
  * each part what the others found out, and publishes the `ai` slice.
  *
  * The model in use is the one the person chose, and the one Oriel picked while the person chose none. Every
- * offered model has its file looked after, so that one can be fetched while another answers.
+ * offered model has its file looked after, so that one can be fetched while another answers, and each request
+ * about a file names its model.
  *
  * The host runs while the person has the feature switched on, so that a computer the engine cannot run on is
  * known before anybody fetches gigabytes for it. It is told which file to load only once that file is checked,
@@ -71,6 +72,11 @@ export interface AiDeps<S, P extends HostProcess> {
    * this computer is offered counts as none. Without it Oriel always picks.
    */
   readonly chosen?: Store<string>;
+  /**
+   * Sets the person's choice back to none, so that Oriel picks again. Asked when the choice names no model this
+   * computer is offered, and when the file of the chosen model is removed.
+   */
+  readonly unchoose?: () => void;
   /** Whether the person has switched the feature on. */
   readonly enabled: Store<boolean>;
   readonly host: AiHostParts<S, P>;
@@ -82,12 +88,20 @@ export interface AiProfile<S> {
   readonly permissions: GatePermissions;
 }
 
-/** What the rest of the main process may ask about the model. `services.ts` names it for Electron's session. */
+/**
+ * What the rest of the main process may ask about the models. `services.ts` names it for Electron's session.
+ * The four requests name a model by its id, and do nothing for an id that names none this computer is offered.
+ */
 export interface AiService<S> extends Store<AiState> {
-  download(): void;
-  cancel(): void;
-  remove(): void;
-  restart(): void;
+  download(id: string): void;
+  cancel(id: string): void;
+  /** Deletes the model's file. When the model was the person's choice, the choice goes back to Oriel's pick. */
+  remove(id: string): void;
+  /**
+   * Looks again at the file of a model that came with Oriel, and starts the host again when the model is the
+   * one in use.
+   */
+  restart(id: string): void;
   /**
    * Starts the host, whatever the setting says and whether or not there is a model, and resolves with what its
    * engine computes on, or with `null` when the engine does not start. The packaging check asks this of a
@@ -116,12 +130,26 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
   /** The model Oriel picks while the person has chosen none. */
   const picked = pickModel(offered);
 
-  /** The model to use: the one the person chose, when this computer is offered it, and else Oriel's pick. */
-  function modelToUse(): OfferedModel | null {
+  const offer = (id: string): OfferedModel | null => offered.find((each) => each.id === id) ?? null;
+
+  /** The model the person chose, when this computer is offered it. */
+  function chosenModel(): OfferedModel | null {
     const id = deps.chosen?.get() ?? '';
-    return (id === '' ? undefined : offered.find((each) => each.id === id)) ?? picked;
+    return id === '' ? null : offer(id);
   }
 
+  /** A choice that names no model this computer is offered is set back to none: it is nobody's choice here. */
+  function settleChoice(): void {
+    const id = deps.chosen?.get() ?? '';
+    if (id !== '' && !offer(id)) {
+      deps.unchoose?.();
+    }
+  }
+
+  /** The model to use: the one the person chose, and else Oriel's pick. */
+  const modelToUse = (): OfferedModel | null => chosenModel() ?? picked;
+
+  settleChoice();
   /** The model in use. */
   let model = modelToUse();
   /**
@@ -296,7 +324,14 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     return supervisor.get().kind === 'stopped' ? 'stopped' : 'ok';
   }
   const stateNow = (): AiState =>
-    aiStateOf({ model, file: files?.get() ?? NO_FILE, engine: engine() });
+    aiStateOf({
+      models: offered.map((each) => ({ model: each, file: stores.get(each.id)?.get() ?? NO_FILE })),
+      chosen: chosenModel()?.id ?? null,
+      picked: picked?.id ?? null,
+      engine: engine(),
+      // Adding a file of the person's own is not built yet.
+      canAdd: false,
+    });
   const store = createStore<AiState>(stateNow());
   /** Publishes the slice when it says something else than it did. */
   function publish(): void {
@@ -319,19 +354,20 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
    * The host that starts in its place hears of the new model alone.
    */
   function rechoose(): void {
+    settleChoice();
     const next = modelToUse();
-    if (next === model) {
-      return;
+    if (next !== model) {
+      const ran = supervisor.get().kind !== 'off';
+      model = next;
+      files = storeOf(next);
+      fileReady = files?.get().kind === 'ready';
+      follow();
+      if (ran) {
+        // Nothing happens here when the host is not wanted any more: `follow` has ended it then.
+        supervisor.restart();
+      }
     }
-    const ran = supervisor.get().kind !== 'off';
-    model = next;
-    files = storeOf(next);
-    fileReady = files?.get().kind === 'ready';
-    follow();
-    if (ran) {
-      // Nothing happens here when the host is not wanted any more: `follow` has ended it then.
-      supervisor.restart();
-    }
+    // Whose choice the model in use is belongs to the slice too, also when the model stays the same.
     publish();
   }
 
@@ -421,16 +457,36 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
   return {
     get: store.get,
     subscribe: store.subscribe,
-    download: () => files?.download(),
-    cancel: () => files?.cancel(),
-    remove: () => files?.remove(),
-    restart() {
+    download: (id) => stores.get(id)?.download(),
+    cancel: (id) => stores.get(id)?.cancel(),
+
+    remove(id) {
+      const of = offer(id);
+      // A file that came with Oriel is the app's, not the person's to delete.
+      if (!of || !isFetched(of)) {
+        return;
+      }
+      stores.get(id)?.remove();
+      if (of === chosenModel()) {
+        // A model without its file answers nobody: the computer goes back to the one Oriel picks.
+        deps.unchoose?.();
+      }
+    },
+
+    restart(id) {
+      const of = offer(id);
+      if (!of) {
+        return;
+      }
       // A model that came with Oriel is said to have stopped when its file is not the one the package listed.
       // Asking again looks at that file again; nothing is ever fetched for it.
-      if (model && !isFetched(model)) {
-        files?.download();
+      if (!isFetched(of)) {
+        stores.get(id)?.download();
       }
-      supervisor.restart();
+      // The host runs the model in use and no other.
+      if (of === model) {
+        supervisor.restart();
+      }
     },
 
     probe,

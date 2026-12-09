@@ -3,7 +3,7 @@
  * to. A file that does not match its entry is never loaded. Pure: this is a list, the rule that says which of
  * it a computer is offered, and the rule that picks one of those when the person has not.
  */
-import type { AiModel } from '@oriel/contract';
+import { type AiModel, isAiModelId } from '@oriel/contract';
 
 /**
  * How a model's conversation is written out for it. The engine has one writer for each (`engine-llama.ts`).
@@ -44,6 +44,11 @@ export interface CatalogueModel {
   readonly contextTokens: number;
   /** Who may make it the computer's model. An entry that does not say is `auto`. */
   readonly pick?: ModelPick;
+  /**
+   * What a person should know of it before they choose it, in a sentence or two that the settings page shows
+   * with it. An entry that is what its name says has none.
+   */
+  readonly note?: string;
 }
 
 /**
@@ -135,10 +140,11 @@ export function pickModel(offered: readonly OfferedModel[]): OfferedModel | null
   return offered.find(isAutoPick) ?? null;
 }
 
-/** A model's id: what names it in the catalogue and in the record of what was checked. */
-export function isModelId(id: string): boolean {
-  return /^[a-z0-9][a-z0-9.-]{0,63}$/.test(id);
-}
+/**
+ * A model's id: what names it in the catalogue, in the record of what was checked, and to the window UI, which
+ * is why the contract has the rule.
+ */
+export const isModelId: (id: string) => boolean = isAiModelId;
 
 /** One part of a path and nothing more, ending in `.gguf`: joined to a folder, it names a file in that folder. */
 export function isPlainFileName(name: string): boolean {
@@ -148,6 +154,7 @@ export function isPlainFileName(name: string): boolean {
 /** The most models a catalogue given as JSON may list. */
 const MAX_MODELS = 16;
 const MAX_TEXT_LENGTH = 200;
+const MAX_NOTE_LENGTH = 400;
 const MAX_URL_LENGTH = 2048;
 const MAX_CONTEXT_TOKENS = 1 << 20;
 const FIELDS: readonly (keyof CatalogueModel)[] = [
@@ -165,12 +172,12 @@ const FIELDS: readonly (keyof CatalogueModel)[] = [
 ];
 const SHIPPED_FIELDS = FIELDS.filter((field) => field !== 'url');
 /** What an entry may say, and need not. */
-const OPTIONAL_FIELDS: readonly (keyof CatalogueModel)[] = ['pick'];
+const OPTIONAL_FIELDS: readonly (keyof CatalogueModel)[] = ['pick', 'note'];
 
-const isText = (value: unknown): value is string =>
+const isText = (value: unknown, most = MAX_TEXT_LENGTH): value is string =>
   typeof value === 'string' &&
   value.trim() !== '' &&
-  value.length <= MAX_TEXT_LENGTH &&
+  value.length <= most &&
   !/[\u0000-\u001f\u007f]/.test(value);
 
 const isCount = (value: unknown, least: number, most = Number.MAX_SAFE_INTEGER): value is number =>
@@ -216,6 +223,7 @@ function readFields(entry: Readonly<Record<string, unknown>>): ShippedModel | nu
   const pick = Object.hasOwn(entry, 'pick')
     ? MODEL_PICKS.find((each) => each === entry['pick'])
     : 'auto';
+  const note = entry['note'];
   if (
     typeof id !== 'string' ||
     !isModelId(id) ||
@@ -230,7 +238,8 @@ function readFields(entry: Readonly<Record<string, unknown>>): ShippedModel | nu
     !isCount(minMemoryBytes, 0) ||
     !chatFormat ||
     !isCount(contextTokens, 1, MAX_CONTEXT_TOKENS) ||
-    !pick
+    !pick ||
+    (Object.hasOwn(entry, 'note') && !isText(note, MAX_NOTE_LENGTH))
   ) {
     return null;
   }
@@ -247,6 +256,7 @@ function readFields(entry: Readonly<Record<string, unknown>>): ShippedModel | nu
     contextTokens,
     // Only an entry that says so is the person's alone to pick: `auto` is not written into what is read.
     ...(pick === 'chosen' ? { pick } : {}),
+    ...(isText(note, MAX_NOTE_LENGTH) ? { note } : {}),
   };
 }
 
@@ -301,12 +311,15 @@ export function readShipped(value: unknown): ShippedModel[] | null {
 
 /** A model as the window UI describes it. One that came with this copy of Oriel has no source: it is not fetched. */
 export function describeModel(model: OfferedModel): AiModel {
+  const fetched = isFetched(model);
   return {
     id: model.id,
     name: model.name,
     publisher: model.publisher,
     licence: model.licence,
     sizeBytes: model.sizeBytes,
-    source: isFetched(model) ? new URL(model.url).host : null,
+    origin: fetched ? 'fetched' : 'shipped',
+    source: fetched ? new URL(model.url).host : null,
+    note: model.note ?? null,
   };
 }

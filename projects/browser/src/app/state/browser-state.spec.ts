@@ -11,7 +11,7 @@ import {
 } from '@oriel/contract';
 import { mockBridge } from '../../testing/mock';
 import { ORIEL_BRIDGE } from '../bridge/bridge';
-import { createMockBridge, type MockOptions, provideMockBridge } from '../mock/mock-bridge';
+import { createMockBridge, mockAi, type MockOptions, provideMockBridge } from '../mock/mock-bridge';
 import { BrowserState } from './browser-state';
 
 const TIDES = 'https://tides.example/za/hout-bay';
@@ -46,7 +46,7 @@ const WINDOW_WITH_EVERYTHING: MockOptions = {
     prompts: { prompts: [ask('p1', 'mock-2'), ask('p2', 'mock-1')] },
     settings: { ...DEFAULT_SETTINGS, restoreTabs: !DEFAULT_SETTINGS.restoreTabs },
     sitePermissions: { sites: [{ origin: 'https://meet.example', grants: { camera: 'allow' } }] },
-    ai: { model: null, status: { kind: 'unusable' } },
+    ai: mockAi({ kind: 'unusable' }),
   },
 };
 
@@ -143,7 +143,7 @@ describe('BrowserState', () => {
       expect(state.activeId()).toBeNull();
       expect(state.activeTab()).toBeUndefined();
       expect(state.prompts()).toEqual([]);
-      expect(state.ai()).toEqual({ model: null, status: { kind: 'absent' } });
+      expect(state.ai()).toEqual(mockAi({ kind: 'absent' }, null));
     });
 
     it('shows the snapshot once it has loaded: every slice, as the main process sent it', async () => {
@@ -165,7 +165,7 @@ describe('BrowserState', () => {
       expect(state.sitePermissions()).toBe(bridge.slice('sitePermissions').sites);
       expect(state.sitePermissions().map((site) => site.origin)).toEqual(['https://meet.example']);
       expect(state.ai()).toBe(bridge.slice('ai'));
-      expect(state.ai().status.kind).toBe('unusable');
+      expect(state.ai().models.map((each) => each.status.kind)).toEqual(['unusable']);
       expect(state.prompts()).toBe(bridge.slice('prompts').prompts);
       expect(state.prompts().map((prompt) => prompt.id)).toEqual(['p1', 'p2']);
     });
@@ -223,7 +223,7 @@ describe('BrowserState', () => {
       const bridge = mockBridge();
       bridge.emit('state', { slice: 'tabs', rev: 50, value: bridge.slice('tabs') });
 
-      const ai = { model: null, status: { kind: 'stopped' } } as const;
+      const ai = mockAi({ kind: 'stopped' });
       bridge.emit('state', { slice: 'ai', rev: 2, value: ai });
 
       expect(state.ai()).toBe(ai);

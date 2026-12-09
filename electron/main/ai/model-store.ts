@@ -7,6 +7,10 @@
  * waits for whatever ran before it to let go of the files. A request that comes later wins: what an earlier one
  * finds out afterwards is dropped.
  *
+ * Several models' files are looked after at once, each by a store of its own, and the long work of all of them
+ * shares two lines (`job-line.ts`): one file is fetched at a time, and one is hashed at a time. A download that
+ * must wait says so (`waiting`), and can be stopped while it waits.
+ *
  * Nothing starts a download but `download()`. No path, address or server text goes into the state or the log:
  * a failure is one of the contract's codes.
  */
@@ -17,6 +21,7 @@ import { createStore, type Store } from '../store';
 import type { FileState } from './ai-state';
 import type { CatalogueModel, OfferedModel } from './catalogue';
 import type { AddressRule } from './download-rules';
+import { createModelLines, type JobLine, type ModelLines } from './job-line';
 import { downloadModel, type Hop } from './model-download';
 import { createModelFiles, type Found } from './model-files';
 
@@ -31,6 +36,11 @@ export interface ModelStoreDeps {
   readonly rule: AddressRule;
   /** The space free in a folder, or `undefined` when the disk will not say. */
   readonly freeBytes?: (folder: string) => number | undefined;
+  /**
+   * The lines this model's long work waits in, which every model's store is given alike. Without them the
+   * store has lines of its own, and waits for nobody.
+   */
+  readonly lines?: ModelLines;
   readonly timers?: Timers;
   /** Instead of the download's own: how long a connection may keep silent. Tests wait less. */
   readonly stallMs?: number;
@@ -40,11 +50,15 @@ export interface ModelStore extends Store<FileState> {
   /** The model whose file this is: its `format` and `contextTokens` are what the engine needs. */
   readonly model: OfferedModel;
   /**
-   * Fetches the file, or goes on with what has arrived. Only from `absent`, `partial` or `failed`. A file that
-   * came with Oriel is never fetched: for one that `failed`, this looks at it again (`shipped-store.ts`).
+   * Fetches the file, or goes on with what has arrived. Only from `absent`, `partial` or `failed`. While
+   * another model's file is being fetched it is `waiting` first. A file that came with Oriel is never fetched:
+   * for one that `failed`, this looks at it again (`shipped-store.ts`).
    */
   download(): void;
-  /** Stops the download. What has arrived is kept: `partial`, or `absent` when nothing had. */
+  /**
+   * Stops the download, or takes it out of the line it waits in. What has arrived is kept: `partial`, or
+   * `absent` when nothing had.
+   */
   cancel(): void;
   /** Deletes the file and whatever has arrived of it, stopping anything that runs. */
   remove(): void;
@@ -88,7 +102,10 @@ function stateOf(found: Found): FileState {
 
 /** The bytes a state says are on the disk. */
 function bytesOf(state: FileState): number {
-  return state.kind === 'partial' || state.kind === 'failed' || state.kind === 'downloading'
+  return state.kind === 'partial' ||
+    state.kind === 'failed' ||
+    state.kind === 'waiting' ||
+    state.kind === 'downloading'
     ? state.receivedBytes
     : 0;
 }
@@ -109,6 +126,7 @@ function logFailure(reason: AiDownloadFailure): void {
 
 export function createModelStore(deps: ModelStoreDeps): ModelStore {
   const files = createModelFiles({ folder: deps.folder, model: deps.model, record: deps.record });
+  const lines = deps.lines ?? createModelLines();
   const found = files.look();
   const store = createStore<FileState>(stateOf(found));
 
@@ -138,13 +156,40 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
     store.set(next);
   }
 
-  /** Runs `job` after whatever runs now, with a signal that `stopAll` aborts. A stopped job that waits never runs. */
-  function enqueue(job: (signal: AbortSignal) => Promise<void>): void {
+  /**
+   * Runs `job` after whatever runs now for this model, with a signal that `stopAll` aborts. A stopped job that
+   * waits never runs. Resolves once the job has ended or was dropped: with what it resolved, and with
+   * `undefined` for one that never ran or that failed.
+   */
+  function enqueue<T>(
+    job: (signal: AbortSignal) => Promise<T>,
+    controller = new AbortController(),
+  ): Promise<T | undefined> {
+    jobs.add(controller);
+    const ran = queue
+      .then(() => (controller.signal.aborted ? undefined : job(controller.signal)))
+      .catch((error: unknown) => {
+        console.error("Oriel: the model's file:", codeOf(error));
+        return undefined;
+      })
+      .finally(() => jobs.delete(controller));
+    queue = ran.then(() => undefined);
+    return ran;
+  }
+
+  /**
+   * As `enqueue`, for work that takes long. It waits its turn in a line that every model's file shares first,
+   * and only then for whatever runs for this model: nothing that waits for another model's file holds up what
+   * is asked of this one meanwhile. A job that is stopped while it waits in the line leaves it at once.
+   */
+  function enqueueLong<T>(
+    line: JobLine,
+    job: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T | undefined> {
     const controller = new AbortController();
     jobs.add(controller);
-    queue = queue
-      .then(() => (controller.signal.aborted ? undefined : job(controller.signal)))
-      .catch((error: unknown) => console.error("Oriel: the model's file:", codeOf(error)))
+    return line
+      .run(controller.signal, () => enqueue(job, controller))
       .finally(() => jobs.delete(controller));
   }
 
@@ -197,18 +242,28 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
   function fromDisk(found: Found): void {
     const mine = epoch;
     settle(stateOf(found));
-    if (found.kind === 'whole') {
-      enqueue(async (signal) => {
-        if (!found.checked) {
-          await check(mine, signal);
-        } else if (files.partBytes() > 0) {
+    if (found.kind !== 'whole') {
+      return;
+    }
+    if (!found.checked) {
+      void enqueueLong(lines.hash, (signal) => check(mine, signal));
+    } else {
+      void enqueue(async () => {
+        if (files.partBytes() > 0) {
           await dropPart();
         }
       });
     }
   }
 
+  /** Fetches the file, once it is this model's turn. What has arrived is hashed as a job of its own. */
   async function fetchFile(mine: number, signal: AbortSignal): Promise<void> {
+    if (mine !== epoch) {
+      return;
+    }
+    if (store.get().kind === 'waiting') {
+      settle({ kind: 'downloading', receivedBytes: latest });
+    }
     const end = await downloadModel({
       model: deps.model,
       files,
@@ -241,6 +296,15 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
       return;
     }
     settle(CHECKING);
+    // The next model's file may be fetched from here on: the hash waits in the line of its own.
+    void enqueueLong(lines.hash, (hashing) => finishFile(mine, hashing));
+  }
+
+  /** Hashes what a download brought, and puts it in the file's place when it is the pinned file. */
+  async function finishFile(mine: number, signal: AbortSignal): Promise<void> {
+    if (mine !== epoch) {
+      return;
+    }
     let ok: boolean;
     try {
       ok = await files.finish(signal);
@@ -277,19 +341,21 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
       }
       const mine = ++epoch;
       latest = bytesOf(state);
-      settle({ kind: 'downloading', receivedBytes: latest });
-      enqueue((signal) => fetchFile(mine, signal));
+      // The download joins the line in this very step, so whether it must wait is known now.
+      settle({ kind: lines.fetch.idle() ? 'downloading' : 'waiting', receivedBytes: latest });
+      void enqueueLong(lines.fetch, (signal) => fetchFile(mine, signal));
     },
 
     cancel() {
-      if (closed || store.get().kind !== 'downloading') {
+      const { kind } = store.get();
+      if (closed || (kind !== 'downloading' && kind !== 'waiting')) {
         return;
       }
       const mine = ++epoch;
       stopAll();
       settle(kept(latest));
       // Once the download has let go of the part, its length is what was kept.
-      enqueue(async () => {
+      void enqueue(async () => {
         const bytes = await keptBytes();
         if (mine === epoch) {
           settle(kept(bytes));
@@ -304,7 +370,7 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
       const mine = ++epoch;
       stopAll();
       settle(ABSENT);
-      enqueue(async () => {
+      void enqueue(async () => {
         if (!(await files.removeAll()) && mine === epoch) {
           // Whatever stayed is said as it is: a file that is in use, for one, is still the checked file.
           console.error("Oriel: the model's file could not all be deleted.");
@@ -326,11 +392,8 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
       }
       const mine = ++epoch;
       settle(CHECKING);
-      return new Promise<boolean>((resolve) => {
-        enqueue(async (signal) => resolve(await check(mine, signal)));
-        // A job that never runs (a later request stopped it first) answers no.
-        void queue.then(() => resolve(false));
-      });
+      // A job that never runs (a later request stopped it first) answers no.
+      return (await enqueueLong(lines.hash, (signal) => check(mine, signal))) ?? false;
     },
 
     unchanged() {

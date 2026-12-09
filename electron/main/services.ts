@@ -178,16 +178,22 @@ export interface Permissions extends Store<SitePermissionsState> {
   clear(origin?: string): void;
 }
 
-/** The language model on this computer: what the settings page shows of it, and what the person may ask of it. */
+/**
+ * The language models on this computer: what the settings page shows of them, and what the person may ask of
+ * one, by its id in the `ai` slice. An id that names none of them does nothing.
+ */
 export interface Ai extends Store<AiState> {
-  /** Fetches the model's file, or goes on with a download that stopped. Nothing else starts the download. */
-  download(): void;
-  /** Stops the download. What has arrived stays on the disk. */
-  cancel(): void;
-  /** Deletes the model's file, or what has arrived of it. */
-  remove(): void;
+  /** Fetches the model's file, or goes on with a download that stopped. Nothing else starts a download. */
+  download(id: string): void;
+  /** Stops the model's download, or takes it out of the line it waits in. What has arrived stays on the disk. */
+  cancel(id: string): void;
+  /**
+   * Deletes the model's file, or what has arrived of it. When the model was the person's choice, the setting
+   * `aiModel` goes back to Oriel's pick.
+   */
+  remove(id: string): void;
   /** Starts the model again after it stopped working. */
-  restart(): void;
+  restart(id: string): void;
   /**
    * Starts the process that runs the model, whatever the setting says, and resolves with what its engine
    * computes on (`metal`, `cpu`), or with `null` when the engine does not start. For the packaging check.

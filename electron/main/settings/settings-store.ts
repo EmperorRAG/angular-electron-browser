@@ -29,8 +29,13 @@ export function createSettingsStore(deps: SettingsStoreDeps = {}): SettingsStore
 
   function replace(next: Settings): Settings {
     store.set(next);
-    deps.save?.(next);
-    return next;
+    // A listener may change the settings in answer to a change: a chosen model that this computer does not
+    // have is set back so. What stands then is what the caller is told, and that change has saved it already.
+    const now = store.get();
+    if (now === next) {
+      deps.save?.(next);
+    }
+    return now;
   }
 
   return {

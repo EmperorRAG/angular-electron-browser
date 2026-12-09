@@ -38,11 +38,12 @@ const SOME = 1_200_000_000;
  * address brings the section into view, in the smallest window too.
  */
 async function openAi(page, mock, status, { on = true, shipped = false, model = 'offered' } = {}) {
-  const offered = (await mock.slice('ai')).model;
-  await mock.set('ai', {
-    model: model === null ? null : { ...offered, ...(shipped ? { source: null } : {}) },
-    status,
-  });
+  // The one model the mock is offered, which Oriel picks for it: as it is, as one that came with Oriel, or none.
+  const [first] = (await mock.slice('ai')).models;
+  const offered = { ...first.model, ...(shipped ? { origin: 'shipped', source: null } : {}) };
+  const models = model === null ? [] : [{ model: offered, status }];
+  const picked = model === null ? null : offered.id;
+  await mock.set('ai', { models, chosen: null, picked, active: picked, canAdd: false });
   await mock.set('settings', { ...(await mock.slice('settings')), onDeviceAi: on });
   await mock.invoke('tab:new', { url: 'oriel://settings/ai' });
   await page.waitForSelector(`${PAGE} h1`);
