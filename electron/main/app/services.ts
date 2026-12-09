@@ -37,6 +37,7 @@ import type { Ai, Profile, Services, Storage, TabOwner } from '../services';
 import { watchCookiePolicy } from '../sessions/cookie-policy';
 import { createBrowsingSession, createUiSession } from '../sessions/sessions';
 import { createSettingsStore } from '../settings/settings-store';
+import { noTranslation } from '../translation/no-translation';
 
 export interface ServicesDeps {
   /** Where everything that outlives a run is kept. */
@@ -206,6 +207,7 @@ export function createServices(deps: ServicesDeps): Services {
       get: () => settings.get().onDeviceAi,
       subscribe: (listener) => settings.subscribe((value) => listener(value.onDeviceAi)),
     },
+    checking: () => settings.get().translationCheck,
     host: createHostParts({
       ownerOf: deps.ownerOf,
       // The engine that answers by rule is for the end-to-end tests. A packaged Oriel never asks for it: whoever
@@ -232,6 +234,8 @@ export function createServices(deps: ServicesDeps): Services {
     read: () => licencesFile(licenceFiles.list),
     creditsUrl: createCredits(licenceFiles).url,
   });
+  // V wires the real service here.
+  const translation = noTranslation();
   let normal: Profile | undefined;
   let privateProfile: Profile | undefined;
   // An icon's key says nothing of the profile it was fetched in: look where it can be.
@@ -291,6 +295,7 @@ export function createServices(deps: ServicesDeps): Services {
     bookmarks,
     prompts,
     ai,
+    translation,
     favicons,
     licences,
     storage,
@@ -326,6 +331,7 @@ export function createServices(deps: ServicesDeps): Services {
       // A download in progress stops; what has arrived stays for the next run to go on from. The process that
       // runs the model ends.
       ai.close();
+      translation.close();
       // Closing the database folds its log into the one file, which is all that is left behind.
       normal?.history.close();
       privateProfile?.history.close();

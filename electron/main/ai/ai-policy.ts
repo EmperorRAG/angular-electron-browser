@@ -96,6 +96,59 @@ export function planAi(facts: AiFacts): AiPlan {
   return { action: 'ask', origin };
 }
 
+/**
+ * What main knows when the translation of a tab asks the model to check a sentence. The site is the tab's own,
+ * as main holds it; `struck`, `remembered` and `blockedOnce` are about that site.
+ */
+export interface CheckFacts {
+  /** The person has switched the check of translations on. */
+  readonly checking: boolean;
+  /** The person has switched On-device AI on. */
+  readonly enabled: boolean;
+  /** The model in use is one that checks (`isCheckModel` in `catalogue.ts`). */
+  readonly checkModel: boolean;
+  /** The model's file is the checked one, and the engine runs. */
+  readonly ready: boolean;
+  /** The address the tab shows. `undefined`: no tab of Oriel's shows the page. */
+  readonly tabUrl: string | undefined;
+  /** The tab is in a private window. */
+  readonly private: boolean;
+  /** The host died too often while it worked for the site. */
+  readonly struck: boolean;
+  /** The answer the person asked to keep for the site's use of the model, if there is one. */
+  readonly remembered: PermissionSetting | undefined;
+  /** The person blocked the site for the model in this run, without asking to keep the answer. */
+  readonly blockedOnce: boolean;
+}
+
+/**
+ * The site a check of a sentence of a tab's page names to the host, or `null` when no check may run.
+ *
+ * A check is work of Oriel's own, and the switch that turns it on stands in for the site's permission: none is
+ * needed. Everything else that keeps text from the model is kept. Each of these refuses by itself: the switch
+ * or On-device AI is off, the model in use is not one that checks or its file is not the checked one, the page
+ * is in no tab, its site is not one a permission could be given to (`https:`, or `http:` on this computer) or
+ * is a file on this computer, the host died too often for the site, the person blocked the site for the model
+ * (kept, or once in this run), or the window is private, which keeps nothing and sends nothing on.
+ */
+export function planCheck(facts: CheckFacts): string | null {
+  if (
+    !facts.checking ||
+    !facts.enabled ||
+    !facts.checkModel ||
+    !facts.ready ||
+    facts.private ||
+    facts.struck ||
+    facts.blockedOnce ||
+    facts.remembered === 'block' ||
+    facts.tabUrl === undefined
+  ) {
+    return null;
+  }
+  const origin = permissionOrigin(facts.tabUrl);
+  return origin === null || origin === FILE_ORIGIN || !isTrustworthyOrigin(origin) ? null : origin;
+}
+
 const kept = (state: SitePermissionsState, origin: string): PermissionSetting | undefined =>
   state.sites.find((site) => site.origin === origin)?.grants[AI_PERMISSION];
 

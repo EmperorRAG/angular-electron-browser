@@ -142,26 +142,14 @@ describe('decode', () => {
     ]);
   });
 
-  it('gives the empty string to a place that had a text and has none', () => {
+  it('gives the empty string to a place that had words and has none', () => {
     const parts: Part[] = ['Ich habe ', 1, 'ihn', -1, ' gesehen'];
     expect(decode('I have seen <span x="1">him</span>', parts)).toEqual([
       'I have seen ',
       'him',
       '',
     ]);
-    expect(decode('<span x="1"></span>', LINK)).toEqual(['', '', '']);
-    expect(decode('<span x="1">Hello</span><span x="2">world</span>', TWO)).toEqual([
-      'Hello',
-      '',
-      'world',
-    ]);
-  });
-
-  it('refuses text in a place that had none', () => {
-    expect(decode('Oh <span x="1">hello</span>', [1, 'Hallo', -1])).toBeNull();
-    expect(decode('<span x="1">hello</span>!', [1, 'Hallo', -1])).toBeNull();
-    expect(decode('<span x="1">Hello</span> and <span x="2">world</span>', TOUCHING)).toBeNull();
-    expect(decode('A <span x="1">small <span x="2">house</span>!</span>', NESTED)).toBeNull();
+    expect(decode('<span x="1">a house</span>', LINK)).toEqual(['', 'a house', '']);
     expect(decode('<span x="1"><span x="2">house</span></span>', NESTED)).toEqual([
       '',
       '',
@@ -170,12 +158,187 @@ describe('decode', () => {
     ]);
   });
 
-  it('drops white space in a place that had no text', () => {
-    expect(decode(' <span x="1">hello</span>\n', [1, 'Hallo', -1])).toEqual(['hello']);
-    expect(decode('<span x="1">Hello</span> \u{a0}<span x="2">world</span>', TOUCHING)).toEqual([
+  it('keeps one space where a text of white space alone comes back empty', () => {
+    expect(decode('<span x="1">Hello</span><span x="2">world</span>', TWO)).toEqual([
       'Hello',
+      ' ',
       'world',
     ]);
+    const nbsp: Part[] = ['a', 1, 'b', -1, '\u{a0}', 2, 'c', -2];
+    expect(decode('A<span x="1">B</span><span x="2">C</span>', nbsp)).toEqual(['A', 'B', ' ', 'C']);
+    // White space that comes back is kept as it came.
+    expect(decode('<span x="1">Hello</span>\u{a0} <span x="2">world</span>', TWO)).toEqual([
+      'Hello',
+      '\u{a0} ',
+      'world',
+    ]);
+    // An empty source text is no white space.
+    expect(decode('<span x="1">Hello</span>', [1, 'Hallo', -1, ''])).toEqual(['Hello', '']);
+  });
+
+  it('refuses text in a place that had none', () => {
+    expect(decode('Oh <span x="1">hello</span>', [1, 'Hallo', -1])).toBeNull();
+    expect(decode('<span x="1">hello</span>!', [1, 'Hallo', -1])).toBeNull();
+    expect(decode('<span x="1">Hello</span> and <span x="2">world</span>', TOUCHING)).toBeNull();
+    expect(decode('A <span x="1">small <span x="2">house</span>!</span>', NESTED)).toBeNull();
+  });
+
+  describe('white space in a place that had no text', () => {
+    it('joins the text before it as one space', () => {
+      expect(decode('<span x="1">Hello</span> <span x="2">world</span>', TOUCHING)).toEqual([
+        'Hello ',
+        'world',
+      ]);
+      expect(
+        decode('<span x="1">Hello</span> \u{a0}\n\t<span x="2">world</span>', TOUCHING),
+      ).toEqual(['Hello ', 'world']);
+      expect(decode('A <span x="1">small <span x="2">house</span> </span> today', NESTED)).toEqual([
+        'A ',
+        'small ',
+        'house ',
+        ' today',
+      ]);
+      expect(decode('<span x="1">hello</span>\n', [1, 'Hallo', -1])).toEqual(['hello ']);
+    });
+
+    it('adds nothing to a text before it that ends in white space', () => {
+      expect(decode('<span x="1">Hello </span> <span x="2">world</span>', TOUCHING)).toEqual([
+        'Hello ',
+        'world',
+      ]);
+      expect(decode('<span x="1">Hello\u{a0}</span> <span x="2">world</span>', TOUCHING)).toEqual([
+        'Hello\u{a0}',
+        'world',
+      ]);
+    });
+
+    it('goes to the start of the next text where no text comes before', () => {
+      expect(decode(' <span x="1">hello</span>', [1, 'Hallo', -1])).toEqual([' hello']);
+      expect(decode(' <span x="1">hello</span>\n', [1, 'Hallo', -1])).toEqual([' hello ']);
+      expect(
+        decode(' <span x="1"> <span x="2">hello</span></span>', [1, 2, 'Hallo', -2, -1]),
+      ).toEqual([' hello']);
+      expect(decode('\n<span x="1"> hello</span>', [1, 'Hallo', -1])).toEqual([' hello']);
+    });
+
+    it('adds nothing when it is empty', () => {
+      expect(decode('<span x="1">Hello</span><span x="2">world</span>', TOUCHING)).toEqual([
+        'Hello',
+        'world',
+      ]);
+    });
+  });
+
+  it('refuses an element that held words and comes back without any', () => {
+    // What Bergamot answered for `Preis: 5 € &amp; Versand <span x="1">kostenlos</span>.`
+    const shipping: Part[] = ['Preis: 5 € & Versand ', 1, 'kostenlos', -1, '.'];
+    expect(decode('Price: 5 € &amp; free shipping<span x="1"></span>.', shipping)).toBeNull();
+    expect(decode('<span x="1"></span>', LINK)).toBeNull();
+    expect(decode('This is <span x="1"> \u{a0}</span>a house.', LINK)).toBeNull();
+    expect(decode('A <span x="1">small house<span x="2"></span></span> today', NESTED)).toBeNull();
+    expect(decode('A <span x="1"><span x="2"> </span></span> small house', NESTED)).toBeNull();
+  });
+
+  it('takes an element whose words come back at any depth inside it', () => {
+    expect(decode('A <span x="1"><span x="2">small house</span></span> today', NESTED)).toEqual([
+      'A ',
+      '',
+      'small house',
+      ' today',
+    ]);
+    expect(decode('<span x="1"><span x="2">&amp;</span></span>', [1, 2, '&', -2, -1])).toEqual([
+      '&',
+    ]);
+  });
+
+  it('lets an element that held white space alone come back empty', () => {
+    expect(decode('A<span x="1"></span>B', ['a', 1, ' ', -1, 'b'])).toEqual(['A', ' ', 'B']);
+  });
+
+  it("reads Bergamot's own answers", () => {
+    // Verbatim from the engine's measurements on 30 German blocks.
+    expect(
+      decode(
+        'He said, <span x="1">“I’m <span x="2">definitely</span> coming back tomorrow.”</span>',
+        ['Er sagte: ', 1, 'Ich komme morgen ', 2, 'ganz bestimmt', -2, ' zurück.', -1],
+      ),
+    ).toEqual(['He said, ', '“I’m ', 'definitely', ' coming back tomorrow.”']);
+    expect(
+      decode(
+        '<span x="1">Roses</span><span x="2">, tulips</span> and <span x="3">lilies</span> grow in the garden.',
+        [
+          'Im Garten wachsen ',
+          1,
+          'Rosen',
+          -1,
+          ', ',
+          2,
+          'Tulpen',
+          -2,
+          ' und ',
+          3,
+          'Lilien',
+          -3,
+          '.',
+        ],
+      ),
+    ).toEqual(['', 'Roses', '', ', tulips', ' and ', 'lilies', ' grow in the garden.']);
+    expect(
+      decode(
+        'The train to <span x="1">Hamburg</span> departs today <span x="2">with delay.</span>',
+        ['Der Zug nach ', 1, 'Hamburg', -1, ' fährt heute ', 2, 'mit Verspätung', -2, ' ab.'],
+      ),
+    ).toEqual(['The train to ', 'Hamburg', ' departs today ', 'with delay.', '']);
+    expect(
+      decode('The value must be <span x="1">less than 5 &lt; 10</span>.', [
+        'Der Wert muss ',
+        1,
+        'kleiner als 5 < 10',
+        -1,
+        ' sein.',
+      ]),
+    ).toEqual(['The value must be ', 'less than 5 < 10', '.']);
+    // Text between two tags that had none.
+    expect(
+      decode(
+        'The museum shows works by <span x="1">Picasso</span> and <span x="2">Klee</span> from <span x="3"><span x="4">the Berggruen</span> collection</span>.',
+        // prettier-ignore
+        ['Das Museum zeigt Werke von ', 1, 'Picasso', -1, ' und ', 2, 'Klee', -2, ' aus der ', 3, 'Sammlung ', 4, 'Berggruen', -4, -3, '.'],
+      ),
+    ).toBeNull();
+    // A tag written twice, and two tags in another order.
+    expect(
+      decode(
+        'Please read <span x="1">the terms</span> of <span x="1">use</span> before <span x="2">signing up</span>.',
+        [
+          'Bitte lesen Sie ',
+          1,
+          'die Nutzungsbedingungen',
+          -1,
+          ', bevor Sie sich ',
+          2,
+          'anmelden',
+          -2,
+          '.',
+        ],
+      ),
+    ).toBeNull();
+    expect(
+      decode(
+        'You can cancel your order <span x="2">free of charge</span> <span x="1">at any time</span>.',
+        [
+          'Sie können Ihre Bestellung ',
+          1,
+          'jederzeit',
+          -1,
+          ' ',
+          2,
+          'kostenlos',
+          -2,
+          ' stornieren.',
+        ],
+      ),
+    ).toBeNull();
   });
 
   describe('entities', () => {
@@ -388,10 +551,14 @@ describe('decode', () => {
       }
     });
 
-    it('drops megabytes of white space where there was no text', () => {
-      const blank = ' '.repeat(4 * MEGA);
+    it('makes megabytes of white space where there was no text one space', () => {
+      const blank = ' \n'.repeat(2 * MEGA);
       expect(inTime(() => decode(`${blank}<span x="1">a</span>${blank}`, [1, 'b', -1]))).toEqual([
-        'a',
+        ' a ',
+      ]);
+      const words = 'Haus '.repeat(MEGA);
+      expect(inTime(() => decode(`<span x="1">${words}x</span>${blank}`, [1, 'b', -1]))).toEqual([
+        `${words}x `,
       ]);
     });
   });
