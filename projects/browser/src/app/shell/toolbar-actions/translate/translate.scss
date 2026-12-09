@@ -62,6 +62,14 @@
   padding: 8px;
 }
 
+// A label longer than the popup is wide ("Download the picture reader for Japanese (160.5 MB) and translate
+// pictures") goes on to a second line, and the button grows with it: Material's buttons are one line high.
+.translate__button {
+  height: auto;
+  min-height: 40px;
+  padding-block: 8px;
+}
+
 // The last line of a popup without controls keeps clear of its rounded corner.
 .translate__line:last-child {
   padding-bottom: 16px;

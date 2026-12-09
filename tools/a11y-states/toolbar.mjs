@@ -4,7 +4,7 @@
 // The mock starts with three tabs: mock-1 is the New tab page and is active, mock-2 shows
 // https://tides.example/za/hout-bay (bookmarked in the seed as "Tide times") and mock-3 shows
 // http://radio.example/live (not bookmarked). The seed's downloads include one in progress with a known size.
-// The translation states set the languages slice and mock-2's translation themselves.
+// The translation states set the languages slice and mock-2's translation and pictures themselves.
 
 /** While a web page shows, the page is a native view outside this document: no main landmark, no heading. */
 const WEB_PAGE = ['landmark-one-main', 'page-has-heading-one'];
@@ -37,6 +37,8 @@ const JAPANESE = {
   files: { kind: 'absent' },
   always: false,
 };
+/** The picture reader for Japanese, as the mock offers it: not on this computer. */
+const READER = { from: 'ja', sizeBytes: 160_458_632, files: { kind: 'absent' } };
 const NO_TRANSLATION = {
   phase: 'none',
   from: null,
@@ -48,18 +50,58 @@ const NO_TRANSLATION = {
   changed: 0,
   problem: null,
 };
+const NO_PICTURES = {
+  phase: 'none',
+  from: null,
+  done: 0,
+  total: 0,
+  lines: 0,
+  skipped: 0,
+  more: false,
+  problem: null,
+};
+/** Japanese and its picture reader, both on this computer. */
+const READER_HERE = {
+  japanese: { files: { kind: 'ready' } },
+  reader: { files: { kind: 'ready' } },
+};
 
-/** mock-2 shows a German page whose translation is `translation`, and German's files are as `german` says. */
-async function translating(mock, translation, { german = {}, canChange = true } = {}) {
+/**
+ * mock-2 shows a German page whose translation is `translation` and whose pictures are `pictures`. The files of
+ * German, Japanese and the picture reader for Japanese are as `german`, `japanese` and `reader` say.
+ */
+async function translating(
+  mock,
+  translation,
+  { german = {}, japanese = {}, reader = {}, canChange = true, pictures = {} } = {},
+) {
   await showWebPage(mock);
-  await mock.set('languages', { pairs: [{ ...GERMAN, ...german }, JAPANESE], canChange });
-  await mock.patchTab('mock-2', { translation: { ...NO_TRANSLATION, from: 'de', ...translation } });
+  await mock.set('languages', {
+    pairs: [
+      { ...GERMAN, ...german },
+      { ...JAPANESE, ...japanese },
+    ],
+    readers: [{ ...READER, ...reader }],
+    canChange,
+  });
+  await mock.patchTab('mock-2', {
+    translation: { ...NO_TRANSLATION, from: 'de', ...translation },
+    pictures: { ...NO_PICTURES, ...pictures },
+  });
 }
 
 /** The same, with the Translate action's popup open. */
 async function translatePopup(page, mock, translation, languages) {
   await translating(mock, translation, languages);
   await action(page, 'Translate this page').click();
+}
+
+/** The same for a page whose pictures are `pictures`, and of whose text Oriel offers nothing unless `text`. */
+async function picturesPopup(page, mock, pictures, { text, ...languages } = {}) {
+  await translatePopup(page, mock, text ?? { phase: 'none', from: null }, {
+    ...languages,
+    pictures,
+  });
 }
 
 const TRANSLATE_POPUP = 'role=dialog[name="Translate this page"]';
@@ -297,6 +339,174 @@ export const STATES = [
       await translateCommand(page, mock);
     },
     proof: `${TRANSLATE_POPUP} >> text=None of the languages Oriel translates is on this computer.`,
+  },
+  // The popup's part for the text in pictures, one state for each row of the plan's Appendix B.
+  {
+    // Oriel offers nothing for the page's text, and has read its pictures: the button shows all the same.
+    name: 'actions over a page whose pictures were read',
+    skip: WEB_PAGE,
+    steps: async (page, mock) =>
+      translating(
+        mock,
+        { phase: 'none', from: null },
+        { pictures: { phase: 'done', from: 'ja', done: 2, total: 2, lines: 5 } },
+      ),
+    proof: 'ori-toolbar-actions button[aria-label="Translate this page"]',
+  },
+  {
+    name: 'translate popup, pictures: the reader and the language are here',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => translatePopup(page, mock, { phase: 'offered' }, READER_HERE),
+    proof: `${TRANSLATE_POPUP} >> role=button[name="Translate pictures from Japanese"s]`,
+  },
+  {
+    // Oriel cannot tell the page's language: "Translate page…" opens the popup, which offers the pictures too.
+    name: 'translate popup, pictures: the reader is not here',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => {
+      await translating(
+        mock,
+        { phase: 'none', from: null },
+        { japanese: { files: { kind: 'ready' } } },
+      );
+      await translateCommand(page, mock);
+    },
+    proof: `${TRANSLATE_POPUP} >> role=button[name="Download the picture reader for Japanese (160.5 MB) and translate pictures"s]`,
+  },
+  {
+    // No control at all, and focus on the heading.
+    name: 'translate popup, pictures: the reader is not here, private window',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => {
+      await makePrivate(mock);
+      await translatePopup(
+        page,
+        mock,
+        { phase: 'failed', problem: 'page' },
+        { japanese: { files: { kind: 'ready' } }, canChange: false },
+      );
+    },
+    proof: `${TRANSLATE_POPUP} >> text=Pictures in Japanese cannot be read here: the picture reader is not on this computer. A private window downloads nothing.`,
+  },
+  {
+    name: 'translate popup, pictures: the reader is not here, Oriel cannot save files',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      translatePopup(page, mock, { phase: 'offered' }, { canChange: false }),
+    proof: `${TRANSLATE_POPUP} >> text=Oriel cannot save files on this computer.`,
+  },
+  {
+    name: 'translate popup, pictures: fetching',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(
+        page,
+        mock,
+        { phase: 'fetching', from: 'ja' },
+        {
+          japanese: { files: { kind: 'ready' } },
+          reader: { files: { kind: 'downloading', receivedBytes: 40_114_658 } },
+        },
+      ),
+    proof: `${TRANSLATE_POPUP} >> role=progressbar[name="Downloading the picture reader for Japanese"]`,
+  },
+  {
+    // Two downloads at once, each with a bar of its own name.
+    name: 'translate popup, the text and the pictures fetching',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(
+        page,
+        mock,
+        { phase: 'fetching', from: 'ja' },
+        {
+          text: { phase: 'fetching' },
+          german: { files: { kind: 'downloading', receivedBytes: 6_000_000 } },
+          japanese: { files: { kind: 'ready' } },
+          reader: { files: { kind: 'downloading', receivedBytes: 40_114_658 } },
+        },
+      ),
+    proof: `${TRANSLATE_POPUP} >> role=progressbar[name="Downloading German"]`,
+  },
+  {
+    name: 'translate popup, pictures: working',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(page, mock, { phase: 'working', from: 'ja', done: 3, total: 12 }, READER_HERE),
+    proof: `${TRANSLATE_POPUP} >> text=Reading pictures… 3 of 12`,
+  },
+  {
+    // The page's text is translated too: "Show original" once, in the part above.
+    name: 'translate popup, pictures: working, the text translated',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(
+        page,
+        mock,
+        { phase: 'working', from: 'ja', done: 3, total: 12 },
+        { ...READER_HERE, text: { phase: 'translated', done: 40, total: 40 } },
+      ),
+    proof: `${TRANSLATE_POPUP} >> text=Translated from German.`,
+  },
+  {
+    // Every line the state can have.
+    name: 'translate popup, pictures: done, some not read, more to read',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(
+        page,
+        mock,
+        { phase: 'done', from: 'ja', done: 24, total: 24, lines: 30, skipped: 2, more: true },
+        READER_HERE,
+      ),
+    proof: `${TRANSLATE_POPUP} >> text=This page has more pictures. Press again to read the next ones.`,
+  },
+  {
+    name: 'translate popup, pictures: done, none found',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(page, mock, { phase: 'done', from: 'ja' }, READER_HERE),
+    proof: `${TRANSLATE_POPUP} >> text=Oriel found no pictures to read on this page.`,
+  },
+  {
+    name: 'translate popup, pictures failed: files',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(
+        page,
+        mock,
+        { phase: 'failed', from: 'ja', problem: 'files' },
+        { reader: { files: { kind: 'failed', reason: 'network' } } },
+      ),
+    proof: `${TRANSLATE_POPUP} >> text=The picture reader for Japanese could not be downloaded.`,
+  },
+  {
+    name: 'translate popup, pictures failed: reader',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(page, mock, { phase: 'failed', from: 'ja', problem: 'reader' }, READER_HERE),
+    proof: `${TRANSLATE_POPUP} >> text=Reading the pictures stopped.`,
+  },
+  {
+    name: 'translate popup, pictures failed: engine',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(page, mock, { phase: 'failed', from: 'ja', problem: 'engine' }, READER_HERE),
+    proof: `${TRANSLATE_POPUP} >> text=Translating the pictures stopped.`,
+  },
+  {
+    name: 'translate popup, pictures failed: page',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(page, mock, { phase: 'failed', from: 'ja', problem: 'page' }, READER_HERE),
+    proof: `${TRANSLATE_POPUP} >> text=This page's pictures could not be read.`,
+  },
+  {
+    name: 'translate popup, pictures failed: site',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(page, mock, { phase: 'failed', from: 'ja', problem: 'site' }, READER_HERE),
+    proof: `${TRANSLATE_POPUP} >> text=Reading pictures stopped twice on this site.`,
   },
   {
     name: 'bookmark added',
