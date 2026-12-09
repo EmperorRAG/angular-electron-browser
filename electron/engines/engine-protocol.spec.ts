@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ENGINE_BATCH_MS,
+  ENGINE_IDLE_MS,
+  ENGINE_LOAD_MS,
+  ENGINE_START_MS,
   type FromEngine,
   isFromEngine,
   isToEngine,
@@ -151,6 +155,20 @@ const NOT_BYTES: readonly unknown[] = [
   undefined,
 ];
 
+describe('the limits and the waits', () => {
+  it('are the ones the plan names', () => {
+    expect(MAX_BATCH_TEXTS).toBe(16);
+    expect(MAX_BATCH_LENGTH).toBe(6_000);
+    expect(MAX_TEXT_LENGTH).toBe(6_000);
+    expect(maxAnswerLength(0)).toBe(256);
+    expect(maxAnswerLength(100)).toBe(1_056);
+    expect(ENGINE_START_MS).toBe(30_000);
+    expect(ENGINE_LOAD_MS).toBe(60_000);
+    expect(ENGINE_BATCH_MS).toBe(60_000);
+    expect(ENGINE_IDLE_MS).toBe(5 * 60_000);
+  });
+});
+
 describe('isToEngine', () => {
   it('takes every message main sends', () => {
     for (const message of TO_ENGINE) {
@@ -193,6 +211,11 @@ describe('isToEngine', () => {
     const inherited = Object.create({ wasm: null }) as Record<string, unknown>;
     inherited['type'] = 'start';
     expect(isToEngine(inherited)).toBe(false);
+    // As many own keys as a start has, but not its own `wasm`: every key must be there itself.
+    const counted = Object.create({ wasm: null }) as Record<string, unknown>;
+    counted['type'] = 'start';
+    counted['other'] = null;
+    expect(isToEngine(counted)).toBe(false);
   });
 
   it('takes bytes only as a Uint8Array', () => {
@@ -262,6 +285,21 @@ describe('isToEngine', () => {
     ]) {
       expect(isToEngine(withKey(translate, 'texts', texts))).toBe(false);
     }
+  });
+
+  it('refuses a hole, even one that the count of keys and a string from the prototype would hide', () => {
+    // Index 0 is a hole that its prototype fills with a string, and an extra key makes up the count of own
+    // keys: only the look at each index itself finds the hole.
+    const hidden: string[] = [];
+    hidden[1] = 'b';
+    Object.assign(hidden, { extra: 'x' });
+    Object.setPrototypeOf(
+      hidden,
+      Object.assign(Object.create(Array.prototype) as object, { 0: 'a' }),
+    );
+    expect(Array.isArray(hidden) && hidden[0]).toBe('a');
+    expect(Reflect.ownKeys(hidden)).toHaveLength(hidden.length + 1);
+    expect(isToEngine(withKey(TO_ENGINE[5]!, 'texts', hidden))).toBe(false);
   });
 
   it('does not take a type the union does not have', () => {
