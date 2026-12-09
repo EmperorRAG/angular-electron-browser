@@ -38,6 +38,7 @@ import {
   moveBookmark,
   moveItem,
   NEW_TAB_URL,
+  NO_PICTURES,
   NO_TRANSLATION,
   type OrielBridge,
   type OriBookmark,
@@ -155,14 +156,15 @@ export function mockAi(status: AiStatus, model: AiModel | null = MOCK_MODEL): Ai
 }
 
 /**
- * The `languages` slice the mock starts with: the two languages Oriel translates into English, neither of them on
- * this computer, in a window that may fetch them.
+ * The `languages` slice the mock starts with: the two languages Oriel translates into English and the one it reads
+ * in pictures, none of them on this computer, in a window that may fetch them.
  */
 export const MOCK_LANGUAGES: LanguagesState = {
   pairs: [
     { from: 'de', to: 'en', sizeBytes: 23_917_889, files: { kind: 'absent' }, always: false },
     { from: 'ja', to: 'en', sizeBytes: 45_905_120, files: { kind: 'absent' }, always: false },
   ],
+  readers: [{ from: 'ja', sizeBytes: 160_458_632, files: { kind: 'absent' } }],
   canChange: true,
 };
 
@@ -216,8 +218,10 @@ function tabAt(id: string, history: History, keep: Partial<TabState> = {}): TabS
     find: null,
     blockedPopups: 0,
     ...keep,
-    // Another document: as in the main process, what was offered or translated was the last one's.
+    // Another document: as in the main process, what was offered or translated was the last one's, and so were
+    // the pictures that were read.
     translation: NO_TRANSLATION,
+    pictures: NO_PICTURES,
     id,
     title: address ? INTERNAL_PAGE_TITLES[address.page] : titleOf(url),
     url,
@@ -1044,6 +1048,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         patchTab(id, { translation: resting(tab) });
       }
     },
+    'pictures:translate': () => undefined,
     'languages:download': ({ from }) => fetchLanguage(from),
     'languages:cancel': ({ from }) => {
       if (changeable(from)?.files.kind === 'downloading') {
@@ -1063,6 +1068,9 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         patchPair(from, { always });
       }
     },
+    'readers:download': () => undefined,
+    'readers:cancel': () => undefined,
+    'readers:remove': () => undefined,
 
     'licences:list': () => MOCK_LICENCES,
     'licences:text': ({ id }) => mockLicenceText(id),

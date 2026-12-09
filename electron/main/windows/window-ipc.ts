@@ -32,10 +32,13 @@ export interface WindowHandlerDeps {
 export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
   const { window, services, area } = deps;
   const { tabs, profile } = window;
-  const { bookmarks, settings, translation } = services;
+  const { bookmarks, settings, translation, pictures } = services;
   // Every window's questions share one queue. A window answers the ones of its own tabs and no others.
   const prompts = services.prompts.within((tabId) => tabs.has(tabId));
-  /** Runs `change` of the languages' files only where this window may change them: not in a private one. */
+  /**
+   * Runs `change` of the languages' files, or of the picture readers', only where this window may change them:
+   * not in a private one.
+   */
   const languages = (change: () => void): void => {
     if (canChangeLanguages(translation, profile.private)) {
       change();
@@ -89,15 +92,23 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
 
     'popup:open': ({ id }) => tabs.openBlockedPopup(id),
 
-    // One service translates the tabs of every window. A window asks it for its own tabs and no others.
+    // One service translates the tabs of every window, and one the text in their pictures. A window asks them
+    // for its own tabs and no others.
     'translation:translate': ({ id, from }) => {
       if (tabs.has(id)) {
         translation.translate(id, from);
       }
     },
+    // "Show original" puts the page back as it was: its own text, and its pictures without Oriel's text over them.
     'translation:show-original': ({ id }) => {
       if (tabs.has(id)) {
         translation.showOriginal(id);
+        pictures.showOriginal(id);
+      }
+    },
+    'pictures:translate': ({ id, from }) => {
+      if (tabs.has(id)) {
+        pictures.translate(id, from);
       }
     },
 
@@ -174,6 +185,10 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     'languages:cancel': ({ from }) => languages(() => translation.cancel(from)),
     'languages:remove': ({ from }) => languages(() => translation.remove(from)),
     'languages:always': ({ from, always }) => languages(() => translation.setAlways(from, always)),
+    // The picture readers' files likewise: a private window fetches and removes none.
+    'readers:download': ({ from }) => languages(() => pictures.download(from)),
+    'readers:cancel': ({ from }) => languages(() => pictures.cancel(from)),
+    'readers:remove': ({ from }) => languages(() => pictures.remove(from)),
 
     'licences:list': () => services.licences.list(),
     'licences:text': ({ id }) => services.licences.text(id),

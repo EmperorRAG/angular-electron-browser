@@ -122,8 +122,12 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
         onActive((tabId) => tabs.print(tabId));
         break;
       case 'page.showOriginal':
-        // The service does nothing for a tab it has not translated.
-        onActive((tabId) => services.translation.showOriginal(tabId));
+        // The page's own text back, and its pictures without Oriel's text over them. Each service does nothing
+        // for a tab it has not translated.
+        onActive((tabId) => {
+          services.translation.showOriginal(tabId);
+          services.pictures.showOriginal(tabId);
+        });
         break;
       case 'view.fullscreen':
         window.toggleFullscreen();

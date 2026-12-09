@@ -48,7 +48,7 @@ const JAPANESE: LanguagePair = {
 
 /** The languages slice, with German changed by `german`. */
 function languages(german: Partial<LanguagePair> = {}, canChange = true): LanguagesState {
-  return { pairs: [{ ...GERMAN, ...german }, JAPANESE], canChange };
+  return { pairs: [{ ...GERMAN, ...german }, JAPANESE], readers: [], canChange };
 }
 
 /** The tab's translation in `phase`, of a German page. */
