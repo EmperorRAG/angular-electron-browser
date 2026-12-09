@@ -11,7 +11,7 @@ import {
   type MenuItemConstructorOptions,
   type WebContents,
 } from 'electron';
-import type { Settings } from '@oriel/contract';
+import type { Settings, TranslationPhase } from '@oriel/contract';
 import type { Store } from '../store';
 import { type PageMenuAction, pageMenuItems } from './page-menu-items';
 
@@ -23,6 +23,15 @@ export interface PageMenuDeps {
   readonly settings: Store<Settings>;
   /** The page is in a private window. */
   readonly private: boolean;
+  /** The tab shows a web page, not one the window UI draws in its place (`PageMenuFacts.webPage`). */
+  readonly webPage: boolean;
+  /** How far the tab's translation has got. */
+  readonly translation: TranslationPhase;
+  /**
+   * Runs a command of the table as the application menu's row does: "Translate page…" has the window UI open its
+   * popup, "Show original" puts the page's own text back.
+   */
+  readonly runCommand: (id: 'page.translate' | 'page.showOriginal') => void;
   /** Opens an address in a new tab next to the page's own. */
   readonly openTab: (url: string, options: { readonly background: boolean }) => void;
   readonly openWindow: (url: string, options: { readonly private: boolean }) => void;
@@ -69,6 +78,8 @@ export function showPageMenu(
   const history = contents.navigationHistory;
   const items = pageMenuItems({
     private: deps.private,
+    webPage: deps.webPage,
+    translation: deps.translation,
     linkURL: params.linkURL,
     mediaType: params.mediaType,
     srcURL: params.srcURL,
@@ -110,6 +121,8 @@ export function showPageMenu(
     'page.forward': deps.forward,
     'page.reload': deps.reload,
     'page.print': onPage(() => contents.print()),
+    'page.translate': () => deps.runCommand('page.translate'),
+    'page.showOriginal': () => deps.runCommand('page.showOriginal'),
     inspect: onPage(() => contents.inspectElement(params.x, params.y)),
   };
 
