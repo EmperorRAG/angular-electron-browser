@@ -32,3 +32,18 @@ export function uiContentSecurityPolicy(nonce: string): string {
 
 /** The blank entry a tab holds while the window UI draws an Oriel page: nothing loads, nothing runs. */
 export const PLACEHOLDER_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'";
+
+/**
+ * The engine view's policy: its own scripts, and the compiling of WebAssembly, which the engine is. No `eval`,
+ * no network, no frame, no form, nothing else of any kind. The engine works on text of pages, so its page holds
+ * nothing it could send anywhere, and could not send it.
+ */
+export function engineContentSecurityPolicy(): string {
+  return [
+    "default-src 'none'",
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
