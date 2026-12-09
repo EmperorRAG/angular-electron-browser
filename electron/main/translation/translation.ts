@@ -16,6 +16,7 @@
  *   run's call, a restore lands after the last write, and a call of a run that was stopped is never sent.
  * - **Oriel never fetches a language unasked.** A page is translated by itself only in a language marked
  *   "always" whose files are here; a private tab and a profile that keeps nothing fetch nothing.
+ * - **One probe of a tab waits at a time**: a `pageReady` that comes while one waits takes its place.
  * - **A run that fails** puts the page back as it was, and the next run starts with a restore of its own.
  * - **The engine stops twice for one site**, and that site is not translated again until Oriel starts anew.
  *
@@ -62,6 +63,8 @@ interface Tab {
   queue: Promise<unknown>;
   /** The tab failed in this document: its next run begins with a restore. */
   restoreFirst: boolean;
+  /** A probe waits in `queue`, and has not started. */
+  probeWaiting: boolean;
 }
 
 /** A state of one tab. */
@@ -401,6 +404,10 @@ export function createTranslation(deps: TranslationDeps): Translation {
    * script; the tab's own token and the strays are asked for with `find`.
    */
   const probe = async (tab: Tab): Promise<void> => {
+    if (!current(tab)) {
+      // The tab left its document while the probe waited: there is nothing to ask, and no token to make.
+      return;
+    }
     const tabId = tab.facts.id;
     const fresh = deps.token();
     for (let round = 0; round < PAGE_TRIES; round += 1) {
@@ -483,11 +490,20 @@ export function createTranslation(deps: TranslationDeps): Translation {
           state: NO_TRANSLATION,
           queue: Promise.resolve(),
           restoreFirst: false,
+          probeWaiting: false,
         };
         tabs.set(facts.id, tab);
       }
+      // A probe that waits already takes this one's place: it reads the tab's facts and door when it starts.
+      if (tab.probeWaiting) {
+        return;
+      }
+      tab.probeWaiting = true;
       const known = tab;
-      void enqueue(known, () => probe(known));
+      void enqueue(known, () => {
+        known.probeWaiting = false;
+        return probe(known);
+      });
     },
 
     pageGone(tabId) {

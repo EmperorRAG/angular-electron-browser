@@ -868,6 +868,53 @@ describe('a document’s token', () => {
   });
 });
 
+describe('probes', () => {
+  it('wait one at a time for a tab: a page that stops loading again takes the waiting one’s place', async () => {
+    const t = setup();
+    const gate = held<undefined>();
+    t.script.holds.probe = gate.promise;
+    const tab = await t.open();
+    expect(t.script.log).toEqual(['probe t1']);
+    // A frame that stops loading over and over while the page does not answer.
+    const door: PageDoor = { run: () => Promise.resolve(null) };
+    const moved = t.script.show(door);
+    for (let i = 0; i < 1_000; i += 1) {
+      t.translation.pageReady(
+        { ...tab.facts, url: `https://example.de/${i}` },
+        i === 999 ? door : tab.door,
+      );
+    }
+    await settle();
+    expect(t.tokensMade()).toBe(1);
+    gate.release(undefined);
+    t.script.holds.probe = undefined;
+    await t.drain();
+    // The waiting probe reads the tab's facts and door as they are when it starts.
+    expect(t.tokensMade()).toBe(2);
+    expect(t.script.log).toEqual(['probe t1', 'probe t2']);
+    expect(moved.token).toBe('t2');
+    expect(t.state(tab.id)).toEqual(offered('de'));
+    // And one may wait again once it has started.
+    t.translation.pageReady(tab.facts, door);
+    await t.drain();
+    expect(t.tokensMade()).toBe(3);
+  });
+
+  it('that waited for a tab that is gone send nothing and make no token', async () => {
+    const t = setup();
+    const gate = held<undefined>();
+    t.script.holds.probe = gate.promise;
+    const tab = await t.open();
+    t.translation.pageReady(tab.facts, tab.door);
+    t.translation.pageGone(tab.id);
+    gate.release(undefined);
+    t.script.holds.probe = undefined;
+    await t.drain();
+    expect(t.script.log).toEqual(['probe t1']);
+    expect(t.tokensMade()).toBe(1);
+  });
+});
+
 describe('a new document', () => {
   it('in a language without a pair, or in English, offers nothing', async () => {
     const t = setup();
