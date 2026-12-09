@@ -1,4 +1,4 @@
-import type { LanguageFiles, LanguagePair, LanguagesState } from '@oriel/contract';
+import type { LanguageFiles, LanguagePair, LanguagesState, PictureReader } from '@oriel/contract';
 import {
   alwaysChoices,
   LANGUAGE_ACTIONS,
@@ -9,6 +9,13 @@ import {
   languagesView,
   languageView,
   percentOf,
+  READER_ACTIONS,
+  readerRemoveQuestion,
+  READERS_HINT,
+  readersNews,
+  readersPhase,
+  readersView,
+  readerView,
   removeQuestion,
 } from './translation-view';
 
@@ -260,5 +267,240 @@ describe('alwaysChoices', () => {
     expect(sameChoices(before, after)).toBe(true);
     expect(sameChoices(before, { de: true })).toBe(false);
     expect(sameChoices(before, { de: false, ja: false })).toBe(false);
+  });
+});
+
+/** Japanese's picture reader: 160 MB. */
+const READER_SIZE = 160_458_632;
+
+const reader = (files: LanguageFiles, changes: Partial<PictureReader> = {}): PictureReader => ({
+  from: 'ja',
+  sizeBytes: READER_SIZE,
+  files,
+  ...changes,
+});
+
+const readerOf = (files: LanguageFiles, canChange = true): ReturnType<typeof readerView> =>
+  readerView(reader(files), canChange, name, bytes);
+
+/** The slice with these picture readers, and German's files as they are given. */
+const withReaders = (
+  readers: readonly PictureReader[],
+  german: LanguageFiles = { kind: 'absent' },
+): LanguagesState => ({ ...languages(pair(german)), readers });
+
+describe('readerView', () => {
+  it('names the reader by its language and gives its size', () => {
+    expect(readerOf({ kind: 'absent' })).toEqual({
+      from: 'ja',
+      name: 'Japanese',
+      size: '160 MB',
+      state: 'Not downloaded',
+      reason: null,
+      actions: ['download'],
+    });
+  });
+
+  it('says where its files stand in the languages’ words, with the button that fits', () => {
+    expect(readerOf({ kind: 'downloading', receivedBytes: 64_183_453 })).toMatchObject({
+      state: 'Downloading, 40%',
+      actions: ['cancel'],
+    });
+    expect(readerOf({ kind: 'ready' })).toMatchObject({
+      state: 'On this computer',
+      reason: null,
+      actions: ['remove'],
+    });
+  });
+
+  it('says that a download failed, why, and offers Download again', () => {
+    const cases = [
+      ['network', 'The connection was lost.'],
+      ['mismatch', 'The files that arrived were not the right ones, so they were deleted.'],
+      ['space', 'The disk has too little free space for the files.'],
+      ['disk', 'The files could not be saved.'],
+    ] as const;
+    for (const [reason, words] of cases) {
+      expect(readerOf({ kind: 'failed', reason }), reason).toMatchObject({
+        state: 'Download failed',
+        reason: words,
+        actions: ['download'],
+      });
+    }
+  });
+
+  it('offers no button in a window that cannot change languages, and says the same of the files', () => {
+    for (const files of [
+      { kind: 'absent' },
+      { kind: 'downloading', receivedBytes: 1 },
+      { kind: 'ready' },
+      { kind: 'failed', reason: 'network' },
+    ] as const) {
+      expect(readerOf(files, false).actions, files.kind).toEqual([]);
+    }
+    expect(readerOf({ kind: 'ready' }, false).state).toBe('On this computer');
+  });
+});
+
+describe('readersView', () => {
+  it('lists every picture reader in the main process’s order, and none of the languages', () => {
+    const state = withReaders([
+      reader({ kind: 'ready' }),
+      reader({ kind: 'absent' }, { from: 'de' }),
+    ]);
+
+    expect(readersView(state, name, bytes).map((each) => [each.name, each.state])).toEqual([
+      ['Japanese', 'On this computer'],
+      ['German', 'Not downloaded'],
+    ]);
+    expect(readersView(languages(pair({ kind: 'ready' })), name, bytes)).toEqual([]);
+  });
+
+  it('gives no button anywhere in a private window', () => {
+    const state = { ...withReaders([reader({ kind: 'absent' })]), canChange: false };
+
+    expect(readersView(state, name, bytes).map((each) => each.actions)).toEqual([[]]);
+  });
+});
+
+describe('the picture readers’ buttons', () => {
+  it('have the languages’ words, and are named for the language’s picture reader', () => {
+    expect(READER_ACTIONS.download).toMatchObject({ label: 'Download' });
+    expect(READER_ACTIONS.cancel).toMatchObject({ label: 'Cancel' });
+    expect(READER_ACTIONS.remove).toMatchObject({ label: 'Remove' });
+    expect(READER_ACTIONS.download.name('Japanese')).toBe(
+      'Download the picture reader for Japanese',
+    );
+    expect(READER_ACTIONS.cancel.name('Japanese')).toBe(
+      'Cancel download of the picture reader for Japanese',
+    );
+    expect(READER_ACTIONS.remove.name('Japanese')).toBe('Remove the picture reader for Japanese');
+  });
+
+  it('each ask the main process for their own change', () => {
+    expect(READER_ACTIONS.download.channel).toBe('readers:download');
+    expect(READER_ACTIONS.cancel.channel).toBe('readers:cancel');
+    expect(READER_ACTIONS.remove.channel).toBe('readers:remove');
+  });
+
+  it('say what was refused', () => {
+    expect(READER_ACTIONS.download.refused()).toBe('The download did not start. Try again.');
+    expect(READER_ACTIONS.cancel.refused()).toBe('The download did not stop. Try again.');
+    expect(READER_ACTIONS.remove.refused('Japanese')).toBe(
+      'The picture reader for Japanese was not removed. Try again.',
+    );
+  });
+});
+
+describe('the picture readers’ hint', () => {
+  it('says what the readers are, and that the language’s files are needed too', () => {
+    expect(READERS_HINT).toBe(
+      'Oriel reads text in pictures with models on this computer. It needs the language’s own files as well.',
+    );
+  });
+});
+
+describe('readersNews', () => {
+  const news = (was: LanguageFiles, now: LanguageFiles): string =>
+    readersNews(withReaders([reader(was)]), withReaders([reader(now)]), name);
+
+  it('says when a download starts, finishes, stops or fails, and why it failed', () => {
+    expect(news({ kind: 'absent' }, { kind: 'downloading', receivedBytes: 0 })).toBe(
+      'Downloading the picture reader for Japanese',
+    );
+    expect(news({ kind: 'downloading', receivedBytes: 5 }, { kind: 'ready' })).toBe(
+      'The picture reader for Japanese is on this computer',
+    );
+    expect(news({ kind: 'downloading', receivedBytes: 5 }, { kind: 'absent' })).toBe(
+      'Download of the picture reader for Japanese stopped',
+    );
+    expect(
+      news({ kind: 'downloading', receivedBytes: 5 }, { kind: 'failed', reason: 'mismatch' }),
+    ).toBe(
+      'Download of the picture reader for Japanese failed. The files that arrived were not the right ones, so they were deleted.',
+    );
+    expect(
+      news({ kind: 'failed', reason: 'network' }, { kind: 'downloading', receivedBytes: 0 }),
+    ).toBe('Downloading the picture reader for Japanese');
+  });
+
+  it('says when its files are removed', () => {
+    expect(news({ kind: 'ready' }, { kind: 'absent' })).toBe(
+      'The picture reader for Japanese was removed from this computer',
+    );
+  });
+
+  it('says nothing of a download that only moves on, nor of the languages', () => {
+    expect(
+      news({ kind: 'downloading', receivedBytes: 5 }, { kind: 'downloading', receivedBytes: 9 }),
+    ).toBe('');
+    expect(
+      readersNews(
+        withReaders([reader({ kind: 'absent' })], { kind: 'downloading', receivedBytes: 5 }),
+        withReaders([reader({ kind: 'absent' })], { kind: 'ready' }),
+        name,
+      ),
+    ).toBe('');
+  });
+
+  it('says each change, as sentences, when two readers change at once', () => {
+    expect(
+      readersNews(
+        withReaders([
+          reader({ kind: 'downloading', receivedBytes: 5 }),
+          reader({ kind: 'ready' }, { from: 'de' }),
+        ]),
+        withReaders([reader({ kind: 'ready' }), reader({ kind: 'absent' }, { from: 'de' })]),
+        name,
+      ),
+    ).toBe(
+      'The picture reader for Japanese is on this computer. The picture reader for German was removed from this computer.',
+    );
+  });
+
+  it('is not said among the languages’ news', () => {
+    expect(
+      languagesNews(
+        withReaders([reader({ kind: 'downloading', receivedBytes: 5 })]),
+        withReaders([reader({ kind: 'ready' })]),
+        name,
+      ),
+    ).toBe('');
+  });
+});
+
+describe('readersPhase', () => {
+  it('is the same while a download only moves on, and changes with where the files stand', () => {
+    const at = (files: LanguageFiles): string => readersPhase(withReaders([reader(files)]));
+
+    expect(at({ kind: 'downloading', receivedBytes: 1 })).toBe(
+      at({ kind: 'downloading', receivedBytes: 2 }),
+    );
+    expect(at({ kind: 'failed', reason: 'network' })).not.toBe(
+      at({ kind: 'failed', reason: 'disk' }),
+    );
+    expect(at({ kind: 'ready' })).not.toBe(at({ kind: 'absent' }));
+  });
+
+  it('is apart from the languages’: a change of one is not a moment of the other', () => {
+    const before = withReaders([reader({ kind: 'absent' })], { kind: 'absent' });
+    const languageMoved = withReaders([reader({ kind: 'absent' })], { kind: 'ready' });
+    const readerMoved = withReaders([reader({ kind: 'ready' })], { kind: 'absent' });
+
+    expect(readersPhase(languageMoved)).toBe(readersPhase(before));
+    expect(languagesPhase(readerMoved)).toBe(languagesPhase(before));
+    expect(readersPhase(readerMoved)).not.toBe(readersPhase(before));
+  });
+});
+
+describe('readerRemoveQuestion', () => {
+  it('names the picture reader and what it deletes, and its answer says it removes', () => {
+    expect(readerRemoveQuestion(readerOf({ kind: 'ready' }))).toEqual({
+      title: 'Remove the picture reader for Japanese?',
+      message:
+        'This deletes the files for reading Japanese text in pictures (160 MB) from this computer. You can download them again.',
+      confirm: 'Remove',
+      destructive: true,
+    });
   });
 });

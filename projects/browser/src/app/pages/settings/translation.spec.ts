@@ -1,7 +1,13 @@
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { FormField } from '@angular/forms/signals';
 import { By } from '@angular/platform-browser';
-import type { InvokeChannel, LanguageFiles, LanguagePair, LanguagesState } from '@oriel/contract';
+import type {
+  InvokeChannel,
+  LanguageFiles,
+  LanguagePair,
+  LanguagesState,
+  PictureReader,
+} from '@oriel/contract';
 import { leaveAsChromium } from '../../../testing/leaving-focus';
 import { mockBridge } from '../../../testing/mock';
 import { Confirm, type ConfirmRequest } from '../../shared/confirm';
@@ -169,6 +175,48 @@ const region = (fixture: Section): HTMLElement | null =>
 /** What the section asked of the main process, oldest first. */
 const sent = (): { channel: InvokeChannel; arg: unknown }[] =>
   mockBridge().calls.filter((call) => call.channel.startsWith('languages:'));
+
+/** Japanese's picture reader: 160.5 MB. */
+const READER_SIZE = 160_458_632;
+/** 40% of Japanese's picture reader. */
+const SOME_OF_IT = 64_183_453;
+
+/** The slice as `state` has it, with Japanese's picture reader where `files` says. */
+const withReader = (state: LanguagesState, files: LanguageFiles): LanguagesState => ({
+  ...state,
+  readers: [{ from: 'ja', sizeBytes: READER_SIZE, files } satisfies PictureReader],
+});
+
+/** The list of picture readers, by its name, or `null` where there is none. */
+const readersList = (fixture: Section): HTMLElement | null =>
+  [...host(fixture).querySelectorAll<HTMLElement>('ul')].find(
+    (each) => referenced(each, 'aria-labelledby') === 'Text in pictures',
+  ) ?? null;
+
+/** The picture reader's row of a language. */
+function readerRow(fixture: Section, name: string): HTMLElement {
+  const found = [
+    ...(readersList(fixture)?.querySelectorAll<HTMLElement>(':scope > li') ?? []),
+  ].find((each) => words(each.querySelector('h3')) === name);
+  if (!found) {
+    throw new Error(`No picture reader for "${name}"`);
+  }
+  return found;
+}
+
+const readerFacts = (fixture: Section, name: string): string =>
+  heard(readerRow(fixture, name).querySelector('dl'));
+const readerState = (fixture: Section, name: string): string =>
+  words(readerRow(fixture, name).querySelector('.language__state'));
+const readerReason = (fixture: Section, name: string): string =>
+  words(readerRow(fixture, name).querySelector('.language__reason'));
+/** The picture readers' status region: the second, after the languages'. */
+const readersRegion = (fixture: Section): HTMLElement | null =>
+  host(fixture).querySelectorAll<HTMLElement>('[role="status"]')[1] ?? null;
+
+/** What the section asked of the main process about picture readers, oldest first. */
+const sentForReaders = (): { channel: InvokeChannel; arg: unknown }[] =>
+  mockBridge().calls.filter((call) => call.channel.startsWith('readers:'));
 
 /** Makes the main process refuse one kind of request, as it does when something goes wrong on its side. */
 function refuse(channel: InvokeChannel): void {
@@ -693,6 +741,419 @@ describe('TranslationLanguages', () => {
       } finally {
         elsewhere.remove();
       }
+    });
+  });
+
+  describe('text in pictures', () => {
+    it('lists each picture reader after the languages, named and described', async () => {
+      const fixture = await render(withReader(languages({ kind: 'absent' }), { kind: 'absent' }));
+      const pictures = readersList(fixture);
+
+      expect(pictures).not.toBeNull();
+      expect(referenced(pictures as HTMLElement, 'aria-describedby')).toBe(
+        'Oriel reads text in pictures with models on this computer. It needs the language’s own files as well.',
+      );
+      expect(
+        list(fixture).compareDocumentPosition(pictures as HTMLElement) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(readerFacts(fixture, 'Japanese')).toBe('Size 160.5 MB State Not downloaded');
+      const download = button(fixture, 'Download the picture reader for Japanese');
+      expect(words(download)).toBe('Download');
+      expect(readerRow(fixture, 'Japanese').contains(download)).toBe(true);
+      expect(referenced(download, 'aria-describedby')).toBe('Not downloaded');
+      expect(readerRow(fixture, 'Japanese').querySelector('mat-checkbox')).toBeNull();
+      expect(checkboxes(fixture).map(checkboxName)).toEqual([
+        'Always translate German',
+        'Always translate Japanese',
+      ]);
+    });
+
+    it('is not there where no picture reader is offered', async () => {
+      const fixture = await render(languages({ kind: 'absent' }));
+
+      expect(readersList(fixture)).toBeNull();
+      expect(host(fixture).textContent).not.toContain('Text in pictures');
+      expect(buttonNames(fixture)).toEqual(['Download German', 'Download Japanese']);
+    });
+
+    it('says where the reader’s files stand, apart from the language’s, with the button that fits', async () => {
+      const fixture = await render(
+        withReader(languages({ kind: 'absent' }, { kind: 'ready' }), {
+          kind: 'downloading',
+          receivedBytes: SOME_OF_IT,
+        }),
+      );
+
+      expect(stateOf(fixture, 'Japanese')).toBe('On this computer');
+      expect(readerState(fixture, 'Japanese')).toBe('Downloading, 40%');
+      expect(words(button(fixture, 'Cancel download of the picture reader for Japanese'))).toBe(
+        'Cancel',
+      );
+      expect(readerRow(fixture, 'Japanese').querySelectorAll('button')).toHaveLength(1);
+
+      publish(withReader(languages({ kind: 'absent' }), { kind: 'ready' }));
+      await settled(fixture);
+
+      expect(readerState(fixture, 'Japanese')).toBe('On this computer');
+      expect(words(button(fixture, 'Remove the picture reader for Japanese'))).toBe('Remove');
+      expect(readerReason(fixture, 'Japanese')).toBe('');
+    });
+
+    it('says that a download failed, and why, and offers to download again', async () => {
+      const cases = [
+        ['network', 'The connection was lost.'],
+        ['mismatch', 'The files that arrived were not the right ones, so they were deleted.'],
+        ['space', 'The disk has too little free space for the files.'],
+        ['disk', 'The files could not be saved.'],
+      ] as const;
+      const fixture = await render(withReader(languages({ kind: 'absent' }), { kind: 'absent' }));
+      for (const [reason, why] of cases) {
+        publish(withReader(languages({ kind: 'absent' }), { kind: 'failed', reason }));
+        await settled(fixture);
+
+        expect(readerState(fixture, 'Japanese'), reason).toBe('Download failed');
+        expect(readerReason(fixture, 'Japanese'), reason).toBe(why);
+        expect(
+          referenced(
+            button(fixture, 'Download the picture reader for Japanese'),
+            'aria-describedby',
+          ),
+          reason,
+        ).toBe(`Download failed ${why}`);
+      }
+      expect(stateOf(fixture, 'Japanese')).toBe('Not downloaded');
+      expect(reasonOf(fixture, 'Japanese')).toBe('');
+    });
+
+    it('gives every id once, though the language and its reader share a code', async () => {
+      const fixture = await render(
+        withReader(languages({ kind: 'absent' }, { kind: 'failed', reason: 'disk' }), {
+          kind: 'failed',
+          reason: 'disk',
+        }),
+      );
+      const ids = [...host(fixture).querySelectorAll('[id]')].map((each) => each.id);
+
+      expect(new Set(ids).size).toBe(ids.length);
+    });
+
+    it('says in a private window what the languages say, and offers no button', async () => {
+      privateWindow(true);
+      const fixture = await render(
+        withReader(languages({ kind: 'ready' }, { kind: 'absent' }, { canChange: false }), {
+          kind: 'ready',
+        }),
+      );
+
+      expect(
+        [...host(fixture).querySelectorAll('.languages__note')].map((each) => words(each)),
+      ).toEqual([
+        'Languages cannot be changed from a private window.',
+        'Languages cannot be changed from a private window.',
+      ]);
+      expect(buttons(fixture)).toEqual([]);
+      expect(readerState(fixture, 'Japanese')).toBe('On this computer');
+    });
+
+    it('says where nothing can be saved what the languages say, and offers no button', async () => {
+      privateWindow(false);
+      const fixture = await render(
+        withReader(languages({ kind: 'absent' }, { kind: 'absent' }, { canChange: false }), {
+          kind: 'absent',
+        }),
+      );
+
+      expect(
+        [...host(fixture).querySelectorAll('.languages__note')].map((each) => words(each)),
+      ).toEqual([
+        'Languages cannot be changed now. Oriel cannot save files on this computer.',
+        'Languages cannot be changed now. Oriel cannot save files on this computer.',
+      ]);
+      expect(host(fixture).textContent).not.toContain('private window');
+      expect(buttons(fixture)).toEqual([]);
+    });
+
+    describe('requests', () => {
+      it('downloads the picture reader, and asks nothing of the language', async () => {
+        const fixture = await render(
+          withReader(languages({ kind: 'absent' }), { kind: 'failed', reason: 'network' }),
+        );
+
+        button(fixture, 'Download the picture reader for Japanese').click();
+        await settled(fixture);
+
+        expect(sentForReaders()).toEqual([{ channel: 'readers:download', arg: { from: 'ja' } }]);
+        expect(sent()).toEqual([]);
+      });
+
+      it('cancels its download', async () => {
+        const fixture = await render(
+          withReader(languages({ kind: 'absent' }), {
+            kind: 'downloading',
+            receivedBytes: SOME_OF_IT,
+          }),
+        );
+
+        button(fixture, 'Cancel download of the picture reader for Japanese').click();
+        await settled(fixture);
+
+        expect(sentForReaders()).toEqual([{ channel: 'readers:cancel', arg: { from: 'ja' } }]);
+      });
+
+      it('asks before it removes the reader’s files, and then removes them', async () => {
+        const fixture = await render(withReader(languages({ kind: 'ready' }), { kind: 'ready' }));
+
+        button(fixture, 'Remove the picture reader for Japanese').click();
+        await settled(fixture);
+
+        expect(confirm.asked).toEqual([
+          {
+            title: 'Remove the picture reader for Japanese?',
+            message:
+              'This deletes the files for reading Japanese text in pictures (160.5 MB) from this computer. You can download them again.',
+            confirm: 'Remove',
+            destructive: true,
+          },
+        ]);
+        expect(sentForReaders()).toEqual([{ channel: 'readers:remove', arg: { from: 'ja' } }]);
+        expect(sent()).toEqual([]);
+      });
+
+      it('removes nothing when the person cancels the question', async () => {
+        confirm.answer = false;
+        const fixture = await render(withReader(languages({ kind: 'ready' }), { kind: 'ready' }));
+
+        button(fixture, 'Remove the picture reader for Japanese').click();
+        await settled(fixture);
+
+        expect(confirm.asked).toHaveLength(1);
+        expect(sentForReaders()).toEqual([]);
+      });
+
+      it('says so in a notice when the main process refuses', async () => {
+        const cases = [
+          [
+            'readers:download',
+            { kind: 'absent' },
+            'Download the picture reader for Japanese',
+            'The download did not start. Try again.',
+          ],
+          [
+            'readers:cancel',
+            { kind: 'downloading', receivedBytes: SOME_OF_IT },
+            'Cancel download of the picture reader for Japanese',
+            'The download did not stop. Try again.',
+          ],
+          [
+            'readers:remove',
+            { kind: 'ready' },
+            'Remove the picture reader for Japanese',
+            'The picture reader for Japanese was not removed. Try again.',
+          ],
+        ] as const;
+        for (const [channel, files, name, words] of cases) {
+          TestBed.inject(Notifier).dismiss();
+          vi.restoreAllMocks();
+          refuse(channel);
+          const fixture = await render(withReader(languages({ kind: 'absent' }), files));
+
+          button(fixture, name).click();
+          await settled(fixture);
+
+          expect(notice(), channel).toBe(words);
+          fixture.destroy();
+        }
+      });
+    });
+
+    describe('what is said', () => {
+      it('says nothing when the page opens, nor while a download moves on', async () => {
+        const fixture = await render(
+          withReader(languages({ kind: 'absent' }), { kind: 'downloading', receivedBytes: 1 }),
+        );
+        expect(words(readersRegion(fixture))).toBe('');
+
+        publish(
+          withReader(languages({ kind: 'absent' }), {
+            kind: 'downloading',
+            receivedBytes: SOME_OF_IT,
+          }),
+        );
+        await settled(fixture);
+
+        expect(words(readersRegion(fixture))).toBe('');
+      });
+
+      it('says once when a download starts, fails or finishes, and when the files are removed', async () => {
+        const at = (files: LanguageFiles): LanguagesState =>
+          withReader(languages({ kind: 'absent' }), files);
+        const fixture = await render(at({ kind: 'absent' }));
+
+        publish(at({ kind: 'downloading', receivedBytes: 0 }));
+        await settled(fixture);
+        expect(words(readersRegion(fixture))).toBe('Downloading the picture reader for Japanese');
+
+        publish(at({ kind: 'failed', reason: 'space' }));
+        await settled(fixture);
+        expect(words(readersRegion(fixture))).toBe(
+          'Download of the picture reader for Japanese failed. The disk has too little free space for the files.',
+        );
+
+        publish(at({ kind: 'downloading', receivedBytes: 0 }));
+        await settled(fixture);
+        publish(at({ kind: 'ready' }));
+        await settled(fixture);
+        expect(words(readersRegion(fixture))).toBe(
+          'The picture reader for Japanese is on this computer',
+        );
+
+        publish(at({ kind: 'absent' }));
+        await settled(fixture);
+        expect(words(readersRegion(fixture))).toBe(
+          'The picture reader for Japanese was removed from this computer',
+        );
+        expect(words(region(fixture))).toBe('');
+      });
+
+      it('leaves the languages’ news to the languages’ region', async () => {
+        const fixture = await render(withReader(languages({ kind: 'absent' }), { kind: 'absent' }));
+
+        publish(
+          withReader(languages({ kind: 'downloading', receivedBytes: 0 }), { kind: 'absent' }),
+        );
+        await settled(fixture);
+
+        expect(words(region(fixture))).toBe('Downloading German');
+        expect(words(readersRegion(fixture))).toBe('');
+      });
+
+      it('is there from the start, also where no picture reader is listed', async () => {
+        const fixture = await render(languages({ kind: 'absent' }));
+
+        expect(readersRegion(fixture)).not.toBeNull();
+      });
+    });
+
+    // As in the browser the page runs in: a button that leaves the page is told that it has lost focus.
+    describe('focus', () => {
+      let asBefore = (): void => undefined;
+      beforeEach(() => {
+        asBefore = leaveAsChromium();
+      });
+      afterEach(() => asBefore());
+
+      it('goes from Download to the reader’s Cancel, not the language’s', async () => {
+        const fixture = await render(
+          withReader(languages({ kind: 'absent' }, { kind: 'downloading', receivedBytes: 0 }), {
+            kind: 'absent',
+          }),
+        );
+
+        button(fixture, 'Download the picture reader for Japanese').focus();
+        button(fixture, 'Download the picture reader for Japanese').click();
+        publish(
+          withReader(languages({ kind: 'absent' }, { kind: 'downloading', receivedBytes: 0 }), {
+            kind: 'downloading',
+            receivedBytes: 0,
+          }),
+        );
+        await settled(fixture);
+
+        expect(focused()).toBe('Cancel download of the picture reader for Japanese');
+      });
+
+      it('goes from Cancel to Remove when the download finishes by itself', async () => {
+        const fixture = await render(
+          withReader(languages({ kind: 'absent' }), {
+            kind: 'downloading',
+            receivedBytes: SOME_OF_IT,
+          }),
+        );
+        button(fixture, 'Cancel download of the picture reader for Japanese').focus();
+
+        publish(withReader(languages({ kind: 'absent' }), { kind: 'ready' }));
+        await settled(fixture);
+
+        expect(focused()).toBe('Remove the picture reader for Japanese');
+      });
+
+      it('goes from a confirmed Remove to Download', async () => {
+        const fixture = await render(withReader(languages({ kind: 'absent' }), { kind: 'ready' }));
+
+        button(fixture, 'Remove the picture reader for Japanese').focus();
+        button(fixture, 'Remove the picture reader for Japanese').click();
+        await settled(fixture);
+        publish(withReader(languages({ kind: 'absent' }), { kind: 'absent' }));
+        await settled(fixture);
+
+        expect(focused()).toBe('Download the picture reader for Japanese');
+      });
+
+      it('stays on the reader’s button when the language’s files change', async () => {
+        const fixture = await render(
+          withReader(languages({ kind: 'absent' }, { kind: 'downloading', receivedBytes: 0 }), {
+            kind: 'downloading',
+            receivedBytes: SOME_OF_IT,
+          }),
+        );
+        const cancel = button(fixture, 'Cancel download of the picture reader for Japanese');
+        cancel.focus();
+
+        publish(
+          withReader(languages({ kind: 'absent' }, { kind: 'ready' }), {
+            kind: 'downloading',
+            receivedBytes: SOME_OF_IT,
+          }),
+        );
+        await settled(fixture);
+
+        expect(document.activeElement).toBe(cancel);
+      });
+
+      it('waits on the reader’s name when its row has no button left', async () => {
+        const fixture = await render(
+          withReader(languages({ kind: 'absent' }), {
+            kind: 'downloading',
+            receivedBytes: SOME_OF_IT,
+          }),
+        );
+        button(fixture, 'Cancel download of the picture reader for Japanese').focus();
+
+        publish(
+          withReader(languages({ kind: 'absent' }, { kind: 'absent' }, { canChange: false }), {
+            kind: 'downloading',
+            receivedBytes: SOME_OF_IT,
+          }),
+        );
+        await settled(fixture);
+
+        const name = readerRow(fixture, 'Japanese').querySelector('h3');
+        expect(document.activeElement).toBe(name);
+        expect(name?.getAttribute('tabindex')).toBe('-1');
+      });
+
+      it('goes to what the page gives when the last reader leaves with it', async () => {
+        const heading = document.createElement('h2');
+        heading.tabIndex = -1;
+        heading.textContent = 'Translation';
+        document.body.append(heading);
+        try {
+          const fixture = await render(
+            withReader(languages({ kind: 'absent' }), { kind: 'ready' }),
+            heading,
+          );
+          button(fixture, 'Remove the picture reader for Japanese').focus();
+
+          publish(languages({ kind: 'absent' }));
+          await settled(fixture);
+
+          expect(readersList(fixture)).toBeNull();
+          expect(document.activeElement).toBe(heading);
+        } finally {
+          heading.remove();
+        }
+      });
     });
   });
 });
