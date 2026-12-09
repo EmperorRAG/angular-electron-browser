@@ -24,10 +24,18 @@
 .translate__line,
 .translate__progress,
 .translate__always,
-.translate__actions {
+.translate__actions,
+.translate__pictures {
   width: 320px;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+// The part for the pictures, under the part for the page's text.
+.translate__pictures {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-block-start: 1px solid var(--mat-sys-outline-variant); // decorative divider
 }
 
 .translate__line {
