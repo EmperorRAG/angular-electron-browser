@@ -3,6 +3,8 @@ import {
   commandSpec,
   DEFAULT_SETTINGS,
   MAX_URL_LENGTH,
+  NO_PICTURES,
+  type PicturesPhase,
   searchUrl,
   type Settings,
   type TranslationPhase,
@@ -18,12 +20,16 @@ const NO_EDITING = {
   canSelectAll: false,
 };
 
-/** A right-click on a web page itself, with nothing under the pointer. Oriel has not translated the page. */
+/**
+ * A right-click on a web page itself, with nothing under the pointer. Oriel has not translated the page, nor
+ * the text in its pictures.
+ */
 function facts(changes: Partial<PageMenuFacts> = {}): PageMenuFacts {
   return {
     private: false,
     webPage: true,
     translation: 'none',
+    pictures: NO_PICTURES,
     linkURL: '',
     mediaType: 'none',
     srcURL: '',
@@ -524,8 +530,68 @@ describe('translation in the page’s menu', () => {
     ['an editable field', { isEditable: true }],
     ['a misspelt word', { isEditable: true, misspelledWord: 'harbur' }],
   ])('offers neither for a click on %s, which has a menu of its own', (_what, changes) => {
-    const items = pageMenuItems(facts({ ...changes, translation: 'translated' }));
+    const items = pageMenuItems(
+      facts({
+        ...changes,
+        translation: 'translated',
+        pictures: { ...NO_PICTURES, phase: 'done', lines: 4 },
+      }),
+    );
     expect(ids(items).filter((id) => TRANSLATION_IDS.includes(id))).toEqual([]);
+  });
+});
+
+describe('the text in pictures in the page’s menu', () => {
+  const ids = (items: readonly PageMenuItem[]): string[] =>
+    items.map((each) => (each.kind === 'item' ? each.id : '-'));
+  const pictures = (phase: PicturesPhase, lines: number): PageMenuFacts['pictures'] => ({
+    ...NO_PICTURES,
+    phase,
+    lines,
+  });
+
+  it.each<[string, PageMenuFacts['pictures']]>([
+    ['are being read', pictures('working', 0)],
+    ['were read and show translated lines', pictures('done', 3)],
+  ])(
+    'offers "Show original" while the pictures %s, the page’s text untranslated',
+    (_what, state) => {
+      const items = pageMenuItems(facts({ translation: 'offered', pictures: state }));
+      expect(shown(items).slice(-5)).toEqual([
+        '-',
+        'Translate page…',
+        'Show original',
+        '-',
+        'Inspect',
+      ]);
+      expect(find(items, 'Show original')).toEqual({
+        kind: 'item',
+        id: 'page.showOriginal',
+        label: 'Show original',
+        enabled: true,
+      });
+    },
+  );
+
+  it.each<[string, PageMenuFacts['pictures']]>([
+    ['nothing was asked', pictures('none', 0)],
+    ['the files are being fetched', pictures('fetching', 0)],
+    ['a run found no lines', pictures('done', 0)],
+    ['a run failed', pictures('failed', 0)],
+  ])('has no "Show original" when %s and the page’s text is untranslated', (_what, state) => {
+    expect(ids(pageMenuItems(facts({ pictures: state })))).not.toContain('page.showOriginal');
+  });
+
+  it('offers "Show original" once when both the text and the pictures are translated', () => {
+    const items = pageMenuItems(
+      facts({ translation: 'translated', pictures: pictures('done', 3) }),
+    );
+    expect(ids(items).filter((id) => id === 'page.showOriginal')).toEqual(['page.showOriginal']);
+  });
+
+  it('offers it on no page that is not a web page', () => {
+    const items = pageMenuItems(facts({ webPage: false, pictures: pictures('working', 2) }));
+    expect(ids(items)).not.toContain('page.showOriginal');
   });
 });
 

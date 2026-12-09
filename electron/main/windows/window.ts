@@ -14,6 +14,7 @@ import {
   type InternalPage,
   internalUrl,
   NEW_TAB_URL,
+  NO_PICTURES,
   type NoticeEvent,
   type OrielPlatform,
   type PromptsState,
@@ -260,7 +261,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       settings: services.settings.get(),
       sitePermissions: profile.permissions.get(),
       ai: services.ai.get(),
-      languages: languagesOf(services.translation, profile.private),
+      languages: languagesOf(services.translation, services.pictures, profile.private),
     },
     (event) => emit('state', event),
   );
@@ -380,6 +381,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     history: profile.history,
     favicons: profile.favicons,
     translation: services.translation,
+    pictures: services.pictures,
     certificateExceptions: profile.certificateExceptions,
     publish: (state) => {
       publisher.set('tabs', state);
@@ -462,6 +464,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
         private: profile.private,
         webPage: tab?.content.kind === 'web',
         translation: tab?.translation.phase ?? 'none',
+        pictures: tab?.pictures ?? NO_PICTURES,
         // Both commands act on the active tab, as they do from the application menu: only while it is still the
         // tab whose page the menu was for.
         runCommand: (id) => {
@@ -479,6 +482,12 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     onEmpty: () => base.close(),
   });
 
+  /** The languages and the picture readers, one slice: either moving on publishes it again. */
+  const publishLanguages = (): void =>
+    publisher.set(
+      'languages',
+      languagesOf(services.translation, services.pictures, profile.private),
+    );
   let promptIds = '';
   /** The tabs of this window with a question open. */
   let asking: ReadonlySet<string> = new Set();
@@ -489,9 +498,8 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     profile.downloads.subscribe((value) => publisher.set('downloads', value)),
     profile.permissions.subscribe((value) => publisher.set('sitePermissions', value)),
     services.ai.subscribe((value) => publisher.set('ai', value)),
-    services.translation.languages.subscribe(() =>
-      publisher.set('languages', languagesOf(services.translation, profile.private)),
-    ),
+    services.translation.languages.subscribe(publishLanguages),
+    services.pictures.readers.subscribe(publishLanguages),
     profile.history.subscribe(() => emit('invalidate', { topic: 'history' })),
     services.prompts.subscribe((value) => {
       const own = ownPrompts(value);

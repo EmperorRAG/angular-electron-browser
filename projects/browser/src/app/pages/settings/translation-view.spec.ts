@@ -31,7 +31,11 @@ const pair = (files: LanguageFiles, changes: Partial<LanguagePair> = {}): Langua
 const view = (files: LanguageFiles, canChange = true): ReturnType<typeof languageView> =>
   languageView(pair(files), canChange, name, bytes);
 
-const languages = (...pairs: LanguagePair[]): LanguagesState => ({ pairs, canChange: true });
+const languages = (...pairs: LanguagePair[]): LanguagesState => ({
+  pairs,
+  readers: [],
+  canChange: true,
+});
 
 describe('languageView', () => {
   it('names the language and gives its size', () => {
