@@ -5,24 +5,29 @@
 //
 //   node tools/licences.mjs     writes dist/licences/licences.json, credits.html and credits.json
 //
-// The list has six groups, in the contract's order (contract/licences.ts):
+// The list has seven groups, in the contract's order (contract/licences.ts):
 //
-//   oriel     Oriel itself: LICENSE, with the name and the version of package.json.
-//   platform  Electron: node_modules/electron/LICENSE, the npm package's own file. Chromium, Node.js and the rest
-//             of what Electron is built from are in Chromium's credits, not in the list.
-//   ui        Every package the window UI's build holds, as the Angular build lists them in
-//             dist/browser/3rdpartylicenses.txt, with the version of each from its package.json.
-//   design    The fonts that ship (design-system/tokens.json › type.fonts), each with its OFL file in
-//             design-system/fonts, and Material Symbols, the icons.
-//   engine    llama.cpp, node-llama-cpp and every package staged with it for this system
-//             (tools/engine-packages.mjs), each with all of its own licence files. A package that is there twice,
-//             nested in two places, is one part.
-//   model     The models of the catalogue (electron/main/ai/catalogue.ts), which Oriel fetches when asked to.
-//             tools/package.mjs adds the models that come with a package.
+//   oriel        Oriel itself: LICENSE, with the name and the version of package.json.
+//   platform     Electron: node_modules/electron/LICENSE, the npm package's own file. Chromium, Node.js and the
+//                rest of what Electron is built from are in Chromium's credits, not in the list.
+//   ui           Every package the window UI's build holds, as the Angular build lists them in
+//                dist/browser/3rdpartylicenses.txt, with the version of each from its package.json.
+//   design       The fonts that ship (design-system/tokens.json › type.fonts), each with its OFL file in
+//                design-system/fonts, and Material Symbols, the icons.
+//   engine       llama.cpp, node-llama-cpp and every package staged with it for this system
+//                (tools/engine-packages.mjs), each with all of its own licence files. A package that is there
+//                twice, nested in two places, is one part.
+//   model        The models of the catalogue (electron/main/ai/catalogue.ts), which Oriel fetches when asked to.
+//                tools/package.mjs adds the models that come with a package.
+//   translation  Bergamot, the translation engine that Oriel keeps in vendor/bergamot/, then each part its binary
+//                is built from, by name, each with its text from vendor/bergamot/licences/, and last the language
+//                files, which Oriel fetches when asked to (BERGAMOT below).
 //
 // A part whose text is not in its own files has it from tools/notices/, and NOTICES below pins each such part to
 // the name and the version the notice was written for: an upgrade stops the build until someone has read the
-// notice against the new version. Any other part without a licence text stops the build too.
+// notice against the new version. Any other part without a licence text stops the build too. Code of others that
+// Oriel keeps in its repository is pinned by its files: BERGAMOT pins Bergamot's two files by their size and
+// SHA-256, and a file that is not the pinned one stops the build until someone has read its parts again.
 //
 // Chromium's credits are Electron's dist/LICENSES.chromium.html, copied with three changes: `lang` on <html>, the
 // two style sheets that load only in Chrome taken out, and one <style> that makes the document readable without
@@ -52,7 +57,7 @@ export const CREDITS_FILE = 'credits.html';
 export const CREDITS_PIN_FILE = 'credits.json';
 
 /** The groups in the contract's order (LICENCE_GROUPS of contract/licences.ts: the spec holds them equal). */
-export const GROUPS = ['oriel', 'platform', 'ui', 'design', 'engine', 'model'];
+export const GROUPS = ['oriel', 'platform', 'ui', 'design', 'engine', 'model', 'translation'];
 
 /**
  * The most the main process reads (LICENCE_LIMITS of electron/main/licences/licences.ts, MAX_LICENCE_TEXT_LENGTH
@@ -142,6 +147,85 @@ export const NOTICES = [
     },
   },
 ];
+
+/**
+ * Bergamot, the translation engine (vendor/bergamot/README.md): Mozilla's script and binary, kept in the
+ * repository as they were fetched, and the parts the binary is built from.
+ *
+ * - `files`: each of Mozilla's files by its size and SHA-256. This is the pin of a file kept in the repository,
+ *   as `{ package, version }` is a package's: a new build of Bergamot stops the build until someone has read
+ *   what it is built from again, put each part's text into `licences/` and pinned the new files here.
+ * - `parts`: Bergamot itself first, then what is compiled into the binary and Emscripten's runtime in the
+ *   script, each with its text in `licences/` as it was taken from the part's own repository (the README's
+ *   table says from where). A part without its text stops the build, and so does a text without its part.
+ * - `languageFiles`: what the engine translates with, one set for each pair of languages. They are not in the
+ *   package: the main process fetches them from Mozilla when a person asks. Their notice is in tools/notices/,
+ *   and the text of MPL 2.0 follows it in the list.
+ *
+ * The folder holds the pinned files, README.md and `licences/`, and nothing else.
+ */
+export const BERGAMOT = {
+  folder: 'vendor/bergamot',
+  readme: 'README.md',
+  licences: 'licences',
+  files: [
+    {
+      file: 'bergamot-translator.js',
+      bytes: 100_187,
+      sha256: 'faff1ef6285b0d26f01787776fd49299dfb756ecb9688aa990c250e66797b47d',
+    },
+    {
+      file: 'bergamot-translator.wasm',
+      bytes: 4_960_506,
+      sha256: 'f38ef807636a7c994afedaab7ff8ffe0d590d21897f05139f747b80fd7bbe926',
+    },
+  ],
+  parts: [
+    { name: 'Bergamot', version: 'v0.6.0', licence: 'MPL-2.0', file: 'bergamot.txt' },
+    { name: 'Abseil', version: '', licence: 'Apache-2.0', file: 'abseil.txt' },
+    { name: 'CLI11', version: '', licence: 'BSD-3-Clause', file: 'cli11.txt' },
+    { name: 'cnpy', version: '', licence: 'MIT', file: 'cnpy.txt' },
+    {
+      name: 'compiler-rt',
+      version: '',
+      licence: 'Apache-2.0 WITH LLVM-exception',
+      file: 'compiler-rt.txt',
+    },
+    { name: 'Darts-clone', version: '', licence: 'BSD-3-Clause', file: 'darts-clone.txt' },
+    { name: 'Eigen', version: '', licence: 'MPL-2.0', file: 'eigen.txt' },
+    { name: 'Emscripten', version: '3.1.8', licence: 'MIT OR NCSA', file: 'emscripten.txt' },
+    { name: 'fmt', version: '', licence: 'BSD-2-Clause', file: 'fmt.txt' },
+    { name: 'half_float', version: '', licence: 'BSD-3-Clause', file: 'half-float.txt' },
+    { name: 'intgemm', version: '', licence: 'MIT', file: 'intgemm.txt' },
+    {
+      name: 'libc++',
+      version: '',
+      licence: 'Apache-2.0 WITH LLVM-exception',
+      file: 'libcxx.txt',
+    },
+    {
+      name: 'libc++abi',
+      version: '',
+      licence: 'Apache-2.0 WITH LLVM-exception',
+      file: 'libcxxabi.txt',
+    },
+    { name: 'Marian', version: '', licence: 'MIT', file: 'marian.txt' },
+    { name: 'musl', version: '', licence: 'MIT', file: 'musl.txt' },
+    { name: 'ONNX.js', version: '', licence: 'MIT', file: 'onnxjs.txt' },
+    { name: 'Pathie', version: '', licence: 'BSD-2-Clause', file: 'pathie.txt' },
+    { name: 'PHF', version: '', licence: 'MIT', file: 'phf.txt' },
+    { name: 'Protocol Buffers', version: '', licence: 'BSD-3-Clause', file: 'protobuf-lite.txt' },
+    { name: 'SentencePiece', version: '', licence: 'Apache-2.0', file: 'sentencepiece.txt' },
+    { name: 'spdlog', version: '', licence: 'MIT', file: 'spdlog.txt' },
+    { name: 'sse_mathfun', version: '', licence: 'Zlib', file: 'sse-mathfun.txt' },
+    { name: 'yaml-cpp', version: '', licence: 'MIT', file: 'yaml-cpp.txt' },
+  ],
+  languageFiles: {
+    name: 'Language files',
+    licence: 'MPL-2.0',
+    notice: 'bergamot-language-files.txt',
+  },
+};
 
 /** What the Angular build writes between two packages in 3rdpartylicenses.txt, and how each package begins. */
 const UI_SEPARATOR = `${'-'.repeat(80)}\n`;
@@ -481,6 +565,86 @@ async function modelParts(root, notices) {
   });
 }
 
+/** A file's size and the SHA-256 of its bytes, in hex. */
+function filePin(root, file) {
+  const bytes = fs.readFileSync(path.join(root, file));
+  return { bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+}
+
+/** The names in a folder, without what an operating system drops there, sorted; none when it is not there. */
+function namesIn(root, folder) {
+  const at = path.join(root, folder);
+  return fs.existsSync(at)
+    ? fs
+        .readdirSync(at)
+        .filter((name) => !OS_CLUTTER.has(name))
+        .sort()
+    : [];
+}
+
+/**
+ * Bergamot, then the parts its binary is built from, by name, then its language files. Stops when a file of the
+ * folder is not the pinned one, when the folder holds a file that is not pinned, and when a part has no text or
+ * a text no part.
+ */
+function translationParts(root, bergamot) {
+  const { folder, readme, licences, files, parts, languageFiles } = bergamot;
+  const texts = `${folder}/${licences}`;
+  const strangers = namesIn(root, folder).filter(
+    (name) => name !== readme && name !== licences && !files.some((pin) => pin.file === name),
+  );
+  if (strangers.length) {
+    fail(
+      `${folder} holds files that BERGAMOT (tools/licences.mjs) does not pin: ${strangers.join(', ')}. ` +
+        'Take them out, or pin them once what they are built from is listed.',
+    );
+  }
+  for (const pin of files) {
+    const file = `${folder}/${pin.file}`;
+    if (!fs.existsSync(path.join(root, file))) {
+      fail(`${file} is not there.`);
+    }
+    const found = filePin(root, file);
+    if (found.bytes !== pin.bytes || found.sha256 !== pin.sha256) {
+      fail(
+        `${file} is not the pinned one: it has ${found.bytes} bytes and the SHA-256 ${found.sha256}, and ` +
+          `BERGAMOT (tools/licences.mjs) pins ${pin.bytes} bytes and ${pin.sha256}. A new build of Bergamot ` +
+          `is built from parts that must be read again: put each one's text into ${texts}/, and pin the new ` +
+          `files in BERGAMOT once the list is right for them (${folder}/${readme}).`,
+      );
+    }
+  }
+  const orphans = namesIn(root, texts).filter((name) => !parts.some((part) => part.file === name));
+  if (orphans.length) {
+    fail(
+      `${texts} holds texts of no part in BERGAMOT (tools/licences.mjs): ${orphans.join(', ')}.`,
+    );
+  }
+  const [engine, ...rest] = parts.map(({ name, version, licence, file }) => {
+    const at = `${texts}/${file}`;
+    const text = fs.existsSync(path.join(root, at)) ? readText(root, at) : '';
+    if (!text) {
+      fail(`${name}, a part of Bergamot, has no licence text: ${at} is not there, or empty.`);
+    }
+    return { name, version, licence, text };
+  });
+  const notice = readText(root, `tools/notices/${languageFiles.notice}`);
+  if (!notice) {
+    fail(`tools/notices/${languageFiles.notice} is empty.`);
+  }
+  return [
+    engine,
+    ...rest.sort(byName),
+    {
+      name: languageFiles.name,
+      version: '',
+      licence: languageFiles.licence,
+      // The notice says what they are and where they come from; the licence's text follows, as Bergamot has it.
+      text: `${notice}\n\n\n${engine.text}`,
+    },
+  ];
+}
+
 /** Gives every part its id, `<group>-<n>` from 1, and holds the list to what the main process reads. */
 export function finishList(groups) {
   const problems = [];
@@ -651,13 +815,14 @@ export function creditsCopy(source) {
 }
 
 /**
- * Everything the tool writes, collected from the workspace at `root`. `notices` and `engineBuild` are for tests
- * that use a workspace of their own.
+ * Everything the tool writes, collected from the workspace at `root`. `notices`, `engineBuild` and `bergamot` are
+ * for tests that use a workspace of their own.
  */
 export async function collectLicences({
   root = '.',
   notices = NOTICES,
   engineBuild = ENGINE_BUILD,
+  bergamot = BERGAMOT,
 } = {}) {
   const book = noticeBook(root, notices);
   const groups = {
@@ -667,6 +832,7 @@ export async function collectLicences({
     design: designParts(root, book),
     engine: engineParts(root, book, engineBuild),
     model: await modelParts(root, book),
+    translation: translationParts(root, bergamot),
   };
   const unused = book.unused();
   if (unused.length) {

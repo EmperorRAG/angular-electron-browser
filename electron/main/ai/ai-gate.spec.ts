@@ -14,6 +14,7 @@ import {
   MAX_ONCE,
   type AiGate,
   type CallingPage,
+  type CheckTab,
   type GatePermissions,
 } from './ai-gate';
 
@@ -86,7 +87,15 @@ function setup(): {
   readonly sent: FromMain[];
   /** The answers sent to the host, as `[id, allowed]`, oldest first. */
   readonly answers: () => (readonly [number, boolean])[];
-  readonly flags: { enabled: boolean; ready: boolean; readyAsked: number };
+  readonly flags: {
+    enabled: boolean;
+    ready: boolean;
+    readyAsked: number;
+    checking: boolean;
+    checkModel: boolean;
+  };
+  /** The sites the gate said were blocked, as `[profile, origin]`, oldest first. */
+  readonly blocks: (readonly [Profile, string])[];
   readonly struck: Set<string>;
   /** The page main finds for a tab's web contents. */
   readonly pages: Map<number, CallingPage<Profile>>;
@@ -96,7 +105,8 @@ function setup(): {
   readonly ask: (id: number, op: AskOp, from?: Caller) => void;
 } {
   const sent: FromMain[] = [];
-  const flags = { enabled: true, ready: true, readyAsked: 0 };
+  const flags = { enabled: true, ready: true, readyAsked: 0, checking: true, checkModel: true };
+  const blocks: (readonly [Profile, string])[] = [];
   const struck = new Set<string>();
   const pages = new Map<number, CallingPage<Profile>>([
     [7, page('normal', 'tab-7')],
@@ -121,6 +131,9 @@ function setup(): {
       sent.push(message);
       return true;
     },
+    checking: () => flags.checking,
+    checkModel: () => flags.checkModel,
+    blocked: (profile, origin) => blocks.push([profile, origin]),
   });
   gate.attach({ key: 'normal', permissions: normal });
   gate.attach({ key: 'private', permissions: hidden });
@@ -132,6 +145,7 @@ function setup(): {
         message.type === 'answer' ? [[message.id, message.allowed] as const] : [],
       ),
     flags,
+    blocks,
     struck,
     pages,
     contents,
@@ -835,5 +849,125 @@ describe('the gate', () => {
     expect(made.normal.questions).toHaveLength(before);
     made.ask(5002, 'create', caller(1));
     expect(made.normal.questions).toHaveLength(before + 1);
+  });
+});
+
+describe('the gate’s word on a check', () => {
+  /** A tab of the site in the normal profile. */
+  const tab = (over: Partial<CheckTab<Profile>> = {}): CheckTab<Profile> => ({
+    profile: 'normal',
+    tabId: 'tab-7',
+    url: `${TIDES}/za/hout-bay`,
+    private: false,
+    ...over,
+  });
+
+  it('names the tab’s site, and asks nobody', () => {
+    const made = setup();
+    expect(made.gate.mayCheck(tab())).toBe(TIDES);
+    expect(made.normal.questions).toEqual([]);
+    expect(made.sent).toEqual([]);
+  });
+
+  it('refuses a page in no tab, and a tab of a profile that is not attached', () => {
+    const made = setup();
+    expect(made.gate.mayCheck(undefined)).toBeNull();
+    made.gate.detach('normal');
+    expect(made.gate.mayCheck(tab())).toBeNull();
+  });
+
+  it('refuses with the check or the feature off, a model that does not check, or one not ready', () => {
+    for (const flag of ['checking', 'enabled', 'checkModel', 'ready'] as const) {
+      const made = setup();
+      made.flags[flag] = false;
+      expect(made.gate.mayCheck(tab()), flag).toBeNull();
+    }
+  });
+
+  it('refuses with no word on the check’s switch or the model', () => {
+    const made = createAiGate<Profile>({
+      enabled: () => true,
+      ready: () => true,
+      struck: () => false,
+      pageOf: () => undefined,
+      contentsOf: () => [],
+      send: () => true,
+    });
+    made.attach({ key: 'normal', permissions: fakePermissions() });
+    expect(made.mayCheck(tab())).toBeNull();
+  });
+
+  it('refuses a private window, a site the host died for, a file and a site no permission fits', () => {
+    const made = setup();
+    expect(made.gate.mayCheck(tab({ private: true }))).toBeNull();
+    made.struck.add(TIDES);
+    expect(made.gate.mayCheck(tab())).toBeNull();
+    expect(made.gate.mayCheck(tab({ url: 'file:///Users/someone/tides.html' }))).toBeNull();
+    expect(made.gate.mayCheck(tab({ url: 'http://tides.example/' }))).toBeNull();
+    expect(made.gate.mayCheck(tab({ url: 'oriel://newtab/' }))).toBeNull();
+    expect(made.gate.mayCheck(tab({ url: HARBOUR }))).toBe(HARBOUR);
+  });
+
+  it('refuses a site the person blocked and kept that way, in that profile alone', () => {
+    const made = setup();
+    made.normal.set(kept(TIDES, 'block'));
+    expect(made.gate.mayCheck(tab())).toBeNull();
+    made.hidden.set(kept(TIDES, 'allow'));
+    expect(made.gate.mayCheck(tab({ profile: 'private', private: false }))).toBe(TIDES);
+  });
+
+  it('refuses a site the person blocked once in this run, in that profile alone', async () => {
+    const made = setup();
+    made.ask(1, 'create');
+    made.normal.questions[0]?.answer('block');
+    await settle();
+    expect(made.gate.blockedOnce('normal', TIDES)).toBe(true);
+    expect(made.gate.blockedOnce('private', TIDES)).toBe(false);
+    expect(made.gate.blockedOnce('normal', HARBOUR)).toBe(false);
+    expect(made.gate.mayCheck(tab())).toBeNull();
+    expect(made.gate.mayCheck(tab({ profile: 'private' }))).toBe(TIDES);
+  });
+
+  it('counts no yes given once as a block', async () => {
+    const made = setup();
+    made.ask(1, 'create');
+    made.normal.questions[0]?.answer('allow');
+    await settle();
+    expect(made.gate.blockedOnce('normal', TIDES)).toBe(false);
+    expect(made.gate.mayCheck(tab())).toBe(TIDES);
+  });
+
+  it('says when the person blocks a site, kept or once', async () => {
+    const made = setup();
+    made.normal.set(kept(TIDES, 'allow'));
+    made.normal.set({ sites: [] });
+    expect(made.blocks).toEqual([]);
+    made.normal.set(kept(TIDES, 'block'));
+    expect(made.blocks).toEqual([['normal', TIDES]]);
+    made.pages.set(7, page('normal', 'tab-7', HARBOUR));
+    made.ask(1, 'create', caller(1, HARBOUR));
+    made.normal.questions[0]?.answer('block');
+    await settle();
+    expect(made.blocks).toEqual([
+      ['normal', TIDES],
+      ['normal', HARBOUR],
+    ]);
+  });
+
+  it('refuses when looking the tab’s site up fails', () => {
+    const broken = createAiGate<Profile>({
+      enabled: () => true,
+      ready: () => true,
+      struck: () => {
+        throw new Error('gone');
+      },
+      pageOf: () => undefined,
+      contentsOf: () => [],
+      send: () => true,
+      checking: () => true,
+      checkModel: () => true,
+    });
+    broken.attach({ key: 'normal', permissions: fakePermissions() });
+    expect(broken.mayCheck(tab())).toBeNull();
   });
 });

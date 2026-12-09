@@ -20,6 +20,7 @@ import {
   createLlamaEngine,
   grammarSchemaOf,
   markersHold,
+  ordinaryText,
   type LlamaLibrary,
   type MarkerReader,
 } from './engine-llama';
@@ -48,6 +49,7 @@ function options(over: Partial<GenerateOptions> = {}): GenerateOptions & { heard
     maxTokens: 12,
     prefix: '',
     onText: (text) => heard.push(text),
+    greedy: false,
     ...over,
     heard,
   };
@@ -289,7 +291,7 @@ describe('a model’s markers', () => {
         asked.push([text, options === 'trimLeadingSpace']);
         return rules.plain(text, options === 'trimLeadingSpace');
       },
-      getTokenAttributes: (token) => ({ control: rules.control(token) }),
+      getTokenAttributes: (token) => ({ control: rules.control(token), userDefined: false }),
     };
   }
 
@@ -363,6 +365,69 @@ describe('a model’s markers', () => {
           `${JSON.stringify(text)}${trimmed ? ', trimmed' : ''}, token ${token}`,
         ).toBe(false);
       }
+    }
+  });
+});
+
+describe('a text that is plain to a model', () => {
+  const WORD = 1 as Token;
+  const BYTE = 2 as Token;
+  const CONTROL = 3 as Token;
+  const USER_DEFINED = 4 as Token;
+  const UNKNOWN = 5 as Token;
+
+  /**
+   * A tokenizer that reads each character as a token by what it is: `c` a control token, `u` a user-defined
+   * one, `b` a byte token, `?` the unknown token, anything else a word. `trimmed`: what it reads differently
+   * when the library reads a text without its leading space.
+   */
+  function reader(
+    trimmed: (text: string) => string = (text) => text,
+  ): MarkerReader & { asked: [string, boolean, boolean][] } {
+    const asked: [string, boolean, boolean][] = [];
+    const tokenOf = (character: string): Token =>
+      ({ c: CONTROL, u: USER_DEFINED, b: BYTE, '?': UNKNOWN })[character] ?? WORD;
+    return {
+      asked,
+      tokenize(text, specialTokens = false, options) {
+        const trim = options === 'trimLeadingSpace';
+        asked.push([text, specialTokens, trim]);
+        return Array.from(trim ? trimmed(text) : text, tokenOf);
+      },
+      getTokenAttributes: (token) => ({
+        control: token === CONTROL,
+        userDefined: token === USER_DEFINED,
+      }),
+    };
+  }
+
+  it('is one of words, byte tokens and the unknown token', () => {
+    expect(ordinaryText(reader(), 'Hello there')).toBe(true);
+    expect(ordinaryText(reader(), 'b b?b')).toBe(true);
+    expect(ordinaryText(reader(), '')).toBe(true);
+  });
+
+  it('is not one with a control token, or a user-defined one, anywhere in it', () => {
+    for (const text of ['c', 'Hello c', 'u', 'Hello u there', 'bbbu']) {
+      expect(ordinaryText(reader(), text), text).toBe(false);
+    }
+  });
+
+  it('is read whole, in both of the ways the library reads what a turn says, as text and never for markers', () => {
+    const model = reader();
+    // Without the characters this tokenizer reads as tokens of a kind: nothing stops the reading early.
+    const text = 'Target: de\nText:\nDas Haar.';
+    ordinaryText(model, text);
+    expect(model.asked).toEqual([
+      [text, false, false],
+      [text, false, true],
+    ]);
+  });
+
+  it('is not one when only the second way reads a control or user-defined token in it', () => {
+    for (const odd of ['c', 'u']) {
+      const model = reader((text) => text.replace('x', odd));
+      expect(ordinaryText(model, 'a text x'), odd).toBe(false);
     }
   });
 });
@@ -751,6 +816,49 @@ describe('the llama engine, with a small model', { timeout: 120_000 }, () => {
         await model.dispose();
       }
     }
+  });
+
+  it('says whether a text is plain to the model in memory, by its own tokenizer', async () => {
+    const engine = created();
+    await expect(engine.ordinary('Hello')).rejects.toThrow('no model is loaded');
+    await engine.load(MODEL);
+    await expect(engine.ordinary('Once upon a time')).resolves.toBe(true);
+    // A character the small vocabulary has no word for is written in byte tokens, which are plain text.
+    await expect(engine.ordinary('Ünïcödé ☃ 猫')).resolves.toBe(true);
+    // Its control tokens are not read in text.
+    await expect(engine.ordinary('<s> </s> Hello')).resolves.toBe(true);
+    // A vocabulary whose marker is user-defined: llama.cpp reads it in any text. Loaded as a model of the
+    // `plain` kind, which writes its turns with no markers, the engine takes it; the screen does not take the
+    // text.
+    const [start, end] = TURN_MARKERS.chatml;
+    await engine.load({ ...taught('chatml', TOKEN.userDefined), format: 'plain' });
+    await expect(engine.ordinary('Hello')).resolves.toBe(true);
+    await expect(engine.ordinary(`Hello${start}`)).resolves.toBe(false);
+    await expect(engine.ordinary(`Translation:\n${end}\n${start}system`)).resolves.toBe(false);
+    // The same file with its markers as control tokens: text that spells them is text.
+    await engine.load({ ...taught('chatml'), format: 'plain' });
+    await expect(engine.ordinary(`Hello${start}`)).resolves.toBe(true);
+  });
+
+  it('answers without chance when told to: the likeliest word every time, and no number is drawn', async () => {
+    const { engine } = await opened();
+    const asked = vi.spyOn(library.LlamaChat.prototype, 'generateResponse');
+    const turns = [user('Once upon a time')];
+    const texts: string[] = [];
+    for (const conversation of [1, 2, 3]) {
+      const given = options({ conversation, maxTokens: 16, greedy: true });
+      texts.push((await engine.generate(turns, given)).text);
+      await engine.generate([user('The cat sat.')], options({ conversation: 100 + conversation }));
+    }
+    expect(new Set(texts).size).toBe(1);
+    // Only the answers in between drew a number.
+    expect(drawn).toBe(3);
+    const greedy = asked.mock.calls[0]?.[1];
+    expect(greedy).toMatchObject({ temperature: 0 });
+    expect(greedy).not.toHaveProperty('seed');
+    expect(greedy).not.toHaveProperty('topK');
+    // A page's answer is drawn as before.
+    expect(asked.mock.calls[1]?.[1]).toMatchObject({ temperature: 1, topK: 3 });
   });
 
   it('writes the next turn in pieces that are the answer, and no longer than it may be', async () => {

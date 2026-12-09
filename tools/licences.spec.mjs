@@ -13,6 +13,7 @@ import { createLicences, LICENCE_LIMITS } from '../electron/main/licences/licenc
 import { licenceFilesIn } from '../electron/main/paths';
 import { ENGINE_BUILD } from './engine-packages.mjs';
 import {
+  BERGAMOT,
   collectLicences,
   creditsCopy,
   creditsPin,
@@ -25,6 +26,10 @@ import {
 } from './licences.mjs';
 
 const TOOL = fileURLToPath(new URL('./licences.mjs', import.meta.url));
+/** The repository's copy of Bergamot, whose two files the workspaces take. */
+const BERGAMOT_FOLDER = new URL(`../${BERGAMOT.folder}/`, import.meta.url);
+/** Parts in a workspace: 17 in the first six groups, and Bergamot's, with the language files. */
+const PARTS = 17 + BERGAMOT.parts.length + 1;
 const run = promisify(execFile);
 
 const made = [];
@@ -220,7 +225,19 @@ function workspace({ files = {}, lock = {} } = {}) {
     'tools/notices/gemma.txt': 'Gemma 4, under Apache-2.0.',
     'tools/notices/gemma-heretic.txt':
       'A copy of Gemma 4 E4B that igorls changed, under Apache-2.0.',
+    'tools/notices/bergamot-language-files.txt': 'The language files, fetched when asked for.',
+    'vendor/bergamot/README.md': '# Bergamot\n',
   });
+  for (const part of BERGAMOT.parts) {
+    all[`vendor/bergamot/licences/${part.file}`] = `${part.name}, under ${part.licence}.\n`;
+  }
+  // Bergamot's own two files, the repository's: they are pinned by their bytes. A copy on a disk that can share
+  // a file's blocks costs nothing.
+  for (const { file } of BERGAMOT.files) {
+    const at = path.join(root, 'vendor/bergamot', file);
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.copyFileSync(new URL(file, BERGAMOT_FOLDER), at, fs.constants.COPYFILE_FICLONE);
+  }
   all['package-lock.json'] = JSON.stringify({ packages: { '': {}, ...packages, ...lock } });
   for (const [name, text] of Object.entries({ ...all, ...files })) {
     const file = path.join(root, ...name.split('/'));
@@ -265,7 +282,7 @@ describe('the licences tool', () => {
       { id: 'model-2', name: 'E4B Heretic', version: '', licence: 'Apache-2.0' },
       { id: 'model-3', name: 'Gemma 4 E2B', version: '', licence: 'Apache-2.0' },
     ]);
-    expect(result.parts).toBe(17);
+    expect(result.parts).toBe(PARTS);
   });
 
   it('starts the engine with llama.cpp and its library, then each package it needs once, by name', async () => {
@@ -327,6 +344,44 @@ describe('the licences tool', () => {
     expect(text('model', 'E4B Heretic')).toBe(
       'A copy of Gemma 4 E4B that igorls changed, under Apache-2.0.',
     );
+  });
+
+  it('lists Bergamot first, then the parts it is built from by name, then its language files', async () => {
+    const result = await collect(workspace());
+    const translation = entriesOf(result, 'translation');
+    const [first, ...rest] = BERGAMOT.parts;
+    const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
+    expect(shown(result, 'translation')).toEqual(
+      [first, ...rest.sort(byName)]
+        .map(({ name, version, licence }) => ({ name, version, licence }))
+        .concat({ name: 'Language files', version: '', licence: 'MPL-2.0' })
+        .map((part, index) => ({ id: `translation-${index + 1}`, ...part })),
+    );
+    expect(translation[0]).toMatchObject({ name: 'Bergamot', licence: 'MPL-2.0' });
+    expect(translation.find((each) => each.name === 'Marian')?.text).toBe('Marian, under MIT.');
+    // The language files are not in the package: their notice says so, and the licence's text follows it.
+    expect(translation.at(-1)?.text).toBe(
+      'The language files, fetched when asked for.\n\n\nBergamot, under MPL-2.0.',
+    );
+  });
+
+  it('pins Bergamot’s two files by the size and the SHA-256 of the repository’s copies', () => {
+    for (const pin of BERGAMOT.files) {
+      const bytes = fs.readFileSync(new URL(pin.file, BERGAMOT_FOLDER));
+      expect({
+        bytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      }).toEqual({ bytes: pin.bytes, sha256: pin.sha256 });
+    }
+    expect(BERGAMOT.files.find((pin) => pin.file.endsWith('.wasm'))?.sha256).toBe(
+      'f38ef807636a7c994afedaab7ff8ffe0d590d21897f05139f747b80fd7bbe926',
+    );
+    // Every part has its text in the repository, and every text there is a part's.
+    const texts = fs
+      .readdirSync(new URL(`${BERGAMOT.licences}/`, BERGAMOT_FOLDER))
+      .filter((name) => name !== '.DS_Store');
+    expect(texts.sort()).toEqual(BERGAMOT.parts.map((part) => part.file).sort());
   });
 
   it('writes a list the main process takes whole', async () => {
@@ -470,6 +525,54 @@ describe('the licences tool', () => {
       ).rejects.toThrow('node_modules/rc does not come from https://registry.npmjs.org/');
     });
 
+    it('for a file of Bergamot’s that is not the pinned one, or not there', async () => {
+      const wasm = 'vendor/bergamot/bergamot-translator.wasm';
+      const changed = Buffer.from(
+        fs.readFileSync(new URL('bergamot-translator.wasm', BERGAMOT_FOLDER)),
+      );
+      changed[changed.length - 1] ^= 1;
+      await expect(collect(workspace({ files: { [wasm]: changed } }))).rejects.toThrow(
+        `${wasm} is not the pinned one: it has 4960506 bytes and the SHA-256 `,
+      );
+      await expect(
+        collect(workspace({ files: { 'vendor/bergamot/bergamot-translator.js': '// another\n' } })),
+      ).rejects.toThrow(
+        'vendor/bergamot/bergamot-translator.js is not the pinned one: it has 11 bytes',
+      );
+      await expect(collect(workspace({ files: { [wasm]: null } }))).rejects.toThrow(
+        `${wasm} is not there.`,
+      );
+      await expect(
+        collect(workspace({ files: { 'vendor/bergamot/bergamot-translator.wasm.zst': 'x' } })),
+      ).rejects.toThrow(
+        'vendor/bergamot holds files that BERGAMOT (tools/licences.mjs) does not pin: bergamot-translator.wasm.zst.',
+      );
+    });
+
+    it('for a part of Bergamot without its text, and a text without its part', async () => {
+      for (const text of [null, '\n  \n']) {
+        await expect(
+          collect(workspace({ files: { 'vendor/bergamot/licences/sentencepiece.txt': text } })),
+        ).rejects.toThrow(
+          'SentencePiece, a part of Bergamot, has no licence text: vendor/bergamot/licences/sentencepiece.txt',
+        );
+      }
+      await expect(
+        collect(
+          workspace({ files: { 'vendor/bergamot/licences/pcre2.txt': 'PCRE2, under BSD.' } }),
+        ),
+      ).rejects.toThrow(
+        'vendor/bergamot/licences holds texts of no part in BERGAMOT (tools/licences.mjs): pcre2.txt.',
+      );
+      await expect(
+        collect(workspace({ files: { 'tools/notices/bergamot-language-files.txt': null } })),
+      ).rejects.toThrow('tools/notices/bergamot-language-files.txt is not there.');
+      // What a Mac drops into a folder is nobody's file.
+      expect(
+        (await collect(workspace({ files: { 'vendor/bergamot/licences/.DS_Store': 'x' } }))).parts,
+      ).toBe(PARTS);
+    });
+
     it('for a list larger than the main process reads', async () => {
       const long = 'x'.repeat(LIMITS.text + 1);
       await expect(collect(workspace({ files: { LICENSE: long } }))).rejects.toThrow(
@@ -592,7 +695,7 @@ describe('the licences tool', () => {
       expect(result.credits).toBeNull();
       expect(fs.readdirSync(path.join(root, OUT))).toEqual(['licences.json']);
       expect(summary(result)).toBe(
-        "Licences: 17 parts in 6 groups, without Chromium's credits: Electron's binary is not installed (npx install-electron).",
+        `Licences: ${PARTS} parts in 7 groups, without Chromium's credits: Electron's binary is not installed (npx install-electron).`,
       );
     });
 
@@ -616,7 +719,7 @@ describe('the licences tool', () => {
       const second = await run(process.execPath, [TOOL], { cwd: root });
 
       expect(first.stdout).toBe(
-        "Licences: 17 parts in 6 groups, and Chromium's credits (2 projects).\n",
+        `Licences: ${PARTS} parts in 7 groups, and Chromium's credits (2 projects).\n`,
       );
       expect(second.stdout).toBe(first.stdout);
       expect(first.stderr).toBe('');

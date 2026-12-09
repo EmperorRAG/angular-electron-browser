@@ -26,6 +26,21 @@ export const MAX_REVOKED = 4096;
  * wait, and main tells the host no, so that neither is filled up by the other.
  */
 export const MAX_ASKS = 1024;
+/** The longest sentence of a check, in the page's language or in the translation, and the longest correction. */
+export const MAX_CHECK_LENGTH = 600;
+/** How many checks main may have given the host at a time. The host answers `busy` to one more. */
+export const MAX_CHECKS = 32;
+
+/**
+ * Why a check has no verdict. Never a text: what went wrong is told by a code alone.
+ * - `screened`: the sentences read as something other than plain text to the model's tokenizer.
+ * - `unavailable`: no model is in use, or not one that checks.
+ * - `busy`: main has given the host more checks than it takes at a time.
+ * - `stopped`: main took the check back, the model was let go, or the host is ending.
+ * - `failed`: main refused the work, or the engine failed in it.
+ * - `answer`: the model answered something other than a verdict.
+ */
+export type CheckFailure = 'screened' | 'unavailable' | 'busy' | 'stopped' | 'failed' | 'answer';
 
 /**
  * Which page is calling, as Electron described it to the host when the page first reached for the model. Main
@@ -97,7 +112,12 @@ export type FromHost =
    * whether the host is there: main gives each a time to be done in instead (`host-supervisor.ts`). A file is
    * read by native code here, and a file of a stranger's make is where that code may never come back.
    */
-  | { readonly type: 'phase'; readonly phase: EnginePhase; readonly done: boolean };
+  | { readonly type: 'phase'; readonly phase: EnginePhase; readonly done: boolean }
+  /** The verdict on a check: the translation says what the source says, or here is the sentence better. */
+  | { readonly type: 'done'; readonly id: number; readonly ok: true }
+  | { readonly type: 'done'; readonly id: number; readonly ok: false; readonly better: string }
+  /** A check that has no verdict, and why. Every `task` gets exactly one `done` or one `failed`. */
+  | { readonly type: 'failed'; readonly id: number; readonly why: CheckFailure };
 
 /** What the engine does to a model's file that is no site's work: it reads it into memory, or lets go of it. */
 export type EnginePhase = 'load' | 'unload';
@@ -125,9 +145,61 @@ export type FromMain =
    * `load` first, as before every load. No page can bring this about. The packaging check asks it of a
    * packaged Oriel, to see that the host can read a model from where a package keeps it (`main.ts`).
    */
-  | { readonly type: 'warm' };
+  | { readonly type: 'warm' }
+  /**
+   * Check one sentence of a translated page: `source` in the page's language `from`, `translation` the machine's
+   * in `to`. Work of Oriel's own, on text of the site `origin`, which `busy` names before the engine reads it.
+   */
+  | {
+      readonly type: 'task';
+      readonly id: number;
+      readonly origin: string;
+      readonly from: string;
+      readonly to: string;
+      readonly source: string;
+      readonly translation: string;
+    }
+  /** Main wants no verdict on these checks any more. Each is still answered, with `failed` and `stopped`. */
+  | { readonly type: 'drop'; readonly ids: readonly number[] };
 
 const FRAME_TOKEN = /^[0-9A-Fa-f]{32}$/;
+
+/** A language as a check names it: `de`, `en`, `zh-Hant`. */
+const CHECK_LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$/;
+
+/**
+ * What a check's text may not hold: the control characters, and the line and paragraph separators. A sentence
+ * with a line break could write a label of the prompt's own.
+ */
+const NOT_IN_CHECK = /[\u{0}-\u{1F}\u{7F}-\u{9F}\u{2028}\u{2029}]/u;
+
+/**
+ * Whether `value` is a text a check may carry: a sentence, a translation or a correction. One to
+ * `MAX_CHECK_LENGTH` characters, not blank, and on one line, without a control character.
+ */
+export function isCheckText(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MAX_CHECK_LENGTH &&
+    value.trim() !== '' &&
+    !NOT_IN_CHECK.test(value)
+  );
+}
+
+/** Whether `value` names a language the way a check does. */
+export function isCheckLanguage(value: unknown): value is string {
+  return typeof value === 'string' && CHECK_LANGUAGE.test(value);
+}
+
+const CHECK_FAILURES: ReadonlySet<unknown> = new Set<CheckFailure>([
+  'screened',
+  'unavailable',
+  'busy',
+  'stopped',
+  'failed',
+  'answer',
+]);
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -216,6 +288,22 @@ export function isFromHost(value: unknown): value is FromHost {
         (value['phase'] === 'load' || value['phase'] === 'unload') &&
         typeof value['done'] === 'boolean'
       );
+    case 'done':
+      if (value['ok'] === true) {
+        return hasOnly(value, ['type', 'id', 'ok']) && isCount(value['id']);
+      }
+      return (
+        value['ok'] === false &&
+        hasOnly(value, ['type', 'id', 'ok', 'better']) &&
+        isCount(value['id']) &&
+        isCheckText(value['better'])
+      );
+    case 'failed':
+      return (
+        hasOnly(value, ['type', 'id', 'why']) &&
+        isCount(value['id']) &&
+        CHECK_FAILURES.has(value['why'])
+      );
     default:
       return false;
   }
@@ -252,6 +340,26 @@ export function isFromMain(value: unknown): value is FromMain {
     case 'ping':
     case 'warm':
       return hasOnly(value, ['type']);
+    case 'task':
+      return (
+        hasOnly(value, ['type', 'id', 'origin', 'from', 'to', 'source', 'translation']) &&
+        isCount(value['id']) &&
+        isText(value['origin'], MAX_ORIGIN_LENGTH) &&
+        isCheckLanguage(value['from']) &&
+        isCheckLanguage(value['to']) &&
+        isCheckText(value['source']) &&
+        isCheckText(value['translation'])
+      );
+    case 'drop': {
+      const ids = value['ids'];
+      return (
+        hasOnly(value, ['type', 'ids']) &&
+        Array.isArray(ids) &&
+        ids.length <= MAX_CHECKS &&
+        // Spread, so that a hole in the list is read as the `undefined` it is.
+        [...(ids as readonly unknown[])].every(isCount)
+      );
+    }
     default:
       return false;
   }

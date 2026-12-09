@@ -34,6 +34,11 @@ export interface GenerateOptions {
   readonly prefix: string;
   /** Called with each piece of the answer as it is written, in order. The pieces together are the answer. */
   readonly onText: (text: string) => void;
+  /**
+   * Picks the likeliest word every time, with no chance in it: the same turns get the same answer. For work of
+   * Oriel's own (a check), where a verdict is wanted and not a turn of phrase. A page's answers are never so.
+   */
+  readonly greedy: boolean;
 }
 
 /** How an answer ended: the model was done, it reached `maxTokens`, or the `signal` stopped it. */
@@ -61,6 +66,13 @@ export interface Engine {
   unload(): Promise<void>;
   /** How many tokens these turns are, written out the way the model reads a conversation. Needs `load` first. */
   count(turns: readonly Turn[]): Promise<number>;
+  /**
+   * Whether the model reads this text as plain text and nothing else: read as a turn's text is read, it comes
+   * out as no token that is one of the model's markers or could be (no control token and no user-defined one).
+   * Needs `load` first. Before work of Oriel's own, which goes by a fixed system text, the page's text is held
+   * to this: it must not be able to write a turn of its own.
+   */
+  ordinary(text: string): Promise<boolean>;
   /**
    * Writes the next turn of the conversation. Needs `load` first. The turns given are all the answer goes by:
    * nothing an earlier call read or wrote has a say in it.

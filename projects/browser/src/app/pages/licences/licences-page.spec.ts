@@ -137,6 +137,7 @@ describe('LicencesPage', () => {
         'Fonts and icons',
         'The language model’s engine',
         'The language model',
+        'Translation',
       ]);
       expect(message(fixture)).toBe('');
     });

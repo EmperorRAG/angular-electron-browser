@@ -168,4 +168,24 @@ describe('createFairQueue', () => {
     running.finish();
     expect(await first).toBe('running');
   });
+
+  it('keeps a line that is a symbol apart from every site, one of the same name too', async () => {
+    const queue = createFairQueue({ perSite: 1, total: 8 });
+    const started: string[] = [];
+    const own = Symbol('a');
+    const running = held(started, 'running');
+    const first = queue.run('a', running.work);
+    const site = queue.run('a', held(started, 'site').work);
+    // The site's line is full; the line of the same name that is no site's is not.
+    await expect(queue.run('a', held(started, 'more').work)).rejects.toThrow('full');
+    const apart = queue.run(own, held(started, 'own').work);
+    expect(queue.waiting()).toBe(2);
+    running.finish();
+    await first;
+    await settle();
+    // Served in turn with the site, as another site would be.
+    expect(started).toEqual(['running', 'own']);
+    void site;
+    void apart;
+  });
 });
