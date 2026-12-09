@@ -29,6 +29,7 @@ const INITIAL: Slices = {
   settings: DEFAULT_SETTINGS,
   sitePermissions: { sites: [] },
   ai: { models: [], chosen: null, picked: null, active: null, canAdd: false },
+  languages: { pairs: [], canChange: false },
 };
 
 /** Another value for every slice. */
@@ -52,6 +53,12 @@ const CHANGED: Slices = {
   settings: { ...DEFAULT_SETTINGS, restoreTabs: !DEFAULT_SETTINGS.restoreTabs },
   sitePermissions: { sites: [{ origin: 'https://meet.example', grants: { camera: 'allow' } }] },
   ai: { models: [], chosen: null, picked: null, active: null, canAdd: true },
+  languages: {
+    pairs: [
+      { from: 'de', to: 'en', sizeBytes: 24_000_000, files: { kind: 'absent' }, always: false },
+    ],
+    canChange: true,
+  },
 };
 
 function setUp(initial: Slices = { ...INITIAL }) {

@@ -29,6 +29,7 @@ import type {
 import type { AddAsk } from './ai/ai';
 import type { Favicons } from './favicons/favicons';
 import type { Store } from './store';
+import type { Translation } from './translation/types';
 
 export type { AddAsk };
 
@@ -277,6 +278,8 @@ export interface Services {
   readonly prompts: PromptQueue;
   /** One model for the whole browser: every window shows the same, a private one too. */
   readonly ai: Ai;
+  /** Page translation: one for the whole browser, whose tabs are told apart by their ids. */
+  readonly translation: Translation;
   /** The normal profile's site icons. Bookmarks show them in every window, a private one too. */
   readonly favicons: Favicons;
   readonly licences: Licences;

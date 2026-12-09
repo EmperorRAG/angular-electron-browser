@@ -41,6 +41,7 @@ import { keptOfTabs } from '../session-restore/kept-tabs';
 import { createTabController, type TabController, type TabRecord } from '../tabs/tab-controller';
 import { permissionOrigin } from '../permissions/origin';
 import { createFullscreenNotice, isEscapeDown, isPointerPress, isPress } from './fullscreen-notice';
+import { languagesOf } from './languages-slice';
 import { MIN_WINDOW } from './layout';
 import { createPageArea } from './page-area';
 import { createUiWait } from './ui-wait';
@@ -259,6 +260,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       settings: services.settings.get(),
       sitePermissions: profile.permissions.get(),
       ai: services.ai.get(),
+      languages: languagesOf(services.translation, profile.private),
     },
     (event) => emit('state', event),
   );
@@ -373,9 +375,11 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   let keptTabs = '';
   const tabs = createTabController({
     session: profile.session,
+    private: profile.private,
     area,
     history: profile.history,
     favicons: profile.favicons,
+    translation: services.translation,
     certificateExceptions: profile.certificateExceptions,
     publish: (state) => {
       publisher.set('tabs', state);
@@ -474,6 +478,9 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     profile.downloads.subscribe((value) => publisher.set('downloads', value)),
     profile.permissions.subscribe((value) => publisher.set('sitePermissions', value)),
     services.ai.subscribe((value) => publisher.set('ai', value)),
+    services.translation.languages.subscribe(() =>
+      publisher.set('languages', languagesOf(services.translation, profile.private)),
+    ),
     profile.history.subscribe(() => emit('invalidate', { topic: 'history' })),
     services.prompts.subscribe((value) => {
       const own = ownPrompts(value);

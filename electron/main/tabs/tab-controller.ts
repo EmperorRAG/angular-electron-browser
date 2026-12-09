@@ -23,10 +23,12 @@ import {
   type TabState,
   type TabsState,
 } from '@oriel/contract';
+import { PAGE_WORLD } from '../../page-script/page-shapes';
 import { isFaviconSource } from '../favicons/favicon-rules';
 import type { Favicons } from '../favicons/favicons';
 import type { ExternalRequest, HistoryStore, TabOwner } from '../services';
 import { type NavigationVerdict, navigationVerdict } from '../sessions/url-policy';
+import type { PageDoor, Translation } from '../translation/types';
 import type { PageArea } from '../windows/page-area';
 import {
   arrive,
@@ -48,6 +50,8 @@ import { clampMoveIndex, indexAfterPinChange, insertIndex } from './tab-order';
 
 export interface TabControllerDeps {
   readonly session: Session;
+  /** The window is a private one: its pages are told so to the translation service. */
+  readonly private: boolean;
   readonly area: PageArea;
   readonly history: Pick<HistoryStore, 'record' | 'retitle'>;
   /** The certificate problems the person chose to pass, for this run of the browser (see `certificate-rules`). */
@@ -70,6 +74,11 @@ export interface TabControllerDeps {
   ) => void;
   /** Fetches the icons pages name as theirs, and knows the one last seen on a site. */
   readonly favicons: Pick<Favicons, 'fetch' | 'ofPage'>;
+  /**
+   * Page translation. It is told of each web page that has stopped loading, with a door into that page, and of
+   * each page a tab has left; each tab's state comes from it.
+   */
+  readonly translation: Pick<Translation, 'stateOf' | 'pageReady' | 'pageGone' | 'onChange'>;
   /**
    * A key went down or up in a page, and the page has not seen it yet. `true`: the browser has used the key
    * (a reserved shortcut) and the page must not get it.
@@ -260,6 +269,11 @@ interface Tab {
   closing: ClosedTab | null;
   /** Which of its requests may go on past a certificate problem, and whether its warning may be passed. */
   readonly certificates: CertificateGate;
+  /**
+   * Counts the documents the tab has left. A door into a page (`PageDoor`) opens on the document it was made
+   * for, and on no later one.
+   */
+  documents: number;
 }
 
 interface ClosedTab extends TabHistory {
@@ -360,6 +374,12 @@ export function createTabController(deps: TabControllerDeps): TabController {
     },
   });
   const pinnedCount = (): number => tabs.filter((tab) => tab.pinned).length;
+  // A tab's translation has moved on: the tabs go out again. Another window's tab is that window's to publish.
+  const stopTranslation = deps.translation.onChange((tabId) => {
+    if (find(tabId)) {
+      changed();
+    }
+  });
 
   function snapshot(tab: Tab): TabState {
     const contents = tab.view.webContents;
@@ -382,6 +402,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       zoomPercent: Math.round(contents.getZoomFactor() * 100),
       find: tab.find,
       blockedPopups: tab.blockedPopups.length,
+      translation: deps.translation.stateOf(tab.id),
     };
   }
 
@@ -564,6 +585,40 @@ export function createTabController(deps: TabControllerDeps): TabController {
     return verdict;
   }
 
+  /**
+   * The tab's web page has stopped loading: the translation service may look at it, through a door into this
+   * document alone. It may be told so more than once for one document.
+   */
+  function pageReady(tab: Tab): void {
+    const contents = tab.view.webContents;
+    if (tab.content.kind !== 'web' || find(tab.id) !== tab || contents.isDestroyed()) {
+      return;
+    }
+    const document = tab.documents;
+    const door: PageDoor = {
+      // An async function: a page that has gone rejects the call, and never throws at the caller.
+      run: async (code) => {
+        if (tab.documents !== document || contents.isDestroyed()) {
+          throw new Error('The page has gone.');
+        }
+        return contents.executeJavaScriptInIsolatedWorld(PAGE_WORLD, [{ code }]);
+      },
+    };
+    deps.translation.pageReady(
+      { id: tab.id, url: tab.url, private: deps.private, webContentsId: contents.id },
+      door,
+    );
+  }
+
+  /**
+   * The tab's document is no longer the one that was ready: it went to another, it crashed, or it closed. Told
+   * first, before anything could have the service look at what comes next. Saying it twice does no harm.
+   */
+  function pageGone(tab: Tab): void {
+    tab.documents += 1;
+    deps.translation.pageGone(tab.id);
+  }
+
   function watch(tab: Tab): void {
     const contents = tab.view.webContents;
 
@@ -597,9 +652,12 @@ export function createTabController(deps: TabControllerDeps): TabController {
         tab.findAfterLoad = false;
         runFind(tab, true, true);
       }
+      pageReady(tab);
       changed();
     });
+    // A new document. An address that changes within the same one (`did-navigate-in-page`) keeps the page.
     contents.on('did-navigate', (_event, url) => {
+      pageGone(tab);
       tab.url = url;
       tab.pendingUrl = null;
       tab.goingTo = null;
@@ -658,6 +716,8 @@ export function createTabController(deps: TabControllerDeps): TabController {
       if (!isMainFrame || code === ABORTED) {
         return;
       }
+      // The tab shows an error now, and Electron says nothing of the document that held it (no `did-navigate`).
+      pageGone(tab);
       // The person has not seen this page yet. When a later try gets there, whatever kind it is, that is the visit.
       tab.failed = withFailed(tab.failed, failedUrl);
       tab.url = failedUrl;
@@ -782,6 +842,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       changed();
     });
     contents.on('render-process-gone', (_event, details) => {
+      pageGone(tab);
       if (details.reason !== 'clean-exit') {
         tab.loading = false;
         tab.content = { kind: 'crashed', reason: details.reason };
@@ -793,6 +854,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
     });
     // The tab was closed, its page closed itself (`window.close()`), or the contents went away under us.
     contents.on('destroyed', () => {
+      pageGone(tab);
       if (!tabs.includes(tab)) {
         return;
       }
@@ -890,6 +952,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       leftScreenAt: null,
       closing: null,
       certificates: createCertificateGate(deps.certificateExceptions),
+      documents: 0,
     };
     watch(tab);
     return tab;
@@ -1202,11 +1265,13 @@ export function createTabController(deps: TabControllerDeps): TabController {
       tabs.map((tab) => ({ ...historyOf(tab), pinned: tab.pinned, active: tab.id === activeId })),
     dispose() {
       disposed = true;
+      stopTranslation();
       const all = tabs;
       tabs = [];
       activeId = null;
       // The window and its views are already gone; only the pages are left to close.
       for (const tab of all) {
+        pageGone(tab);
         if (!tab.view.webContents.isDestroyed()) {
           tab.view.webContents.close();
         }

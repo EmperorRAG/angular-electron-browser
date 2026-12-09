@@ -3,6 +3,7 @@ import type { CommandId, Snapshot } from '@oriel/contract';
 import { clearBrowsingData } from '../browsing-data/clear-data';
 import type { InvokeHandlers } from '../ipc/register';
 import type { AddAsk, ConfirmOpen, Services } from '../services';
+import { canChangeLanguages } from './languages-slice';
 import { scaleInsets } from './layout';
 import type { PageArea } from './page-area';
 import type { OrielWindow } from './window';
@@ -31,9 +32,15 @@ export interface WindowHandlerDeps {
 export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
   const { window, services, area } = deps;
   const { tabs, profile } = window;
-  const { bookmarks, settings } = services;
+  const { bookmarks, settings, translation } = services;
   // Every window's questions share one queue. A window answers the ones of its own tabs and no others.
   const prompts = services.prompts.within((tabId) => tabs.has(tabId));
+  /** Runs `change` of the languages' files only where this window may change them: not in a private one. */
+  const languages = (change: () => void): void => {
+    if (canChangeLanguages(translation, profile.private)) {
+      change();
+    }
+  };
 
   return {
     'state:get': deps.snapshot,
@@ -81,6 +88,18 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     'find:close': ({ id }) => tabs.closeFind(id),
 
     'popup:open': ({ id }) => tabs.openBlockedPopup(id),
+
+    // One service translates the tabs of every window. A window asks it for its own tabs and no others.
+    'translation:translate': ({ id, from }) => {
+      if (tabs.has(id)) {
+        translation.translate(id, from);
+      }
+    },
+    'translation:show-original': ({ id }) => {
+      if (tabs.has(id)) {
+        translation.showOriginal(id);
+      }
+    },
 
     'bookmarks:add': (bookmark) => required(bookmarks.add(bookmark), 'bookmarks:add'),
     'bookmarks:add-folder': (folder) =>
@@ -149,6 +168,12 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     // The window UI names no file and is told of none: the person picks one in the system's own dialog, and
     // the UI hears only what became of it. Where `AiState.canAdd` says no, this rejects.
     'ai:add-file': () => services.ai.addFile(deps.addAsk),
+
+    // A private window fetches, removes and marks nothing: there these do nothing (`LanguagesState.canChange`).
+    'languages:download': ({ from }) => languages(() => translation.download(from)),
+    'languages:cancel': ({ from }) => languages(() => translation.cancel(from)),
+    'languages:remove': ({ from }) => languages(() => translation.remove(from)),
+    'languages:always': ({ from, always }) => languages(() => translation.setAlways(from, always)),
 
     'licences:list': () => services.licences.list(),
     'licences:text': ({ id }) => services.licences.text(id),
