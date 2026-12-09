@@ -193,6 +193,19 @@ describe('collect', () => {
     expect(unit?.parts).toEqual(['Ein ', 1, ' kleines Haus', -1]);
   });
 
+  it('keeps a blank text between two parts as one space, and leaves it out at the unit’s ends', () => {
+    page('<p> <b>Hallo</b>\n  <i>Welt</i> </p>');
+    const oriel = script();
+    oriel.probe('t');
+    const [unit] = collectAll(oriel).units;
+    expect(unit?.parts).toEqual([1, 'Hallo', -1, ' ', 2, 'Welt', -2]);
+    expect(oriel.apply('t', [{ id: unit?.id, texts: ['Hello', ' ', 'world'] }])).toEqual({
+      written: 1,
+      lost: 0,
+    });
+    expect(document.querySelector('p')?.innerHTML).toBe(' <b>Hello</b> <i>world</i> ');
+  });
+
   it('numbers the inline elements that hold text, balanced and nested, and a <br> is a boundary', () => {
     page('<p><a><b>Eins</b> zwei</a><img> drei<span></span><br>vier <i>fünf</i></p>');
     const oriel = script();
