@@ -788,6 +788,28 @@ describe('failures', () => {
 });
 
 describe('show original', () => {
+  it('stops the run before a call of it that waits its turn is sent', async () => {
+    const t = setup();
+    const tab = await t.open();
+    const engine = held<EngineAnswer>();
+    t.engine.answerWith(() => engine.promise);
+    t.translation.translate(tab.id, 'de');
+    await settle();
+    // The page stops loading again, and the probe is slow: the run's apply waits behind it.
+    const probe = held<undefined>();
+    t.script.holds.probe = probe.promise;
+    t.translation.pageReady(tab.facts, tab.door);
+    await settle();
+    engine.release({ ok: true, texts: ['hello world', 'the is a house'] });
+    await settle();
+    t.translation.showOriginal(tab.id);
+    probe.release(undefined);
+    t.script.holds.probe = undefined;
+    await t.drain();
+    expect(t.script.log).toEqual(['probe t1', 'collect t1', 'probe t2', 'probe t1', 'restore t1']);
+    expect(t.script.writes).toEqual([]);
+  });
+
   it('stops the run, restores after the call under way, and offers again; nothing is written after', async () => {
     const t = setup();
     const tab = await t.open({
