@@ -20,14 +20,18 @@
 //   model        The models of the catalogue (electron/main/ai/catalogue.ts), which Oriel fetches when asked to.
 //                tools/package.mjs adds the models that come with a package.
 //   translation  Bergamot, the translation engine that Oriel keeps in vendor/bergamot/, then each part its binary
-//                is built from, by name, each with its text from vendor/bergamot/licences/, and last the language
-//                files, which Oriel fetches when asked to (BERGAMOT below).
+//                is built from, by name, each with its text from vendor/bergamot/licences/, then the language
+//                files, which Oriel fetches when asked to (BERGAMOT below). Then ONNX Runtime Web, which runs the
+//                picture reader (ONNX_RUNTIME below), and last the picture readers of the catalogue
+//                (electron/main/translation/pictures/reader-catalogue.ts), whose files Oriel fetches when asked to.
 //
 // A part whose text is not in its own files has it from tools/notices/, and NOTICES below pins each such part to
 // the name and the version the notice was written for: an upgrade stops the build until someone has read the
 // notice against the new version. Any other part without a licence text stops the build too. Code of others that
 // Oriel keeps in its repository is pinned by its files: BERGAMOT pins Bergamot's two files by their size and
-// SHA-256, and a file that is not the pinned one stops the build until someone has read its parts again.
+// SHA-256, and a file that is not the pinned one stops the build until someone has read its parts again. ONNX
+// Runtime's texts are pinned to the files the build copies from its package: to the package's version, and to the
+// SHA-256 of each file as ORT (tools/ort-files.mjs) pins it.
 //
 // Chromium's credits are Electron's dist/LICENSES.chromium.html, copied with three changes: `lang` on <html>, the
 // two style sheets that load only in Chrome taken out, and one <style> that makes the document readable without
@@ -48,6 +52,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { ENGINE, ENGINE_BUILD, enginePackages } from './engine-packages.mjs';
+import { ORT } from './ort-files.mjs';
 
 /** Where the build's output goes, from the workspace. The main process looks there (electron/main/paths.ts). */
 export const OUT = 'dist/licences';
@@ -87,6 +92,9 @@ const OS_CLUTTER = new Set(['.DS_Store', 'Thumbs.db']);
  *   licence files of its own needs no notice, and has none: the tool stops when it has both.
  * - `{ llamaCpp }`: the release of llama.cpp that node-llama-cpp builds (its llama/llama.cpp.info.json).
  * - `{ model, sha256 }`: the catalogue's model of that id, by the SHA-256 of its file.
+ * - `{ reader, parts }`: the picture reader for that language (READER_CATALOGUE), by the id, the address and the
+ *   SHA-256 of each of its files. The address names the repository and the commit the notice was written for, and
+ *   the notice must name each address: another file, or the same one from elsewhere, is read again first.
  *
  * Every notice must be used: one for a part that is no longer there stops the build as well.
  */
@@ -146,7 +154,72 @@ export const NOTICES = [
       sha256: 'fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634',
     },
   },
+  {
+    group: 'translation',
+    name: 'Picture reader for Japanese',
+    licence: 'Apache-2.0',
+    // Three repositories on Hugging Face, each by the licence its card declares. The notice also names what
+    // manga-ocr started from, by its configuration, and the licences those models' cards declare.
+    file: 'picture-reader-ja.txt',
+    pin: {
+      reader: 'ja',
+      parts: [
+        {
+          id: 'ja.detector',
+          url: 'https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/16e8a622f91fabc6b5b65c96d32d1183f8843546/detector_int8.onnx',
+          sha256: 'b5022ad46416b6fe4f88b0cc082cfd2ff5b1cfc624088c2f19879485493f5913',
+        },
+        {
+          id: 'ja.encoder',
+          url: 'https://huggingface.co/onnx-community/manga-ocr-base-ONNX/resolve/f9023406bb2f6b17df67bc4a327c56ecd20611f0/onnx/encoder_model_int8.onnx',
+          sha256: 'ddd1af56963093795705fa38da6ce7e6567d1658e7c7359db7e13fcd37dbf279',
+        },
+        {
+          id: 'ja.decoder',
+          url: 'https://huggingface.co/onnx-community/manga-ocr-base-ONNX/resolve/f9023406bb2f6b17df67bc4a327c56ecd20611f0/onnx/decoder_model_int8.onnx',
+          sha256: '2e7177d2b0a59f1c612b694ed70c13971bee765cc2b2bc7bc9376e4753652f27',
+        },
+        {
+          id: 'ja.vocab',
+          url: 'https://huggingface.co/kha-white/manga-ocr-base/resolve/aa6573bd10b0d446cbf622e29c3e084914df9741/vocab.txt',
+          sha256: '344fbb6b8bf18c57839e924e2c9365434697e0227fac00b88bb4899b78aa594d',
+        },
+      ],
+    },
+  },
 ];
+
+/** The picture readers Oriel fetches when asked to: `PICTURE_READERS`, read as the main process has them. */
+export const READER_CATALOGUE = 'electron/main/translation/pictures/reader-catalogue.ts';
+
+/**
+ * ONNX Runtime Web, which runs the picture reader's models in the reader's page (electron/engines/reader-page.ts).
+ * Oriel ships two of its package's files, which the build copies under the pins of ORT (tools/ort-files.mjs): its
+ * script, which holds ONNX Runtime's JavaScript API and Emscripten's glue, and its WebAssembly binary.
+ *
+ * - `package`, `version`: what the texts were read for. ORT must copy from that package and version, and it must
+ *   be the one installed.
+ * - `files`: ORT's files, each by the SHA-256 it had when the texts were read. A new pin in ORT stops the build
+ *   until someone has read the texts against the new files, and pinned them here as well.
+ * - `notice`, `texts`: the package brings no licence file (and the build stops when it does), so its texts are in
+ *   tools/notices/: the notice, which says what Oriel ships and where the texts come from, then ONNX Runtime's
+ *   LICENSE and ThirdPartyNotices.txt as microsoft/onnxruntime has them at the release's tag, each under its name.
+ */
+export const ONNX_RUNTIME = {
+  name: 'ONNX Runtime Web',
+  package: 'onnxruntime-web',
+  version: '1.31.1',
+  licence: 'MIT',
+  files: [
+    { as: 'ort.js', sha256: '51bd7168175767324ab0acfcfc4ca94a096a3826e3ebac9ccc4f195eb865f8dd' },
+    { as: 'ort.wasm', sha256: '4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d' },
+  ],
+  notice: 'onnxruntime.txt',
+  texts: [
+    { title: 'LICENSE', file: 'onnxruntime-license.txt' },
+    { title: 'ThirdPartyNotices.txt', file: 'onnxruntime-third-party-notices.txt' },
+  ],
+};
 
 /**
  * Bergamot, the translation engine (vendor/bergamot/README.md): Mozilla's script and binary, kept in the
@@ -325,6 +398,8 @@ function noticeBook(root, notices) {
   return {
     /** The notice for a part of this group and name, or `undefined`. */
     find: (group, name) => notices.find((row) => row.group === group && row.name === name),
+    /** The notice of the picture reader for this language, or `undefined`. */
+    reader: (from) => notices.find((row) => row.pin.reader !== undefined && row.pin.reader === from),
     /** Reads a notice's text and marks it used. */
     use(row) {
       if (used.has(row)) {
@@ -527,13 +602,12 @@ function engineParts(root, notices, engineBuild) {
   ];
 }
 
-/** The catalogue's models, read from electron/main/ai/catalogue.ts as the main process has them. */
-async function catalogueOf(root) {
-  const entry = path.join(root, 'electron/main/ai/catalogue.ts');
+/** A list a module of the main process exports, read as the main process has it: `name` of `file`. */
+async function listOf(root, file, name) {
   let bundled;
   try {
     bundled = await build({
-      entryPoints: [entry],
+      entryPoints: [path.join(root, file)],
       bundle: true,
       write: false,
       format: 'esm',
@@ -541,18 +615,18 @@ async function catalogueOf(root) {
       logLevel: 'silent',
     });
   } catch (error) {
-    fail(`electron/main/ai/catalogue.ts cannot be read: ${error.message}`);
+    fail(`${file} cannot be read: ${error.message}`);
   }
   const code = Buffer.from(bundled.outputFiles[0].text).toString('base64');
-  const { CATALOGUE } = await import(`data:text/javascript;base64,${code}`);
-  if (!Array.isArray(CATALOGUE)) {
-    fail('electron/main/ai/catalogue.ts has no CATALOGUE.');
+  const list = (await import(`data:text/javascript;base64,${code}`))[name];
+  if (!Array.isArray(list)) {
+    fail(`${file} has no ${name}.`);
   }
-  return CATALOGUE;
+  return list;
 }
 
 async function modelParts(root, notices) {
-  const catalogue = await catalogueOf(root);
+  const catalogue = await listOf(root, 'electron/main/ai/catalogue.ts', 'CATALOGUE');
   return catalogue.map((model) => {
     const row = notices.find('model', model.name);
     if (!row || row.pin.model !== model.id || row.pin.sha256 !== model.sha256) {
@@ -643,6 +717,104 @@ function translationParts(root, bergamot) {
       text: `${notice}\n\n\n${engine.text}`,
     },
   ];
+}
+
+/** A file's SHA-256 by the name it is copied as, one line each, sorted: how two lists of pins are compared. */
+const pinLines = (files) =>
+  (Array.isArray(files) ? files : [])
+    .map((file) => `${file?.as} ${file?.sha256}`)
+    .sort()
+    .join('\n');
+
+/**
+ * ONNX Runtime Web, with its notice and the texts of its repository. Stops when ORT copies from another package
+ * or version than the texts were read for, or pins another file; when the installed package is not that one; when
+ * the package brings licence files of its own; and when a text is missing.
+ */
+function onnxRuntimeParts(root, onnx, ort) {
+  const notice = `tools/notices/${onnx.notice}`;
+  const read = `Read its texts again from microsoft/onnxruntime at the new release's tag, and pin them in ONNX_RUNTIME (tools/licences.mjs) once they are right for it.`;
+  if (ort?.package !== onnx.package || ort.version !== onnx.version) {
+    fail(
+      `${notice} was written for ${onnx.package} ${onnx.version}, and ORT (tools/ort-files.mjs) copies the files ` +
+        `of ${ort?.package} ${ort?.version}. ${read}`,
+    );
+  }
+  if (pinLines(ort.files) !== pinLines(onnx.files)) {
+    fail(
+      `ORT (tools/ort-files.mjs) pins ${pinLines(ort.files).replaceAll('\n', ', ') || 'no files'}, and the ` +
+        `texts of ${onnx.name} were read for ${pinLines(onnx.files).replaceAll('\n', ', ')}. ${read}`,
+    );
+  }
+  const folder = `node_modules/${onnx.package}`;
+  const found = packageOf(root, folder);
+  if (found.name !== onnx.package || found.version !== onnx.version) {
+    fail(
+      `${notice} was written for ${onnx.package} ${onnx.version}, and ${found.name} ${found.version} is ` +
+        `installed in ${folder}. ${read}`,
+    );
+  }
+  if (found.licence !== onnx.licence) {
+    fail(`${found.name} is under ${found.licence}, and ONNX_RUNTIME says ${onnx.licence}.`);
+  }
+  if (licenceText(root, folder)) {
+    fail(
+      `${found.name} ${found.version} brings licence files of its own now. List them, and take its texts out ` +
+        'of tools/notices/ and ONNX_RUNTIME (tools/licences.mjs).',
+    );
+  }
+  const own = (file) => {
+    const text = readText(root, `tools/notices/${file}`);
+    if (!text) {
+      fail(`tools/notices/${file} is empty.`);
+    }
+    return text;
+  };
+  const texts = onnx.texts.map(
+    ({ title, file }) => `${title}\n${'-'.repeat(title.length)}\n\n${own(file)}`,
+  );
+  return [
+    {
+      name: onnx.name,
+      version: found.version,
+      licence: onnx.licence,
+      text: [own(onnx.notice), ...texts].join('\n\n\n'),
+    },
+  ];
+}
+
+/** A picture reader's files by their id, each with its address and SHA-256, one line each, sorted. */
+const partLines = (parts) =>
+  (Array.isArray(parts) ? parts : [])
+    .map((part) => `${part?.id} ${part?.url} ${part?.sha256}`)
+    .sort()
+    .join('\n');
+
+/**
+ * The picture readers of the catalogue, each with its notice: one pinned to the reader's files, whose text names
+ * the address of each.
+ */
+async function readerParts(root, notices) {
+  const readers = await listOf(root, READER_CATALOGUE, 'PICTURE_READERS');
+  return readers.map((reader) => {
+    const row = notices.reader(reader?.from);
+    if (!row || partLines(row.pin.parts) !== partLines(reader.parts)) {
+      fail(
+        `the picture reader for ${reader?.from} of ${READER_CATALOGUE} has no notice pinned to its files. Read ` +
+          'the cards of their repositories, and give it a notice in tools/notices/ and NOTICES ' +
+          '(tools/licences.mjs) that names each file by its address.',
+      );
+    }
+    const text = notices.use(row);
+    const unnamed = row.pin.parts.filter((part) => !text.includes(part.url));
+    if (unnamed.length) {
+      fail(
+        `tools/notices/${row.file} does not name ${unnamed.map((part) => part.url).join(', ')}, which ` +
+          'NOTICES (tools/licences.mjs) pins it to. Read it against those files.',
+      );
+    }
+    return { name: row.name, version: '', licence: row.licence, text };
+  });
 }
 
 /** Gives every part its id, `<group>-<n>` from 1, and holds the list to what the main process reads. */
@@ -815,14 +987,16 @@ export function creditsCopy(source) {
 }
 
 /**
- * Everything the tool writes, collected from the workspace at `root`. `notices`, `engineBuild` and `bergamot` are
- * for tests that use a workspace of their own.
+ * Everything the tool writes, collected from the workspace at `root`. `notices`, `engineBuild`, `bergamot`,
+ * `onnxRuntime` and `ort` are for tests that use a workspace of their own.
  */
 export async function collectLicences({
   root = '.',
   notices = NOTICES,
   engineBuild = ENGINE_BUILD,
   bergamot = BERGAMOT,
+  onnxRuntime = ONNX_RUNTIME,
+  ort = ORT,
 } = {}) {
   const book = noticeBook(root, notices);
   const groups = {
@@ -832,7 +1006,11 @@ export async function collectLicences({
     design: designParts(root, book),
     engine: engineParts(root, book, engineBuild),
     model: await modelParts(root, book),
-    translation: translationParts(root, bergamot),
+    translation: [
+      ...translationParts(root, bergamot),
+      ...onnxRuntimeParts(root, onnxRuntime, ort),
+      ...(await readerParts(root, book)),
+    ],
   };
   const unused = book.unused();
   if (unused.length) {

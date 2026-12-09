@@ -20,16 +20,25 @@ import {
   GROUPS,
   LIMITS,
   NOTICES,
+  ONNX_RUNTIME,
   OUT,
+  READER_CATALOGUE,
   summary,
   writeLicences,
 } from './licences.mjs';
+import { ORT } from './ort-files.mjs';
 
 const TOOL = fileURLToPath(new URL('./licences.mjs', import.meta.url));
 /** The repository's copy of Bergamot, whose two files the workspaces take. */
 const BERGAMOT_FOLDER = new URL(`../${BERGAMOT.folder}/`, import.meta.url);
-/** Parts in a workspace: 17 in the first six groups, and Bergamot's, with the language files. */
-const PARTS = 17 + BERGAMOT.parts.length + 1;
+/**
+ * Parts in a workspace: 17 in the first six groups, and Bergamot's, with the language files, ONNX Runtime and the
+ * picture reader.
+ */
+const PARTS = 17 + BERGAMOT.parts.length + 1 + 2;
+/** The repository's own notices, which some tests put into a workspace. */
+const NOTICES_FOLDER = new URL('./notices/', import.meta.url);
+const repositoryNotice = (file) => fs.readFileSync(new URL(file, NOTICES_FOLDER), 'utf8');
 const run = promisify(execFile);
 
 const made = [];
@@ -85,6 +94,30 @@ function credits({ head = '', body = '' } = {}) {
     `${body}</div>`,
   ].join('\n');
 }
+
+/** The picture readers that NOTICES has notices for, as the catalogue lists them. */
+const NOTICED_READERS = NOTICES.filter((row) => row.pin.reader).map((row) => ({
+  from: row.pin.reader,
+  parts: row.pin.parts.map(({ id, url, sha256 }) => ({
+    kind: id.split('.')[1],
+    id,
+    file: `${id}.bin`,
+    url,
+    sizeBytes: 1,
+    sha256,
+  })),
+}));
+
+/** The catalogue of picture readers as the main process has it, listing `readers`. */
+const readerCatalogue = (readers) =>
+  [
+    "import type { ReaderSpec } from './types';",
+    `export const PICTURE_READERS: readonly ReaderSpec[] = ${JSON.stringify(readers)};`,
+  ].join('\n');
+
+/** A notice of a picture reader that names the address of each of its files. */
+const readerNotice = (reader) =>
+  `The picture reader, under Apache-2.0, from:\n${reader.parts.map((part) => part.url).join('\n')}\n`;
 
 /**
  * A workspace as the tool reads one, with every group in it and every notice of NOTICES used: the engine's
@@ -227,7 +260,21 @@ function workspace({ files = {}, lock = {} } = {}) {
       'A copy of Gemma 4 E4B that igorls changed, under Apache-2.0.',
     'tools/notices/bergamot-language-files.txt': 'The language files, fetched when asked for.',
     'vendor/bergamot/README.md': '# Bergamot\n',
+    'node_modules/onnxruntime-web/package.json': JSON.stringify({
+      name: ONNX_RUNTIME.package,
+      version: ONNX_RUNTIME.version,
+      license: 'MIT',
+    }),
+    'tools/notices/onnxruntime.txt': 'ONNX Runtime Web, from microsoft/onnxruntime.',
+    'tools/notices/onnxruntime-license.txt': MIT('Microsoft Corporation'),
+    'tools/notices/onnxruntime-third-party-notices.txt':
+      'THIRD PARTY SOFTWARE NOTICES AND INFORMATION\r\n\r\nEigen, under MPL-2.0.\r\n',
+    [READER_CATALOGUE]: readerCatalogue(NOTICED_READERS),
   });
+  for (const reader of NOTICED_READERS) {
+    all[`tools/notices/${NOTICES.find((row) => row.pin.reader === reader.from).file}`] =
+      readerNotice(reader);
+  }
   for (const part of BERGAMOT.parts) {
     all[`vendor/bergamot/licences/${part.file}`] = `${part.name}, under ${part.licence}.\n`;
   }
@@ -346,7 +393,7 @@ describe('the licences tool', () => {
     );
   });
 
-  it('lists Bergamot first, then the parts it is built from by name, then its language files', async () => {
+  it('lists Bergamot first, then the parts it is built from by name, then its language files, ONNX Runtime and the picture readers', async () => {
     const result = await collect(workspace());
     const translation = entriesOf(result, 'translation');
     const [first, ...rest] = BERGAMOT.parts;
@@ -355,15 +402,93 @@ describe('the licences tool', () => {
     expect(shown(result, 'translation')).toEqual(
       [first, ...rest.sort(byName)]
         .map(({ name, version, licence }) => ({ name, version, licence }))
-        .concat({ name: 'Language files', version: '', licence: 'MPL-2.0' })
+        .concat(
+          { name: 'Language files', version: '', licence: 'MPL-2.0' },
+          { name: 'ONNX Runtime Web', version: '1.31.1', licence: 'MIT' },
+          { name: 'Picture reader for Japanese', version: '', licence: 'Apache-2.0' },
+        )
         .map((part, index) => ({ id: `translation-${index + 1}`, ...part })),
     );
     expect(translation[0]).toMatchObject({ name: 'Bergamot', licence: 'MPL-2.0' });
     expect(translation.find((each) => each.name === 'Marian')?.text).toBe('Marian, under MIT.');
     // The language files are not in the package: their notice says so, and the licence's text follows it.
-    expect(translation.at(-1)?.text).toBe(
+    expect(translation.find((each) => each.name === 'Language files')?.text).toBe(
       'The language files, fetched when asked for.\n\n\nBergamot, under MPL-2.0.',
     );
+  });
+
+  it('gives ONNX Runtime its notice, then its repository’s two texts, each under its name', async () => {
+    const result = await collect(workspace());
+
+    expect(
+      entriesOf(result, 'translation').find((each) => each.name === 'ONNX Runtime Web')?.text,
+    ).toBe(
+      [
+        'ONNX Runtime Web, from microsoft/onnxruntime.',
+        `LICENSE\n-------\n\n${MIT('Microsoft Corporation').trimEnd()}`,
+        'ThirdPartyNotices.txt\n---------------------\n\nTHIRD PARTY SOFTWARE NOTICES AND INFORMATION\n\nEigen, under MPL-2.0.',
+      ].join('\n\n\n'),
+    );
+  });
+
+  it('gives each picture reader of the catalogue the notice pinned to its files', async () => {
+    const result = await collect(workspace());
+    const [reader] = NOTICED_READERS;
+
+    expect(reader?.from).toBe('ja');
+    expect(entriesOf(result, 'translation').at(-1)).toMatchObject({
+      name: 'Picture reader for Japanese',
+      licence: 'Apache-2.0',
+      text: readerNotice(reader).trimEnd(),
+    });
+  });
+
+  it('pins ONNX Runtime’s texts to the package and the two files the build copies from it', () => {
+    expect({ package: ORT.package, version: ORT.version }).toEqual({
+      package: ONNX_RUNTIME.package,
+      version: ONNX_RUNTIME.version,
+    });
+    const pins = (files) => files.map(({ as, sha256 }) => ({ as, sha256 }));
+    expect(pins(ORT.files)).toEqual(pins(ONNX_RUNTIME.files));
+    // The package installed is the one the texts were read for, and it brings no licence file of its own.
+    const folder = new URL(`../node_modules/${ONNX_RUNTIME.package}/`, import.meta.url);
+    const installed = JSON.parse(fs.readFileSync(new URL('package.json', folder), 'utf8'));
+    expect({ version: installed.version, license: installed.license }).toEqual({
+      version: ONNX_RUNTIME.version,
+      license: ONNX_RUNTIME.licence,
+    });
+    expect(fs.readdirSync(folder).filter((name) => /^(licen[cs]e|notice|copying)/i.test(name))).toEqual(
+      [],
+    );
+    // The texts are microsoft/onnxruntime's, at the release's tag, and the notice says so.
+    expect(repositoryNotice('onnxruntime.txt')).toContain(
+      `https://github.com/microsoft/onnxruntime) at the tag v${ONNX_RUNTIME.version}`,
+    );
+    expect(repositoryNotice('onnxruntime-license.txt')).toMatch(
+      /^MIT License\n\nCopyright \(c\) Microsoft Corporation\n/,
+    );
+    expect(repositoryNotice('onnxruntime-third-party-notices.txt')).toMatch(
+      /^THIRD PARTY SOFTWARE NOTICES AND INFORMATION\n/,
+    );
+  });
+
+  it('lists the repository’s own notices of ONNX Runtime and of the picture reader as they are', async () => {
+    const files = Object.fromEntries(
+      [
+        ONNX_RUNTIME.notice,
+        ...ONNX_RUNTIME.texts.map((text) => text.file),
+        ...NOTICES.filter((row) => row.pin.reader).map((row) => row.file),
+      ].map((file) => [`tools/notices/${file}`, repositoryNotice(file)]),
+    );
+    const translation = entriesOf(await collect(workspace({ files })), 'translation');
+    const text = (name) => translation.find((each) => each.name === name)?.text ?? '';
+
+    expect(text('ONNX Runtime Web')).toContain(repositoryNotice('onnxruntime.txt').trimEnd());
+    expect(text('ONNX Runtime Web')).toContain('\n\n\nThirdPartyNotices.txt\n');
+    expect(text('ONNX Runtime Web').length).toBeLessThan(LIMITS.text);
+    const reader = text('Picture reader for Japanese');
+    expect(reader).toBe(repositoryNotice('picture-reader-ja.txt').trimEnd());
+    expect(reader).toContain('Apache License\n                           Version 2.0, January 2004');
   });
 
   it('pins Bergamot’s two files by the size and the SHA-256 of the repository’s copies', () => {
@@ -571,6 +696,114 @@ describe('the licences tool', () => {
       expect(
         (await collect(workspace({ files: { 'vendor/bergamot/licences/.DS_Store': 'x' } }))).parts,
       ).toBe(PARTS);
+    });
+
+    it('for ONNX Runtime’s texts, when ORT copies another version’s files or other files than they were read for', async () => {
+      const ort = (change) => ({ ort: { ...ORT, ...change } });
+      await expect(collect(workspace(), ort({ version: '1.32.0' }))).rejects.toThrow(
+        'tools/notices/onnxruntime.txt was written for onnxruntime-web 1.31.1, and ORT (tools/ort-files.mjs) ' +
+          'copies the files of onnxruntime-web 1.32.0.',
+      );
+      await expect(collect(workspace(), ort({ package: 'onnxruntime-node' }))).rejects.toThrow(
+        'copies the files of onnxruntime-node 1.31.1.',
+      );
+      const [script, binary] = ORT.files;
+      await expect(
+        collect(workspace(), ort({ files: [script, { ...binary, sha256: '0'.repeat(64) }] })),
+      ).rejects.toThrow(
+        `ORT (tools/ort-files.mjs) pins ort.js ${script.sha256}, ort.wasm ${'0'.repeat(64)}, and the texts ` +
+          `of ONNX Runtime Web were read for ort.js ${script.sha256}, ort.wasm ${binary.sha256}.`,
+      );
+      for (const files of [
+        [script],
+        [...ORT.files, { ...binary, from: 'dist/ort-wasm-simd-threaded.jsep.wasm', as: 'jsep.wasm' }],
+        [script, { ...binary, as: 'ort-simd.wasm' }],
+        [],
+      ]) {
+        await expect(collect(workspace(), ort({ files }))).rejects.toThrow(
+          'ORT (tools/ort-files.mjs) pins',
+        );
+      }
+    });
+
+    it('for ONNX Runtime’s package when it is not the one the texts were read for, or brings a licence of its own', async () => {
+      const manifest = 'node_modules/onnxruntime-web/package.json';
+      const as = (version, license = 'MIT') =>
+        JSON.stringify({ name: 'onnxruntime-web', version, license });
+      await expect(collect(workspace({ files: { [manifest]: as('1.31.0') } }))).rejects.toThrow(
+        'tools/notices/onnxruntime.txt was written for onnxruntime-web 1.31.1, and onnxruntime-web 1.31.0 is ' +
+          'installed in node_modules/onnxruntime-web.',
+      );
+      await expect(
+        collect(workspace({ files: { [manifest]: as('1.31.1', 'Apache-2.0') } })),
+      ).rejects.toThrow('onnxruntime-web is under Apache-2.0, and ONNX_RUNTIME says MIT.');
+      await expect(collect(workspace({ files: { [manifest]: null } }))).rejects.toThrow(
+        'node_modules/onnxruntime-web/package.json cannot be read as JSON',
+      );
+      await expect(
+        collect(
+          workspace({ files: { 'node_modules/onnxruntime-web/LICENSE': MIT('Microsoft') } }),
+        ),
+      ).rejects.toThrow('onnxruntime-web 1.31.1 brings licence files of its own now.');
+    });
+
+    it('for a text of ONNX Runtime’s that is not there, or empty', async () => {
+      for (const file of ['onnxruntime.txt', 'onnxruntime-third-party-notices.txt']) {
+        await expect(
+          collect(workspace({ files: { [`tools/notices/${file}`]: null } })),
+        ).rejects.toThrow(`tools/notices/${file} is not there.`);
+        await expect(
+          collect(workspace({ files: { [`tools/notices/${file}`]: '\n \n' } })),
+        ).rejects.toThrow(`tools/notices/${file} is empty.`);
+      }
+    });
+
+    it('for a picture reader of the catalogue without a notice pinned to its files', async () => {
+      const [reader] = NOTICED_READERS;
+      const stop = `the picture reader for ja of ${READER_CATALOGUE} has no notice pinned to its files.`;
+      await expect(
+        collect(workspace(), { notices: NOTICES.filter((row) => !row.pin.reader) }),
+      ).rejects.toThrow(stop);
+      // Another file, the same file from another commit, a file more: each is read again first.
+      const [detector, ...others] = reader.parts;
+      for (const parts of [
+        [{ ...detector, sha256: '0'.repeat(64) }, ...others],
+        [{ ...detector, url: detector.url.replace(/\/resolve\/[0-9a-f]{40}\//, `/resolve/${'1'.repeat(40)}/`) }, ...others],
+        others,
+        [...reader.parts, { ...detector, id: 'ja.extra' }],
+      ]) {
+        const files = { [READER_CATALOGUE]: readerCatalogue([{ ...reader, parts }]) };
+        await expect(collect(workspace({ files }))).rejects.toThrow(stop);
+      }
+      const chinese = { ...reader, from: 'zh' };
+      await expect(
+        collect(
+          workspace({ files: { [READER_CATALOGUE]: readerCatalogue([reader, chinese]) } }),
+        ),
+      ).rejects.toThrow(`the picture reader for zh of ${READER_CATALOGUE} has no notice`);
+    });
+
+    it('for a picture reader’s notice that does not name each file it is pinned to', async () => {
+      const [reader] = NOTICED_READERS;
+      const [detector, ...others] = reader.parts;
+      const notice = `tools/notices/${NOTICES.find((row) => row.pin.reader).file}`;
+      await expect(
+        collect(workspace({ files: { [notice]: readerNotice({ ...reader, parts: others }) } })),
+      ).rejects.toThrow(
+        `${notice} does not name ${detector.url}, which NOTICES (tools/licences.mjs) pins it to.`,
+      );
+    });
+
+    it('for the catalogue of picture readers when it cannot be read, and for a reader’s notice it does not use', async () => {
+      await expect(collect(workspace({ files: { [READER_CATALOGUE]: null } }))).rejects.toThrow(
+        `${READER_CATALOGUE} cannot be read`,
+      );
+      await expect(
+        collect(workspace({ files: { [READER_CATALOGUE]: 'export const READERS = [];' } })),
+      ).rejects.toThrow(`${READER_CATALOGUE} has no PICTURE_READERS.`);
+      await expect(
+        collect(workspace({ files: { [READER_CATALOGUE]: readerCatalogue([]) } })),
+      ).rejects.toThrow('has notices for parts that are not there: Picture reader for Japanese.');
     });
 
     it('for a list larger than the main process reads', async () => {
