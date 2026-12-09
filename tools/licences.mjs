@@ -19,11 +19,11 @@
 //                twice, nested in two places, is one part.
 //   model        The models of the catalogue (electron/main/ai/catalogue.ts), which Oriel fetches when asked to.
 //                tools/package.mjs adds the models that come with a package.
-//   translation  Bergamot, the translation engine that Oriel keeps in vendor/bergamot/, then each part its binary
-//                is built from, by name, each with its text from vendor/bergamot/licences/, then the language
-//                files, which Oriel fetches when asked to (BERGAMOT below). Then ONNX Runtime Web, which runs the
-//                picture reader (ONNX_RUNTIME below), and last the picture readers of the catalogue
-//                (electron/main/translation/pictures/reader-catalogue.ts), whose files Oriel fetches when asked to.
+//   translation  What is in the package first, what Oriel fetches when asked to last. Bergamot, the translation
+//                engine that Oriel keeps in vendor/bergamot/, then each part its binary is built from, by name, each
+//                with its text from vendor/bergamot/licences/ (BERGAMOT below), then ONNX Runtime Web, which runs
+//                the picture reader (ONNX_RUNTIME below). Then Bergamot's language files, and last the picture
+//                readers of the catalogue (electron/main/translation/pictures/reader-catalogue.ts).
 //
 // A part whose text is not in its own files has it from tools/notices/, and NOTICES below pins each such part to
 // the name and the version the notice was written for: an upgrade stops the build until someone has read the
@@ -658,9 +658,9 @@ function namesIn(root, folder) {
 }
 
 /**
- * Bergamot, then the parts its binary is built from, by name, then its language files. Stops when a file of the
- * folder is not the pinned one, when the folder holds a file that is not pinned, and when a part has no text or
- * a text no part.
+ * Bergamot, then the parts its binary is built from, by name (`parts`), and its language files (`languageFiles`),
+ * which are not in the package. Stops when a file of the folder is not the pinned one, when the folder holds a
+ * file that is not pinned, and when a part has no text or a text no part.
  */
 function translationParts(root, bergamot) {
   const { folder, readme, licences, files, parts, languageFiles } = bergamot;
@@ -707,17 +707,16 @@ function translationParts(root, bergamot) {
   if (!notice) {
     fail(`tools/notices/${languageFiles.notice} is empty.`);
   }
-  return [
-    engine,
-    ...rest.sort(byName),
-    {
+  return {
+    parts: [engine, ...rest.sort(byName)],
+    languageFiles: {
       name: languageFiles.name,
       version: '',
       licence: languageFiles.licence,
       // The notice says what they are and where they come from; the licence's text follows, as Bergamot has it.
       text: `${notice}\n\n\n${engine.text}`,
     },
-  ];
+  };
 }
 
 /** A file's SHA-256 by the name it is copied as, one line each, sorted: how two lists of pins are compared. */
@@ -1002,6 +1001,7 @@ export async function collectLicences({
   ort = ORT,
 } = {}) {
   const book = noticeBook(root, notices);
+  const bergamotParts = translationParts(root, bergamot);
   const groups = {
     oriel: orielPart(root),
     platform: platformParts(root),
@@ -1009,9 +1009,11 @@ export async function collectLicences({
     design: designParts(root, book),
     engine: engineParts(root, book, engineBuild),
     model: await modelParts(root, book),
+    // What is in the package first, what is fetched when asked for last.
     translation: [
-      ...translationParts(root, bergamot),
+      ...bergamotParts.parts,
       ...onnxRuntimeParts(root, onnxRuntime, ort),
+      bergamotParts.languageFiles,
       ...(await readerParts(root, book)),
     ],
   };
