@@ -18,3 +18,16 @@ export type CheckVerdict = { readonly ok: true } | { readonly ok: false; readonl
 
 /** `null`: no verdict. The check may not run, was refused or failed, and the sentence stays as it is. */
 export type Check = (request: CheckRequest, signal: AbortSignal) => Promise<CheckVerdict | null>;
+
+/** The sentences of one page that go to the model, at most. */
+export const MAX_PAGE_CHECKS = 12;
+
+/**
+ * Which of these sentences look wrong enough to ask the model about: their places in `pairs`, in order.
+ * `pickDoubtful` of `check-rules.ts` is one. The translation service is handed it and knows no more.
+ */
+export type Doubtful = (
+  pairs: readonly { readonly source: string; readonly translation: string }[],
+  from: string,
+  to: string,
+) => readonly number[];

@@ -6,7 +6,7 @@ import type { LanguageFiles, LanguagePair, TabTranslation } from '@oriel/contrac
 
 import type { ToEngine } from '../../engines/engine-protocol';
 import type { Applied, Collected, Probe, Write } from '../../page-script/page-shapes';
-import type { Check } from '../ai/check-types';
+import type { Check, Doubtful } from '../ai/check-types';
 import type { Timers } from '../ipc/throttle';
 import type { Store } from '../store';
 
@@ -38,6 +38,11 @@ export interface Translation {
   translate(tabId: string, from: string): void;
   showOriginal(tabId: string): void;
   readonly languages: Store<readonly LanguagePair[]>;
+  /**
+   * `false` where Oriel keeps nothing on disk: no language is fetched or removed there, and "always"
+   * stays as it is.
+   */
+  readonly writable: boolean;
   download(from: string): void;
   cancel(from: string): void;
   remove(from: string): void;
@@ -57,6 +62,8 @@ export interface TranslationDeps {
   readonly script: PageScript;
   /** `null` where Oriel has no model to ask. */
   readonly check: Check | null;
+  /** Which sentences of a batch to ask the model about: `pickDoubtful` of `../ai/check-rules`. */
+  readonly doubtful: Doubtful;
   /** The languages marked "Always translate". The composition root keeps the list on disk. */
   readonly always: {
     get(): readonly string[];
