@@ -31,6 +31,7 @@ const GROUP_TITLES: Readonly<Record<LicenceGroupId, string>> = {
   design: 'Fonts and icons',
   engine: 'The language model’s engine',
   model: 'The language model',
+  translation: 'Translation',
 };
 
 /** What the page knows of one part's licence text. A part the person has not opened yet has none of these. */

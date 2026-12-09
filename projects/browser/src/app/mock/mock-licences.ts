@@ -48,6 +48,14 @@ export const MOCK_LICENCES: LicenceList = {
       id: 'model',
       entries: [{ id: 'model-1', name: 'Gemma 4 E4B', version: '', licence: 'Apache-2.0' }],
     },
+    {
+      id: 'translation',
+      entries: [
+        { id: 'translation-1', name: 'Bergamot', version: 'v0.6.0', licence: 'MPL-2.0' },
+        { id: 'translation-2', name: 'Marian', version: '', licence: 'MIT' },
+        { id: 'translation-3', name: 'Language files', version: '', licence: 'MPL-2.0' },
+      ],
+    },
   ],
   credits: true,
 };
