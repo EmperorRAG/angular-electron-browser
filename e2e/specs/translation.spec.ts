@@ -443,6 +443,7 @@ test.describe('page translation', () => {
       h1: 'hello、world。',
       '#cat': 'cat、hello、world。',
       '#again': 'hello、hello、cat。',
+      '#more': 'world、cat、hello。',
     };
     expect(await textsOf(page, translated)).toEqual(translated);
     expect(await langOf(page)).toBe('en');
@@ -573,7 +574,7 @@ test.describe('page translation', () => {
   test.describe('a download that takes its time', () => {
     test.use({ packs: 'slow' });
 
-    test('shows its progress, and Cancel offers the page again', async ({ app, ui, profile }) => {
+    test('shows its progress, and Cancel offers the page again', async ({ app, ui }) => {
       await load(app, ui, TRANSLATE.german);
       await pressInPopup(ui, /^Download German \(.+\) and translate$/);
       await expect.poll(() => phaseOf(ui)).toBe('fetching');
@@ -585,7 +586,11 @@ test.describe('page translation', () => {
       await untilPhase(ui, 'offered');
       await expect(await showPopup(ui)).toContainText('This page is in German.');
       expect((await filesOf(ui, 'de'))?.kind).toBe('absent');
-      expect(packedFilesOf(profile)).toEqual([]);
+      await expect(
+        (await showPopup(ui)).getByRole('button', {
+          name: /^Download German \(.+\) and translate$/,
+        }),
+      ).toBeVisible();
     });
   });
 });

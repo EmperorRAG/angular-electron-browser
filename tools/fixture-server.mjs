@@ -366,12 +366,12 @@ const TRANSLATE = {
     'Hallo Welt',
     '<p id="plain">Das Haus ist klein.</p><p id="more">Heute ist die Katze ein Hund.</p>',
   ),
-  // Japanese without `lang`: told by its kana, 20 of 26 letters. Translated: "hello、world。",
-  // "cat、hello、world。", "hello、hello、cat。".
+  // Japanese without `lang`: told by its kana, 25 of 34 letters. Translated: "hello、world。",
+  // "cat、hello、world。", "hello、hello、cat。", "world、cat、hello。".
   '/translate/japanese': pageIn(
     null,
     'こんにちは、世界。',
-    '<p id="cat">猫、こんにちは、世界。</p><p id="again">こんにちは、こんにちは、猫。</p>',
+    '<p id="cat">猫、こんにちは、世界。</p><p id="again">こんにちは、こんにちは、猫。</p><p id="more">世界、猫、こんにちは。</p>',
   ),
   // 49 blocks, each with `langsam`: one batch after the other, each 1.5 seconds. "Hallo Welt, langsam"
   // becomes "hello world, langsam" and "Seite 7: das Haus ist langsam." "page 7: the house is langsam."
