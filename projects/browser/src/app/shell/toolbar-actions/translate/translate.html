@@ -1,0 +1,79 @@
+@if (shown()) {
+  <button
+    #button
+    matIconButton
+    type="button"
+    cdkOverlayOrigin
+    #origin="cdkOverlayOrigin"
+    aria-haspopup="dialog"
+    oriToolbarAction="Translate this page"
+    [tooltipPosition]="side()"
+    [attr.aria-expanded]="open()"
+    (click)="show()"
+  >
+    <mat-icon svgIcon="ori:translate" aria-hidden="true" />
+  </button>
+  <ng-template
+    [cdkConnectedOverlay]="popup"
+    [cdkConnectedOverlayOrigin]="origin"
+    [cdkConnectedOverlayOpen]="open()"
+    (backdropClick)="open.set(false)"
+    (detach)="closed()"
+  >
+    @let shows = view();
+    <ori-toolbar-popup [labelledBy]="titleId">
+      <!--
+        Where the popup has no control, focus goes to its heading when it opens, so that it is inside the dialog
+        and its words are read from the top (WAI-ARIA's dialog pattern).
+      -->
+      <h2
+        #title
+        class="translate__title"
+        tabindex="-1"
+        [id]="titleId"
+        [attr.cdkFocusInitial]="shows.buttons.length ? null : ''"
+      >
+        Translate this page
+      </h2>
+      <!--
+        Not a live region: how far a translation has got is read when the person comes to it. A change of phase
+        is said once, through the announcer.
+      -->
+      @for (line of shows.lines; track $index) {
+        <p class="translate__line">{{ line }}</p>
+      }
+      @if (shows.progress; as progress) {
+        <mat-progress-bar
+          class="translate__progress"
+          mode="determinate"
+          [value]="progress.percent"
+          [attr.aria-label]="progress.label"
+          [attr.aria-valuetext]="progress.valueText"
+        />
+      }
+      @if (shows.always; as always) {
+        <mat-checkbox
+          class="translate__always"
+          [formField]="alwaysForm.always"
+          (change)="setAlways(always.from, $event)"
+        >
+          {{ always.label }}
+        </mat-checkbox>
+      }
+      @if (shows.buttons.length) {
+        <div class="translate__actions">
+          @for (button of shows.buttons; track button.label) {
+            <button
+              type="button"
+              [matButton]="button.look"
+              [attr.cdkFocusInitial]="$first ? '' : null"
+              (click)="send(button)"
+            >
+              {{ button.label }}
+            </button>
+          }
+        </div>
+      }
+    </ori-toolbar-popup>
+  </ng-template>
+}
