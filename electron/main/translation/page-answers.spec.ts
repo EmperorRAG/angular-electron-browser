@@ -366,6 +366,11 @@ describe('readPictureUrl', () => {
         `${base}${' '.repeat(10)}${'x'.repeat(PICTURE_LIMITS.urlLength - base.length - 10)}`,
       ),
     ).toBeNull();
+    // An address past the length is refused before it is parsed, also when the parser would write it shorter.
+    const dots = `${base}${'./'.repeat(10)}${'x'.repeat(PICTURE_LIMITS.urlLength - base.length - 18)}`;
+    expect(dots.length).toBe(PICTURE_LIMITS.urlLength + 2);
+    expect(new URL(dots).href.length).toBeLessThan(PICTURE_LIMITS.urlLength);
+    expect(readPictureUrl(dots)).toBeNull();
   });
 
   it('refuses what is not a string', () => {
@@ -419,6 +424,8 @@ describe('readPictureList', () => {
       expect(readPictureList(list([{ ...img(1), kind }])), String(kind)).toBeNull();
     }
     expect(readPictureList(list([{ ...canvas(1), url: 'https://pics.test/1.png' }]))).toBeNull();
+    // Also when the picture has no address.
+    expect(readPictureList(list([{ ...img(1, null), kind: 'video' }]))).toBeNull();
   });
 
   it('refuses a picture whose address is not one main may be given', () => {
@@ -586,7 +593,7 @@ describe('readPixels', () => {
         readPixels({ ok: true, width: bad, height: 1, data: dataUrl(pngBytes(1, 1)) }),
       ).toBeNull();
     }
-    // A header that says a size past 2^31 is read as the number it is, never as a negative one.
+    // A header that says a size past 2^31 is refused too.
     expect(readPixels(pixelsOf(1, 1, dataUrl(pngBytes(0x80000001, 1))))).toBeNull();
   });
 
