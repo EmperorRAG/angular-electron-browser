@@ -39,6 +39,8 @@ import type { ReaderFiles, ReaderPart, Readers, ReaderSpec } from './types';
 
 /** `O_NOFOLLOW` where the system has it. Windows has none; there the store's `lstat`s have to do. */
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
+/** How much of a file is read, and hashed, at a time. */
+const READ_BYTES = 4 * 1024 * 1024;
 
 export interface ReadersDeps {
   /** The readers Oriel offers: `PICTURE_READERS`, or the tests' catalogue (`reader-source.ts`). */
@@ -96,7 +98,8 @@ export function sameReader(one: PictureReader, other: PictureReader): boolean {
  * pin. `null` when it cannot be read so; `'wrong'` when it was read whole and is not the pinned file.
  *
  * The hash is what holds the bytes to the pin: whatever happens to the file while it is read, what is handed on
- * is what hashed. The look at its size only spares reading a file that cannot be the pinned one.
+ * is what hashed. The look at its size only spares reading a file that cannot be the pinned one. It is hashed a
+ * piece at a time as it is read, so that main is never held up for long: 160 MB take about 50 ms to hash.
  */
 async function readPinned(file: string, part: ReaderPart): Promise<Uint8Array | 'wrong' | null> {
   let handle: FileHandle;
@@ -111,14 +114,21 @@ async function readPinned(file: string, part: ReaderPart): Promise<Uint8Array | 
       return null;
     }
     const bytes = new Uint8Array(part.sizeBytes);
+    const hash = createHash('sha256');
     for (let at = 0; at < bytes.length;) {
-      const { bytesRead } = await handle.read(bytes, at, bytes.length - at, at);
+      const { bytesRead } = await handle.read(
+        bytes,
+        at,
+        Math.min(READ_BYTES, bytes.length - at),
+        at,
+      );
       if (bytesRead <= 0) {
         return null;
       }
+      hash.update(bytes.subarray(at, at + bytesRead));
       at += bytesRead;
     }
-    return createHash('sha256').update(bytes).digest('hex') === part.sha256 ? bytes : 'wrong';
+    return hash.digest('hex') === part.sha256 ? bytes : 'wrong';
   } catch {
     return null;
   } finally {

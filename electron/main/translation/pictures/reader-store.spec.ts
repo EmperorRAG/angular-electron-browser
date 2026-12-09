@@ -558,6 +558,23 @@ describe('files', () => {
     expect(await readers.files('de')).toBeNull();
   });
 
+  it('reads and hashes a file larger than one piece of its reading whole', async () => {
+    // Three pieces of four MiB, the last of them short.
+    const encoder = made('zh', 'encoder', 7);
+    const large = bytesOf(7, 9 * 1024 * 1024 + 123);
+    byUrl.set(encoder.part.url, large);
+    const parts = READER_KINDS.map((each, index) =>
+      each === 'encoder'
+        ? { ...encoder.part, sizeBytes: large.length, sha256: sha(large) }
+        : made('zh', each, 20 + index).part,
+    );
+    const readers = readersWith({ specs: [{ from: 'zh', parts }] });
+    readers.download('zh');
+    await until(readers, 'zh', kind('ready'));
+    const files = await readers.files('zh');
+    expect(same(files?.encoder, large)).toBe(true);
+  });
+
   it('answers nothing for a reader that is not ready, and looks into none of its files', async () => {
     const detector = at(JAPANESE, 0);
     mkdirSync(folder, { recursive: true });
