@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NO_TRANSLATION, type TabsState, type TabState } from '@oriel/contract';
+import { NO_PICTURES, NO_TRANSLATION, type TabsState, type TabState } from '@oriel/contract';
 import { keptOfTabs } from './kept-tabs';
 
 const tab = (id: string, extra: Partial<TabState> = {}): TabState => ({
@@ -20,6 +20,7 @@ const tab = (id: string, extra: Partial<TabState> = {}): TabState => ({
   find: null,
   blockedPopups: 0,
   translation: NO_TRANSLATION,
+  pictures: NO_PICTURES,
   ...extra,
 });
 const state = (
@@ -65,6 +66,10 @@ describe('keptOfTabs', () => {
     [
       'a translation on its way',
       { translation: { ...NO_TRANSLATION, phase: 'working', from: 'de', done: 3, total: 40 } },
+    ],
+    [
+      'pictures being read',
+      { pictures: { ...NO_PICTURES, phase: 'working', from: 'ja', done: 2, total: 12, lines: 5 } },
     ],
   ])('does not change with %s', (_what, extra) => {
     expect(keptOfTabs(state([tab('a', extra), tab('b')]))).toBe(keptOfTabs(BASE));
