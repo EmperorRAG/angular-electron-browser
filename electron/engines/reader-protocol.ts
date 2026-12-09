@@ -106,7 +106,7 @@ function hasOnly(value: Readonly<Record<string, unknown>>, keys: readonly string
   return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 }
 
-/** A whole number from `min` to `max`, both included, that a double holds exactly. */
+/** A whole number of at least `min` and at most `max` that a double holds exactly. */
 function isWhole(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
 }
