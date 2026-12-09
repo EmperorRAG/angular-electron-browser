@@ -180,8 +180,8 @@ const NOT_IN_CHECK = /[\u{0}-\u{1F}\u{7F}-\u{9F}\u{2028}\u{2029}]/u;
 export function isCheckText(value: unknown): value is string {
   return (
     typeof value === 'string' &&
-    value.length > 0 &&
     value.length <= MAX_CHECK_LENGTH &&
+    // Not blank, which an empty text is too: this rule is also the least of "one to `MAX_CHECK_LENGTH`".
     value.trim() !== '' &&
     !NOT_IN_CHECK.test(value)
   );

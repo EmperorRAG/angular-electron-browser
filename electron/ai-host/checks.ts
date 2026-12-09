@@ -70,7 +70,13 @@ export function checkTurns(task: CheckTask): readonly [system: Turn, user: Turn]
   ];
 }
 
-/** The form of a verdict, in the subset `schema.ts` takes: `{"ok": true}`, or `{"ok": false, "better": …}`. */
+/**
+ * The form of a verdict, in the subset `schema.ts` takes: `{"ok": true}`, or `{"ok": false, "better": …}`.
+ *
+ * `additionalProperties: false` says what leaving it out says: `schema.ts` and the engine library's grammar
+ * both read an object without it as having the properties named and no others. It is written out so that the
+ * form says "nothing else" where it is read; `readVerdict` refuses any other property all the same.
+ */
 export const CHECK_SCHEMA: Schema = {
   oneOf: [
     {
@@ -119,6 +125,9 @@ export function readVerdict(text: string): Verdict | null {
   } catch {
     return null;
   }
+  // `null` and every other JSON value that is no object (a list, a text, a number, a yes or no) have no `ok`
+  // of their own, so the rules below would say no to them as well. This one stays for `null`, whose `ok` cannot
+  // even be asked for, and so that what is read below is known to be an object.
   if (!isRecord(value)) {
     return null;
   }
