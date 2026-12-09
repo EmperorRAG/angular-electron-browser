@@ -9,6 +9,8 @@
     <ori-zoom-action [percent]="tab.zoomPercent" [(showing)]="zoomShowing" />
   }
   @if (tab.content.kind === 'web') {
+    <!-- There for every web page, also while its button is not: it carries out "Translate page…". -->
+    <ori-translate-action [tab]="tab" [shown]="fit().translate" [(showing)]="translateShowing" />
     <ori-bookmark-star [tab]="tab" />
   }
 }

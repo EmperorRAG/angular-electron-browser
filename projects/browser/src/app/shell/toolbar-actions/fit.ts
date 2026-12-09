@@ -3,6 +3,7 @@ export interface ActionsWanted {
   readonly question: boolean;
   readonly popups: boolean;
   readonly zoom: boolean;
+  readonly translate: boolean;
   readonly star: boolean;
   readonly downloads: boolean;
   readonly private: boolean;
@@ -11,6 +12,7 @@ export interface ActionsWanted {
 /** What is left of the actions that can make room for the address bar. */
 export interface ActionsFit {
   readonly zoom: boolean;
+  readonly translate: boolean;
   readonly downloads: boolean;
   /** The private window's label shows its word, not only its icon. */
   readonly privateWord: boolean;
@@ -19,6 +21,7 @@ export interface ActionsFit {
 /** An action that must stay because its popup is open: the popup hangs from it and gives focus back to it. */
 export interface ActionsPinned {
   readonly zoom: boolean;
+  readonly translate: boolean;
   readonly downloads: boolean;
 }
 
@@ -38,6 +41,7 @@ function widthOf(wanted: ActionsWanted, fit: ActionsFit): number {
     wanted.question ? BUTTON : 0,
     wanted.popups ? BUTTON : 0,
     fit.zoom ? ZOOM : 0,
+    fit.translate ? BUTTON : 0,
     wanted.star ? BUTTON : 0,
     fit.downloads ? BUTTON : 0,
     wanted.private ? (fit.privateWord ? PRIVATE_LABEL : BUTTON) : 0,
@@ -53,7 +57,9 @@ function widthOf(wanted: ActionsWanted, fit: ActionsFit): number {
  * (then everything shows). What makes room, in this order, each only if the one before was not enough:
  * 1. the word "Private" (its icon stays, and so does its text for assistive technology),
  * 2. the Downloads button (the Oriel menu and the shortcut still open the downloads),
- * 3. the zoom button (the Oriel menu shows the percentage and steps it).
+ * 3. the zoom button (the Oriel menu shows the percentage and steps it),
+ * 4. the Translate button ("Translate page…" in the Oriel menu opens its popup, which brings the button back
+ *    for as long as it is open). It goes last: it is the only sign that a page could be, or has been, translated.
  * A waiting question, blocked pop-ups, the bookmark star and the Oriel menu never make room: each is the only
  * way to what it does.
  */
@@ -64,6 +70,7 @@ export function fitActions(
 ): ActionsFit {
   let fit: ActionsFit = {
     zoom: wanted.zoom,
+    translate: wanted.translate,
     downloads: wanted.downloads,
     privateWord: wanted.private,
   };
@@ -74,6 +81,7 @@ export function fitActions(
     (from) => ({ ...from, privateWord: false }),
     (from) => (pinned.downloads ? from : { ...from, downloads: false }),
     (from) => (pinned.zoom ? from : { ...from, zoom: false }),
+    (from) => (pinned.translate ? from : { ...from, translate: false }),
   ];
   for (const step of yields) {
     if (widthOf(wanted, fit) + ADDRESS <= room) {

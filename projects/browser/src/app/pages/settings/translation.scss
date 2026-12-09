@@ -1,0 +1,99 @@
+@use './settings';
+
+:host {
+  display: block;
+}
+
+// The name of the list, as a setting's name, and under it what a private window cannot do. It sits under the
+// switch above, on the same surface, with the rule that parts the rows of a list.
+.languages {
+  @include settings.row;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding-block-end: 4px;
+  border-top: 1px solid var(--mat-sys-outline-variant);
+}
+
+.languages__label {
+  @include settings.label;
+}
+
+.languages__note {
+  @include settings.hint;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+// A language's words, then its button, which moves to a line of its own in a narrow window, then "Always
+// translate" on a line of its own.
+.language {
+  @include settings.row;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  border-top: 1px solid var(--mat-sys-outline-variant);
+}
+
+.language__text {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.language__name {
+  @include settings.focus-ring;
+  margin: 0;
+  font: var(--mat-sys-title-small);
+  color: var(--mat-sys-on-surface);
+  overflow-wrap: anywhere;
+}
+
+// Size and state on one line, kept apart by a dot that is there only for the eye: a screen reader reads each
+// fact with its name.
+.language__facts {
+  @include settings.hint;
+  display: flex;
+  flex-wrap: wrap;
+
+  dd {
+    display: inline;
+    margin: 0;
+  }
+
+  div + div::before {
+    content: '\00b7' / '';
+    margin-inline: 8px;
+  }
+}
+
+.language__reason {
+  @include settings.hint;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  color: var(--mat-sys-error);
+
+  mat-icon {
+    flex: none;
+    width: 20px;
+    height: 20px;
+  }
+}
+
+.language__action {
+  flex: none;
+}
+
+// On a line of its own, its box lined up with the text above: Material draws the box inside a state layer 11px
+// wider on each side.
+.language__always {
+  flex: 1 0 100%;
+  margin-inline-start: -11px;
+}

@@ -1,7 +1,7 @@
 // States of the Settings page (oriel://settings) for tools/a11y-browser.mjs: the page as it opens, its form with
 // problems showing, its lists open, its site permissions empty and after an answer is forgotten, and its
 // on-device AI section: the one model in each of its states, several models to choose from, and files of the
-// person's own.
+// person's own; and its Translation section: the languages in each of their states, and a private window.
 // How to add a state: tools/README.md.
 //
 // Settings is one of Oriel's own pages, with its own <main> and <h1>, so no state here skips a rule.
@@ -110,6 +110,37 @@ const several = (name, options, proof) => ({
   name: `on-device AI, ${name}`,
   viewport: options.viewport,
   steps: (page, mock) => openModels(page, mock, options),
+  proof,
+});
+
+/** The Translation section of the page on show. */
+const TRANSLATION = `${PAGE} [aria-labelledby$="-translation"][role="group"]`;
+/** German's files (24 MB) and Japanese's (46 MB), where each stands, and whether each is always translated. */
+const language = (from, files, always = false) => ({
+  from,
+  to: 'en',
+  sizeBytes: from === 'de' ? 24_000_000 : 46_000_000,
+  files,
+  always,
+});
+
+/**
+ * Opens Settings at its Translation section (oriel://settings/translation) with German's and Japanese's files
+ * where they are given, and the settings changed as given. The address brings the section into view, in the
+ * smallest window too.
+ */
+async function openTranslation(page, mock, { de, ja, canChange = true, settings = {} }) {
+  await mock.set('languages', { pairs: [de, ja], canChange });
+  await mock.set('settings', { ...(await mock.slice('settings')), ...settings });
+  await mock.invoke('tab:new', { url: 'oriel://settings/translation' });
+  await page.waitForSelector(`${PAGE} h1`);
+}
+
+/** A state of the section: `options` as `openTranslation` takes them, and a viewport. */
+const translation = (name, options, proof) => ({
+  name: `translation, ${name}`,
+  viewport: options.viewport,
+  steps: (page, mock) => openTranslation(page, mock, options),
   proof,
 });
 
@@ -520,6 +551,67 @@ export const STATES = [
       viewport: { width: 480, height: 360 },
     },
     `${AI} >> role=button[name="Cancel ${OWN.name}"]`,
+  ),
+  translation(
+    'nothing downloaded',
+    { de: language('de', { kind: 'absent' }), ja: language('ja', { kind: 'absent' }) },
+    `${PAGE} h2[id$="-translation"]:focus-visible`,
+  ),
+  translation(
+    'one language downloading, the other on the computer and always translated',
+    {
+      de: language('de', { kind: 'downloading', receivedBytes: 9_700_000 }),
+      ja: language('ja', { kind: 'ready' }, true),
+    },
+    `${TRANSLATION} >> role=button[name="Cancel download of German"]`,
+  ),
+  translation(
+    'a download that failed',
+    {
+      de: language('de', { kind: 'failed', reason: 'space' }),
+      ja: language('ja', { kind: 'absent' }),
+    },
+    `${TRANSLATION} >> text="The disk has too little free space for the files."`,
+  ),
+  {
+    name: 'translation, asking before a language is removed',
+    steps: async (page, mock) => {
+      await openTranslation(page, mock, {
+        de: language('de', { kind: 'ready' }),
+        ja: language('ja', { kind: 'absent' }),
+      });
+      await page.locator(TRANSLATION).getByRole('button', { name: 'Remove German' }).click();
+    },
+    proof: 'role=alertdialog[name="Remove German?"]',
+  },
+  translation(
+    'in a private window',
+    {
+      de: language('de', { kind: 'ready' }, true),
+      ja: language('ja', { kind: 'failed', reason: 'network' }),
+      canChange: false,
+    },
+    `${TRANSLATION} >> text="Languages cannot be changed from a private window."`,
+  ),
+  translation(
+    'both switches on',
+    {
+      de: language('de', { kind: 'ready' }),
+      ja: language('ja', { kind: 'absent' }),
+      settings: { translationOffer: true, translationCheck: true },
+    },
+    `${TRANSLATION} >> role=switch[name="Check translations with the model on this computer"][checked]`,
+  ),
+  // The longest lines and every kind of row at once, in the smallest window Oriel allows.
+  translation(
+    'every kind of row, in the smallest window',
+    {
+      de: language('de', { kind: 'failed', reason: 'mismatch' }, true),
+      ja: language('ja', { kind: 'downloading', receivedBytes: 23_000_000 }),
+      settings: { translationCheck: true },
+      viewport: { width: 480, height: 360 },
+    },
+    `${TRANSLATION} >> role=button[name="Cancel download of Japanese"]`,
   ),
   {
     name: 'versions that could not be read',

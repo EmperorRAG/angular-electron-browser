@@ -434,4 +434,150 @@ describe('restore', () => {
       expect(await script.restore(fakeDoor(() => answer).door, 'tok'), String(answer)).toBe(false);
     }
   });
+
+  /** A door that gives `unitsACall` new units on each `collect`, its ids only growing, as the script's do. */
+  function growingPage() {
+    let next = 0;
+    return fakeDoor((code) =>
+      code.includes('.collect(')
+        ? collected(
+            Array.from({ length: PAGE_LIMITS.unitsACall }, () => {
+              next += 1;
+              return unit(next, 'x');
+            }),
+          )
+        : true,
+    ).door;
+  }
+
+  it('lets a document be read whole again after a restore', async () => {
+    const { script } = setup();
+    const page = growingPage();
+    const calls = PAGE_LIMITS.unitsADocument / PAGE_LIMITS.unitsACall;
+    for (let call = 0; call < calls; call += 1) {
+      await script.collect(page, 'tok', 'de');
+    }
+    expect(await script.collect(page, 'tok', 'de')).toEqual({
+      units: [],
+      done: true,
+      partial: true,
+    });
+    expect(await script.restore(page, 'tok')).toBe(true);
+    for (let call = 0; call < calls; call += 1) {
+      const got = await script.collect(page, 'tok', 'de');
+      expect(got?.units).toHaveLength(PAGE_LIMITS.unitsACall);
+      expect(got?.partial).toBe(false);
+    }
+  });
+
+  it('sends no write for a unit read before a restore', async () => {
+    const { script } = setup();
+    await script.collect(fakeDoor(() => collected([unit(1, 'Hallo')])).door, 'tok', 'de');
+    expect(await script.restore(fakeDoor(() => true).door, 'tok')).toBe(true);
+    const { door, codes } = fakeDoor(() => ({ written: 1, lost: 0 }));
+    expect(await script.apply(door, 'tok', [{ id: 1, texts: ['Hello'] }])).toEqual({
+      written: 0,
+      lost: 0,
+    });
+    expect(codes).toEqual([]);
+    // What the document gives after the restore is written as before.
+    await script.collect(fakeDoor(() => collected([unit(2, 'Welt')])).door, 'tok', 'de');
+    expect(await script.apply(door, 'tok', [{ id: 2, texts: ['World'] }])).toEqual({
+      written: 1,
+      lost: 0,
+    });
+    expect(codes).toHaveLength(1);
+  });
+
+  it('keeps what was read when the restore did not answer true', async () => {
+    const { script, clock } = setup();
+    await script.collect(fakeDoor(() => collected([unit(1, 'Hallo')])).door, 'tok', 'de');
+    expect(await script.restore(fakeDoor(() => false).door, 'tok')).toBe(false);
+    expect(await script.restore(fakeDoor(() => null).door, 'tok')).toBe(false);
+    expect(await script.restore({ run: () => Promise.reject(new Error('gone')) }, 'tok')).toBe(
+      false,
+    );
+    const late = script.restore({ run: () => new Promise(() => undefined) }, 'tok');
+    await settle();
+    clock.fire();
+    expect(await late).toBe(false);
+    const { door, codes } = fakeDoor(() => ({ written: 1, lost: 0 }));
+    expect(await script.apply(door, 'tok', [{ id: 1, texts: ['Hello'] }])).toEqual({
+      written: 1,
+      lost: 0,
+    });
+    expect(codes).toHaveLength(1);
+  });
+
+  it('forgets only the document it restored', async () => {
+    const { script } = setup();
+    const gave = fakeDoor(() => collected([unit(1, 'Hallo')])).door;
+    await script.collect(gave, 'one', 'de');
+    await script.collect(gave, 'two', 'de');
+    await script.restore(fakeDoor(() => true).door, 'one');
+    const { door, codes } = fakeDoor(() => ({ written: 1, lost: 0 }));
+    await script.apply(door, 'one', [{ id: 1, texts: ['Hello'] }]);
+    await script.apply(door, 'two', [{ id: 1, texts: ['Hello'] }]);
+    expect(codes.map((code) => code.includes('"two"'))).toEqual([true]);
+  });
+});
+
+describe('a door into a document that has gone', () => {
+  /** S2's door: an async function that throws once its document has gone, so every call rejects. */
+  const gone: PageDoor = {
+    run: async () => {
+      await Promise.resolve();
+      throw new Error('The page has gone.');
+    },
+  };
+
+  it('answers null, or false, to every call, and leaves no promise unhandled', async () => {
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', note);
+    try {
+      const { script, clock } = setup();
+      await script.collect(fakeDoor(() => collected([unit(1, 'Hallo')])).door, 'tok', 'de');
+      expect(await script.probe(gone, 'tok')).toBeNull();
+      expect(await script.collect(gone, 'tok', 'de')).toBeNull();
+      expect(await script.apply(gone, 'tok', [{ id: 1, texts: ['Hello'] }])).toBeNull();
+      expect(await script.restore(gone, 'tok')).toBe(false);
+      expect(clock.delays()).toEqual([]);
+      await settle();
+      await settle();
+    } finally {
+      process.off('unhandledRejection', note);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
+  it('answers null when the document goes after the time is up', async () => {
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', note);
+    try {
+      const { script, clock } = setup();
+      let fail: (error: Error) => void = () => undefined;
+      const door: PageDoor = {
+        run: () =>
+          new Promise((_resolve, reject) => {
+            fail = reject;
+          }),
+      };
+      const probe = script.probe(door, 'tok');
+      await settle();
+      clock.fire();
+      expect(await probe).toBeNull();
+      fail(new Error('WebFrame was removed before script could run'));
+      await settle();
+      await settle();
+    } finally {
+      process.off('unhandledRejection', note);
+    }
+    expect(unhandled).toEqual([]);
+  });
 });

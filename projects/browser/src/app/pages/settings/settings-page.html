@@ -160,6 +160,35 @@
       />
     </div>
   </section>
+
+  <!-- After On-device AI: its last switch hands translations to the model that section sets up. -->
+  <section class="page-section">
+    <!-- Focus waits on the heading when the last language leaves the list with it. -->
+    <h2
+      #heading
+      #translationHeading
+      class="page-section__title"
+      tabindex="-1"
+      [id]="uid + '-translation'"
+    >
+      Translation
+    </h2>
+    <div class="page-list" role="group" [attr.aria-labelledby]="uid + '-translation'">
+      <ori-settings-switch
+        label="Offer to translate pages"
+        [field]="settingsForm.translationOffer"
+        (changed)="commit('translationOffer')"
+      />
+      <ori-translation-languages [otherwise]="translationHeading" />
+      <ori-settings-switch
+        class="settings__after-list"
+        label="Check translations with the model on this computer"
+        [hint]="text.translationCheck"
+        [field]="settingsForm.translationCheck"
+        (changed)="commit('translationCheck')"
+      />
+    </div>
+  </section>
 </form>
 
 <section class="page-section">
