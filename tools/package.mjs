@@ -296,6 +296,7 @@ const SMOKE_TRANSLATION_FAILED = /^oriel:smoke:translation-failed ([a-z]+)$/;
  * `oriel:smoke:page-script 23900`.
  */
 const SMOKE_PAGE_SCRIPT = /^oriel:smoke:page-script (\d+)$/;
+const SMOKE_PAGE_SCRIPT_FAILED = 'oriel:smoke:page-script-failed';
 
 function fail(message) {
   console.error(`package: ${message}`);
@@ -810,25 +811,35 @@ function checkStaged(staged) {
       problems.push(`${file} is native code that is not the engine's`);
     }
   }
-  // Every bundle beside main.js, and the translation engine's view: its four files and nothing else.
-  for (const name of BUNDLES) {
-    if (!staged.has(`electron/${name}`)) {
-      problems.push(`electron/${name} is not staged`);
-    }
+  problems.push(...bundleProblems(staged));
+  if (problems.length) {
+    fail(`the files staged in ${STAGE} must not ship.${list(problems)}`);
   }
+}
+
+/**
+ * What is wrong with the bundles and the translation engine's view as staged, in words. Every bundle must be
+ * beside main.js, and the view's four files in their folder with nothing else. Mozilla's script and binary must
+ * be as BERGAMOT pins them: the build's list of licences was written for those bytes, and the script is no
+ * bundle of Oriel's that a build may change.
+ */
+function bundleProblems(staged) {
+  const problems = [];
   const engines = `${ENGINES_STAGED}/`;
-  for (const name of ENGINE_VIEW_FILES) {
-    if (!staged.has(`${engines}${name}`)) {
-      problems.push(`${engines}${name} is not staged`);
+  const expected = [
+    ...BUNDLES.map((name) => `electron/${name}`),
+    ...ENGINE_VIEW_FILES.map((name) => `${engines}${name}`),
+  ];
+  for (const file of expected) {
+    if (!staged.has(file)) {
+      problems.push(`${file} is not staged`);
     }
   }
   for (const file of staged.keys()) {
-    if (file.startsWith(engines) && !ENGINE_VIEW_FILES.includes(file.slice(engines.length))) {
+    if (file.startsWith(engines) && !expected.includes(file)) {
       problems.push(`${file} is staged with the engine's view and is not one of its files`);
     }
   }
-  // Mozilla's script and binary ship as BERGAMOT pins them: the build's list of licences was written for those
-  // bytes, and the script is no bundle of Oriel's that a build could have changed.
   for (const pin of BERGAMOT.files) {
     const bytes = staged.get(`${engines}${pin.file}`);
     if (bytes && (bytes.length !== pin.bytes || sha256(bytes) !== pin.sha256)) {
@@ -837,9 +848,7 @@ function checkStaged(staged) {
       );
     }
   }
-  if (problems.length) {
-    fail(`the files staged in ${STAGE} must not ship.${list(problems)}`);
-  }
+  return problems;
 }
 
 /** Returns the folder the app was written to: release/Oriel-<platform>-<arch>. */
@@ -1399,7 +1408,9 @@ function translationProblem(lines, pageScriptBytes) {
   }
   const read = lines.map((line) => SMOKE_PAGE_SCRIPT.exec(line)?.[1]).find(Boolean);
   if (read === undefined) {
-    return `the app read no page script from the archive (no oriel:smoke:page-script <bytes>)`;
+    return lines.includes(SMOKE_PAGE_SCRIPT_FAILED)
+      ? `main could not read the page script from the archive (${SMOKE_PAGE_SCRIPT_FAILED})`
+      : 'the app said nothing of the page script (no oriel:smoke:page-script <bytes>)';
   }
   if (Number(read) !== pageScriptBytes) {
     return `the app read ${read} bytes of the page script from the archive, and ${pageScriptBytes} were staged`;

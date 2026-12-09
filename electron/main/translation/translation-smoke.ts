@@ -132,10 +132,10 @@ export function startEngineOnce(deps: TranslationSmokeDeps): Promise<EngineSmoke
   });
 }
 
-/** The size of a text in UTF-8, as it lies in a file. */
-const utf8Bytes = (text: string): number => new TextEncoder().encode(text).byteLength;
-
-/** The line about the page script: its size as read, or that it could not be read. Never rejects. */
+/**
+ * The line about the page script: its size in UTF-8 as read, which is the file's, or that it could not be read.
+ * Never rejects.
+ */
 export async function pageScriptLine(pageScript: () => Promise<string | null>): Promise<string> {
   let text: string | null;
   try {
@@ -143,7 +143,9 @@ export async function pageScriptLine(pageScript: () => Promise<string | null>): 
   } catch {
     text = null;
   }
-  return text === null ? SMOKE_PAGE_SCRIPT_FAILED : `${SMOKE_PAGE_SCRIPT} ${utf8Bytes(text)}`;
+  return text === null
+    ? SMOKE_PAGE_SCRIPT_FAILED
+    : `${SMOKE_PAGE_SCRIPT} ${Buffer.byteLength(text, 'utf8')}`;
 }
 
 /** Both lines of translation's part of the smoke start, the engine's first. Never rejects. */
