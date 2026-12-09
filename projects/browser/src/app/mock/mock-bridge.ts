@@ -32,9 +32,13 @@ import {
   type InvokeArg,
   type InvokeChannel,
   type InvokeResult,
+  type LanguageFiles,
+  type LanguagePair,
+  type LanguagesState,
   moveBookmark,
   moveItem,
   NEW_TAB_URL,
+  NO_TRANSLATION,
   type OrielBridge,
   type OriBookmark,
   parseInternalUrl,
@@ -50,6 +54,7 @@ import {
   type Snapshot,
   type TabContent,
   type TabState,
+  type TabTranslation,
   updateBookmark,
   type WindowState,
 } from '@oriel/contract';
@@ -149,6 +154,30 @@ export function mockAi(status: AiStatus, model: AiModel | null = MOCK_MODEL): Ai
     : { models: [], chosen: null, picked: null, active: null, canAdd: false };
 }
 
+/**
+ * The `languages` slice the mock starts with: the two languages Oriel translates into English, neither of them on
+ * this computer, in a window that may fetch them.
+ */
+export const MOCK_LANGUAGES: LanguagesState = {
+  pairs: [
+    { from: 'de', to: 'en', sizeBytes: 23_917_889, files: { kind: 'absent' }, always: false },
+    { from: 'ja', to: 'en', sizeBytes: 45_905_120, files: { kind: 'absent' }, always: false },
+  ],
+  canChange: true,
+};
+
+/** How many blocks the mock "finds" on a page it translates. */
+const BLOCKS = 12;
+
+/** A tab's translation once the mock has translated its page from `from`. */
+export const mockTranslated = (from: string): TabTranslation => ({
+  ...NO_TRANSLATION,
+  phase: 'translated',
+  from,
+  done: BLOCKS,
+  total: BLOCKS,
+});
+
 /** Whether a model's file is being fetched, or waits to be. */
 const fetches = (
   status: AiStatus,
@@ -187,6 +216,8 @@ function tabAt(id: string, history: History, keep: Partial<TabState> = {}): TabS
     find: null,
     blockedPopups: 0,
     ...keep,
+    // Another document: as in the main process, what was offered or translated was the last one's.
+    translation: NO_TRANSLATION,
     id,
     title: address ? INTERNAL_PAGE_TITLES[address.page] : titleOf(url),
     url,
@@ -233,6 +264,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     settings: DEFAULT_SETTINGS,
     sitePermissions: { sites: [] },
     ai: mockAi({ kind: 'absent' }),
+    languages: MOCK_LANGUAGES,
     ...options.slices,
     tabs: { tabs: first, activeId: first[0]?.id ?? null, canReopenClosed: false },
   };
@@ -355,6 +387,65 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     if (chosen !== slices.ai.chosen) {
       set('ai', { ...slices.ai, chosen, active: chosen ?? slices.ai.picked });
     }
+  }
+
+  const pairOf = (from: string): LanguagePair | undefined =>
+    slices.languages.pairs.find((pair) => pair.from === from);
+
+  /** The pair of a language, where this window may fetch, remove and change it, as `canChange` says. */
+  const changeable = (from: string): LanguagePair | undefined =>
+    slices.languages.canChange ? pairOf(from) : undefined;
+
+  function patchPair(from: string, patch: Partial<LanguagePair>): void {
+    set('languages', {
+      ...slices.languages,
+      pairs: slices.languages.pairs.map((pair) =>
+        pair.from === from ? { ...pair, ...patch } : pair,
+      ),
+    });
+  }
+
+  const offered = (from: string | null): TabTranslation => ({
+    ...NO_TRANSLATION,
+    phase: 'offered',
+    from,
+  });
+
+  /** Moves every tab that waits for a language's files, as the main process does once their download ends. */
+  function settleWaiting(from: string, next: TabTranslation): void {
+    const waits = (tab: TabState): boolean =>
+      tab.translation.phase === 'fetching' && tab.translation.from === from;
+    const { tabs } = slices;
+    if (tabs.tabs.some(waits)) {
+      set('tabs', {
+        ...tabs,
+        tabs: tabs.tabs.map((tab) => (waits(tab) ? { ...tab, translation: next } : tab)),
+      });
+    }
+  }
+
+  /**
+   * Starts fetching a language's files. They arrive on the next turn, as an answer does over IPC, unless the
+   * download was stopped first; the tabs that waited for them are then translated.
+   */
+  function fetchLanguage(from: string): void {
+    const files: LanguageFiles | undefined = changeable(from)?.files;
+    if (!files || files.kind === 'downloading' || files.kind === 'ready') {
+      return;
+    }
+    patchPair(from, { files: { kind: 'downloading', receivedBytes: 0 } });
+    setTimeout(() => {
+      if (pairOf(from)?.files.kind === 'downloading') {
+        patchPair(from, { files: { kind: 'ready' } });
+        settleWaiting(from, mockTranslated(from));
+      }
+    });
+  }
+
+  /** Takes a language's files away, or stops their download: the tabs that waited for them are offered it again. */
+  function dropLanguage(from: string): void {
+    patchPair(from, { files: { kind: 'absent' } });
+    settleWaiting(from, offered(from));
   }
 
   function patchTab(id: string, patch: Partial<TabState>): void {
@@ -517,6 +608,11 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         }
         break;
       }
+      case 'page.showOriginal':
+        if (activeId) {
+          handlers['translation:show-original']({ id: activeId });
+        }
+        break;
       default:
         break;
     }
@@ -879,6 +975,54 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         return { kind: 'added', id: addOwnFile(answer.name, answer.sizeBytes) };
       }
       return answer;
+    },
+
+    // No page is read and nothing is fetched here: a translated page is twelve blocks of nothing, and a
+    // language's files arrive on the next turn. A request that names no tab, or a language Oriel does not
+    // translate, does nothing, as do the four of `languages:` where the window may not change them (`canChange`).
+    'translation:translate': ({ id, from }) => {
+      const tab = slices.tabs.tabs.find((each) => each.id === id);
+      const files = pairOf(from)?.files;
+      // As in the main process, a site where the engine stopped twice stays off for the rest of the run.
+      if (!tab || !files || tab.translation.problem === 'site') {
+        return;
+      }
+      if (files.kind === 'ready') {
+        patchTab(id, { translation: mockTranslated(from) });
+      } else if (slices.languages.canChange) {
+        patchTab(id, { translation: { ...NO_TRANSLATION, phase: 'fetching', from } });
+        fetchLanguage(from);
+      } else {
+        // A private window fetches nothing.
+        patchTab(id, {
+          translation: { ...NO_TRANSLATION, phase: 'failed', from, problem: 'files' },
+        });
+      }
+    },
+    'translation:show-original': ({ id }) => {
+      const translation = slices.tabs.tabs.find((each) => each.id === id)?.translation;
+      if (translation?.phase === 'working' || translation?.phase === 'translated') {
+        patchTab(id, { translation: offered(translation.from) });
+      }
+    },
+    'languages:download': ({ from }) => fetchLanguage(from),
+    'languages:cancel': ({ from }) => {
+      if (changeable(from)?.files.kind === 'downloading') {
+        dropLanguage(from);
+      }
+    },
+    // "Always" is the person's word about the language, and stays with it.
+    'languages:remove': ({ from }) => {
+      const files = changeable(from)?.files;
+      if (files && files.kind !== 'absent') {
+        dropLanguage(from);
+      }
+    },
+    'languages:always': ({ from, always }) => {
+      const pair = changeable(from);
+      if (pair && pair.always !== always) {
+        patchPair(from, { always });
+      }
     },
 
     'licences:list': () => MOCK_LICENCES,
