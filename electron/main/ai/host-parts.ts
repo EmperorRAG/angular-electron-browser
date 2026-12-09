@@ -1,6 +1,7 @@
 /**
  * Electron's parts of the AI host, for `ai.ts`: the utility process, the hook that sends a session's pages to
- * it, and what the browser itself knows about the page behind a call.
+ * it, what the browser itself knows about the page behind a call, and about the tab whose translated page is
+ * to be checked.
  *
  * Thin on purpose. The rules are in `ai-policy.ts`, `ai-gate.ts` and `host-supervisor.ts`, and what the host
  * is started with in `host-options.ts`: none of them sees Electron. The end-to-end test is this file's test.
@@ -85,6 +86,26 @@ export function createHostParts(deps: HostPartsDeps): AiHostParts<Session, Utili
         tabUrl: owner.url,
         frameOrigin: frameOrigin(contents, caller),
       };
+    },
+
+    tabOf(webContentsId) {
+      try {
+        const contents = webContents.fromId(webContentsId);
+        const owner = contents && !contents.isDestroyed() ? deps.ownerOf(contents) : undefined;
+        if (!contents || !owner) {
+          return undefined;
+        }
+        return {
+          profile: contents.session,
+          tabId: owner.tabId,
+          url: owner.url,
+          // A private window's session is the one kind that is kept in memory alone (`sessions.ts`).
+          private: !contents.session.isPersistent(),
+        };
+      } catch {
+        // The page went away while it was looked at.
+        return undefined;
+      }
     },
 
     contentsOf: (session) =>
