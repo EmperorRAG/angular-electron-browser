@@ -57,3 +57,135 @@ export type FromEngine =
       readonly id: number | null;
       readonly pair: string | null;
     };
+
+// ---------------------------------------------------------------------------------------------------------
+// The guards. Each end reads a message through one of these before it reads a field: a message is exactly one
+// of the shapes above, every key present and no other, or it is dropped.
+
+/** `<from>-<to>`, each a primary subtag in lower case. */
+const PAIR = /^[a-z]{2,3}-[a-z]{2,3}$/;
+const LANGUAGE = /^[a-z]{2,3}$/;
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Exactly these keys, each present: a message carries nothing that is not named here. */
+function hasOnly(value: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean {
+  const own = Reflect.ownKeys(value);
+  return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
+/** An id: a whole number that is not negative and that a double holds exactly. */
+function isId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isPair(value: unknown): value is string {
+  return typeof value === 'string' && PAIR.test(value);
+}
+
+function isLanguage(value: unknown): value is string {
+  return typeof value === 'string' && LANGUAGE.test(value);
+}
+
+/** Bytes: a `Uint8Array` (a Node `Buffer` is one), not a look-alike, an array of numbers or another view. */
+function isBytes(value: unknown): value is Uint8Array {
+  return value instanceof Uint8Array;
+}
+
+/**
+ * A plain array of at most `MAX_BATCH_TEXTS` strings, each at most `maxText` long and all together at most
+ * `maxTotal`: no hole, and nothing on it but its elements.
+ */
+function isTexts(value: unknown, maxText: number, maxTotal: number): value is readonly string[] {
+  if (!Array.isArray(value) || value.length > MAX_BATCH_TEXTS) {
+    return false;
+  }
+  if (Reflect.ownKeys(value).length !== value.length + 1) {
+    // An array's own keys are its indices and `length`: anything else rides on it.
+    return false;
+  }
+  let total = 0;
+  for (let i = 0; i < value.length; i++) {
+    if (!Object.hasOwn(value, i)) {
+      return false;
+    }
+    const text: unknown = value[i];
+    if (typeof text !== 'string' || text.length > maxText) {
+      return false;
+    }
+    total += text.length;
+    if (total > maxTotal) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Whether `value` is a message main may send to the engine. The engine reads nothing of one that is not. */
+export function isToEngine(value: unknown): value is ToEngine {
+  if (!isRecord(value)) {
+    return false;
+  }
+  switch (value['type']) {
+    case 'start':
+      return hasOnly(value, ['type', 'wasm']) && (value['wasm'] === null || isBytes(value['wasm']));
+    case 'load':
+      return (
+        hasOnly(value, ['type', 'pair', 'from', 'to', 'model', 'lex', 'vocab']) &&
+        isLanguage(value['from']) &&
+        isLanguage(value['to']) &&
+        value['pair'] === pairOf(value['from'], value['to']) &&
+        isBytes(value['model']) &&
+        isBytes(value['lex']) &&
+        isBytes(value['vocab'])
+      );
+    case 'translate':
+      return (
+        hasOnly(value, ['type', 'id', 'pair', 'html', 'texts']) &&
+        isId(value['id']) &&
+        isPair(value['pair']) &&
+        typeof value['html'] === 'boolean' &&
+        isTexts(value['texts'], MAX_TEXT_LENGTH, MAX_BATCH_LENGTH)
+      );
+    case 'drop':
+      return hasOnly(value, ['type', 'pair']) && isPair(value['pair']);
+    default:
+      return false;
+  }
+}
+
+const FAILED_WHAT: ReadonlySet<unknown> = new Set(['start', 'load', 'translate']);
+
+/**
+ * Whether `value` is a message the engine may send to main. Main reads nothing of one that is not. A
+ * `translated` is bounded here only in its count and in what no answer may pass; the client holds each text
+ * to the bound of its own source.
+ */
+export function isFromEngine(value: unknown): value is FromEngine {
+  if (!isRecord(value)) {
+    return false;
+  }
+  switch (value['type']) {
+    case 'ready':
+      return hasOnly(value, ['type']);
+    case 'loaded':
+      return hasOnly(value, ['type', 'pair']) && isPair(value['pair']);
+    case 'translated':
+      return (
+        hasOnly(value, ['type', 'id', 'texts']) &&
+        isId(value['id']) &&
+        isTexts(value['texts'], maxAnswerLength(MAX_TEXT_LENGTH), Number.POSITIVE_INFINITY)
+      );
+    case 'failed':
+      return (
+        hasOnly(value, ['type', 'what', 'id', 'pair']) &&
+        FAILED_WHAT.has(value['what']) &&
+        (value['id'] === null || isId(value['id'])) &&
+        (value['pair'] === null || isPair(value['pair']))
+      );
+    default:
+      return false;
+  }
+}
