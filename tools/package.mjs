@@ -34,7 +34,7 @@
 //
 // Models. `--models <folder>` names a folder with the .gguf files and a `models.json` that lists them: for each,
 // `id`, `name`, `publisher`, `licence`, `file`, `minMemoryBytes`, `format` (how its conversations are written:
-// `gemma4`) and `contextTokens`. Their sizes and SHA-256s are measured here and written into the archive
+// `gemma4`, `chatml` or `plain`) and `contextTokens`. Their sizes and SHA-256s are measured here and written into the archive
 // (electron/ai-models.json); the files go beside it, in <resources>/models, with any LICENSE, NOTICE or COPYING
 // file of the folder. A computer with room for one of them is offered it before any model it would have to
 // fetch, and the app hashes the file before the engine reads it. Shipping a model is distributing it: its
@@ -161,7 +161,7 @@ const MODEL_FIELDS = [
   'contextTokens',
 ];
 /** The formats the engine can write a conversation in: CHAT_FORMATS of electron/main/ai/catalogue.ts. */
-const CHAT_FORMATS = ['gemma4', 'plain'];
+const CHAT_FORMATS = ['gemma4', 'chatml', 'plain'];
 const MAX_MODELS = 16;
 /** The list of the models inside the archive: the app reads it there (electron/main/paths.ts). */
 const MODELS_LIST = 'electron/ai-models.json';

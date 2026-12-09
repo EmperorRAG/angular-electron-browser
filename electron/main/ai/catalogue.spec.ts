@@ -278,7 +278,7 @@ describe('readCatalogue', () => {
       { url: 'not an address' },
       { url: `https://models.example/${'a'.repeat(2048)}` },
       { minMemoryBytes: -1 },
-      { format: 'chatml' },
+      { format: 'llama3' },
       { contextTokens: 0 },
       { contextTokens: 2 ** 21 },
     ];
@@ -389,7 +389,7 @@ describe('readShipped', () => {
       { sha256: 'A'.repeat(64) },
       { sha256: 'a'.repeat(63) },
       { minMemoryBytes: -1 },
-      { format: 'chatml' },
+      { format: 'llama3' },
       { contextTokens: 0 },
       { extra: true },
     ];

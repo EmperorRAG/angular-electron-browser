@@ -80,10 +80,13 @@ const SAMPLING = { temperature: 1, topK: 3 } as const;
 /**
  * How a conversation is written out for each kind of model.
  * - `gemma4`: Gemma 4's own turns, with its thinking switched off: a page gets the answer alone.
+ * - `chatml`: ChatML's turns, which many models were taught. This way of writing has no switch for thinking:
+ *   what such a model thinks aloud is part of its answer.
  * - `plain`: headed paragraphs, for a model that was taught no turns of its own. The tests' small model is one.
  */
 const WRITERS: Readonly<Record<string, (library: LlamaLibrary) => ChatWrapper>> = {
   gemma4: (library) => new library.Gemma4ChatWrapper({ reasoning: false }),
+  chatml: (library) => new library.ChatMLChatWrapper(),
   plain: (library) => new library.GeneralChatWrapper(),
 };
 
