@@ -618,7 +618,7 @@ test.describe('the real engine', () => {
         problem: 'engine',
       });
     // The engine started: it was the files that it could not load.
-    expect(seen()).toContain('ready');
+    expect(await seen()).toContain('ready');
     await expect(await showPopup(ui)).toContainText('The translation stopped.');
     await closePopup(ui);
     expect(await textsOf(page, GERMAN_AS_IT_IS)).toEqual(GERMAN_AS_IT_IS);

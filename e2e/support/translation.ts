@@ -343,11 +343,11 @@ export function nodesReplaced(page: Page): Promise<number> {
 // -------------------------------------------------------------------------------------------------------------
 // The engine view.
 
-/** The engine view's address. It belongs to no window, and is found among the app's pages by it. */
+/**
+ * The engine view's address. It belongs to no window, and whether Playwright lists such a page is not known: so
+ * the tests reach it from the main process, through its web contents, and never as a Playwright page.
+ */
 export const ENGINE = /^oriel:\/\/engines\/engine\.html/;
-
-/** The engine view's page, once it runs. */
-export const engineView = (app: ElectronApplication): Promise<Page> => pageByUrl(app, ENGINE);
 
 /** The process id of the engine view, or `null` while none runs. */
 export function enginePid(app: ElectronApplication): Promise<number | null> {
@@ -371,35 +371,65 @@ export async function endEngine(app: ElectronApplication): Promise<void> {
 }
 
 /**
- * Watches the engine view's `data-state` from the moment its document is there, and returns a look at what it has
- * said so far: `starting`, then `ready` or `failed`. What it said is kept here, so it is still there when the view
- * has gone.
+ * Run in the engine's page: notes each `data-state` the page takes from now on in a list of the page's own, and
+ * answers what the list holds.
  */
-export async function watchEngine(app: ElectronApplication): Promise<() => readonly string[]> {
-  const seen: string[] = [];
-  const page = await engineView(app);
-  await page.exposeFunction('noteEngineState', (state: string) => {
-    if (seen.at(-1) !== state) {
-      seen.push(state);
-    }
-  });
-  await page.waitForLoadState('domcontentloaded');
-  await page.evaluate(() => {
-    const { noteEngineState } = globalThis as unknown as {
-      noteEngineState(state: string): void;
-    };
-    const look = (): void => {
-      const state = document.querySelector('[data-state]')?.getAttribute('data-state');
-      if (state) {
-        noteEngineState(state);
-      }
-    };
-    look();
+const NOTE_STATES = `(() => {
+  const seen = (globalThis.orielSeenStates ??= []);
+  const look = () => {
+    const state = document.querySelector('[data-state]')?.getAttribute('data-state');
+    if (state && !seen.includes(state)) seen.push(state);
+  };
+  if (!globalThis.orielWatching) {
+    globalThis.orielWatching = true;
     new MutationObserver(look).observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['data-state'],
-      subtree: true,
+      attributes: true, attributeFilter: ['data-state'], subtree: true,
     });
-  });
-  return () => [...seen];
+  }
+  look();
+  return [...seen];
+})()`;
+
+/** What the engine view's page has said of itself so far, asked from the main process. `null`: no view runs. */
+function engineStates(app: ElectronApplication): Promise<readonly string[] | null> {
+  return app
+    .evaluate(
+      async ({ webContents }, [pattern, code]) => {
+        const engine = webContents
+          .getAllWebContents()
+          .find((each) => !each.isDestroyed() && new RegExp(pattern).test(each.getURL()));
+        return engine ? ((await engine.executeJavaScript(code)) as string[]) : null;
+      },
+      [ENGINE.source, NOTE_STATES] as const,
+    )
+    .catch(() => null);
+}
+
+/**
+ * Watches the engine view's `data-state` (`starting`, then `ready` or `failed`) from the moment the view runs, and
+ * returns a look at every state it has taken. What it said is kept here as well, so it is still there when the
+ * view has gone.
+ */
+export async function watchEngine(
+  app: ElectronApplication,
+): Promise<() => Promise<readonly string[]>> {
+  const seen = new Set<string>();
+  const note = (states: readonly string[] | null): boolean => {
+    states?.forEach((state) => seen.add(state));
+    return states !== null;
+  };
+  await expect.poll(async () => note(await engineStates(app)), FETCH).toBe(true);
+  let watching = true;
+  const watch = (async (): Promise<void> => {
+    while (watching) {
+      note(await engineStates(app));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  })();
+  return async () => {
+    watching = false;
+    await watch;
+    note(await engineStates(app));
+    return [...seen];
+  };
 }
