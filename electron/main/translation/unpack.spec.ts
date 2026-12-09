@@ -15,6 +15,24 @@ function bytesOf(seed: number, length: number): Uint8Array {
   return bytes;
 }
 
+/**
+ * A zstd frame of `bytes` letters `a` (rounded up to whole blocks), made by hand: blocks that each say "this byte,
+ * 128 KB times" in four bytes. Hundreds of megabytes come to a few kilobytes, and making it costs nothing.
+ */
+function repeated(bytes: number): Uint8Array {
+  const block = 128 * 1024;
+  const blocks = Math.ceil(bytes / block);
+  // The magic number, then a header with no size and a window of 128 KB.
+  const frame = new Uint8Array(6 + blocks * 4);
+  frame.set([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x38]);
+  for (let at = 0; at < blocks; at++) {
+    // The block's size, its type (1: one byte repeated) and whether it is the last.
+    const header = block * 8 + 2 + (at === blocks - 1 ? 1 : 0);
+    frame.set([header & 0xff, (header >> 8) & 0xff, (header >> 16) & 0xff, 0x61], 6 + at * 4);
+  }
+  return frame;
+}
+
 const RAW = bytesOf(7, 20_000);
 const PACKED = new Uint8Array(zstdCompressSync(RAW));
 
@@ -43,6 +61,12 @@ describe('unpack', () => {
     });
   });
 
+  it('refuses bytes of the pinned hash but not of the pinned size', async () => {
+    // A pin that says one size and the hash of a file of another: both must hold.
+    const pin = { ...pinOf(PACKED, RAW), sizeBytes: PACKED.length + 1 };
+    expect(await unpack(PACKED, pin)).toEqual({ ok: false, why: 'packed' });
+  });
+
   it('refuses a file that unpacks to more than its pin says, and does not cut it short', async () => {
     const pin = {
       ...pinOf(PACKED, RAW),
@@ -52,17 +76,39 @@ describe('unpack', () => {
     expect(await unpack(PACKED, pin)).toEqual({ ok: false, why: 'size' });
   });
 
-  it('stops a small file that would unpack to a great deal at the pinned size', async () => {
-    // 256 MB of nothing packs into a few kilobytes.
-    const bomb = new Uint8Array(zstdCompressSync(Buffer.alloc(256 * 1024 * 1024)));
-    expect(bomb.length).toBeLessThan(64 * 1024);
+  it('stops a small file that would unpack to a great deal at the pinned size, before it is unpacked', async () => {
+    const bomb = repeated(256 * 1024 * 1024);
+    expect(bomb.length).toBeLessThan(16 * 1024);
     const pin = {
       sizeBytes: bomb.length,
       sha256: sha(bomb),
       rawBytes: 1000,
       rawSha256: 'a'.repeat(64),
     };
-    expect(await unpack(bomb, pin)).toEqual({ ok: false, why: 'size' });
+    // What the process holds in buffers is looked at between the decoder's steps. Unpacked whole and only
+    // then measured, the 256 MB would all be held at once; stopped at the pin, next to nothing is.
+    const before = process.memoryUsage().arrayBuffers;
+    let most = 0;
+    let done = false;
+    const look = (): void => {
+      most = Math.max(most, process.memoryUsage().arrayBuffers - before);
+      if (!done) {
+        setImmediate(look);
+      }
+    };
+    look();
+    const result = await unpack(bomb, pin);
+    done = true;
+    look();
+    expect(result).toEqual({ ok: false, why: 'size' });
+    expect(most).toBeLessThan(32 * 1024 * 1024);
+  });
+
+  it('reads the frame the bomb above is made of as zstd does', async () => {
+    const small = repeated(300 * 1024);
+    const raw = new Uint8Array(3 * 128 * 1024).fill(0x61);
+    const result = await unpack(small, pinOf(small, raw));
+    expect(result.ok && Buffer.from(result.bytes).equals(Buffer.from(raw))).toBe(true);
   });
 
   it('refuses a file that unpacks to fewer bytes than its pin says', async () => {
