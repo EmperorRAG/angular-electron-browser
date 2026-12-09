@@ -6,16 +6,29 @@
  * hold, how much of the engine's time it gets, and whether main lets it in at all. A conversation is plain data
  * (turns of text and their token counts), so it outlives the model in memory and costs nothing while it rests.
  *
- * Nothing a page sent, and nothing the model wrote, is ever logged or put in an error: every error that leaves
- * this module says which rule was broken and no more.
+ * The checks of translated sentences that main gives (`check`, `checks.ts`) take the same single line to the
+ * engine, in a place of their own, and are held to the same: main hears whose text it is before the engine
+ * reads it. A check keeps nothing once it is answered.
+ *
+ * Nothing a page sent, nothing main gave to check, and nothing the model wrote, is ever logged or put in an
+ * error: every error that leaves this module says which rule was broken and no more.
  *
  * Pure: the engine, the line to main and the clock are handed in.
  */
+import {
+  CHECK_FORMAT,
+  CHECK_MAX_TOKENS,
+  CHECK_SCHEMA,
+  checkTurns,
+  readVerdict,
+  type CheckTask,
+  type Verdict,
+} from './checks';
 import type { Engine, Generated, Turn } from './engine';
-import { createFairQueue, QUEUE_FULL, type QueueLimits } from './fair-queue';
+import { createFairQueue, QUEUE_FULL, type Line, type QueueLimits } from './fair-queue';
 import { dropToQuestion, turnsToDrop } from './history';
 import { readMessages, wantsTextOnly } from './messages';
-import type { AskOp, Caller, HostModel } from './protocol';
+import type { AskOp, Caller, CheckFailure, HostModel } from './protocol';
 import { readSchema, withinBounds, type Schema } from './schema';
 
 /** How many conversations one page (one document) may hold at a time. */
@@ -47,7 +60,8 @@ export const QUEUE_LIMITS: QueueLimits = { perSite: 32, total: 128 };
  * - `gone`: the conversation is over.
  * - `stopped`: the page took its request back, or went away.
  * - `failed`: the engine could not write the answer.
- * - `answer`: the answer has a number outside the range its schema gives it.
+ * - `answer`: the answer has a number outside the range its schema gives it, or a check's is no verdict.
+ * - `screened`: a check's text is not plain text to the model's tokenizer.
  */
 export type Refusal =
   | 'unavailable'
@@ -60,13 +74,15 @@ export type Refusal =
   | 'gone'
   | 'stopped'
   | 'failed'
-  | 'answer';
+  | 'answer'
+  | 'screened';
 
 const REFUSAL = 'Refusal';
+const PREFIX = 'ai-host: ';
 
 /** The error a refused call rejects with. Its message is the refusal and nothing else. */
 export function refusal(why: Refusal): Error {
-  const error = new Error(`ai-host: ${why}`);
+  const error = new Error(`${PREFIX}${why}`);
   error.name = REFUSAL;
   return error;
 }
@@ -75,6 +91,25 @@ export function refusal(why: Refusal): Error {
 export function isRefusal(error: unknown): error is Error {
   return error instanceof Error && error.name === REFUSAL;
 }
+
+/** What main is told of a check that was refused: its code, never a text. Any other refusal is `failed`. */
+const CHECK_FAILURES: Readonly<Partial<Record<string, CheckFailure>>> = {
+  screened: 'screened',
+  unavailable: 'unavailable',
+  busy: 'busy',
+  stopped: 'stopped',
+  gone: 'stopped',
+  answer: 'answer',
+};
+
+/** How a check ended: with the model's verdict, or with why not. */
+export type CheckResult = { readonly verdict: Verdict } | { readonly failure: CheckFailure };
+
+/**
+ * The line that checks wait in: one of its own, which no origin can be. The engine's time is shared between
+ * it and the sites' lines as between sites: the checks of every page together take one place in the order.
+ */
+export const CHECK_LINE: unique symbol = Symbol('checks');
 
 export interface SessionsDeps {
   readonly engine: Engine;
@@ -145,6 +180,13 @@ export interface Sessions {
    * resolves with whether it is there. It reads no page's text, so it is nobody's work.
    */
   warm(): Promise<boolean>;
+  /**
+   * Checks a sentence of a translated page when its turn in the checks' line comes: work of Oriel's own, on
+   * text of `task.origin`. Only a model of Gemma 4's way of writing checks. Main hears the site's name first,
+   * the whole user turn is screened, and the model answers without chance in a conversation of its own, which
+   * is forgotten then. Never rejects. A check is written nowhere and logged nowhere.
+   */
+  check(task: CheckTask, signal: AbortSignal): Promise<CheckResult>;
 }
 
 interface State {
@@ -270,6 +312,8 @@ export function createSessions(deps: SessionsDeps): Sessions {
   let callOffUnload = (): void => undefined;
   /** Counts the conversations there have been: each is told from every other by its number. */
   let lastConversation = 0;
+  /** What stops each check that waits for its turn or is under way. */
+  const checks = new Set<AbortController>();
 
   function pageOf(caller: Caller): Page {
     const key = keyOf(caller);
@@ -412,16 +456,26 @@ export function createSessions(deps: SessionsDeps): Sessions {
    * Does a piece of the engine's work for a site when its turn comes, with the model in memory. Main is told
    * whose text the engine is about to read, and has heard it before the engine reads a word: it knows whom the
    * host died for should it die. Loading the model reads no page's text, so it is nobody's.
+   *
+   * `line`: where the work waits for its turn, the site's own line unless it is said. The site that main is
+   * told of is `origin` all the same. `fits`: whether the model in use may do this work at all; when it may
+   * not, the work is refused before the model is loaded for it.
    */
   function work<T>(
     origin: string,
     signal: AbortSignal,
     task: (using: HostModel) => Promise<T>,
+    line: Line = origin,
+    fits: (named: HostModel) => boolean = () => true,
   ): Promise<T> {
     return queue.run(
-      origin,
+      line,
       async () => {
         signal.throwIfAborted();
+        // `loaded` takes the model in use at once, before it waits for anything: the one looked at here.
+        if (model && !fits(model)) {
+          throw refusal('unavailable');
+        }
         const using = await loaded();
         signal.throwIfAborted();
         await deps.working(origin);
@@ -549,6 +603,7 @@ export function createSessions(deps: SessionsDeps): Sessions {
             schema,
             maxTokens: using.contextTokens - total,
             prefix,
+            greedy: false,
             onText: (text) => {
               if (!bounded && !signal.aborted) {
                 options.onText?.(text);
@@ -623,6 +678,10 @@ export function createSessions(deps: SessionsDeps): Sessions {
       }
       model = next;
       endAll('unavailable');
+      // A check is for the model main named when it gave it: those that wait end, and the one under way.
+      for (const stop of checks) {
+        stop.abort(refusal('stopped'));
+      }
       void letGo().catch(() => undefined);
     },
 
@@ -730,6 +789,60 @@ export function createSessions(deps: SessionsDeps): Sessions {
           return true;
         })
         .catch(() => false);
+    },
+
+    async check(task, signal) {
+      const stop = new AbortController();
+      const both = AbortSignal.any([signal, stop.signal]);
+      checks.add(stop);
+      try {
+        const verdict = await work(
+          task.origin,
+          both,
+          async (using): Promise<Verdict> => {
+            const turns = checkTurns(task);
+            const [, asked] = turns;
+            // Native code reads the site's text from here on: main knows whose it is.
+            if (!(await engine.ordinary(asked.text))) {
+              throw refusal('screened');
+            }
+            both.throwIfAborted();
+            const total = await engine.count(turns);
+            if (total > using.contextTokens - ANSWER_RESERVE) {
+              throw refusal('too-large');
+            }
+            both.throwIfAborted();
+            // A conversation of its own, which nothing else is ever answered in, and nothing here keeps.
+            lastConversation += 1;
+            const generated = await engine.generate(turns, {
+              conversation: lastConversation,
+              signal: both,
+              schema: CHECK_SCHEMA,
+              maxTokens: Math.min(CHECK_MAX_TOKENS, using.contextTokens - total),
+              prefix: '',
+              greedy: true,
+              onText: () => undefined,
+            });
+            both.throwIfAborted();
+            if (generated.stop === 'abort') {
+              throw refusal('stopped');
+            }
+            const read = generated.stop === 'done' ? readVerdict(generated.text) : null;
+            if (!read) {
+              throw refusal('answer');
+            }
+            return read;
+          },
+          CHECK_LINE,
+          (named) => named.format === CHECK_FORMAT,
+        );
+        return { verdict };
+      } catch (error) {
+        const reason = reasonOf(error, both);
+        return { failure: CHECK_FAILURES[reason.message.slice(PREFIX.length)] ?? 'failed' };
+      } finally {
+        checks.delete(stop);
+      }
     },
   };
 }
