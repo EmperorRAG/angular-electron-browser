@@ -3,8 +3,8 @@
  *
  * Pure: the view comes in as an `EngineLink` (`engine-view.ts`), the binary and a pair's files as functions.
  *
- * - A link is opened at the first translation: `start` with the checked binary, then `ready` within
- *   `ENGINE_START_MS`. A pair is loaded at its first use on that link: its files, `load`, then `loaded` within
+ * - A link is opened at the first translation, within `ENGINE_START_MS`: `start` with the checked binary,
+ *   then `ready` within `ENGINE_START_MS` again. A pair is loaded at its first use on that link: its files, `load`, then `loaded` within
  *   `ENGINE_LOAD_MS`.
  * - One batch at a time, in the order they were asked for, under an id that only grows. A batch that breaks a
  *   limit of `engine-protocol.ts` is refused before anything is sent.
@@ -139,14 +139,51 @@ export function createEngineClient(deps: EngineClientDeps): EngineClient {
     });
   }
 
+  /**
+   * A view, opened within the start limit, or `null`. One that opens later than that is ended as it comes: a
+   * view that never finishes loading must not hold every call behind it.
+   */
+  function openView(): Promise<EngineLink | null> {
+    return new Promise((resolve) => {
+      let late = false;
+      const timer = timers.setTimeout(() => {
+        late = true;
+        resolve(null);
+      }, ENGINE_START_MS);
+      Promise.resolve()
+        .then(() => deps.open())
+        .then(
+          (link) => {
+            if (late) {
+              try {
+                link.end();
+              } catch {
+                // Already gone.
+              }
+              return;
+            }
+            timers.clearTimeout(timer);
+            resolve(link);
+          },
+          () => {
+            timers.clearTimeout(timer);
+            resolve(null);
+          },
+        );
+    });
+  }
+
   /** A new link with the engine started on it, or `null`. Every way it fails counts as a failed link. */
   async function open(): Promise<Live | null> {
     let wasm: Uint8Array | null;
-    let link: EngineLink;
     try {
       wasm = await deps.wasm();
-      link = await deps.open();
     } catch {
+      failures += 1;
+      return null;
+    }
+    const link = await openView();
+    if (link === null) {
       failures += 1;
       return null;
     }

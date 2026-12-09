@@ -328,6 +328,33 @@ describe('createEngineClient', () => {
   });
 
   describe('the time limits', () => {
+    it('gives up on a view that does not open within the start limit, and ends it when it comes', async () => {
+      const t = setup();
+      let opened = (): void => undefined;
+      t.deps.open.mockImplementationOnce(
+        () =>
+          new Promise<EngineLink>((resolve) => {
+            opened = () => {
+              const link = fakeLink(() => working);
+              t.links.push(link);
+              resolve(link.link);
+            };
+          }),
+      );
+      const call = follow(t.client.translate('de', 'en', ['Hallo'], false, never()));
+      await settle();
+      t.clock.advance(ENGINE_START_MS - 1);
+      await settle();
+      expect(call.value()).toBeUndefined();
+      t.clock.advance(1);
+      await settle();
+      expect(call.value()).toEqual({ ok: false, why: 'engine' });
+      opened();
+      await settle();
+      expect(t.link().ended()).toBe(true);
+      expect(t.link().posted).toEqual([]);
+    });
+
     it('ends a link that is not ready within the start limit', async () => {
       const t = setup();
       t.respond(() => SILENT);
