@@ -44,6 +44,7 @@ function languages(
   const always = new Set(changes.always ?? []);
   return {
     pairs: [pair('de', german, always.has('de')), pair('ja', japanese, always.has('ja'))],
+    readers: [],
     canChange: changes.canChange ?? true,
   };
 }
@@ -667,7 +668,7 @@ describe('TranslationLanguages', () => {
         const fixture = await render(languages({ kind: 'ready' }), heading);
         button(fixture, 'Download Japanese').focus();
 
-        publish({ pairs: [], canChange: true });
+        publish({ pairs: [], readers: [], canChange: true });
         await settled(fixture);
 
         expect(rowNames(fixture)).toEqual([]);
