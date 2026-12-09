@@ -96,6 +96,10 @@ function button(fixture: Page, name: string): HTMLButtonElement {
   return found;
 }
 
+/** The versions under About Oriel: the languages above have lists of their own. */
+const versionList = (fixture: Page): HTMLElement | null | undefined =>
+  heading(fixture, 'About Oriel').closest('section')?.querySelector('dl');
+
 function heading(fixture: Page, text: string): HTMLElement {
   const found = [...host(fixture).querySelectorAll<HTMLElement>('h2')].find(
     (each) => each.textContent?.trim() === text,
@@ -302,7 +306,7 @@ describe('SettingsPage', () => {
       publish({ restoreTabs: false });
       await settled(fixture);
 
-      const versions = [...host(fixture).querySelectorAll('dl > div')].map((row) =>
+      const versions = [...(versionList(fixture)?.querySelectorAll('dl > div') ?? [])].map((row) =>
         [...row.children].map((each) => each.textContent?.trim()),
       );
       expect(versions).toEqual([
@@ -327,7 +331,7 @@ describe('SettingsPage', () => {
       await settled(fixture);
 
       expect(bridge.calls.filter((call) => call.channel === 'app:info')).toHaveLength(1);
-      expect(host(fixture).querySelector('dl')?.textContent).toContain('Chromium');
+      expect(versionList(fixture)?.textContent).toContain('Chromium');
     });
 
     it('says so when the versions cannot be read, and reads them again when asked', async () => {
@@ -335,7 +339,7 @@ describe('SettingsPage', () => {
       const fixture = await render();
       const about = heading(fixture, 'About Oriel');
 
-      expect(host(fixture).querySelector('dl')).toBeNull();
+      expect(versionList(fixture)).toBeNull();
       expect(about.nextElementSibling?.querySelector('p')?.textContent?.trim()).toBe(
         'The versions could not be read',
       );
@@ -346,7 +350,7 @@ describe('SettingsPage', () => {
 
       // The button has gone with the problem; focus waits on the heading, right above the versions.
       expect(document.activeElement).toBe(about);
-      expect(host(fixture).querySelector('dl')?.textContent).toContain('Chromium');
+      expect(versionList(fixture)?.textContent).toContain('Chromium');
       expect(host(fixture).textContent).not.toContain('Try again');
     });
 
