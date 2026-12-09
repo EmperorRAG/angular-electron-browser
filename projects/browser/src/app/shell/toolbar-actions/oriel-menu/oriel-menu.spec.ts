@@ -1,6 +1,11 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
 import { TestBed } from '@angular/core/testing';
-import { NO_TRANSLATION, type TranslationPhase } from '@oriel/contract';
+import {
+  NO_PICTURES,
+  NO_TRANSLATION,
+  type TabPictures,
+  type TranslationPhase,
+} from '@oriel/contract';
 import { mockBridge } from '../../../../testing/mock';
 import {
   action,
@@ -193,6 +198,30 @@ describe('OrielMenu', () => {
       expect(item('Show original').getAttribute('aria-disabled') === 'true', phase).toBe(!enabled);
       // "Translate page…" opens the popup on any web page.
       expect(item('Translate page…').getAttribute('aria-disabled'), phase).not.toBe('true');
+      pressEscape();
+      await settle(fixture);
+    }
+  });
+
+  it('enables "Show original" too while pictures are read, and after, where they show lines', async () => {
+    const fixture = await renderActions();
+    await showWebPage(fixture);
+    const states: readonly [Partial<TabPictures>, boolean][] = [
+      [{ phase: 'none' }, false],
+      [{ phase: 'fetching', from: 'ja' }, false],
+      [{ phase: 'working', from: 'ja', total: 3 }, true],
+      [{ phase: 'done', from: 'ja', done: 3, total: 3, lines: 7 }, true],
+      [{ phase: 'done', from: 'ja', done: 3, total: 3, lines: 0 }, false],
+      [{ phase: 'failed', from: 'ja', problem: 'reader' }, false],
+    ];
+    for (const [pictures, enabled] of states) {
+      await patchTab(fixture, { pictures: { ...NO_PICTURES, ...pictures } });
+      action(fixture, 'Oriel menu').click();
+      await settle(fixture);
+      expect(
+        item('Show original').getAttribute('aria-disabled') === 'true',
+        JSON.stringify(pictures),
+      ).toBe(!enabled);
       pressEscape();
       await settle(fixture);
     }

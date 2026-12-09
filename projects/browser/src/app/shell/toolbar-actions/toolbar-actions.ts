@@ -112,9 +112,12 @@ export class ToolbarActions {
       question: this.prompts.waiting() !== null,
       popups: (tab?.blockedPopups ?? 0) > 0,
       zoom: tab !== undefined && (tab.zoomPercent !== 100 || this.zoomShowing()),
+      // Oriel offers to translate the page, or reads or has read its pictures, or the popup is open.
       translate:
         tab?.content.kind === 'web' &&
-        (tab.translation.phase !== 'none' || this.translateShowing()),
+        (tab.translation.phase !== 'none' ||
+          tab.pictures.phase !== 'none' ||
+          this.translateShowing()),
       star: tab?.content.kind === 'web',
       downloads: this.state.downloads().length > 0 || this.downloadsShowing(),
       private: this.state.window().private,

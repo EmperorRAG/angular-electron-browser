@@ -31,6 +31,9 @@ import { Notifier } from '../../../state/notifier';
 import { TOOLBAR_POPUP, ToolbarPopup } from '../popup/popup';
 import { tooltipSide } from '../tooltip-side';
 import {
+  picturesNews,
+  picturesRead,
+  type PicturesSeen,
   type TranslateButton,
   type TranslateRequest,
   translateView,
@@ -42,12 +45,13 @@ let nextId = 0;
 
 /**
  * The Translate action of a web page and its popup, which says what Oriel can do with the page's language and
- * how far a translation has got. The button shows from the moment Oriel offers to translate the page, and while
- * the popup is open. The `page.translate` command ("Translate page…" in the menus) opens the popup also where
- * Oriel cannot tell the page's language, and offers every language it translates.
+ * how far a translation has got, and under that the same for the text in the page's pictures. The button shows
+ * from the moment Oriel offers to translate the page or reads its pictures, and while the popup is open. The
+ * `page.translate` command ("Translate page…" in the menus) opens the popup also where Oriel cannot tell the
+ * page's language, and offers every language it translates and every one it reads in pictures.
  *
  * The component is there for every web page, also while its button is not: it carries out the command and
- * tells a screen reader, once, when the translation changes phase.
+ * tells a screen reader, once, when the translation or the reading of the pictures changes phase.
  */
 @Component({
   selector: 'ori-translate-action',
@@ -107,6 +111,7 @@ export class TranslateAction {
     translateView({
       tabId: this.tab().id,
       translation: this.tab().translation,
+      pictures: this.tab().pictures,
       languages: this.state.languages(),
       privateWindow: this.state.window().private,
       bytes: (bytes) => this.bytes.transform(bytes),
@@ -121,15 +126,34 @@ export class TranslateAction {
   private readonly onCommand = this.commands.handle('page.translate', () => this.openFromCommand());
 
   /**
-   * The phase, where it was seen last: a change of it on the same page is news to a screen reader. Each look is
-   * a value of its own, so that the same words are said again when they are news again.
+   * The phases, where they were seen last: a change of one on the same page is news to a screen reader. Each
+   * look is a value of its own, so that the same words are said again when they are news again. The words of
+   * both go out as one message: a second one would take the place of the first before it was read.
    */
-  private readonly news = linkedSignal<TranslationSeen, { readonly words: string | null }>({
+  private readonly news = linkedSignal<
+    { readonly text: TranslationSeen; readonly pictures: PicturesSeen },
+    { readonly words: string | null }
+  >({
     source: () => {
-      const { id, url, translation } = this.tab();
-      return { tabId: id, url, phase: translation.phase, from: translation.from };
+      const { id, url, translation, pictures } = this.tab();
+      return {
+        text: { tabId: id, url, phase: translation.phase, from: translation.from },
+        pictures: {
+          tabId: id,
+          url,
+          phase: pictures.phase,
+          from: pictures.from,
+          read: picturesRead(pictures),
+        },
+      };
     },
-    computation: (now, before) => ({ words: translationNews(before?.source, now) }),
+    computation: (now, before) => {
+      const said = [
+        translationNews(before?.source.text, now.text),
+        picturesNews(before?.source.pictures, now.pictures),
+      ].filter((words) => words !== null);
+      return { words: said.length > 0 ? said.join('. ') : null };
+    },
   });
 
   private readonly tell = effect(() => {
@@ -174,6 +198,12 @@ export class TranslateAction {
         void this.bridge.invoke(request.channel, request.arg);
         break;
       case 'languages:cancel':
+        void this.bridge.invoke(request.channel, request.arg);
+        break;
+      case 'pictures:translate':
+        void this.bridge.invoke(request.channel, request.arg);
+        break;
+      case 'readers:cancel':
         void this.bridge.invoke(request.channel, request.arg);
         break;
     }

@@ -1,19 +1,25 @@
 import type {
+  LanguageFiles,
   LanguagePair,
   LanguagesState,
+  PictureReader,
+  PicturesPhase,
+  TabPictures,
   TabTranslation,
   TranslationPhase,
 } from '@oriel/contract';
 import { languageName } from '../../../shared/language-name';
 
 const COUNT = new Intl.NumberFormat('en');
-const SENTENCES = new Intl.PluralRules('en');
+const PLURALS = new Intl.PluralRules('en');
 
 /** What a button of the popup asks the main process for. Each request answers nothing. */
 export type TranslateRequest =
   | { readonly channel: 'translation:translate'; readonly arg: { id: string; from: string } }
   | { readonly channel: 'translation:show-original'; readonly arg: { id: string } }
-  | { readonly channel: 'languages:cancel'; readonly arg: { from: string } };
+  | { readonly channel: 'languages:cancel'; readonly arg: { from: string } }
+  | { readonly channel: 'pictures:translate'; readonly arg: { id: string; from: string } }
+  | { readonly channel: 'readers:cancel'; readonly arg: { from: string } };
 
 export interface TranslateButton {
   /** Its words, which are its name. */
@@ -31,6 +37,14 @@ export interface TranslateProgress {
   readonly valueText: string;
 }
 
+/** The popup's part for the text in the page's pictures, under the part for the page's own text. */
+export interface PicturesView {
+  /** Sentences, one paragraph each. */
+  readonly lines: readonly string[];
+  readonly progress: TranslateProgress | null;
+  readonly buttons: readonly TranslateButton[];
+}
+
 /** The popup of the toolbar's Translate action, as it is drawn for one state of the active tab. */
 export interface TranslateView {
   /** Sentences, one paragraph each. */
@@ -39,17 +53,23 @@ export interface TranslateView {
   readonly buttons: readonly TranslateButton[];
   /** "Always translate German", or `null` where the checkbox does not show. */
   readonly always: { readonly from: string; readonly label: string } | null;
+  /** The part for the pictures, or `null` where Oriel reads no pictures and has read none on this page. */
+  readonly pictures: PicturesView | null;
 }
 
 export interface TranslateFacts {
   readonly tabId: string;
   readonly translation: TabTranslation;
+  readonly pictures: TabPictures;
   readonly languages: LanguagesState;
   /** The window is a private one. Where `canChange` is false and it is not, Oriel keeps nothing on disk. */
   readonly privateWindow: boolean;
   /** A size as people read it: `oriBytes`. */
   readonly bytes: (bytes: number) => string;
 }
+
+/** The popup without its part for the pictures: what it says and offers for the page's own text. */
+type PageView = Omit<TranslateView, 'pictures'>;
 
 /** Why nothing is downloaded from this window, where `canChange` is false. */
 function whyNoDownload(privateWindow: boolean): string {
@@ -63,31 +83,42 @@ const translate = (id: string, from: string): TranslateRequest => ({
   arg: { id, from },
 });
 
+/** "1 sentence", "5 sentences": a count and its noun, singular or plural as English has it. */
+function counted(count: number, one: string, other: string): string {
+  return `${COUNT.format(count)} ${PLURALS.select(count) === 'one' ? one : other}`;
+}
+
 function sentences(count: number): string {
-  return `${COUNT.format(count)} ${SENTENCES.select(count) === 'one' ? 'sentence' : 'sentences'}`;
+  return counted(count, 'sentence', 'sentences');
+}
+
+/** Files that are downloaded: a language's or a picture reader's. */
+interface Download {
+  readonly sizeBytes: number;
+  readonly files: LanguageFiles;
 }
 
 function progressOf(
-  name: string,
-  pair: LanguagePair | undefined,
+  label: string,
+  download: Download | undefined,
   bytes: TranslateFacts['bytes'],
 ): TranslateProgress {
-  const size = pair?.sizeBytes ?? 0;
+  const size = download?.sizeBytes ?? 0;
   const received =
-    pair?.files.kind === 'downloading'
-      ? pair.files.receivedBytes
-      : pair?.files.kind === 'ready'
+    download?.files.kind === 'downloading'
+      ? download.files.receivedBytes
+      : download?.files.kind === 'ready'
         ? size
         : 0;
   return {
-    label: `Downloading ${name}`,
+    label,
     percent: size > 0 ? Math.min(100, (received / size) * 100) : 0,
     valueText: size > 0 ? `${bytes(received)} of ${bytes(size)}` : bytes(received),
   };
 }
 
 /** The popup when Oriel cannot tell the page's language: one button for each language it translates. */
-function unknownLanguage(facts: TranslateFacts): TranslateView {
+function unknownLanguage(facts: TranslateFacts): PageView {
   const { pairs, canChange } = facts.languages;
   // Where nothing may be fetched, a language whose files are not here could only fail.
   const offered = canChange ? pairs : pairs.filter((pair) => pair.files.kind === 'ready');
@@ -111,10 +142,10 @@ function unknownLanguage(facts: TranslateFacts): TranslateView {
 }
 
 /**
- * What the popup says and offers for the active tab's translation, word for word as Appendix A10 has it. The
- * checkbox "Always translate" shows only where the languages may be changed from this window.
+ * What the popup says and offers for the page's own text, word for word as Appendix A10 has it. The checkbox
+ * "Always translate" shows only where the languages may be changed from this window.
  */
-export function translateView(facts: TranslateFacts): TranslateView {
+function pageView(facts: TranslateFacts): PageView {
   const { tabId: id, translation, languages, bytes } = facts;
   const from = translation.from;
   if (translation.phase === 'none' || from === null) {
@@ -128,7 +159,7 @@ export function translateView(facts: TranslateFacts): TranslateView {
     lines: readonly string[],
     buttons: readonly TranslateButton[],
     withAlways = false,
-  ): TranslateView => ({ lines, progress: null, buttons, always: withAlways ? always : null });
+  ): PageView => ({ lines, progress: null, buttons, always: withAlways ? always : null });
   const tryAgain: TranslateButton = {
     label: 'Try again',
     request: translate(id, from),
@@ -168,7 +199,7 @@ export function translateView(facts: TranslateFacts): TranslateView {
     case 'fetching':
       return {
         lines: [`Downloading ${name}…`],
-        progress: progressOf(name, pair, bytes),
+        progress: progressOf(`Downloading ${name}`, pair, bytes),
         buttons: [
           {
             label: 'Cancel',
@@ -221,6 +252,220 @@ export function translateView(facts: TranslateFacts): TranslateView {
   }
 }
 
+/** A picture reader with its language's own files: a picture's text is read with the one, translated with the other. */
+interface Offer {
+  readonly reader: PictureReader;
+  readonly pair: LanguagePair;
+}
+
+/** The picture readers whose language Oriel also translates: pictures can be read only with both. */
+function offersOf(languages: LanguagesState): readonly Offer[] {
+  return languages.readers.flatMap((reader) => {
+    const pair = languages.pairs.find((each) => each.from === reader.from);
+    return pair ? [{ reader, pair }] : [];
+  });
+}
+
+/** What has to be fetched before pictures in this language can be read: nothing when all is here. */
+function missingOf({ reader, pair }: Offer): readonly Download[] {
+  return [reader, pair].filter((part) => part.files.kind !== 'ready');
+}
+
+/** Lines and buttons of the pictures' part, before they are put together. */
+interface Part {
+  readonly lines: readonly string[];
+  readonly buttons: readonly TranslateButton[];
+}
+
+const NOTHING: Part = { lines: [], buttons: [] };
+
+const readPictures = (id: string, from: string): TranslateRequest => ({
+  channel: 'pictures:translate',
+  arg: { id, from },
+});
+
+/** Why pictures in this language cannot be read from this window, where nothing may be fetched. */
+function cannotRead({ reader }: Offer, privateWindow: boolean): string {
+  const name = languageName(reader.from);
+  const what = reader.files.kind === 'ready' ? name : 'the picture reader';
+  const why = privateWindow
+    ? 'A private window downloads nothing.'
+    : 'Oriel cannot save files on this computer.';
+  return `Pictures in ${name} cannot be read here: ${what} is not on this computer. ${why}`;
+}
+
+/**
+ * What the popup offers for one picture reader: its button, which fetches first what is missing, or why there is
+ * none. While the page's own text is fetched or written (`busy`), no button starts reading its pictures.
+ */
+function offerPart(offer: Offer, facts: TranslateFacts, busy: boolean): Part {
+  const name = languageName(offer.reader.from);
+  const missing = missingOf(offer);
+  if (missing.length > 0 && !facts.languages.canChange) {
+    return { lines: [cannotRead(offer, facts.privateWindow)], buttons: [] };
+  }
+  if (busy) {
+    return NOTHING;
+  }
+  const size = missing.reduce((sum, part) => sum + part.sizeBytes, 0);
+  const label =
+    missing.length > 0
+      ? `Download the picture reader for ${name} (${facts.bytes(size)}) and translate pictures`
+      : `Translate pictures from ${name}`;
+  return {
+    lines: [],
+    buttons: [{ label, request: readPictures(facts.tabId, offer.reader.from), look: 'outlined' }],
+  };
+}
+
+/** Pictures of the last run that Oriel read: those it went through, but for those it could not read. */
+export function picturesRead(pictures: TabPictures): number {
+  return Math.max(0, pictures.done - pictures.skipped);
+}
+
+/** What the popup says once a run has gone through the page's pictures. */
+function doneLines(pictures: TabPictures): string[] {
+  if (pictures.total === 0) {
+    return ['Oriel found no pictures to read on this page.'];
+  }
+  const read = counted(picturesRead(pictures), 'picture', 'pictures');
+  const lines = [`${read} read, ${counted(pictures.lines, 'line', 'lines')} translated.`];
+  if (pictures.skipped > 0) {
+    lines.push(`${counted(pictures.skipped, 'picture', 'pictures')} could not be read.`);
+  }
+  if (pictures.more) {
+    lines.push('This page has more pictures. Press again to read the next ones.');
+  }
+  return lines;
+}
+
+/**
+ * What a download before reading pictures shows. The bar follows the picture reader's files, and the
+ * language's once the reader's are here; "Cancel download" stops the one that the bar follows.
+ */
+function fetchingView(
+  from: string,
+  languages: LanguagesState,
+  bytes: TranslateFacts['bytes'],
+): PicturesView {
+  const name = languageName(from);
+  const reader = languages.readers.find((each) => each.from === from);
+  const pair = languages.pairs.find((each) => each.from === from);
+  const languageOnly =
+    reader?.files.kind === 'ready' && pair !== undefined && pair.files.kind !== 'ready';
+  const cancel: TranslateRequest = languageOnly
+    ? { channel: 'languages:cancel', arg: { from } }
+    : { channel: 'readers:cancel', arg: { from } };
+  return {
+    lines: [`Downloading the picture reader for ${name}…`],
+    progress: progressOf(
+      `Downloading the picture reader for ${name}`,
+      languageOnly ? pair : reader,
+      bytes,
+    ),
+    buttons: [{ label: 'Cancel download', request: cancel, look: 'text' }],
+  };
+}
+
+/**
+ * The popup's part for the text in the page's pictures, word for word as Appendix B of the plan of 10 December
+ * has it, or `null` where it has nothing to say. `page` is the part for the page's own text, drawn above it.
+ */
+function picturesView(facts: TranslateFacts, page: PageView): PicturesView | null {
+  const { tabId: id, pictures, languages } = facts;
+  const offers = offersOf(languages);
+  const busy = facts.translation.phase === 'fetching' || facts.translation.phase === 'working';
+  // "Show original" takes away the pictures' text and puts back the page's: the popup offers it once.
+  const showOriginal: readonly TranslateButton[] = page.buttons.some(
+    (button) => button.request.channel === 'translation:show-original',
+  )
+    ? []
+    : [
+        {
+          label: 'Show original',
+          request: { channel: 'translation:show-original', arg: { id } },
+          look: 'outlined',
+        },
+      ];
+  const offered = offers
+    .map((offer) => offerPart(offer, facts, busy))
+    .reduce<Part>(
+      (all, part) => ({
+        lines: [...all.lines, ...part.lines],
+        buttons: [...all.buttons, ...part.buttons],
+      }),
+      NOTHING,
+    );
+  const from = pictures.from ?? offers[0]?.reader.from ?? null;
+
+  switch (pictures.phase) {
+    case 'none':
+      return offered.lines.length > 0 || offered.buttons.length > 0
+        ? { ...offered, progress: null }
+        : null;
+    case 'done':
+      return {
+        lines: [...doneLines(pictures), ...offered.lines],
+        progress: null,
+        buttons: [...offered.buttons, ...(pictures.lines > 0 ? showOriginal : [])],
+      };
+    case 'working':
+      return {
+        lines: [
+          pictures.total > 0
+            ? `Reading pictures… ${COUNT.format(pictures.done)} of ${COUNT.format(pictures.total)}`
+            : 'Reading pictures…',
+        ],
+        progress: null,
+        buttons: showOriginal,
+      };
+    case 'fetching':
+      return from === null ? null : fetchingView(from, languages, facts.bytes);
+    case 'failed': {
+      const only = (line: string): PicturesView => ({ lines: [line], progress: null, buttons: [] });
+      const again = (line: string): PicturesView => ({
+        lines: [line],
+        progress: null,
+        buttons:
+          busy || from === null
+            ? []
+            : [{ label: 'Try pictures again', request: readPictures(id, from), look: 'outlined' }],
+      });
+      switch (pictures.problem) {
+        case 'files': {
+          const offer = offers.find((each) => each.reader.from === from);
+          // Where nothing may be fetched, trying again gets the same answer.
+          if (offer && missingOf(offer).length > 0 && !languages.canChange) {
+            return only(cannotRead(offer, facts.privateWindow));
+          }
+          return from === null
+            ? null
+            : again(`The picture reader for ${languageName(from)} could not be downloaded.`);
+        }
+        case 'engine':
+          return again('Translating the pictures stopped.');
+        case 'page':
+          return only("This page's pictures could not be read.");
+        case 'site':
+          return only(
+            'Reading pictures stopped twice on this site. It stays off here until Oriel is started again.',
+          );
+        default:
+          return again('Reading the pictures stopped.');
+      }
+    }
+  }
+}
+
+/**
+ * What the popup says and offers for the active tab: the part for the page's own text, and under it the part for
+ * the text in its pictures.
+ */
+export function translateView(facts: TranslateFacts): TranslateView {
+  const page = pageView(facts);
+  return { ...page, pictures: picturesView(facts, page) };
+}
+
 /** What a screen reader is told of a tab's translation: enough to tell one page's changes from another's. */
 export interface TranslationSeen {
   readonly tabId: string;
@@ -259,4 +504,37 @@ export function translationNews(
     return 'Showing the original';
   }
   return null;
+}
+
+/** What a screen reader is told of a tab's pictures: enough to tell one page's changes from another's. */
+export interface PicturesSeen {
+  readonly tabId: string;
+  readonly url: string;
+  readonly phase: PicturesPhase;
+  readonly from: string | null;
+  /** `picturesRead`. */
+  readonly read: number;
+}
+
+/**
+ * The words said once to a screen reader when the active tab's pictures change phase, or `null`: that their
+ * text was translated, that none was read, or that reading them stopped. As for the page's text, nothing is said
+ * for progress, for another tab, or for a tab that went to another page.
+ */
+export function picturesNews(before: PicturesSeen | undefined, now: PicturesSeen): string | null {
+  if (
+    !before ||
+    before.tabId !== now.tabId ||
+    before.url !== now.url ||
+    before.phase === now.phase
+  ) {
+    return null;
+  }
+  if (now.phase === 'done') {
+    if (now.read === 0) {
+      return 'No pictures were read';
+    }
+    return now.from ? `Pictures translated from ${languageName(now.from)}` : null;
+  }
+  return now.phase === 'failed' ? 'Reading pictures stopped' : null;
 }
