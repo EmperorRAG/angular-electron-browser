@@ -1,6 +1,15 @@
-import { Component, computed, inject, input, linkedSignal, signal } from '@angular/core';
+import {
+  afterNextRender,
+  Component,
+  computed,
+  inject,
+  Injector,
+  input,
+  linkedSignal,
+  signal,
+} from '@angular/core';
 import { MatButton } from '@angular/material/button';
-import { MatCheckbox, type MatCheckboxChange } from '@angular/material/checkbox';
+import { MatCheckbox } from '@angular/material/checkbox';
 import { MatIcon } from '@angular/material/icon';
 import type { LanguagesState } from '@oriel/contract';
 import { OriBytes } from 'oriel-ui';
@@ -60,6 +69,7 @@ export class TranslationLanguages {
   private readonly confirm = inject(Confirm);
   private readonly notifier = inject(Notifier);
   private readonly bytes = inject(OriBytes);
+  private readonly injector = inject(Injector);
 
   /** Starts every id in the list: ids are unique in the window, and several tabs can show Settings. */
   protected readonly id = `ori-translation-${nextId++}`;
@@ -120,25 +130,30 @@ export class TranslationLanguages {
    * Asks the main process to translate a language by itself, or no longer. The checkbox shows the click until the
    * main process has answered, and then what it holds, which a refusal leaves as it was.
    */
-  protected async setAlways(view: LanguageView, change: MatCheckboxChange): Promise<void> {
+  protected async setAlways(view: LanguageView, always: boolean): Promise<void> {
     const { from } = view;
-    const always = change.checked;
     const turn = nextTurn++;
     this.asked.update((asked) => new Map(asked).set(from, { always, turn }));
+    // The answer may come before the click is drawn. Were the checkbox told the old value then, it would take it
+    // for no change, and keep the click: it goes back to the main process's value only once the click is drawn.
+    const drawn = new Promise<void>((resolve) => {
+      afterNextRender(() => resolve(), { injector: this.injector });
+    });
     try {
       await this.bridge.invoke('languages:always', { from, always });
     } catch {
       this.notifier.show({ message: alwaysRefused(view.name) });
-    } finally {
-      this.asked.update((asked) => {
-        if (asked.get(from)?.turn !== turn) {
-          return asked;
-        }
-        const left = new Map(asked);
-        left.delete(from);
-        return left;
-      });
     }
+    await drawn;
+    this.asked.update((asked) => {
+      // A later click about the same language is still on its way: its answer says what the checkbox shows.
+      if (asked.get(from)?.turn !== turn) {
+        return asked;
+      }
+      const left = new Map(asked);
+      left.delete(from);
+      return left;
+    });
   }
 
   /** Remove deletes files that take a while to fetch again: it asks first. */

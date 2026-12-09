@@ -67,7 +67,7 @@
           class="language__always"
           [checked]="alwaysOf(view)"
           [disabled]="!canChange()"
-          (change)="setAlways(view, $event)"
+          (change)="setAlways(view, $event.checked)"
         >
           Always translate {{ view.name }}
         </mat-checkbox>

@@ -516,6 +516,8 @@ describe('TranslationLanguages', () => {
     afterEach(() => asBefore());
 
     it('goes from Download to Cancel', async () => {
+      // The mock's download ends on the next turn; this one goes on until the test says.
+      ignore('languages:download');
       const fixture = await render(languages({ kind: 'absent' }));
 
       button(fixture, 'Download German').focus();
