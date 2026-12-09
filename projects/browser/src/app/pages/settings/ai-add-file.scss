@@ -1,0 +1,27 @@
+@use './settings';
+
+// Under the models, on the same surface: the button, and under it why the last file was not added.
+:host {
+  @include settings.row;
+  display: block;
+  border-top: 1px solid var(--mat-sys-outline-variant);
+}
+
+// A live region stays in the page while it says nothing, so it takes no room then instead of going away.
+.add__refused {
+  @include settings.hint;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  color: var(--mat-sys-error);
+
+  &:not(:empty) {
+    margin-block-start: 8px;
+  }
+
+  mat-icon {
+    flex: none;
+    width: 20px;
+    height: 20px;
+  }
+}

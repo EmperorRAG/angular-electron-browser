@@ -6,7 +6,8 @@
 
 // Under the switch, on the same surface, with the rule that parts the rows of a list.
 .note,
-.model {
+.choice,
+.oriel {
   @include settings.row;
   margin: 0;
   border-top: 1px solid var(--mat-sys-outline-variant);
@@ -17,74 +18,59 @@
   padding-block: 16px;
 }
 
-// The model's words, then its buttons; in a narrow window the buttons move to a line of their own.
-.model {
+// The name of the choice, as a setting's name, and under it why a choice was not saved.
+.choice {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  flex-direction: column;
+  padding-block-end: 4px;
 }
 
-.model__text {
+.choice__label {
+  @include settings.label;
+}
+
+.choice__problem {
+  @include settings.hint;
+  color: var(--mat-sys-error);
+}
+
+// The rows of the choice, one under the other, with their rules between them.
+.models {
   display: flex;
-  flex: 1 1 240px;
+  flex-direction: column;
+}
+
+// "Chosen by Oriel", and under it which model that is here.
+.oriel {
+  display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 0;
+  // It follows the name of the choice without a rule: the two read as one.
+  border-top: none;
+  padding-block-start: 0;
 }
 
-.model__name {
-  @include settings.focus-ring;
-  margin: 0;
+.oriel__line {
+  @include settings.hint;
+  padding-inline-start: settings.$radio-indent;
+}
+
+.oriel__radio,
+.model__radio {
+  @include settings.radio;
+  // The label wraps in a narrow window rather than widen the page.
+  min-width: 0;
+  max-width: 100%;
+}
+
+// A model's name, as the label of its radio button or as its heading.
+.name {
   font: var(--mat-sys-title-small);
   color: var(--mat-sys-on-surface);
   overflow-wrap: anywhere;
 }
 
-// Publisher, licence and size on one line, kept apart by a dot that is there only for the eye: a screen reader
-// reads each fact with its name.
-.model__facts {
-  @include settings.hint;
-  display: flex;
-  flex-wrap: wrap;
-
-  // On the line of the dot before it.
-  dd {
-    display: inline;
-    margin: 0;
-  }
-
-  div + div::before {
-    content: '\00b7' / '';
-    margin-inline: 8px;
-  }
-}
-
-.model__progress {
-  margin-block: 8px 4px;
-}
-
-.model__status {
-  @include settings.hint;
-  display: flex;
-  align-items: flex-start;
-  gap: 4px;
-
-  mat-icon {
-    flex: none;
-    width: 20px;
-    height: 20px;
-  }
-}
-
-// What went wrong is said in words; the colour and the icon only add to them.
-.model__status--problem {
-  color: var(--mat-sys-error);
-}
-
-.model__actions {
-  display: flex;
-  flex: none;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
+.name--heading {
+  @include settings.focus-ring;
+  margin: 0;
 }

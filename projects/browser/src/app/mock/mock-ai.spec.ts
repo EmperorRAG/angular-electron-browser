@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { type AiModel, type AiStatus, DEFAULT_SETTINGS } from '@oriel/contract';
+import { type AiModel, type AiStatus, DEFAULT_SETTINGS, isAiModelId } from '@oriel/contract';
 import { BrowserState } from '../state/browser-state';
 import { createMockBridge, MOCK_MODEL, mockAi, type MockBridge } from './mock-bridge';
 
@@ -339,6 +339,163 @@ describe('the mock bridge and the model the person chose', () => {
 
     expect(mock.slice('settings').aiModel).toBe(SHIPPED.id);
     expect(mock.slice('ai')).toMatchObject({ chosen: SHIPPED.id, active: SHIPPED.id });
+  });
+});
+
+describe('the mock bridge and a file of the person’s own', () => {
+  /** A computer where a file can be added, offered the one model, which is ready. */
+  function adding(): MockBridge {
+    return createMockBridge({ slices: { ai: { ...mockAi({ kind: 'ready' }), canAdd: true } } });
+  }
+  /** The entry the mock made for the file it was told was added. */
+  const OWN: Omit<AiModel, 'id'> = {
+    name: 'tinyllama.gguf',
+    publisher: '',
+    licence: '',
+    sizeBytes: 668_788_096,
+    origin: 'added',
+    source: null,
+    note: null,
+  };
+  const addOwn = async (mock: MockBridge): Promise<string> => {
+    mock.answerAddFile({ kind: 'added', name: OWN.name, sizeBytes: OWN.sizeBytes });
+    const result = await mock.invoke('ai:add-file');
+    if (result.kind !== 'added') {
+      throw new Error(`The file was not added: ${JSON.stringify(result)}`);
+    }
+    return result.id;
+  };
+
+  it('answers that the person closed the dialog, until it is told otherwise', async () => {
+    const mock = adding();
+    const before = mock.slice('ai');
+
+    await expect(mock.invoke('ai:add-file')).resolves.toEqual({ kind: 'cancelled' });
+    expect(mock.slice('ai')).toBe(before);
+  });
+
+  it('refuses a file for the reason it is told, and lists nothing', async () => {
+    const mock = adding();
+    const before = mock.slice('ai');
+
+    mock.answerAddFile({ kind: 'refused', reason: 'split' });
+    await expect(mock.invoke('ai:add-file')).resolves.toEqual({ kind: 'refused', reason: 'split' });
+    expect(mock.slice('ai')).toBe(before);
+  });
+
+  it('lists a file it is told was added after the models it is offered, being copied, as the main process does', async () => {
+    const mock = adding();
+
+    const id = await addOwn(mock);
+
+    expect(id).toMatch(/^own-[0-9a-f]+$/);
+    expect(isAiModelId(id)).toBe(true);
+    expect(mock.slice('ai').models).toEqual([
+      { model: MOCK_MODEL, status: { kind: 'ready' } },
+      { model: { ...OWN, id }, status: { kind: 'copying', receivedBytes: 0 } },
+    ]);
+    // Nobody chose it, and Oriel never picks a file of the person's own.
+    expect(mock.slice('ai')).toMatchObject({ chosen: null, picked: ID, active: ID });
+  });
+
+  it('gives each file it lists an id of its own', async () => {
+    const mock = adding();
+    const first = await addOwn(mock);
+    const second = await addOwn(mock);
+
+    expect(second).not.toBe(first);
+    expect(mock.slice('ai').models.map((each) => each.model.id)).toEqual([ID, first, second]);
+  });
+
+  it('takes the file out of the list when its copy is stopped', async () => {
+    const mock = adding();
+    const id = await addOwn(mock);
+
+    await mock.invoke('ai:cancel', { id });
+
+    expect(mock.slice('ai').models.map((each) => each.model.id)).toEqual([ID]);
+  });
+
+  it('takes the file out of the list when it is removed, wherever its copy stands', async () => {
+    const statuses: readonly AiStatus[] = [
+      { kind: 'copying', receivedBytes: 5 },
+      { kind: 'checking' },
+      { kind: 'ready' },
+      { kind: 'stopped' },
+      { kind: 'failed', reason: 'mismatch', receivedBytes: 0 },
+    ];
+    for (const status of statuses) {
+      const mock = adding();
+      const id = await addOwn(mock);
+      mock.set('ai', {
+        ...mock.slice('ai'),
+        models: mock
+          .slice('ai')
+          .models.map((each) => (each.model.id === id ? { ...each, status } : each)),
+      });
+
+      await mock.invoke('ai:remove', { id });
+
+      expect(
+        mock.slice('ai').models.map((each) => each.model.id),
+        status.kind,
+      ).toEqual([ID]);
+    }
+  });
+
+  it('sets the choice back when the chosen file leaves the list, and Oriel picks again', async () => {
+    for (const end of ['ai:cancel', 'ai:remove'] as const) {
+      const mock = adding();
+      const id = await addOwn(mock);
+      await mock.invoke('settings:set', { aiModel: id });
+      expect(mock.slice('ai'), end).toMatchObject({ chosen: id, active: id });
+
+      await mock.invoke(end, { id });
+
+      expect(mock.slice('settings').aiModel, end).toBe('');
+      expect(mock.slice('ai'), end).toMatchObject({ chosen: null, picked: ID, active: ID });
+    }
+  });
+
+  it('keeps a copy that is no longer under way when it is asked to stop it', async () => {
+    const mock = adding();
+    const id = await addOwn(mock);
+    const ready = mock
+      .slice('ai')
+      .models.map((each) =>
+        each.model.id === id ? { ...each, status: { kind: 'ready' } as const } : each,
+      );
+    mock.set('ai', { ...mock.slice('ai'), models: ready });
+
+    await mock.invoke('ai:cancel', { id });
+
+    expect(standing(mock, id)).toEqual({ kind: 'ready' });
+  });
+
+  it('fetches nothing for a file of the person’s own', async () => {
+    const mock = adding();
+    const id = await addOwn(mock);
+    const failed = mock.slice('ai').models.map((each) =>
+      each.model.id === id
+        ? {
+            ...each,
+            status: { kind: 'failed', reason: 'disk', receivedBytes: 0 } as const,
+          }
+        : each,
+    );
+    mock.set('ai', { ...mock.slice('ai'), models: failed });
+
+    await mock.invoke('ai:download', { id });
+
+    expect(standing(mock, id)).toEqual({ kind: 'failed', reason: 'disk', receivedBytes: 0 });
+  });
+
+  it('still refuses to add a file where none can be added, whatever it was told', async () => {
+    const mock = createMockBridge();
+    mock.answerAddFile({ kind: 'added', name: OWN.name, sizeBytes: OWN.sizeBytes });
+
+    await expect(mock.invoke('ai:add-file')).rejects.toThrow('no file can be added here');
+    expect(mock.slice('ai')).toEqual(mockAi({ kind: 'absent' }));
   });
 });
 

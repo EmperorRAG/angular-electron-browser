@@ -1,0 +1,117 @@
+@use './settings';
+
+// Under the switch, on the same surface, with the rule that parts the rows of a list: the model's words, then
+// its buttons, which move to a line of their own in a narrow window.
+:host {
+  @include settings.row;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  border-top: 1px solid var(--mat-sys-outline-variant);
+}
+
+.entry__text {
+  display: flex;
+  flex: 1 1 240px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+// The name, and beside it whether the model is in use.
+.entry__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.entry__details {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+// Under a radio button, what is said of the model lines up with the radio button's label.
+:host(.choosing) .entry__details {
+  padding-inline-start: settings.$radio-indent;
+}
+
+.entry__use {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 10px 2px 6px;
+  border: 1px solid var(--mat-sys-outline);
+  border-radius: var(--mat-sys-corner-full);
+  font: var(--mat-sys-label-large);
+  color: var(--mat-sys-on-surface);
+
+  mat-icon {
+    width: 18px;
+    height: 18px;
+    color: var(--mat-sys-primary);
+  }
+}
+
+// Publisher, licence and size on one line, kept apart by a dot that is there only for the eye: a screen reader
+// reads each fact with its name.
+.entry__facts {
+  @include settings.hint;
+  display: flex;
+  flex-wrap: wrap;
+
+  // On the line of the dot before it.
+  dd {
+    display: inline;
+    margin: 0;
+  }
+
+  div + div::before {
+    content: '\00b7' / '';
+    margin-inline: 8px;
+  }
+}
+
+.entry__note {
+  @include settings.hint;
+}
+
+.entry__progress {
+  margin-block: 8px 4px;
+}
+
+.entry__status {
+  @include settings.hint;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+
+  mat-icon {
+    flex: none;
+    width: 20px;
+    height: 20px;
+  }
+}
+
+// What went wrong is said in words; the colour and the icon only add to them.
+.entry__status--problem {
+  color: var(--mat-sys-error);
+}
+
+// What sites are told while the model in use is not ready: no model.
+.entry__waiting {
+  @include settings.hint;
+  color: var(--mat-sys-on-surface);
+}
+
+.entry__actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}

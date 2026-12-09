@@ -6,6 +6,16 @@
   padding: 12px 16px;
 }
 
+/// How far a radio button's label starts from the radio button's own edge, once the radio button is drawn
+/// with its circle on the edge of the row's text (`radio`): what lies under the label lines up with it.
+$radio-indent: 34px;
+
+/// A radio button whose circle starts where the text of the other rows does: Material draws the circle inside
+/// a state layer 10px wider on each side.
+@mixin radio {
+  margin-inline-start: -10px;
+}
+
 /// A setting's name.
 @mixin label {
   font: var(--mat-sys-body-large);

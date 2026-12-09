@@ -1,11 +1,14 @@
 // States of the Settings page (oriel://settings) for tools/a11y-browser.mjs: the page as it opens, its form with
-// problems showing, its lists open, its site permissions empty and after an answer is forgotten.
+// problems showing, its lists open, its site permissions empty and after an answer is forgotten, and its
+// on-device AI section: the one model in each of its states, several models to choose from, and files of the
+// person's own.
 // How to add a state: tools/README.md.
 //
 // Settings is one of Oriel's own pages, with its own <main> and <h1>, so no state here skips a rule.
 // The mock starts with answers remembered for two sites: meet.example (camera, microphone) and tides.example
 // (location, notifications, on-device AI). On-device AI is off, and the model this computer is offered (Gemma 4
-// E4B, 5.2 GB, from huggingface.co) has nothing of its file on the disk.
+// E4B, 5.2 GB, from huggingface.co) has nothing of its file on the disk. A state of the section sets the `ai`
+// slice it needs; `mock.answerAddFile` says how the main process answers "Add a model file…".
 
 /** The Settings page in the tab on show. A page in a background tab stays in the document, hidden and inert. */
 const PAGE = 'main:not([hidden]) ori-settings-page';
@@ -54,6 +57,54 @@ const ai = (name, status, proof, options = {}) => ({
   name: `on-device AI, ${name}`,
   viewport: options.viewport,
   steps: (page, mock) => openAi(page, mock, status, options),
+  proof,
+});
+
+/** A smaller model of the same family, which the mock is not offered by itself. */
+const E2B = { id: 'gemma-4-e2b', name: 'Gemma 4 E2B', sizeBytes: 3_106_735_776 };
+/** A model with a note: one that a person should know more of before they choose it. */
+const HERETIC = {
+  id: 'gemma-4-e4b-heretic',
+  name: 'E4B Heretic',
+  publisher: 'igorls',
+  note: 'A changed copy of Google’s Gemma 4 E4B. The tool Heretic took out its refusals, so it answers what the original declines. Made by igorls, not by Google or by Oriel.',
+};
+/** A file the person added, as the main process lists it: by the file's name, with nothing it says of itself. */
+const OWN = {
+  id: 'own-0000a1b2',
+  name: 'tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf',
+  publisher: '',
+  licence: '',
+  sizeBytes: 668_788_096,
+  origin: 'added',
+  source: null,
+  note: null,
+};
+
+/**
+ * Opens Settings at its on-device AI section with several models, each where `models` says, as
+ * `[{ model, status }]`. `models` is a function of the model the mock is offered (Gemma 4 E4B), which every
+ * other is made from. `chosen` is the person's choice (none: Oriel picks E4B). The switch is on unless said.
+ */
+async function openModels(page, mock, { models, chosen = null, canAdd = false, on = true }) {
+  const [first] = (await mock.slice('ai')).models;
+  const listed = models(first.model);
+  const picked = first.model.id;
+  await mock.set('ai', { models: listed, chosen, picked, active: chosen ?? picked, canAdd });
+  await mock.set('settings', {
+    ...(await mock.slice('settings')),
+    onDeviceAi: on,
+    aiModel: chosen ?? '',
+  });
+  await mock.invoke('tab:new', { url: 'oriel://settings/ai' });
+  await page.waitForSelector(`${PAGE} h1`);
+}
+
+/** A state of the section with several models: `options` as `openModels` takes them, and a viewport. */
+const several = (name, options, proof) => ({
+  name: `on-device AI, ${name}`,
+  viewport: options.viewport,
+  steps: (page, mock) => openModels(page, mock, options),
   proof,
 });
 
@@ -284,6 +335,151 @@ export const STATES = [
     { kind: 'failed', reason: 'space', receivedBytes: SOME },
     `${AI} >> role=button[name="Remove Gemma 4 E4B"]`,
     { viewport: { width: 480, height: 360 } },
+  ),
+  several(
+    'two models, one chosen by the person',
+    {
+      models: (e4b) => [
+        { model: e4b, status: { kind: 'ready' } },
+        { model: { ...e4b, ...E2B }, status: { kind: 'ready' } },
+      ],
+      chosen: E2B.id,
+    },
+    `${AI} >> role=radio[name="Gemma 4 E2B"][checked]`,
+  ),
+  several(
+    'Chosen by Oriel, with two models',
+    {
+      models: (e4b) => [
+        { model: e4b, status: { kind: 'ready' } },
+        { model: { ...e4b, ...E2B }, status: { kind: 'absent' } },
+      ],
+    },
+    `${AI} >> role=button[name="Download Gemma 4 E2B"]`,
+  ),
+  several(
+    'one model downloading while another is chosen',
+    {
+      models: (e4b) => [
+        { model: e4b, status: { kind: 'downloading', receivedBytes: SOME } },
+        { model: { ...e4b, ...E2B }, status: { kind: 'ready' } },
+      ],
+      chosen: E2B.id,
+    },
+    `${AI} >> role=progressbar[name="Downloading Gemma 4 E4B"]`,
+  ),
+  // Oriel's pick waits too, so its row says that sites cannot use it yet.
+  several(
+    'one download waiting behind another',
+    {
+      models: (e4b) => [
+        { model: { ...e4b, ...E2B }, status: { kind: 'downloading', receivedBytes: SOME } },
+        { model: e4b, status: { kind: 'waiting', receivedBytes: SOME } },
+      ],
+    },
+    `${AI} >> text="Waiting for another download to finish. 1.2 GB of 5.2 GB is on this computer."`,
+  ),
+  several(
+    'a model with a note',
+    {
+      models: (e4b) => [
+        { model: e4b, status: { kind: 'ready' } },
+        { model: { ...e4b, ...HERETIC }, status: { kind: 'absent' } },
+      ],
+    },
+    `${AI} >> role=radio[name="E4B Heretic"]`,
+  ),
+  several(
+    'a file of the person’s own being copied',
+    {
+      models: (e4b) => [
+        { model: e4b, status: { kind: 'ready' } },
+        { model: OWN, status: { kind: 'copying', receivedBytes: 200_000_000 } },
+      ],
+      canAdd: true,
+    },
+    `${AI} >> role=progressbar[name="Copying ${OWN.name}"]`,
+  ),
+  several(
+    'a file of the person’s own, ready and chosen',
+    {
+      models: (e4b) => [
+        { model: e4b, status: { kind: 'ready' } },
+        { model: OWN, status: { kind: 'ready' } },
+      ],
+      chosen: OWN.id,
+      canAdd: true,
+    },
+    `${AI} >> role=button[name="Remove ${OWN.name}"]`,
+  ),
+  several(
+    'a file of the person’s own whose copy failed',
+    {
+      models: (e4b) => [
+        { model: e4b, status: { kind: 'ready' } },
+        { model: OWN, status: { kind: 'failed', reason: 'mismatch', receivedBytes: 0 } },
+      ],
+      canAdd: true,
+    },
+    `${AI} >> text="Copy failed. The copy did not match the file you picked. To try again, remove it and add the file again."`,
+  ),
+  {
+    // The main process found that the file holds no model to talk with. The button says so, and keeps focus.
+    name: 'on-device AI, a file of the person’s own that was refused',
+    steps: async (page, mock) => {
+      await openModels(page, mock, {
+        models: (e4b) => [{ model: e4b, status: { kind: 'ready' } }],
+        canAdd: true,
+      });
+      await mock.answerAddFile({ kind: 'refused', reason: 'not-chat' });
+      await page.locator(AI).getByRole('button', { name: 'Add a model file…' }).click();
+    },
+    proof: `${AI} >> text="The file was not added. It is not a model to talk with, but a part of another model or a model for another task."`,
+  },
+  {
+    name: 'on-device AI, asking before a file of the person’s own is removed',
+    steps: async (page, mock) => {
+      await openModels(page, mock, {
+        models: (e4b) => [
+          { model: e4b, status: { kind: 'ready' } },
+          { model: OWN, status: { kind: 'ready' } },
+        ],
+        chosen: OWN.id,
+        canAdd: true,
+      });
+      await page
+        .locator(AI)
+        .getByRole('button', { name: `Remove ${OWN.name}` })
+        .click();
+    },
+    proof: `role=alertdialog[name="Remove ${OWN.name}?"]`,
+  },
+  several(
+    'off, with the files of two models on the disk',
+    {
+      models: (e4b) => [
+        { model: e4b, status: { kind: 'partial', receivedBytes: SOME } },
+        { model: { ...e4b, ...E2B }, status: { kind: 'absent' } },
+        { model: OWN, status: { kind: 'ready' } },
+      ],
+      on: false,
+    },
+    `${AI} >> role=group[name="${OWN.name}"]`,
+  ),
+  // Every kind of row at once, the longest lines among them, in the smallest window Oriel allows.
+  several(
+    'every kind of model, in the smallest window',
+    {
+      models: (e4b) => [
+        { model: e4b, status: { kind: 'failed', reason: 'space', receivedBytes: SOME } },
+        { model: { ...e4b, ...E2B }, status: { kind: 'waiting', receivedBytes: 0 } },
+        { model: { ...e4b, ...HERETIC }, status: { kind: 'downloading', receivedBytes: SOME } },
+        { model: OWN, status: { kind: 'copying', receivedBytes: 200_000_000 } },
+      ],
+      canAdd: true,
+      viewport: { width: 480, height: 360 },
+    },
+    `${AI} >> role=button[name="Cancel ${OWN.name}"]`,
   ),
   {
     name: 'versions that could not be read',
