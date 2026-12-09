@@ -39,6 +39,20 @@ describe('readTranslationDocument', () => {
     expect(read.checked.get('ja-en.model')).toEqual(GOOD);
   });
 
+  it('keeps no more records than Oriel could have written', () => {
+    const letters = 'abcdefghijklmnopqrstuvwxyz';
+    // A hundred files of a hundred pairs, each record as Oriel writes one.
+    const ids = Array.from({ length: 100 }, (_, at) => {
+      const from = `x${letters[Math.floor(at / 26)] ?? 'z'}${letters[at % 26] ?? 'z'}`;
+      return `${from}-en.model`;
+    });
+    const read = readTranslationDocument({
+      checked: Object.fromEntries(ids.map((id) => [id, GOOD])),
+    });
+    expect(read.checked.size).toBe(64);
+    expect([...read.checked.keys()]).toEqual(ids.slice(0, 64));
+  });
+
   it('keeps each language code of "Always translate" once, and nothing else', () => {
     const read = readTranslationDocument({
       always: ['de', 'ja', 'de', 'DE', 'en-GB', 3, null, '../', 'deu'],

@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -144,10 +147,26 @@ let folder: string;
 let record: JsonFile;
 let count = 0;
 const open: Packs[] = [];
+/**
+ * Runs once, the next time the record of what was hashed is read: a file's record is read after its stats are
+ * taken and before it is opened, so this is the instant between Oriel's look at a file and its use of it.
+ */
+let between: (() => void) | null = null;
 
 beforeEach(() => {
   folder = path.join(root, `case-${++count}`, 'translation');
-  record = createMemoryStorage().file('translation');
+  const inner = createMemoryStorage().file('translation');
+  between = null;
+  record = {
+    read() {
+      const value = inner.read();
+      const run = between;
+      between = null;
+      run?.();
+      return value;
+    },
+    write: (value) => inner.write(value),
+  };
   for (const each of open.splice(0)) {
     each.close();
   }
@@ -372,6 +391,51 @@ describe('files', () => {
     expect(same(files?.vocab, GERMAN[2]?.raw ?? new Uint8Array())).toBe(true);
     expect(await packs.files('ja')).toBeNull();
     expect(await packs.files('fr')).toBeNull();
+  });
+
+  it('answers nothing for a pair that is not ready, and looks into none of its files', async () => {
+    const model = GERMAN[0] as Made;
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(fileOf(model.part), model.packed);
+    const packs = packsWith(server().hop);
+    await vi.waitFor(
+      () => expect(readTranslationDocument(record.read()).checked.has(model.part.id)).toBe(true),
+      { timeout: 5000, interval: 10 },
+    );
+    await pause();
+    // The model is ready and would be hashed again before its next use; the other two files are not there.
+    utimesSync(fileOf(model.part), new Date(2001, 1, 1), new Date(2001, 1, 1));
+    let told = 0;
+    packs.subscribe(() => (told += 1));
+    expect(await packs.files('de')).toBeNull();
+    await pause();
+    expect(told).toBe(0);
+    expect(filesOf(packs, 'de')).toEqual({ kind: 'absent' });
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'never reads a file through a link put in its place after it was looked at',
+    async () => {
+      const packs = await downloaded();
+      const model = GERMAN[0] as Made;
+      const elsewhere = path.join(path.dirname(folder), 'elsewhere.zst');
+      between = () => {
+        renameSync(fileOf(model.part), elsewhere);
+        symlinkSync(elsewhere, fileOf(model.part));
+      };
+      expect(await packs.files('de')).toBeNull();
+      expect(between).toBeNull();
+      // What the link led to is left as it was.
+      expect(statSync(elsewhere).size).toBe(model.packed.length);
+    },
+  );
+
+  it('never reads a file that has grown since it was looked at', async () => {
+    const packs = await downloaded();
+    const model = GERMAN[0] as Made;
+    between = () => appendFileSync(fileOf(model.part), new Uint8Array([1, 2, 3]));
+    expect(await packs.files('de')).toBeNull();
+    expect(between).toBeNull();
   });
 
   it('hashes a file again that was touched, and gives it when it is still the pinned one', async () => {
