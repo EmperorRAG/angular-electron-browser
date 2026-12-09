@@ -908,7 +908,7 @@ describe('SettingsPage', () => {
       expect(toggle(fixture, OFFER).getAttribute('aria-checked')).toBe('true');
       expect(check.getAttribute('aria-checked')).toBe('false');
       expect(referenced(check, 'aria-describedby')).toBe(
-        'The model reads sentences that look wrong and may correct them. Text of the pages you translate then goes to the model on this computer, also on sites you have not allowed to use it. It needs On-device AI with Google’s Gemma 4 E4B.',
+        'The model reads sentences that look wrong and may correct them. Text of the pages you translate then goes to the model on this computer, also on sites you have not allowed to use it. It needs On-device AI with Google’s Gemma 4 E4B or E2B.',
       );
     });
 

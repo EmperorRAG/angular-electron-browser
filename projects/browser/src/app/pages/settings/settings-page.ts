@@ -60,7 +60,7 @@ const TEXT = {
   onDeviceAi:
     'A site asks before it uses the model. What it sends to the model and what the model writes stay on this computer.',
   translationCheck:
-    'The model reads sentences that look wrong and may correct them. Text of the pages you translate then goes to the model on this computer, also on sites you have not allowed to use it. It needs On-device AI with Google’s Gemma 4 E4B.',
+    'The model reads sentences that look wrong and may correct them. Text of the pages you translate then goes to the model on this computer, also on sites you have not allowed to use it. It needs On-device AI with Google’s Gemma 4 E4B or E2B.',
   reset:
     'Start-up, home, search, appearance, privacy, on-device AI and translation settings go back to their defaults. Site permissions, the files of AI models and of languages, and the languages you always translate are not changed.',
 } as const;
