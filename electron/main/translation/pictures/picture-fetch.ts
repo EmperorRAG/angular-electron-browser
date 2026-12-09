@@ -192,17 +192,17 @@ export function createPictureFetch(deps: PictureFetchDeps): PictureFetch {
         close();
         reject(new Error('Failed.'));
       }
+      // Heard before anything can destroy the request, which then fails with an error of its own. After a
+      // whole answer the connection may still fail (a server that sends more than it said): the answer stands.
+      outgoing.on('error', () => {
+        if (!answer?.complete) fail();
+      });
       signal.addEventListener('abort', fail, { once: true });
       // Ended while the request was being made: the listener came too late to hear it.
       if (signal.aborted) {
         fail();
         return;
       }
-      // After a whole answer, the connection may still fail (a server that sends more than it said): the
-      // answer stands.
-      outgoing.on('error', () => {
-        if (!answer?.complete) fail();
-      });
       outgoing.on('response', (response) => {
         answer = response;
         const remote = response.socket?.remoteAddress;
