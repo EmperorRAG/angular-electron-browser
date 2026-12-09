@@ -67,13 +67,14 @@
     color: var(--mat-sys-on-surface);
     font-weight: var(--mat-sys-label-large-weight);
 
+    // The rule is a border, not a background. axe-core takes a positioned pseudo-element with a background for
+    // something the text may lie on, and then leaves the contrast of the tab's title unjudged.
     &::after {
       content: '';
       position: absolute;
       inset: 0 12px auto;
-      height: 3px;
+      border-block-start: 3px solid var(--mat-sys-primary);
       border-radius: 0 0 3px 3px;
-      background: var(--mat-sys-primary);
     }
     &::before {
       display: none;
@@ -211,6 +212,6 @@
     outline-offset: -2px;
   }
   .ori-tab[aria-selected='true']::after {
-    background: Highlight;
+    border-block-start-color: Highlight;
   }
 }

@@ -6,7 +6,7 @@ Oriel targets **WCAG 2.2 Level AA as a hard floor** and meets **Level AAA by def
 
 | WCAG 2.2 criterion | Level | How Oriel meets it |
 | --- | --- | --- |
-| 1.4.6 Contrast (Enhanced) | AAA | Every text/ground pair is ≥ 7:1 in all four themes; see each colour token's note. light/dark tune only the text roles (along their own palettes) on top of `mat.theme()`; light-hc/dark-hc are the M3 high-contrast scheme. |
+| 1.4.6 Contrast (Enhanced) | AAA | Every text/ground pair is ≥ 7:1 in all four themes on the surface at rest; see each colour token's note. light/dark tune only the text roles (along their own palettes) on top of `mat.theme()`; light-hc/dark-hc are the M3 high-contrast scheme. Muted text (`mat-sys-on-surface-variant`) on a row that takes a state layer changes to `mat-sys-on-surface` for as long as the layer would take it below 7:1: the shortcut hint of a hovered or focused menu item does. |
 | 1.4.11 Non-text Contrast | AA | `mat-sys-outline` ≥ 3:1 on every surface; focus rings, rules and progress in `mat-sys-primary` ≥ 7:1. |
 | 1.4.1 Use of Colour | A | States carry a shape, rule, icon or word as well as colour (active tab, active suggestion, “Not secure”, errors). |
 | 2.5.5 Target Size (Enhanced) | AAA | Density 0: every target ≥ 44 × 44 CSS px (tabs 44px, icon buttons 40px + 48px touch target with `space-1` gaps, toggles 48px, menu items and options 48px). Compact density falls back to 2.5.8 (AA, 24 × 24). |
@@ -22,7 +22,7 @@ Oriel targets **WCAG 2.2 Level AA as a hard floor** and meets **Level AAA by def
 | 3.3.4 / 3.3.6 Error Prevention | AA / AAA | Destructive actions (clearing data) go through a reviewable, cancellable confirmation. |
 | 4.1.3 Status Messages | AA | Download completion and form status use `role="status"`, so they are announced without moving focus. The find count is said once it has settled, through the CDK `LiveAnnouncer`. Notices are announced politely by the snack bar's live region and never take focus. |
 
-**Not claimed as AAA:** 1.4.8 Visual Presentation (Oriel does not offer user-chosen text colours in the chrome) and 3.1.5 Reading Level (content of web pages is outside the shell). Disabled controls are exempt from contrast rules and are drawn at Material's reduced emphasis.
+**Not claimed as AAA:** 1.4.8 Visual Presentation (Oriel does not offer user-chosen text colours in the chrome) and 3.1.5 Reading Level (content of web pages is outside the shell). Nor 1.4.6 for the label of a button or a button toggle while Material's state layer shows on it: under the hover layer (8%) and the focus and pressed layers (12%), pairs that are tuned to just over 7:1 at rest fall as low as 5.4:1, and stay above 4.5:1 (AA). Disabled controls are exempt from contrast rules and are drawn at Material's reduced emphasis.
 
 ## WAI-ARIA 1.2 patterns, per part
 
