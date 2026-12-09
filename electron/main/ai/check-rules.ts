@@ -14,11 +14,9 @@
  * `zh-Hant`.
  */
 import { isCheckLanguage, isCheckText } from '../../ai-host/protocol';
+import { type Doubtful, MAX_PAGE_CHECKS } from './check-types';
 
-export { isCheckLanguage, isCheckText };
-
-/** The most sentences of one page that go to the model. */
-export const MAX_PAGE_CHECKS = 12;
+export { isCheckLanguage, isCheckText, MAX_PAGE_CHECKS };
 
 /** The text in Unicode's composed form, with each run of white space one space and none at either end. */
 export function normalize(text: string): string {
@@ -134,11 +132,7 @@ function isDoubtful(source: string, translation: string, from: string, to: strin
  * or translation is no text a check may carry is never one of them, and with a language that a check cannot
  * name there are none.
  */
-export function pickDoubtful(
-  pairs: readonly { readonly source: string; readonly translation: string }[],
-  from: string,
-  to: string,
-): readonly number[] {
+export const pickDoubtful: Doubtful = (pairs, from, to) => {
   if (!isCheckLanguage(from) || !isCheckLanguage(to)) {
     return [];
   }
@@ -156,7 +150,7 @@ export function pickDoubtful(
     }
   }
   return picked;
-}
+};
 
 /** The pairs of neighbouring characters of a text, each with how often it is there. */
 function bigrams(text: string): Map<string, number> {

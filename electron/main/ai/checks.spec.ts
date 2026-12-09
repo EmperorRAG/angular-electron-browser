@@ -232,6 +232,56 @@ describe('the checks', () => {
     expect(made.ids()).toHaveLength(MAX_CHECKS);
   });
 
+  it('counts a check it took back against the host’s places until the host answers it', async () => {
+    const made = setup();
+    for (let at = 0; at < MAX_CHECKS; at += 1) {
+      void made.checks.run(job({ tab: Math.floor(at / MAX_TAB_CHECKS) }), signal());
+    }
+    made.checks.dropAll();
+    expect(made.checks.waiting()).toBe(0);
+    // The host still holds all of them: one more would only be told `busy`.
+    await expect(made.checks.run(job({ tab: 99 }), signal())).resolves.toBeNull();
+    expect(made.ids()).toHaveLength(MAX_CHECKS);
+    made.checks.heard({ type: 'failed', id: 1, why: 'stopped' });
+    const next = made.checks.run(job({ tab: 99 }), signal());
+    expect(made.ids()).toHaveLength(MAX_CHECKS + 1);
+    made.checks.heard({ type: 'done', id: MAX_CHECKS + 1, ok: true });
+    await expect(next).resolves.toEqual({ ok: true });
+  });
+
+  it('frees the places of the checks it took back when the host ends', async () => {
+    const made = setup();
+    for (let at = 0; at < MAX_CHECKS; at += 1) {
+      void made.checks.run(job({ tab: Math.floor(at / MAX_TAB_CHECKS) }), signal());
+    }
+    made.checks.dropAll();
+    made.checks.reset();
+    void made.checks.run(job({ tab: 99 }), signal());
+    expect(made.ids()).toHaveLength(MAX_CHECKS + 1);
+  });
+
+  it('names to the host, and counts against its places, only the checks it was given', async () => {
+    const sent: FromMain[] = [];
+    let broken = true;
+    const checks = createChecks({
+      send(message) {
+        if (broken) {
+          broken = false;
+          throw new Error('the line broke');
+        }
+        sent.push(message);
+        return true;
+      },
+      after: () => () => undefined,
+    });
+    await expect(checks.run(job(), signal())).resolves.toBeNull();
+    expect(sent).toEqual([]);
+    for (let at = 0; at < MAX_CHECKS; at += 1) {
+      void checks.run(job({ tab: Math.floor(at / MAX_TAB_CHECKS) }), signal());
+    }
+    expect(checks.waiting()).toBe(MAX_CHECKS);
+  });
+
   it('refuses at once while no host listens', async () => {
     const made = setup();
     made.line.open = false;

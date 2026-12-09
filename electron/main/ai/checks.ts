@@ -7,8 +7,9 @@
  * host that has ended) is dropped. A check waits a minute at most. Four checks wait for one tab at most, and
  * `MAX_CHECKS` in all, which is what the host takes at a time: one more is refused at once, without a word to
  * the host. A check that is taken back (by its tab, its site, all at once, its signal or its time) is a `drop`
- * to the host. When the host ends, every check that waited is over without a word to anybody, and the next
- * host starts with none.
+ * to the host, and keeps its place among those `MAX_CHECKS` until the host has answered it, as it does in the
+ * host. When the host ends, every check that waited is over without a word to anybody, and the next host
+ * starts with none.
  *
  * What the host answers is a stranger's word, as everything it says (`isFromHost`): a correction leaves main's
  * hands only once it has passed `acceptBetter`, and one that does not is no verdict at all.
@@ -77,6 +78,8 @@ interface Waiting {
   readonly job: CheckJob;
   /** Ends the wait with this verdict, and stops its clock and its signal. */
   readonly settle: (verdict: CheckVerdict | null) => void;
+  /** The host was given the task. */
+  sent: boolean;
 }
 
 /** Whether a job may go to the host at all: the messages' own rules for its texts and its languages. */
@@ -108,6 +111,12 @@ function verdictOf(job: CheckJob, answer: CheckAnswer): CheckVerdict | null {
 
 export function createChecks(deps: ChecksDeps): Checks {
   const waiting = new Map<number, Waiting>();
+  /**
+   * The checks that were taken back and that the host has not answered yet. The host keeps each in its place
+   * among its `MAX_CHECKS` until it has answered it (with `failed` and `stopped`), so they count against that
+   * number here too: a check given while they hold their places would only be told `busy`.
+   */
+  const unanswered = new Set<number>();
   /** The last id given. Ids only grow, also from one host to the next. */
   let lastId = 0;
 
@@ -120,11 +129,14 @@ export function createChecks(deps: ChecksDeps): Checks {
     }
   }
 
-  /** Takes back the checks that wait among these, and tells the host. */
+  /** Takes back the checks that wait among these, and tells the host of those it was given. */
   function takeBack(ids: readonly number[]): void {
-    const taken = ids.filter((id) => waiting.has(id));
-    for (const id of taken) {
+    const taken = ids.filter((id) => waiting.get(id)?.sent === true);
+    for (const id of ids) {
       finish(id, null);
+    }
+    for (const id of taken) {
+      unanswered.add(id);
     }
     for (let at = 0; at < taken.length; at += MAX_CHECKS) {
       deps.send({ type: 'drop', ids: taken.slice(at, at + MAX_CHECKS) });
@@ -139,7 +151,7 @@ export function createChecks(deps: ChecksDeps): Checks {
     if (
       signal.aborted ||
       !isSendable(job) ||
-      waiting.size >= MAX_CHECKS ||
+      waiting.size + unanswered.size >= MAX_CHECKS ||
       forTab >= MAX_TAB_CHECKS
     ) {
       return Promise.resolve(null);
@@ -149,14 +161,16 @@ export function createChecks(deps: ChecksDeps): Checks {
     return new Promise<CheckVerdict | null>((resolve) => {
       let callOff = (): void => undefined;
       const abort = (): void => takeBack([id]);
-      waiting.set(id, {
+      const check: Waiting = {
         job,
         settle(verdict) {
           callOff();
           signal.removeEventListener('abort', abort);
           resolve(verdict);
         },
-      });
+        sent: false,
+      };
+      waiting.set(id, check);
       const { origin, from, to, source, translation } = job;
       try {
         if (!deps.send({ type: 'task', id, origin, from, to, source, translation })) {
@@ -164,6 +178,7 @@ export function createChecks(deps: ChecksDeps): Checks {
           finish(id, null);
           return;
         }
+        check.sent = true;
         signal.addEventListener('abort', abort, { once: true });
         callOff = deps.after(CHECK_LIMIT_MS, () => takeBack([id]));
       } catch {
@@ -180,6 +195,8 @@ export function createChecks(deps: ChecksDeps): Checks {
       if (check) {
         finish(answer.id, verdictOf(check.job, answer));
       }
+      // A check that was taken back has its answer now: its place with the host is free.
+      unanswered.delete(answer.id);
     },
 
     dropTab: (tab) => takeBack(idsOf((job) => job.tab === tab)),
@@ -192,6 +209,8 @@ export function createChecks(deps: ChecksDeps): Checks {
       for (const id of [...waiting.keys()]) {
         finish(id, null);
       }
+      // The next host holds none of them.
+      unanswered.clear();
     },
 
     waiting: () => waiting.size,
