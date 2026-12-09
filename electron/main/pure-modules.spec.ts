@@ -176,6 +176,7 @@ describe('module boundaries', () => {
       'electron/main/translation/page-source.ts',
       'electron/main/translation/tab-job.ts',
       'electron/main/translation/translation-document.ts',
+      'electron/main/translation/translation-smoke.ts',
       'electron/main/translation/translation.ts',
       'electron/main/translation/types.ts',
       'electron/main/translation/unpack.ts',

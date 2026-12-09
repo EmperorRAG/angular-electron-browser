@@ -453,18 +453,29 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       }
       publishWindow();
     },
-    onContextMenu: (tabId, contents, params, origin) =>
+    onContextMenu: (tabId, contents, params, origin) => {
+      const tab = tabs.state().tabs.find((each) => each.id === tabId);
       showPageMenu(contents, params, {
         base,
         origin,
         settings: services.settings,
         private: profile.private,
+        webPage: tab?.content.kind === 'web',
+        translation: tab?.translation.phase ?? 'none',
+        // Both commands act on the active tab, as they do from the application menu: only while it is still the
+        // tab whose page the menu was for.
+        runCommand: (id) => {
+          if (tabs.activeId() === tabId) {
+            deps.runCommand(id, window, 'page');
+          }
+        },
         openTab: (url, { background }) => tabs.open(url, { background, afterId: tabId }),
         openWindow: (url, options) => deps.openWindow({ url, private: options.private }),
         back: () => tabs.back(tabId),
         forward: () => tabs.forward(tabId),
         reload: () => tabs.reload(tabId),
-      }),
+      });
+    },
     onEmpty: () => base.close(),
   });
 

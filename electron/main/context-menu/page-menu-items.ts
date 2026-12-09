@@ -7,12 +7,14 @@
  * cleaned before a label shows it. Pure: no Electron, so every kind of click is tested with plain facts.
  */
 import {
+  commandSpec,
   quotable,
   type Settings,
   schemeOf,
   searchEngineName,
   searchTemplateOf,
   searchUrl,
+  type TranslationPhase,
 } from '@oriel/contract';
 import { navigationVerdict } from '../sessions/url-policy';
 
@@ -30,6 +32,13 @@ export interface PageEditFacts {
 export interface PageMenuFacts {
   /** The page is in a private window. */
   readonly private: boolean;
+  /**
+   * The tab shows a web page (`TabContent` `web`): not one of Oriel's own pages, nor an error, a crash or a
+   * certificate warning, which the window UI draws in its place.
+   */
+  readonly webPage: boolean;
+  /** How far the tab's translation has got (`TabTranslation.phase`). */
+  readonly translation: TranslationPhase;
   /** The address of the link that was clicked, or `''`. */
   readonly linkURL: string;
   /** What kind of element was clicked: `image`, `video`, `canvas`… or `none`. */
@@ -77,6 +86,8 @@ export type PageMenuAction =
   | 'page.forward'
   | 'page.reload'
   | 'page.print'
+  | 'page.translate'
+  | 'page.showOriginal'
   | 'inspect';
 
 export type PageMenuItem =
@@ -96,6 +107,8 @@ const MAX_SHOWN_SELECTION = 30;
 const MAX_SEARCH_TEXT = 1000;
 /** Images that can be saved through the downloads. Anything else (`file:`, the browser's own) is not offered. */
 const SAVABLE_SCHEMES: ReadonlySet<string> = new Set(['http', 'https', 'data', 'blob']);
+/** The page holds text a translation wrote, or is being written: "Show original" has something to put back. */
+const SHOWS_TRANSLATION: ReadonlySet<TranslationPhase> = new Set(['working', 'translated']);
 
 // Marks that reorder the text around them: a selection could make "Search … for" read as something else.
 const BIDI_CONTROLS = /\p{Bidi_Control}/gu;
@@ -209,20 +222,36 @@ function editableGroup(facts: PageMenuFacts): PageMenuItem[] {
   ];
 }
 
+/** The commands of translation, as the application menu has them: their labels are the command table's. */
+function translationItems(facts: PageMenuFacts): PageMenuItem[] {
+  if (!facts.webPage) {
+    return [];
+  }
+  return [
+    item('page.translate', commandSpec('page.translate').label),
+    ...(SHOWS_TRANSLATION.has(facts.translation)
+      ? [item('page.showOriginal', commandSpec('page.showOriginal').label)]
+      : []),
+  ];
+}
+
 function pageGroup(facts: PageMenuFacts): PageMenuItem[] {
+  const translation = translationItems(facts);
   return [
     item('page.back', 'Back', facts.canGoBack),
     item('page.forward', 'Forward', facts.canGoForward),
     item('page.reload', 'Reload'),
     SEPARATOR,
     item('page.print', 'Print'),
+    ...(translation.length ? [SEPARATOR, ...translation] : []),
   ];
 }
 
 /**
  * The menu for one click in a page: a group of items for each thing that was clicked, in a fixed order (spelling,
- * link, image, selection, editable field), the page's own items when none of those applies, and "Inspect" last.
- * Groups are kept apart by separators; the menu never starts or ends with one, and never has two in a row.
+ * link, image, selection, editable field), the page's own items when none of those applies (translation among
+ * them, on a web page), and "Inspect" last. Groups are kept apart by separators; the menu never starts or ends
+ * with one, and never has two in a row.
  */
 export function pageMenuItems(facts: PageMenuFacts): readonly PageMenuItem[] {
   const groups = [

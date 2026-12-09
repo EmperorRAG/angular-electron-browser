@@ -73,6 +73,11 @@ export type FromEngine =
 const PAIR = /^[a-z]{2,3}-[a-z]{2,3}$/;
 const LANGUAGE = /^[a-z]{2,3}$/;
 
+/**
+ * An object to read keys of. Refusing an array here decides nothing on its own: `hasOnly` refuses every array
+ * as well, by the own `length` no array can be without (not even through a proxy). It stays so that no key of an
+ * array is ever read as a message's.
+ */
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

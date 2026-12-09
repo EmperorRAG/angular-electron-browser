@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { app } from 'electron';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { LANGUAGE_PAIRS } from './language-catalogue';
 import { catalogueFrom, languageCatalogue } from './language-source';
@@ -64,5 +65,19 @@ describe('languageCatalogue', () => {
       vi.unstubAllEnvs();
     }
     expect(languageCatalogue()).toEqual({ pairs: LANGUAGE_PAIRS, test: false });
+  });
+
+  it('ignores the variable in a packaged Oriel, and offers its own pairs', () => {
+    const file = written('packaged.json', JSON.stringify([PAIR]));
+    vi.stubEnv('ORIEL_TRANSLATION_CATALOGUE', file);
+    // Electron's answer, as a packaged app gives it (the stub has none of its own).
+    const electron: { isPackaged?: boolean } = app;
+    electron.isPackaged = true;
+    try {
+      expect(languageCatalogue()).toEqual({ pairs: LANGUAGE_PAIRS, test: false });
+    } finally {
+      delete electron.isPackaged;
+      vi.unstubAllEnvs();
+    }
   });
 });

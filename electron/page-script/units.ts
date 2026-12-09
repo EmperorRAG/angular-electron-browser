@@ -124,11 +124,8 @@ export function gather(): Gathering {
         }
       }
       held.length = 0;
-      return (
-        texts.length <= PAGE_LIMITS.textsAUnit &&
-        elements.size <= PAGE_LIMITS.elementsAUnit &&
-        taken.chain.length <= PAGE_LIMITS.elementsAUnit
-      );
+      // Every element of a text's chain is in `elements`, so a chain longer than a unit's elements is over too.
+      return texts.length <= PAGE_LIMITS.textsAUnit && elements.size <= PAGE_LIMITS.elementsAUnit;
     },
     get texts() {
       return texts;

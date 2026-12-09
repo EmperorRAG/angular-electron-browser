@@ -167,6 +167,10 @@ describe('collect', () => {
     oriel.probe('t');
     expect(oriel.collect('t', 'DE')).toBeNull();
     expect(oriel.collect('t', 7)).toBeNull();
+    for (const from of ['d', 'deut', 'de-at', 'de_at', ' de', 'de ']) {
+      expect(oriel.collect('t', from), from).toBeNull();
+    }
+    expect(oriel.collect('t', 'deu')).not.toBeNull();
   });
 
   it('reads German under <html lang="en"> when the person chose German', () => {
@@ -413,22 +417,100 @@ describe('apply and restore', () => {
     expect(document.querySelectorAll('p')[1]?.textContent).toBe('DREI');
   });
 
-  it('counts a write it cannot use as lost', () => {
-    page('<p>Eins <b>zwei</b></p>');
+  it('counts a write it cannot use as lost, and the unit then still takes a good one', () => {
+    const bad: unknown[] = [
+      { id: 999, texts: ['x', 'y'] },
+      { texts: ['a', 'b'] },
+      { id: 'one', texts: ['a', 'b'] },
+      { id: 1, texts: 'ab' },
+      { id: 1, texts: ['a', 7] },
+      { id: 1, texts: ['a', 'x'.repeat(TEXT_LENGTH + 1)] },
+      null,
+      'write',
+    ];
+    for (const write of bad) {
+      page('<p>Eins <b>zwei</b></p>');
+      const oriel = script();
+      oriel.probe('t');
+      const [unit] = collectAll(oriel).units;
+      expect(unit?.id).toBe(1);
+      expect(oriel.apply('t', [write]), JSON.stringify(write)).toEqual({ written: 0, lost: 1 });
+      expect(oriel.apply('t', [{ id: 1, texts: ['One ', 'two'] }])).toEqual({
+        written: 1,
+        lost: 0,
+      });
+    }
+    page('<p>Eins</p>');
+    const oriel = script();
+    oriel.probe('t');
+    collectAll(oriel);
+    expect(oriel.apply('t', 'nope')).toBeNull();
+  });
+
+  it('reads no text of a write with more texts than a unit has', () => {
+    page('<p>Eins</p>');
     const oriel = script();
     oriel.probe('t');
     const [unit] = collectAll(oriel).units;
-    const id = unit?.id ?? 0;
-    expect(
-      oriel.apply('t', [
-        { id: 999, texts: ['x'] },
-        { id, texts: ['only one'] },
-        { id, texts: ['a', 7] },
-        null,
-        { id, texts: ['a', 'x'.repeat(TEXT_LENGTH + 1)] },
-      ]),
-    ).toEqual({ written: 0, lost: 5 });
-    expect(oriel.apply('t', 'nope')).toBeNull();
+    let reads = 0;
+    const texts = new Proxy(
+      Array.from({ length: PAGE_LIMITS.textsAUnit + 1 }, () => 'x'),
+      {
+        get(target, key, receiver) {
+          if (typeof key === 'string' && /^\d+$/.test(key)) {
+            reads += 1;
+          }
+          return Reflect.get(target, key, receiver) as unknown;
+        },
+      },
+    );
+    expect(oriel.apply('t', [{ id: unit?.id, texts }])).toEqual({ written: 0, lost: 1 });
+    expect(reads).toBe(0);
+  });
+
+  it('refuses more writes in one call than a document has units', () => {
+    page('<p>Eins</p>');
+    const oriel = script();
+    oriel.probe('t');
+    collectAll(oriel);
+    const writes = Array.from({ length: PAGE_LIMITS.unitsADocument + 1 }, (_, index) => ({
+      id: 10_000 + index,
+      texts: ['x'],
+    }));
+    expect(oriel.apply('t', writes)).toBeNull();
+    expect(oriel.apply('t', writes.slice(1))).toEqual({
+      written: 0,
+      lost: PAGE_LIMITS.unitsADocument,
+    });
+  });
+
+  it('counts a unit as lost when the page moved a node of it into another document', () => {
+    page('<p>Eins</p><p>Zwei</p>');
+    const oriel = script();
+    oriel.probe('t');
+    const [one, two] = collectAll(oriel).units;
+    const other = document.implementation.createHTMLDocument('');
+    const moved = document.querySelector('p')?.firstChild as Text;
+    other.body.append(moved);
+    expect(moved.isConnected).toBe(true);
+    expect(oriel.apply('t', [shout(one as Unit), shout(two as Unit)])).toEqual({
+      written: 1,
+      lost: 1,
+    });
+    expect(moved.nodeValue).toBe('Eins');
+  });
+
+  it('forgets a lost unit, also when the page puts its text back', () => {
+    page('<p>Eins</p>');
+    const oriel = script();
+    oriel.probe('t');
+    const [unit] = collectAll(oriel).units;
+    const text = document.querySelector('p')?.firstChild as Text;
+    text.nodeValue = 'anders';
+    expect(oriel.apply('t', [shout(unit as Unit)])).toEqual({ written: 0, lost: 1 });
+    text.nodeValue = 'Eins';
+    expect(oriel.apply('t', [shout(unit as Unit)])).toEqual({ written: 0, lost: 1 });
+    expect(text.nodeValue).toBe('Eins');
   });
 
   it('writes a unit again only where it still holds what was written, as the check does', () => {
@@ -442,6 +524,18 @@ describe('apply and restore', () => {
     expect(document.querySelector('p')?.textContent).toBe('Uno');
     (document.querySelector('p')?.firstChild as Text).nodeValue = 'page';
     expect(oriel.apply('t', [{ id, texts: ['Again'] }])).toEqual({ written: 0, lost: 1 });
+  });
+
+  it('puts back what was first read after a unit was written twice', () => {
+    page('<p>Eins</p>');
+    const oriel = script();
+    oriel.probe('t');
+    const [unit] = collectAll(oriel).units;
+    const id = unit?.id ?? 0;
+    oriel.apply('t', [{ id, texts: ['One'] }]);
+    oriel.apply('t', [{ id, texts: ['Uno'] }]);
+    expect(oriel.restore('t')).toBe(true);
+    expect(document.querySelector('p')?.textContent).toBe('Eins');
   });
 
   it('never gives a node it has written', () => {
@@ -554,5 +648,156 @@ describe('passes and places', () => {
     expect(read).not.toContain('Anfang');
     expect(read).toContain('Weiter');
     expect(last.partial).toBe(true);
+  });
+});
+
+describe('what apply and restore keep and forget', () => {
+  it('remembers the lang an element had at the first write, not at a later one', () => {
+    page('<p>Eins</p><p>Zwei</p>');
+    const oriel = script();
+    oriel.probe('t');
+    const [one, two] = collectAll(oriel).units;
+    oriel.apply('t', [shout(one as Unit)]);
+    oriel.apply('t', [shout(two as Unit)]);
+    expect(document.documentElement.getAttribute('lang')).toBe('en');
+    oriel.restore('t');
+    expect(document.documentElement.getAttribute('lang')).toBe('de');
+  });
+
+  it('sets no lang on a declaring element the page took out of the document', () => {
+    page('<div lang="de-AT"><p>Servus</p></div>');
+    const oriel = script();
+    oriel.probe('t');
+    const [unit] = collectAll(oriel).units;
+    const declaring = document.querySelector('div') as HTMLElement;
+    document.body.append(document.querySelector('p')?.firstChild as Text);
+    declaring.remove();
+    expect(oriel.apply('t', [shout(unit as Unit)])).toEqual({ written: 1, lost: 0 });
+    expect(declaring.getAttribute('lang')).toBe('de-AT');
+    expect(document.documentElement.getAttribute('lang')).toBe('en');
+  });
+
+  it('reads from the top after a restore in the middle of a reading', () => {
+    page(Array.from({ length: 150 }, (_, index) => `<p>Satz ${index}</p>`).join(''));
+    const oriel = script();
+    oriel.probe('t');
+    const first = oriel.collect('t', 'de');
+    expect(first?.done).toBe(false);
+    oriel.restore('t');
+    expect(texts(oriel.collect('t', 'de')?.units[0] as Unit)).toEqual(['Satz 0']);
+  });
+
+  it('forgets at restore what it wrote: a second restore leaves the page’s own text alone', () => {
+    page('<p>Eins</p>');
+    const oriel = script();
+    oriel.probe('t');
+    oriel.apply('t', collectAll(oriel).units.map(shout));
+    oriel.restore('t');
+    const text = document.querySelector('p')?.firstChild as Text;
+    text.nodeValue = 'EINS';
+    expect(oriel.restore('t')).toBe(true);
+    expect(text.nodeValue).toBe('EINS');
+  });
+
+  it('forgets at restore the units it gave: a write for one of them is lost', () => {
+    page('<p>Eins</p>');
+    const oriel = script();
+    oriel.probe('t');
+    const units = collectAll(oriel).units;
+    oriel.restore('t');
+    expect(oriel.apply('t', units.map(shout))).toEqual({ written: 0, lost: 1 });
+    expect(document.querySelector('p')?.textContent).toBe('Eins');
+  });
+});
+
+describe('the limits of a document', () => {
+  it('stops at its characters, and gives nothing more after that limit', () => {
+    const long = 'a'.repeat(3_999);
+    page(Array.from({ length: 160 }, () => `<p>${long}</p>`).join(''));
+    const oriel = script();
+    oriel.probe('t');
+    const { units, last } = collectAll(oriel);
+    expect(units).toHaveLength(Math.floor(PAGE_LIMITS.charsADocument / 3_999));
+    expect(last).toMatchObject({ done: true, partial: true });
+    // Three characters would still fit under the limit: the reading is over all the same.
+    document.body.insertAdjacentHTML('afterbegin', '<p>Neu</p>');
+    expect(oriel.collect('t', 'de')).toEqual({ units: [], done: true, partial: true });
+  });
+
+  it('stops after the steps a document may take', () => {
+    page(Array.from({ length: 40 }, (_, index) => `<p>S${index}</p>`).join(''));
+    const oriel = script({ ...BUDGET, stepsADocument: 50 });
+    oriel.probe('t');
+    const first = oriel.collect('t', 'de');
+    expect(first).toMatchObject({ done: true, partial: true });
+    document.body.insertAdjacentHTML('afterbegin', '<p>Neu</p>');
+    expect(oriel.collect('t', 'de')).toEqual({ units: [], done: true, partial: true });
+  });
+
+  it('stops at its depth, and says it read the page in part', () => {
+    page('<p>Oben</p><div id="deep"></div>');
+    let at = document.getElementById('deep') as HTMLElement;
+    for (let depth = 0; depth < 4_200; depth += 1) {
+      const inner = document.createElement('div');
+      at.append(inner);
+      at = inner;
+    }
+    at.append('Tief');
+    const oriel = script();
+    oriel.probe('t');
+    const { units, last } = collectAll(oriel);
+    expect(units.map(texts)).toEqual([['Oben']]);
+    expect(last).toMatchObject({ done: true, partial: true });
+  });
+});
+
+describe('what the walk passes over', () => {
+  it('passes over style, pre, noscript, template, iframe, head and title, svg and math', () => {
+    page(
+      '<p>Lesen</p><style>.x { color: red }</style><pre>Vorformatiert</pre>' +
+        '<noscript><p>Ohne Skript</p></noscript><template></template><iframe>Rahmen</iframe>' +
+        '<svg><text>Vektor</text></svg><math><mi>Formel</mi></math>',
+    );
+    document.head.innerHTML = '<title>Titel</title>';
+    document.querySelector('template')?.append('Vorlage');
+    const oriel = script();
+    oriel.probe('t');
+    expect(collectAll(oriel).units.map(texts)).toEqual([['Lesen']]);
+  });
+
+  it('passes over what the browser calls editable without the attribute', () => {
+    page('<p>Lesen</p><div id="e"><p>Editierbar</p></div>');
+    Object.defineProperty(document.getElementById('e'), 'isContentEditable', { get: () => true });
+    const oriel = script();
+    oriel.probe('t');
+    expect(collectAll(oriel).units.map(texts)).toEqual([['Lesen']]);
+  });
+});
+
+describe('where the walk goes on', () => {
+  const seventy = `<section><div id="d">${Array.from({ length: 70 }, (_, index) => `<p>S${index}</p>`).join('')}</div></section>`;
+
+  it('goes on from the nearest ancestor still in the document', () => {
+    page(`${seventy}<p>Nach</p>`);
+    const oriel = script();
+    oriel.probe('t');
+    expect(oriel.collect('t', 'de')?.units).toHaveLength(60);
+    // The walk stopped at a paragraph of #d: take #d, the place's parent, out of the document.
+    document.getElementById('d')?.remove();
+    expect(collectAll(oriel).units.map(texts)).toEqual([['Nach']]);
+  });
+
+  it('goes on in this document when the page moved its place into another one', () => {
+    page(seventy);
+    const oriel = script();
+    oriel.probe('t');
+    expect(oriel.collect('t', 'de')?.units).toHaveLength(60);
+    const other = document.implementation.createHTMLDocument('');
+    const place = document.querySelectorAll('p')[60] as HTMLElement;
+    other.body.append(place);
+    expect(place.isConnected).toBe(true);
+    expect(collectAll(oriel).units.map((unit) => texts(unit)[0])).toEqual(
+      Array.from({ length: 9 }, (_, index) => `S${index + 61}`),
+    );
   });
 });

@@ -303,6 +303,8 @@ export function createEngineClient(deps: EngineClientDeps): EngineClient {
     }
     idle = timers.setTimeout(() => {
       idle = null;
+      // `pending` is always 0 here: a new call clears this timer in the same turn as it counts itself. The
+      // check stays so that a link is never ended under a call, whatever order those two lines come to have.
       if (live !== null && pending === 0) {
         end(live, false);
       }
