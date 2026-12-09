@@ -28,7 +28,7 @@ interface MenuEntry {
   readonly id: CommandId;
   readonly icon: string;
   /** What the command needs before it can do anything. */
-  readonly needs?: 'closedTab' | 'webPage';
+  readonly needs?: 'closedTab' | 'webPage' | 'translation';
 }
 
 /** A menu item as the template draws it. */
@@ -58,6 +58,8 @@ const GROUPS: readonly (readonly MenuEntry[] | 'zoom')[] = [
   [
     { id: 'page.print', icon: 'ori:description', needs: 'webPage' },
     { id: 'find.open', icon: 'ori:search', needs: 'webPage' },
+    { id: 'page.translate', icon: 'ori:translate', needs: 'webPage' },
+    { id: 'page.showOriginal', icon: 'ori:draft', needs: 'translation' },
   ],
   [
     { id: 'data.clear', icon: 'ori:delete' },
@@ -121,9 +123,13 @@ export class OrielMenu {
   );
 
   protected readonly groups = computed<readonly (readonly MenuItem[] | 'zoom')[]>(() => {
+    const tab = this.state.activeTab();
+    const phase = tab?.content.kind === 'web' ? tab.translation.phase : 'none';
     const has = {
       closedTab: this.state.canReopenClosed(),
-      webPage: this.state.activeTab()?.content.kind === 'web',
+      webPage: tab?.content.kind === 'web',
+      // Written or being written: "Show original" has something to put back.
+      translation: phase === 'working' || phase === 'translated',
     };
     return GROUPS.map((group) =>
       group === 'zoom'

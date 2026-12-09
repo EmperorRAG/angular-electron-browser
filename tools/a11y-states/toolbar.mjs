@@ -4,6 +4,7 @@
 // The mock starts with three tabs: mock-1 is the New tab page and is active, mock-2 shows
 // https://tides.example/za/hout-bay (bookmarked in the seed as "Tide times") and mock-3 shows
 // http://radio.example/live (not bookmarked). The seed's downloads include one in progress with a known size.
+// The translation states set the languages slice and mock-2's translation themselves.
 
 /** While a web page shows, the page is a native view outside this document: no main landmark, no heading. */
 const WEB_PAGE = ['landmark-one-main', 'page-has-heading-one'];
@@ -22,9 +23,53 @@ async function makePrivate(mock) {
   await mock.set('window', { ...(await mock.slice('window')), private: true });
 }
 
-/** Every action that can show without a prompt layer: blocked pop-ups, zoom, star, downloads, private label. */
-async function crowd(mock) {
+const GERMAN = {
+  from: 'de',
+  to: 'en',
+  sizeBytes: 24_000_000,
+  files: { kind: 'ready' },
+  always: false,
+};
+const JAPANESE = {
+  from: 'ja',
+  to: 'en',
+  sizeBytes: 31_000_000,
+  files: { kind: 'absent' },
+  always: false,
+};
+const NO_TRANSLATION = {
+  phase: 'none',
+  from: null,
+  to: 'en',
+  done: 0,
+  total: 0,
+  partial: false,
+  checked: 0,
+  changed: 0,
+  problem: null,
+};
+
+/** mock-2 shows a German page whose translation is `translation`, and German's files are as `german` says. */
+async function translating(mock, translation, { german = {}, canChange = true } = {}) {
   await showWebPage(mock);
+  await mock.set('languages', { pairs: [{ ...GERMAN, ...german }, JAPANESE], canChange });
+  await mock.patchTab('mock-2', { translation: { ...NO_TRANSLATION, from: 'de', ...translation } });
+}
+
+/** The same, with the Translate action's popup open. */
+async function translatePopup(page, mock, translation, languages) {
+  await translating(mock, translation, languages);
+  await action(page, 'Translate this page').click();
+}
+
+const TRANSLATE_POPUP = 'role=dialog[name="Translate this page"]';
+
+/**
+ * Every action that can show without a prompt layer: blocked pop-ups, zoom, translation, star, downloads,
+ * private label.
+ */
+async function crowd(mock) {
+  await translating(mock, { phase: 'offered' });
   await mock.patchTab('mock-2', { blockedPopups: 2, zoomPercent: 125 });
   await makePrivate(mock);
 }
@@ -55,7 +100,8 @@ export const STATES = [
     proof: 'ori-toolbar-actions .private-label:not(.private-label--compact)',
   },
   {
-    // The narrowest window: the word "Private", the Downloads button and the zoom button make room.
+    // The narrowest window: the word "Private", the Downloads button and the zoom button make room. The
+    // Translate button stays.
     name: 'every action at once, narrowest window',
     skip: WEB_PAGE,
     viewport: { width: 480, height: 360 },
@@ -98,6 +144,107 @@ export const STATES = [
     },
     // Focus moved into the popup, onto its first button.
     proof: 'role=dialog[name="Zoom"] >> button:focus',
+  },
+  {
+    name: 'translate popup, offered, the language is here',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => translatePopup(page, mock, { phase: 'offered' }),
+    // Focus moved into the popup, onto "Translate".
+    proof: `${TRANSLATE_POPUP} >> role=button[name="Translate"s]:focus`,
+  },
+  {
+    name: 'translate popup, offered, the language is not here',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      translatePopup(page, mock, { phase: 'offered' }, { german: { files: { kind: 'absent' } } }),
+    proof: `${TRANSLATE_POPUP} >> role=button[name="Download German (24 MB) and translate"s]`,
+  },
+  {
+    // A private window: no control, and focus on the heading.
+    name: 'translate popup, offered, the language is not here, private window',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => {
+      await makePrivate(mock);
+      await translatePopup(
+        page,
+        mock,
+        { phase: 'offered' },
+        { german: { files: { kind: 'absent' } }, canChange: false },
+      );
+    },
+    proof: `${TRANSLATE_POPUP} >> h2:focus`,
+  },
+  {
+    name: 'translate popup, fetching',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      translatePopup(
+        page,
+        mock,
+        { phase: 'fetching' },
+        { german: { files: { kind: 'downloading', receivedBytes: 6_000_000 } } },
+      ),
+    proof: `${TRANSLATE_POPUP} >> role=progressbar[name="Downloading German"]`,
+  },
+  {
+    name: 'translate popup, working',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      translatePopup(page, mock, { phase: 'working', done: 12, total: 40 }),
+    proof: `${TRANSLATE_POPUP} >> text=Translating… 12 of 40`,
+  },
+  {
+    // Every line the state can have, and the checkbox ticked.
+    name: 'translate popup, translated, partly and checked',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      translatePopup(
+        page,
+        mock,
+        { phase: 'translated', done: 40, total: 40, partial: true, checked: 5, changed: 2 },
+        { german: { always: true } },
+      ),
+    proof: `${TRANSLATE_POPUP} >> role=checkbox[name="Always translate German"][checked]`,
+  },
+  {
+    name: 'translate popup, failed: files',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      translatePopup(
+        page,
+        mock,
+        { phase: 'failed', problem: 'files' },
+        { german: { files: { kind: 'failed', reason: 'network' } } },
+      ),
+    proof: `${TRANSLATE_POPUP} >> text=German could not be downloaded.`,
+  },
+  {
+    name: 'translate popup, failed: engine',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => translatePopup(page, mock, { phase: 'failed', problem: 'engine' }),
+    proof: `${TRANSLATE_POPUP} >> text=The translation stopped.`,
+  },
+  {
+    name: 'translate popup, failed: page',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => translatePopup(page, mock, { phase: 'failed', problem: 'page' }),
+    proof: `${TRANSLATE_POPUP} >> text=This page could not be translated.`,
+  },
+  {
+    name: 'translate popup, failed: site',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => translatePopup(page, mock, { phase: 'failed', problem: 'site' }),
+    proof: `${TRANSLATE_POPUP} >> text=Translation stopped twice on this site.`,
+  },
+  {
+    // Oriel cannot tell the page's language: "Translate page…" opens the popup all the same.
+    name: 'translate popup, opened by its command where nothing is offered',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => {
+      await translating(mock, { phase: 'none', from: null });
+      await mock.emit('command', { id: 'page.translate', from: 'ui' });
+    },
+    proof: `${TRANSLATE_POPUP} >> role=button[name="Translate from Japanese"]`,
   },
   {
     name: 'bookmark added',
@@ -176,7 +323,17 @@ export const STATES = [
     proof: 'role=menu[name="Oriel menu"] >> role=group[name="Zoom 110%"]',
   },
   {
-    // Print, Find in page and Reopen closed tab are disabled here.
+    // Over a translated page, "Show original" is enabled.
+    name: 'Oriel menu over a translated page',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => {
+      await translating(mock, { phase: 'translated', done: 40, total: 40 });
+      await action(page, 'Oriel menu').click();
+    },
+    proof: 'role=menu[name="Oriel menu"] >> role=menuitem[name="Show original"][disabled=false]',
+  },
+  {
+    // Print, Find in page, Translate page…, Show original and Reopen closed tab are disabled here.
     name: 'Oriel menu on the new tab page',
     skip: OVER_OWN_PAGE,
     steps: async (page) => action(page, 'Oriel menu').click(),

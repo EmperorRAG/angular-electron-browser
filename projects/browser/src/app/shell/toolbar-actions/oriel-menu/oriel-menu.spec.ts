@@ -1,11 +1,13 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
 import { TestBed } from '@angular/core/testing';
+import { NO_TRANSLATION, type TranslationPhase } from '@oriel/contract';
 import { mockBridge } from '../../../../testing/mock';
 import {
   action,
   callsTo,
   NO_ANIMATIONS,
   overlay,
+  patchTab,
   pressEscape,
   renderActions,
   settle,
@@ -97,6 +99,8 @@ describe('OrielMenu', () => {
       'Full screen',
       'Print',
       'Find in page',
+      'Translate page…',
+      'Show original',
       'Clear browsing data',
       'Settings',
     ]);
@@ -108,8 +112,16 @@ describe('OrielMenu', () => {
     expect(hint?.textContent?.trim()).toBe('Ctrl+T');
     expect(hint?.getAttribute('aria-hidden')).toBe('true');
     expect(item('Settings').querySelector('kbd')?.textContent?.trim()).toBe('Ctrl+,');
+    // The two rows of translation have no shortcut: they neither announce nor show one.
+    const keyless = ['Translate page…', 'Show original'];
     for (const each of items()) {
-      expect(each.getAttribute('aria-keyshortcuts'), nameOf(each)).toBeTruthy();
+      const name = nameOf(each) ?? '';
+      if (keyless.includes(name)) {
+        expect(each.getAttribute('aria-keyshortcuts'), name).toBeNull();
+        expect(each.querySelector('kbd'), name).toBeNull();
+      } else {
+        expect(each.getAttribute('aria-keyshortcuts'), name).toBeTruthy();
+      }
     }
   });
 
@@ -130,8 +142,14 @@ describe('OrielMenu', () => {
     action(fixture, 'Oriel menu').click();
     await settle(fixture);
 
-    // The new tab page: nothing to print or search, and no tab was closed yet.
-    for (const name of ['Reopen closed tab', 'Print', 'Find in page']) {
+    // The new tab page: nothing to print, search or translate, and no tab was closed yet.
+    for (const name of [
+      'Reopen closed tab',
+      'Print',
+      'Find in page',
+      'Translate page…',
+      'Show original',
+    ]) {
       expect(item(name).getAttribute('aria-disabled'), name).toBe('true');
     }
     expect(item('New tab').getAttribute('aria-disabled')).not.toBe('true');
@@ -147,12 +165,54 @@ describe('OrielMenu', () => {
     await settle(fixture);
     action(fixture, 'Oriel menu').click();
     await settle(fixture);
-    for (const name of ['Reopen closed tab', 'Print', 'Find in page']) {
+    for (const name of ['Reopen closed tab', 'Print', 'Find in page', 'Translate page…']) {
       expect(item(name).getAttribute('aria-disabled'), name).not.toBe('true');
     }
     item('Find in page').click();
     await settle(fixture);
     expect(callsTo('command:run')).toEqual([{ id: 'find.open' }]);
+  });
+
+  it('enables "Show original" only while a translation is written or being written', async () => {
+    const fixture = await renderActions();
+    await showWebPage(fixture);
+    const phases: readonly [TranslationPhase, boolean][] = [
+      ['none', false],
+      ['offered', false],
+      ['fetching', false],
+      ['working', true],
+      ['translated', true],
+      ['failed', false],
+    ];
+    for (const [phase, enabled] of phases) {
+      await patchTab(fixture, {
+        translation: { ...NO_TRANSLATION, phase, from: phase === 'none' ? null : 'de' },
+      });
+      action(fixture, 'Oriel menu').click();
+      await settle(fixture);
+      expect(item('Show original').getAttribute('aria-disabled') === 'true', phase).toBe(!enabled);
+      // "Translate page…" opens the popup on any web page.
+      expect(item('Translate page…').getAttribute('aria-disabled'), phase).not.toBe('true');
+      pressEscape();
+      await settle(fixture);
+    }
+  });
+
+  it('runs "Show original" in the main process, and "Translate page…" as every command is run', async () => {
+    const fixture = await renderActions();
+    await showWebPage(fixture);
+    await patchTab(fixture, {
+      translation: { ...NO_TRANSLATION, phase: 'translated', from: 'de' },
+    });
+    action(fixture, 'Oriel menu').click();
+    await settle(fixture);
+    item('Show original').click();
+    await settle(fixture);
+    action(fixture, 'Oriel menu').click();
+    await settle(fixture);
+    item('Translate page…').click();
+    await settle(fixture);
+    expect(callsTo('command:run')).toEqual([{ id: 'page.showOriginal' }, { id: 'page.translate' }]);
   });
 
   it('steps the zoom without closing, and says the new percentage', async () => {

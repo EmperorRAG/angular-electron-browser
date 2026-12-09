@@ -1,0 +1,60 @@
+:host {
+  display: contents;
+}
+
+.translate__title {
+  flex: none;
+  margin: 0;
+  padding: 16px 16px 8px;
+  font: var(--mat-sys-title-medium);
+
+  // It takes focus only where the popup has no control: the same ring as every other part of Oriel.
+  &:focus {
+    outline: none;
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--mat-sys-primary);
+    outline-offset: -3px;
+    border-radius: var(--mat-sys-corner-large) var(--mat-sys-corner-large) 0 0;
+  }
+}
+
+// As wide as "Translation stopped twice on this site…" needs on three lines, and no wider than the window.
+.translate__line,
+.translate__progress,
+.translate__always,
+.translate__actions {
+  width: 320px;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.translate__line {
+  margin: 0;
+  padding: 4px 16px;
+}
+
+.translate__progress {
+  margin: 8px 16px;
+  width: calc(320px - 32px);
+}
+
+// The checkbox's own 48px target lines its box up with the text above it.
+.translate__always {
+  display: block;
+  padding: 4px 4px 0;
+}
+
+.translate__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px;
+}
+
+// The last line of a popup without controls keeps clear of its rounded corner.
+.translate__line:last-child {
+  padding-bottom: 16px;
+}
