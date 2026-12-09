@@ -152,7 +152,11 @@ export class TranslationLanguages {
    * Asks the main process for a change to a language's files. How it goes is in the `languages` slice; a refusal
    * is said in a notice.
    */
-  private async request(channel: LanguageChannel, view: LanguageView, refused: string): Promise<void> {
+  private async request(
+    channel: LanguageChannel,
+    view: LanguageView,
+    refused: string,
+  ): Promise<void> {
     try {
       await this.bridge.invoke(channel, { from: view.from });
     } catch {

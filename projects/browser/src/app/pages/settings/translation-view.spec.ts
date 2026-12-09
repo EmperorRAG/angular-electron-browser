@@ -154,9 +154,9 @@ describe('languagesNews', () => {
     expect(
       news({ kind: 'downloading', receivedBytes: 5 }, { kind: 'failed', reason: 'space' }),
     ).toBe('Download of German failed. The disk has too little free space for the files.');
-    expect(news({ kind: 'failed', reason: 'network' }, { kind: 'downloading', receivedBytes: 0 })).toBe(
-      'Downloading German',
-    );
+    expect(
+      news({ kind: 'failed', reason: 'network' }, { kind: 'downloading', receivedBytes: 0 }),
+    ).toBe('Downloading German');
   });
 
   it('says when files are removed', () => {
@@ -179,7 +179,10 @@ describe('languagesNews', () => {
   it('says each change, as sentences, when two languages change at once', () => {
     expect(
       languagesNews(
-        languages(pair({ kind: 'downloading', receivedBytes: 5 }), pair({ kind: 'ready' }, { from: 'ja' })),
+        languages(
+          pair({ kind: 'downloading', receivedBytes: 5 }),
+          pair({ kind: 'ready' }, { from: 'ja' }),
+        ),
         languages(pair({ kind: 'ready' }), pair({ kind: 'absent' }, { from: 'ja' })),
         name,
       ),
@@ -194,7 +197,9 @@ describe('languagesPhase', () => {
     expect(at({ kind: 'downloading', receivedBytes: 1 })).toBe(
       at({ kind: 'downloading', receivedBytes: 2 }),
     );
-    expect(at({ kind: 'failed', reason: 'network' })).not.toBe(at({ kind: 'failed', reason: 'disk' }));
+    expect(at({ kind: 'failed', reason: 'network' })).not.toBe(
+      at({ kind: 'failed', reason: 'disk' }),
+    );
     expect(at({ kind: 'ready' })).not.toBe(at({ kind: 'absent' }));
   });
 });

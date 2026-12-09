@@ -17,7 +17,10 @@ import type { Bytes } from './ai-view';
 export type LanguageName = (code: string) => string;
 
 /** The requests about one language's files, which each name it by its code. */
-export type LanguageChannel = Exclude<Extract<InvokeChannel, `languages:${string}`>, 'languages:always'>;
+export type LanguageChannel = Exclude<
+  Extract<InvokeChannel, `languages:${string}`>,
+  'languages:always'
+>;
 
 /**
  * Each button: its words, its name with the language's (the words alone are the same in every row), what it

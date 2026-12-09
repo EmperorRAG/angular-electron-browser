@@ -232,6 +232,7 @@ describe('SettingsPage', () => {
         'Appearance',
         'Privacy',
         'On-device AI',
+        'Translation',
         'Site permissions',
         'About Oriel',
         'Reset',
@@ -703,7 +704,7 @@ describe('SettingsPage', () => {
         {
           title: 'Reset settings?',
           message:
-            'Start-up, home, search, appearance, privacy and on-device AI settings go back to their defaults. Site permissions and the files of AI models are not changed.',
+            'Start-up, home, search, appearance, privacy, on-device AI and translation settings go back to their defaults. Site permissions, the files of AI models and of languages, and the languages you always translate are not changed.',
           confirm: 'Reset',
           destructive: true,
         },
@@ -886,6 +887,67 @@ describe('SettingsPage', () => {
     });
   });
 
+  describe('translation', () => {
+    const OFFER = 'Offer to translate pages';
+    const CHECK = 'Check translations with the model on this computer';
+
+    it('offers to translate pages and checks nothing at first, and says what the check does', async () => {
+      const fixture = await render();
+      const section = heading(fixture, 'Translation').nextElementSibling;
+      const check = toggle(fixture, CHECK);
+
+      expect(section?.getAttribute('role')).toBe('group');
+      expect(section && referenced(section, 'aria-labelledby')).toBe('Translation');
+      expect(section?.contains(toggle(fixture, OFFER))).toBe(true);
+      expect(section?.contains(check)).toBe(true);
+      expect(section?.querySelector('ori-translation-languages')).not.toBeNull();
+      expect(toggle(fixture, OFFER).getAttribute('aria-checked')).toBe('true');
+      expect(check.getAttribute('aria-checked')).toBe('false');
+      expect(referenced(check, 'aria-describedby')).toBe(
+        'The model reads sentences that look wrong and may correct them. Text of the pages you translate then goes to the model on this computer, also on sites you have not allowed to use it. It needs On-device AI with Google’s Gemma 4 E4B.',
+      );
+    });
+
+    it('saves each switch the moment it changes', async () => {
+      const fixture = await render();
+
+      toggle(fixture, OFFER).click();
+      await settled(fixture);
+      toggle(fixture, CHECK).click();
+      await settled(fixture);
+
+      expect(saves()).toEqual([{ translationOffer: false }, { translationCheck: true }]);
+      expect(mockBridge().slice('settings')).toMatchObject({
+        translationOffer: false,
+        translationCheck: true,
+      });
+      expect(toggle(fixture, OFFER).getAttribute('aria-checked')).toBe('false');
+      expect(toggle(fixture, CHECK).getAttribute('aria-checked')).toBe('true');
+    });
+
+    it('follows the switches as the main process holds them', async () => {
+      const fixture = await render();
+
+      publish({ translationOffer: false, translationCheck: true });
+      await settled(fixture);
+
+      expect(toggle(fixture, OFFER).getAttribute('aria-checked')).toBe('false');
+      expect(toggle(fixture, CHECK).getAttribute('aria-checked')).toBe('true');
+      expect(saves()).toEqual([]);
+    });
+
+    it('turns both back to their defaults on reset', async () => {
+      publish({ translationOffer: false, translationCheck: true });
+      const fixture = await render();
+
+      button(fixture, 'Reset settings').click();
+      await settled(fixture);
+
+      expect(toggle(fixture, OFFER).getAttribute('aria-checked')).toBe('true');
+      expect(toggle(fixture, CHECK).getAttribute('aria-checked')).toBe('false');
+    });
+  });
+
   describe('a section named by the address', () => {
     it('brings the section into view and puts focus on its heading', async () => {
       const fixture = await render({ path: '/privacy' });
@@ -917,6 +979,7 @@ describe('SettingsPage', () => {
         '/appearance': 'Appearance',
         '/privacy': 'Privacy',
         '/ai': 'On-device AI',
+        '/translation': 'Translation',
         '/permissions': 'Site permissions',
         '/about': 'About Oriel',
       };
