@@ -2,6 +2,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Page } from '@playwright/test';
+import { NEVER_LOADS } from '../../electron/ai-host/engine-scripted';
 import { MAX_ASKS } from '../../electron/ai-host/protocol';
 import {
   AI,
@@ -37,7 +38,7 @@ import {
   test as base,
   UI,
 } from '../support/app';
-import { catalogueFor, DOWNLOAD, modelStatus, newRun } from '../support/model';
+import { catalogueFor, DOWNLOAD, MODEL_ID, modelStatus, newRun, runApp } from '../support/model';
 
 /**
  * The language model as a page meets it: Chromium's own Prompt API (`LanguageModel`), answered by the AI host,
@@ -91,14 +92,14 @@ test.describe('the language model', () => {
     await expect.poll(() => hostPids(app)).toHaveLength(1);
     expect(await availability(page)).toBe('unavailable');
 
-    await invoke(ui, 'ai:download');
+    await invoke(ui, 'ai:download', { id: MODEL_ID });
     await expect.poll(() => modelStatus(ui), DOWNLOAD).toEqual({ kind: 'ready' });
     await available(page);
     // Being told so asks the person nothing.
     expect(await prompts(ui)).toEqual([]);
 
     // The file is removed: there is no model again.
-    await invoke(ui, 'ai:remove');
+    await invoke(ui, 'ai:remove', { id: MODEL_ID });
     await expect.poll(() => availability(page)).toBe('unavailable');
   });
 
@@ -108,7 +109,9 @@ test.describe('the language model', () => {
   }) => {
     const settings = await invoke(ui, 'tab:new', { url: 'oriel://settings/' });
     const section = ui.getByRole('group', { name: 'On-device AI', exact: true });
-    const model = section.getByRole('group', { name: 'Fixture Small' });
+    // The one model this computer is offered is a choice all the same: a file of the person’s own could be
+    // added beside it. Its row describes its radio button.
+    const model = section.getByRole('radio', { name: 'Fixture Small' });
     // Off, and nothing on the disk: no model is offered yet.
     await expect(section).toBeVisible();
     await expect(model).toHaveCount(0);
@@ -116,12 +119,16 @@ test.describe('the language model', () => {
     await section
       .getByRole('switch', { name: 'Let sites use an AI model on this computer' })
       .click();
-    await expect(model).toContainText('Not downloaded. The file comes from 127.0.0.1');
+    await expect(model).toHaveAccessibleDescription(
+      /Not downloaded\. The file comes from 127\.0\.0\.1/,
+    );
     await expect.poll(async () => (await slice(ui, 'settings')).onDeviceAi).toBe(true);
 
-    await model.getByRole('button', { name: 'Download Fixture Small' }).click();
-    await expect(model.getByRole('button', { name: 'Remove Fixture Small' })).toBeVisible(DOWNLOAD);
-    await expect(model).toContainText('Ready');
+    await section.getByRole('button', { name: 'Download Fixture Small' }).click();
+    await expect(section.getByRole('button', { name: 'Remove Fixture Small' })).toBeVisible(
+      DOWNLOAD,
+    );
+    await expect(model).toHaveAccessibleDescription(/Ready/);
     expect(await modelStatus(ui)).toEqual({ kind: 'ready' });
 
     // A site asks: the question is the window's own, and so are its buttons.
@@ -145,11 +152,11 @@ test.describe('the language model', () => {
     );
 
     // Removing the file asks first, and then the site has no model.
-    await model.getByRole('button', { name: 'Remove Fixture Small' }).click();
+    await section.getByRole('button', { name: 'Remove Fixture Small' }).click();
     const sure = ui.getByRole('alertdialog', { name: 'Remove Fixture Small?' });
     await expect(sure).toContainText('Sites cannot use on-device AI until it is downloaded again.');
     await sure.getByRole('button', { name: 'Remove' }).click();
-    await expect(model).toContainText('Not downloaded.');
+    await expect(model).toHaveAccessibleDescription(/Not downloaded\./);
     expect(await modelStatus(ui)).toEqual({ kind: 'absent' });
     await invoke(ui, 'tab:activate', { id: tab });
     await expect.poll(() => availability(page)).toBe('unavailable');
@@ -502,6 +509,45 @@ test.describe('the language model', () => {
       await available(page);
       await start(page);
       await expect(conversation(page)).toHaveText('open');
+    });
+  });
+
+  test('a load that never ends is ended, and the model is said to have stopped until the person asks again', async ({
+    profile,
+  }) => {
+    test.setTimeout(120_000);
+    const env = {
+      // The engine that answers by rule never comes back from a file of this name.
+      ...(await catalogueFor(profile, newRun(), 'model.gguf', `fixture-${NEVER_LOADS}`)),
+      ORIEL_AI_ENGINE: 'scripted',
+      // The main process gives a load ten minutes. It gives half a second here, so that this takes seconds
+      // (ORIEL_AI_LOAD_LIMIT_MS, which only an unpackaged Oriel takes).
+      ORIEL_AI_LOAD_LIMIT_MS: '500',
+    };
+    await runApp(profile, env, async (app, ui) => {
+      await switchOn(ui);
+      const page = await load(app, ui, AI);
+      // The engine runs, and the file is the checked one: nothing has read it yet.
+      await available(page);
+      const [first] = await hostPids(app);
+      expect(first).toBeDefined();
+
+      // The first conversation has the engine read the file, which it never finishes. Nobody asks a host
+      // whether it is there while it works for no site: the time a load may take is what ends this one.
+      await startAndAnswer(ui, page, { allow: true, remember: true });
+      await expect(conversation(page)).toHaveText(/^refused: /, { timeout: 30_000 });
+      await expect.poll(() => modelStatus(ui)).toEqual({ kind: 'stopped' });
+      // No host is started in its place: it would set about the same file.
+      await expect.poll(() => hostPids(app)).toEqual([]);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      expect(await hostPids(app)).toEqual([]);
+      expect(await availability(page)).toBe('unavailable');
+
+      // The person asks again, as Settings offers: another host starts, and is ready until it reads the file.
+      await invoke(ui, 'ai:restart', { id: MODEL_ID });
+      await expect.poll(() => modelStatus(ui)).toEqual({ kind: 'ready' });
+      await expect.poll(() => replaced(app, first)).toBe(true);
+      await available(page);
     });
   });
 

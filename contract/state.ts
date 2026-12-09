@@ -222,19 +222,42 @@ export interface SitePermissionsState {
   readonly sites: readonly SitePermissions[];
 }
 
+/** A model's id: what names it in the `ai` slice, in the setting `aiModel` and in the requests about it. */
+export function isAiModelId(id: string): boolean {
+  return /^[a-z0-9][a-z0-9.-]{0,63}$/.test(id);
+}
+
+/**
+ * How a model's file comes to this computer:
+ * - `fetched`: from `source`, when the person asks for it.
+ * - `shipped`: it came with this copy of Oriel.
+ * - `added`: the person added it, from a file of their own.
+ */
+export type AiModelOrigin = 'fetched' | 'shipped' | 'added';
+
 /** A language model that runs on this computer, as the settings page describes it. */
 export interface AiModel {
-  /** Its id in Oriel's list of models. */
+  /** Its id in Oriel's list of models (`isAiModelId`). */
   readonly id: string;
-  /** Its name as its publisher writes it: "Gemma 4 E4B". */
+  /**
+   * Its name as its publisher writes it: "Gemma 4 E4B". For a file the person added it is the name of that
+   * file, which is what they know it by: what such a file says of itself is nobody's word.
+   */
   readonly name: string;
+  /** Who made it. Empty for a file the person added. */
   readonly publisher: string;
-  /** The licence it is given under, by name: "Apache License 2.0". */
+  /** The licence it is given under, by name: "Apache License 2.0". Empty for a file the person added. */
   readonly licence: string;
   /** The size of its file. */
   readonly sizeBytes: number;
-  /** The site its file is fetched from, as a host: "huggingface.co". `null`: the file came with Oriel. */
+  readonly origin: AiModelOrigin;
+  /** The site its file is fetched from, as a host: "huggingface.co". `null` unless it is `fetched`. */
   readonly source: string | null;
+  /**
+   * What a person should know of it before they choose it, in a sentence or two of Oriel's own. `null`: there
+   * is nothing to add to its name.
+   */
+  readonly note: string | null;
 }
 
 /**
@@ -247,10 +270,15 @@ export interface AiModel {
  */
 export type AiDownloadFailure = 'network' | 'space' | 'disk' | 'gone' | 'mismatch';
 
-/** Where the model stands. Pages can use it only while it is `ready`. */
+/** Where a model stands. Pages can use it only while it is the model in use and `ready`. */
 export type AiStatus =
   /** Nothing of its file is on the disk. */
   | { readonly kind: 'absent' }
+  /**
+   * Its file was asked for, and waits its turn: one file is fetched at a time. `receivedBytes` is what an
+   * earlier try kept of it.
+   */
+  | { readonly kind: 'waiting'; readonly receivedBytes: number }
   | { readonly kind: 'downloading'; readonly receivedBytes: number }
   /** Part of the file is on the disk and nothing is fetching the rest: the download was stopped. */
   | { readonly kind: 'partial'; readonly receivedBytes: number }
@@ -260,7 +288,12 @@ export type AiStatus =
       /** What is kept of the file, for the next try to go on from. */
       readonly receivedBytes: number;
     }
-  /** The whole file is on the disk and is being compared with what Oriel's list says it must be. */
+  /** A file the person added is being copied into Oriel's own folder. `receivedBytes` is what the copy holds. */
+  | { readonly kind: 'copying'; readonly receivedBytes: number }
+  /**
+   * The whole file is on the disk and is being compared with what it must be: what Oriel's list says, or for a
+   * file the person added, a model Oriel can run.
+   */
   | { readonly kind: 'checking' }
   | { readonly kind: 'ready' }
   /** The file is as it should be, but the model stopped working too often to be started again unasked. */
@@ -268,16 +301,67 @@ export type AiStatus =
   /** The part of Oriel that runs the model cannot run on this computer, whatever is on the disk. */
   | { readonly kind: 'unusable' };
 
-/**
- * The language model on this computer: which one, and whether it can be used. Whether sites may ask for it at
- * all is the setting `onDeviceAi`, and which sites may is among the site permissions.
- */
-export interface AiState {
-  /** The model this computer is offered. `null`: it has too little memory to run one. */
-  readonly model: AiModel | null;
-  /** `absent` when there is no model. */
+/** One model this computer can run, and where it stands. */
+export interface AiModelState {
+  readonly model: AiModel;
   readonly status: AiStatus;
 }
+
+/**
+ * The language models on this computer: which it can run, which one is in use, and where each stands. Whether
+ * sites may ask for a model at all is the setting `onDeviceAi`, which model the person chose is the setting
+ * `aiModel`, and which sites may ask is among the site permissions.
+ */
+export interface AiState {
+  /**
+   * Every model this computer can run: those Oriel offers it, in Oriel's order, then the files the person
+   * added, oldest first. Empty: it has too little memory to run a model.
+   */
+  readonly models: readonly AiModelState[];
+  /** The model the person chose, by its id: the setting `aiModel` when `models` has it. `null`: Oriel picks. */
+  readonly chosen: string | null;
+  /**
+   * The model Oriel picks while the person has chosen none, by its id. `null`: there is none it may pick,
+   * which is so when `models` is empty or holds only what a person must choose themselves.
+   */
+  readonly picked: string | null;
+  /** The model in use, by its id: `chosen`, and `picked` without one. Pages are answered by no other. */
+  readonly active: string | null;
+  /**
+   * Whether a model file of the person's own can be added here (`ai:add-file`). Not while `models` holds
+   * `AI_MAX_ADDED` of them: one must be removed first.
+   */
+  readonly canAdd: boolean;
+}
+
+/**
+ * The most model files a person may have added at a time: each is a copy of gigabytes in Oriel's folder. The
+ * main process keeps to it, and says through `AiState.canAdd` when it is reached.
+ */
+export const AI_MAX_ADDED = 8;
+
+/**
+ * Why a file the person picked was not added:
+ * - `busy`: another file is being added, or the question about one is still open.
+ * - `unreadable`: the file could not be read.
+ * - `not-a-model`: it is not a model file of the kind Oriel reads, or its beginning is damaged.
+ * - `split`: it is one part of a model that was cut into several files.
+ * - `not-chat`: it holds something else than a model to talk with: an adapter, a picture projector, a model
+ *   for speech or for comparing texts.
+ * - `unknown`: it is a kind of model that this Oriel does not know how to run.
+ * - `too-large`: the model needs more memory than this computer has.
+ * - `space`: the disk has too little room for Oriel's copy.
+ */
+export type AiAddRefusal =
+  'busy' | 'unreadable' | 'not-a-model' | 'split' | 'not-chat' | 'unknown' | 'too-large' | 'space';
+
+/** What became of `ai:add-file`. */
+export type AiAddResult =
+  /** The file is being copied, and `models` has an entry for it under this id: how the copy goes is said there. */
+  | { readonly kind: 'added'; readonly id: string }
+  /** The person closed the dialog, or said no to the question. */
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'refused'; readonly reason: AiAddRefusal };
 
 /** Every slice, by name. A slice is replaced whole; nothing is patched. */
 export interface Slices {

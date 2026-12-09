@@ -30,6 +30,21 @@ describe('settings store', () => {
     expect(saved).toEqual([result]);
   });
 
+  it('saves and returns what a listener made of a change', () => {
+    const saved: Settings[] = [];
+    const store = createSettingsStore({ save: (settings) => saved.push(settings) });
+    // As the model's service does with a choice that names no model of this computer.
+    store.subscribe((settings) => {
+      if (settings.aiModel !== '') {
+        store.set({ aiModel: '' });
+      }
+    });
+    const result = store.set({ aiModel: 'no-such-model', showHomeButton: true });
+    expect(result).toEqual({ ...DEFAULT_SETTINGS, showHomeButton: true });
+    expect(store.get()).toBe(result);
+    expect(saved).toEqual([result]);
+  });
+
   it('refuses a change with a problem and keeps what it had', () => {
     const store = createSettingsStore();
     expect(() => store.set({ homepage: 'notes' })).toThrow(/starts with https/);

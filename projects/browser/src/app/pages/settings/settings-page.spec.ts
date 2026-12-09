@@ -3,6 +3,8 @@ import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { MatFormFieldHarness } from '@angular/material/form-field/testing';
 import { MatSelectHarness } from '@angular/material/select/testing';
 import {
+  type AiModel,
+  type AiState,
   DEFAULT_SETTINGS,
   type InvokeChannel,
   type Settings,
@@ -10,7 +12,7 @@ import {
 } from '@oriel/contract';
 import { leaveAsChromium } from '../../../testing/leaving-focus';
 import { mockBridge } from '../../../testing/mock';
-import { MOCK_MODEL } from '../../mock/mock-bridge';
+import { MOCK_MODEL, mockAi } from '../../mock/mock-bridge';
 import { Confirm, type ConfirmRequest } from '../../shared/confirm';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
@@ -138,6 +140,57 @@ const saves = (): unknown[] =>
 
 const publish = (changes: Partial<Settings>): void =>
   mockBridge().set('settings', { ...mockBridge().slice('settings'), ...changes });
+
+/** A second model this computer is offered. */
+const SMALL: AiModel = {
+  ...MOCK_MODEL,
+  id: 'gemma-4-e2b',
+  name: 'Gemma 4 E2B',
+  sizeBytes: 3_100_000_000,
+};
+/** A file the person added. */
+const OWN: AiModel = {
+  id: 'own-0000a1b2',
+  name: 'tinyllama.gguf',
+  publisher: '',
+  licence: '',
+  sizeBytes: 668_800_000,
+  origin: 'added',
+  source: null,
+  note: null,
+};
+
+/** The `ai` slice of a computer offered two models, with a file of the person's own: Oriel picks the first. */
+function severalModels(chosen: string | null = null): AiState {
+  return {
+    models: [
+      { model: MOCK_MODEL, status: { kind: 'ready' } },
+      { model: SMALL, status: { kind: 'absent' } },
+      { model: OWN, status: { kind: 'ready' } },
+    ],
+    chosen,
+    picked: MOCK_MODEL.id,
+    active: chosen ?? MOCK_MODEL.id,
+    canAdd: true,
+  };
+}
+
+const radios = (fixture: Page): HTMLInputElement[] => [
+  ...host(fixture).querySelectorAll<HTMLInputElement>('ori-on-device-ai input[type="radio"]'),
+];
+const radioName = (input: HTMLInputElement): string => input.labels?.[0]?.textContent?.trim() ?? '';
+function radio(fixture: Page, name: string): HTMLInputElement {
+  const found = radios(fixture).find((each) => radioName(each) === name);
+  if (!found) {
+    throw new Error(`No radio button "${name}"`);
+  }
+  return found;
+}
+/** The models' radio buttons that are checked, by name. */
+const checked = (fixture: Page): string[] =>
+  radios(fixture)
+    .filter((each) => each.checked)
+    .map(radioName);
 
 /**
  * Makes the main process refuse one kind of request, as it does when something goes wrong on its side, until
@@ -328,10 +381,11 @@ describe('SettingsPage', () => {
       expect(mockBridge().slice('settings').restoreTabs).toBe(false);
     });
 
-    it('saves the on-device AI switch the moment it changes, and shows the model under it', async () => {
+    it('saves the on-device AI switch the moment it changes, and offers the models under it', async () => {
       const fixture = await render();
       const ai = toggle(fixture, 'Let sites use an AI model on this computer');
       expect(host(fixture).querySelector('ori-on-device-ai h3')).toBeNull();
+      expect(radios(fixture)).toEqual([]);
 
       ai.click();
       await settled(fixture);
@@ -339,9 +393,8 @@ describe('SettingsPage', () => {
       expect(saves()).toEqual([{ onDeviceAi: true }]);
       expect(mockBridge().slice('settings').onDeviceAi).toBe(true);
       expect(ai.getAttribute('aria-checked')).toBe('true');
-      expect(host(fixture).querySelector('ori-on-device-ai h3')?.textContent?.trim()).toBe(
-        'Gemma 4 E4B',
-      );
+      expect(radios(fixture).map(radioName)).toEqual(['Chosen by Oriel', 'Gemma 4 E4B']);
+      expect(checked(fixture)).toEqual(['Chosen by Oriel']);
       // It only opens the door for sites: nothing is downloaded.
       expect(mockBridge().calls.some((call) => call.channel.startsWith('ai:'))).toBe(false);
     });
@@ -650,7 +703,7 @@ describe('SettingsPage', () => {
         {
           title: 'Reset settings?',
           message:
-            'Start-up, home, search, appearance, privacy and on-device AI settings go back to their defaults. Site permissions and the AI model’s file are not changed.',
+            'Start-up, home, search, appearance, privacy and on-device AI settings go back to their defaults. Site permissions and the files of AI models are not changed.',
           confirm: 'Reset',
           destructive: true,
         },
@@ -721,7 +774,7 @@ describe('SettingsPage', () => {
     afterEach(() => asBefore());
 
     it('puts focus on the section’s heading when the model leaves with it', async () => {
-      mockBridge().set('ai', { model: MOCK_MODEL, status: { kind: 'ready' } });
+      mockBridge().set('ai', mockAi({ kind: 'ready' }));
       const fixture = await render();
       const remove = button(fixture, 'Remove');
 
@@ -735,7 +788,7 @@ describe('SettingsPage', () => {
     });
 
     it('keeps the model on show when the switch is turned off with its file on the disk', async () => {
-      mockBridge().set('ai', { model: MOCK_MODEL, status: { kind: 'ready' } });
+      mockBridge().set('ai', mockAi({ kind: 'ready' }));
       publish({ onDeviceAi: true });
       const fixture = await render();
 
@@ -747,6 +800,89 @@ describe('SettingsPage', () => {
         'Gemma 4 E4B',
       );
       expect(button(fixture, 'Remove')).toBeTruthy();
+    });
+
+    describe('the choice of model', () => {
+      beforeEach(() => {
+        mockBridge().set('ai', severalModels());
+        publish({ onDeviceAi: true });
+      });
+
+      it('saves the model the person chooses the moment they choose it', async () => {
+        const fixture = await render();
+        expect(checked(fixture)).toEqual(['Chosen by Oriel']);
+
+        radio(fixture, 'Gemma 4 E2B').click();
+        await settled(fixture);
+
+        expect(saves()).toEqual([{ aiModel: SMALL.id }]);
+        expect(mockBridge().slice('settings').aiModel).toBe(SMALL.id);
+        expect(mockBridge().slice('ai').chosen).toBe(SMALL.id);
+        expect(checked(fixture)).toEqual(['Gemma 4 E2B']);
+        // Nothing is downloaded for it.
+        expect(mockBridge().calls.some((call) => call.channel.startsWith('ai:'))).toBe(false);
+
+        radio(fixture, 'Chosen by Oriel').click();
+        await settled(fixture);
+
+        expect(saves()).toEqual([{ aiModel: SMALL.id }, { aiModel: '' }]);
+        expect(mockBridge().slice('ai').chosen).toBeNull();
+        expect(checked(fixture)).toEqual(['Chosen by Oriel']);
+      });
+
+      it('follows a choice made elsewhere', async () => {
+        const fixture = await render();
+
+        publish({ aiModel: OWN.id });
+        await settled(fixture);
+        expect(checked(fixture)).toEqual(['tinyllama.gguf']);
+
+        publish({ aiModel: '' });
+        await settled(fixture);
+        expect(checked(fixture)).toEqual(['Chosen by Oriel']);
+        expect(saves()).toEqual([]);
+      });
+
+      it('goes back to Chosen by Oriel when the file of the chosen model is removed', async () => {
+        mockBridge().set('ai', severalModels(OWN.id));
+        publish({ aiModel: OWN.id });
+        const fixture = await render();
+        expect(checked(fixture)).toEqual(['tinyllama.gguf']);
+        const remove = [...host(fixture).querySelectorAll('button')].find(
+          (each) => referenced(each, 'aria-labelledby') === 'Remove tinyllama.gguf',
+        );
+
+        remove?.click();
+        await settled(fixture);
+
+        expect(confirm.asked.map((each) => each.message)).toEqual([
+          'This deletes Oriel’s copy of the model (668.8 MB) from this computer. The file you added it from stays as it is. Your choice of model goes back to “Chosen by Oriel”.',
+        ]);
+        expect(radios(fixture).map(radioName)).toEqual([
+          'Chosen by Oriel',
+          'Gemma 4 E4B',
+          'Gemma 4 E2B',
+        ]);
+        expect(checked(fixture)).toEqual(['Chosen by Oriel']);
+        expect(saves()).toEqual([]);
+      });
+
+      it('says by the choice why it was not saved, and keeps the person’s choice', async () => {
+        const fixture = await render();
+        refuse('settings:set');
+        const group = host(fixture).querySelector('mat-radio-group');
+        expect(group?.hasAttribute('aria-describedby')).toBe(false);
+
+        radio(fixture, 'Gemma 4 E2B').click();
+        await settled(fixture);
+
+        const problem = host(fixture).querySelector('.choice__problem');
+        expect(problem?.textContent?.trim()).toBe('It did not work');
+        expect(problem?.getAttribute('aria-live')).toBe('polite');
+        expect(group && referenced(group, 'aria-describedby')).toBe('It did not work');
+        expect(checked(fixture)).toEqual(['Gemma 4 E2B']);
+        expect(mockBridge().slice('settings').aiModel).toBe('');
+      });
     });
   });
 

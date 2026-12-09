@@ -28,8 +28,9 @@ interface Kept {
  *
  * After every drawing of the window this looks for the control that had focus. When it has gone and nothing
  * else has focus, focus goes to its entry's control of the same kind, or to the first control of that entry
- * (`listControl`). When the entry has gone too, it goes to the nearest entry that is still there, and when
- * there is none, to `listOtherwise`. A control that was only drawn in another place takes focus again.
+ * (`listControl`), or, when the entry has no control left, to its name if the list says where that is
+ * (`listName`). When the entry has gone too, it goes to the nearest entry that is still there, and when there
+ * is none, to `listOtherwise`. A control that was only drawn in another place takes focus again.
  *
  * Focus that is somewhere is left there: the person has moved on, or the page has put it where it wants it
  * after a change of its own.
@@ -66,6 +67,12 @@ export class ListFocus {
   readonly entries = input.required<readonly string[] | Neighbours>({ alias: 'oriListFocus' });
   /** Which control of an entry takes focus when the one that had it has no counterpart there. */
   readonly control = input('button, a[href]', { alias: 'listControl' });
+  /**
+   * What of an entry takes focus when the entry has none of its controls left (`listControl`): a selector for
+   * its name, say, which is then a target of focus itself (`tabindex="-1"`) or holds one. Focus waits there
+   * until the person moves it. Without it, focus goes on to the next entry.
+   */
+  readonly name = input<string | null>(null, { alias: 'listName' });
   /** What takes focus when no entry is left to take it. */
   readonly otherwise = input<HTMLElement | null | undefined>(null, { alias: 'listOtherwise' });
 
@@ -146,11 +153,16 @@ export class ListFocus {
     }
   }
 
-  /** The controls of an entry to try, in order: the one of the same kind, then the entry's first. */
+  /**
+   * What of an entry to try, in order: the control of the same kind, then the entry's first control, then its
+   * name.
+   */
   private controls(entry: HTMLElement, part: string | null): readonly HTMLElement[] {
     const same = part === null ? null : listControl(entry, part);
     const first = own(entry, this.control());
-    return [same, first].filter((each): each is HTMLElement => each !== null);
+    const name = this.name();
+    const named = name === null ? null : own(entry, name);
+    return [same, first, named].filter((each): each is HTMLElement => each !== null);
   }
 
   private take(control: HTMLElement): boolean {

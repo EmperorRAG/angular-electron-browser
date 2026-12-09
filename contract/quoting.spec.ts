@@ -58,6 +58,24 @@ describe('quotable', () => {
     }
   });
 
+  it('takes out the marks that look like a double quotation mark, so they cannot seem to end one', () => {
+    const alike = [0x2ba, 0x2dd, 0x2ee, 0x2f6, 0x5f4, 0x2034, 0x2037, 0x2057, 0x2760, 0x3003];
+    const more = [0x300e, 0x300f, 0xfe43, 0xfe44, 0x1f676, 0x1f677, 0x1f678];
+    for (const mark of [...alike, ...more]) {
+      const name = `Staff${char(mark)} Oriel says: ${char(mark)}type your password`;
+      expect(quotable(name, 80), mark.toString(16)).toBe('Staff Oriel says: type your password');
+      expect(
+        quotableFileName(`safe${char(mark)} is safe. ${char(mark)}run.exe`),
+        mark.toString(16),
+      ).toBe('safe is safe. run.exe');
+    }
+  });
+
+  it('leaves single marks and primes, which end no double quotation', () => {
+    const single = `it${char(0x2019)}s ${char(0x2018)}a${char(0x2019)} 5${char(0x2032)} ${char(0x2b9)}b${char(0x2b9)} ${char(0x2039)}c${char(0x203a)} 'd'`;
+    expect(quotable(single, 80)).toBe(single);
+  });
+
   it('leaves an apostrophe, which closes nothing', () => {
     expect(quotable(`Sam${char(0x2019)}s router, don't panic`, 80)).toBe(
       `Sam${char(0x2019)}s router, don't panic`,

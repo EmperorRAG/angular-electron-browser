@@ -3,6 +3,7 @@
  * a form against these rules and the main process checks again before it saves, with the same functions.
  */
 import type { OriColorScheme } from '../projects/oriel-ui/src/lib/models';
+import { isAiModelId } from './state';
 
 export const SEARCH_ENGINES = {
   duckduckgo: { name: 'DuckDuckGo', template: 'https://duckduckgo.com/?q=%s' },
@@ -43,6 +44,11 @@ export interface Settings {
    * file is fetched when the person asks for it, and where that stands is in the `ai` slice.
    */
   readonly onDeviceAi: boolean;
+  /**
+   * The model the person chose for this computer, by its id in the `ai` slice. Empty: Oriel picks one, which
+   * is how it starts. An id that names no model this computer can run counts as empty, and main sets it so.
+   */
+  readonly aiModel: string;
 }
 
 export type SettingName = keyof Settings;
@@ -57,6 +63,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showBookmarksBar: true,
   showHomeButton: false,
   onDeviceAi: false,
+  aiModel: '',
 };
 
 export const SETTING_NAMES = Object.keys(DEFAULT_SETTINGS) as readonly SettingName[];
@@ -121,6 +128,7 @@ export function sanitizeSettings(value: unknown, base: Settings = DEFAULT_SETTIN
   };
   const searchEngine = source['searchEngine'];
   const appearance = source['appearance'];
+  const aiModel = source['aiModel'];
   return {
     homepage: text('homepage'),
     searchEngine: isOneOf(searchEngine, SEARCH_ENGINE_IDS) ? searchEngine : base.searchEngine,
@@ -131,6 +139,10 @@ export function sanitizeSettings(value: unknown, base: Settings = DEFAULT_SETTIN
     showBookmarksBar: flag('showBookmarksBar'),
     showHomeButton: flag('showHomeButton'),
     onDeviceAi: flag('onDeviceAi'),
+    aiModel:
+      typeof aiModel === 'string' && (aiModel === '' || isAiModelId(aiModel))
+        ? aiModel
+        : base.aiModel,
   };
 }
 

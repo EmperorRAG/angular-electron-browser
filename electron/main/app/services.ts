@@ -1,9 +1,11 @@
 import { app, type Session, shell, type WebContents } from 'electron';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { totalmem } from 'node:os';
 import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
-import { createAi } from '../ai/ai';
+import { createAi, type OwnModelParts } from '../ai/ai';
+import { addedRecords } from '../ai/ai-document';
 import {
   CATALOGUE,
   type CatalogueModel,
@@ -12,9 +14,12 @@ import {
   type ShippedModel,
 } from '../ai/catalogue';
 import { createHostParts } from '../ai/host-parts';
-import { pingEveryOf } from '../ai/host-supervisor';
+import { loadLimitOf, pingEveryOf } from '../ai/host-supervisor';
+import { createModelLines } from '../ai/job-line';
 import { createModelStore } from '../ai/model-store';
 import { createNetHop } from '../ai/net-hop';
+import { cloneFor, readModelHead, sweepOwnFiles } from '../ai/own-files';
+import { createOwnStore } from '../ai/own-store';
 import { createShippedStore } from '../ai/shipped-store';
 import { createBookmarksStore } from '../bookmarks/bookmarks-store';
 import { createDownloads } from '../downloads/downloads';
@@ -146,6 +151,23 @@ export function createServices(deps: ServicesDeps): Services {
   const prompts = createPromptQueue();
   const catalogue = modelCatalogue();
   const storageFolder = storage.folder;
+  // One file is fetched at a time and one is hashed at a time, whichever models they belong to.
+  const lines = createModelLines();
+  /** What the model files a person adds need of the disk, with their copies kept in `folder`. */
+  const ownModels = (folder: string): OwnModelParts => {
+    const record = storage.file('ai');
+    const memoryBytes = totalmem();
+    const clone = cloneFor(process.platform);
+    return {
+      listed: () => addedRecords(record).list(),
+      sweep: (listed) => sweepOwnFiles(folder, listed),
+      files: (model, adding) =>
+        createOwnStore({ model, folder, record, memoryBytes, adding, freeBytes, clone, lines }),
+      head: (source) => readModelHead(source, memoryBytes),
+      nameOf: (source) => path.basename(source),
+      chance: () => randomBytes(4),
+    };
+  };
   const ai: Ai = createAi({
     totalMemory: totalmem(),
     catalogue: catalogue.models,
@@ -161,6 +183,7 @@ export function createServices(deps: ServicesDeps): Services {
               hop: createNetHop(),
               rule: { loopbackHttp: catalogue.test },
               freeBytes,
+              lines,
             }),
     shipped: {
       models: shippedModels(),
@@ -169,8 +192,16 @@ export function createServices(deps: ServicesDeps): Services {
           model,
           folder: shippedModelsFolder(),
           record: storage.file('ai'),
+          lines,
         }),
     },
+    // And without one there is nowhere to keep a copy of a file the person adds.
+    own: storageFolder === null ? undefined : ownModels(path.join(storageFolder, 'models')),
+    chosen: {
+      get: () => settings.get().aiModel,
+      subscribe: (listener) => settings.subscribe((value) => listener(value.aiModel)),
+    },
+    unchoose: () => void settings.set({ aiModel: '' }),
     enabled: {
       get: () => settings.get().onDeviceAi,
       subscribe: (listener) => settings.subscribe((value) => listener(value.onDeviceAi)),
@@ -184,6 +215,11 @@ export function createServices(deps: ServicesDeps): Services {
       // keeps the usual one.
       pingEveryMs: pingEveryOf(
         isPackaged(app.isPackaged) ? undefined : process.env['ORIEL_AI_PING_MS'],
+      ),
+      // The test of a load that never ends asks for less than the usual ten minutes. A packaged Oriel keeps
+      // those. The variable is main's own: the host is started with a list of variables that has no such one.
+      loadLimitMs: loadLimitOf(
+        isPackaged(app.isPackaged) ? undefined : process.env['ORIEL_AI_LOAD_LIMIT_MS'],
       ),
     }),
   });

@@ -98,6 +98,29 @@ class Tree {
   });
 }
 
+/** A list whose entries can be left without a button, as the models of the Settings page are while checked. */
+@Component({
+  imports: [ListFocus],
+  template: `
+    <div [oriListFocus]="ids()" [listName]="named() ? '[data-name]' : null">
+      @for (row of rows(); track row.id) {
+        <div [attr.data-ori-entry]="row.id">
+          <!-- The name holds what takes focus, as a radio button's element holds its input. -->
+          <span data-name><input type="radio" name="rows" [id]="row.id + '-name'" /></span>
+          @if (row.busy) {
+            <button [id]="row.id + '-cancel'">Cancel</button>
+          }
+        </div>
+      }
+    </div>
+  `,
+})
+class Named {
+  readonly rows = signal<readonly Row[]>([row('a'), row('b')]);
+  readonly ids = computed(() => this.rows().map((each) => each.id));
+  readonly named = signal(true);
+}
+
 const at = (id: string): HTMLElement => {
   const element = document.getElementById(id);
   if (!element) {
@@ -314,6 +337,45 @@ describe.each([
       } finally {
         document.removeEventListener('focusin', unheard, true);
       }
+    });
+  });
+
+  describe('in a list that says where an entry’s name is', () => {
+    let fixture: ComponentFixture<Named>;
+    let list: Named;
+
+    beforeEach(async () => {
+      fixture = TestBed.createComponent(Named);
+      list = fixture.componentInstance;
+      await fixture.whenStable();
+    });
+
+    async function show(rows: readonly Row[]): Promise<void> {
+      list.rows.set(rows);
+      await fixture.whenStable();
+    }
+
+    it('puts focus on the name of an entry that has no control left, and leaves it there', async () => {
+      at('b-cancel').focus();
+      await show([row('a'), row('b', false)]);
+      expect(focused()).toBe('b-name');
+
+      await show([row('a'), row('b')]);
+      expect(focused()).toBe('b-name');
+    });
+
+    it('goes to the next entry when the list does not say where a name is', async () => {
+      list.named.set(false);
+      await fixture.whenStable();
+      at('b-cancel').focus();
+      await show([row('a'), row('b', false)]);
+      expect(focused()).toBe('a-cancel');
+    });
+
+    it('takes the name of a neighbour that has no control either', async () => {
+      at('b-cancel').focus();
+      await show([row('a', false)]);
+      expect(focused()).toBe('a-name');
     });
   });
 

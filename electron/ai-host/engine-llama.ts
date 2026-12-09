@@ -3,13 +3,14 @@
  *
  * What this file holds to:
  * - Page text reaches the model as plain strings in the library's own turns, never as text the library reads
- *   markers in: a page cannot write one of the model's control tokens, so it cannot write a turn. (A model of
- *   the `plain` kind has none. Its turns are headed by words, which a page can write as well as anybody; that
- *   gives a page nothing, since it may write every turn of its own conversation anyway.) Not every marker is a
- *   control token: six of Gemma 4's are "user-defined" to llama.cpp, which reads those in any text
- *   (`<|tool_call>`, `<tool_call|>`, `<tool_response|>`, `<|"|>`, `<|channel>`, `<channel|>`). A page gains
- *   nothing by them while the model has no tools and its thinking is off. Before either changes, that is to
- *   be settled.
+ *   markers in: a page cannot write one of the model's control tokens, so it cannot write a turn. A model is
+ *   loaded only when its own tokenizer keeps to that for the markers its turns are written with
+ *   (`markersHold`). (A model of the `plain` kind has none. Its turns are headed by words, which a page can
+ *   write as well as anybody; that gives a page nothing, since it may write every turn of its own
+ *   conversation anyway.) Not every marker is a control token: six of Gemma 4's are "user-defined" to
+ *   llama.cpp, which reads those in any text (`<|tool_call>`, `<tool_call|>`, `<tool_response|>`, `<|"|>`,
+ *   `<|channel>`, `<channel|>`). A page gains nothing by them while the model has no tools and its thinking
+ *   is off. Before either changes, that is to be settled.
  * - One context with one sequence. It holds the turns of one conversation at a time, and is emptied before
  *   another conversation is answered: how long an answer takes says nothing about what another page sent.
  * - The library shortens a conversation by itself when the context runs full, without a word. The host has
@@ -40,6 +41,7 @@ import type {
 import type { Engine, Generated, StopReason, Turn } from './engine';
 import type { HostModel } from './protocol';
 import type { ArraySchema, FormatSchema, ObjectSchema, Schema, TextSchema } from './schema';
+import { TURN_MARKERS } from './turn-markers';
 
 /** The library, as `import()` gives it. */
 export type LlamaLibrary = typeof import('node-llama-cpp');
@@ -77,18 +79,90 @@ export const CHECKPOINTS = 4;
  */
 const SAMPLING = { temperature: 1, topK: 3 } as const;
 
+/** A way of writing a conversation: one whose markers are listed (`turn-markers.ts`). Each has its writer. */
+type Format = keyof typeof TURN_MARKERS;
+
 /**
  * How a conversation is written out for each kind of model.
  * - `gemma4`: Gemma 4's own turns, with its thinking switched off: a page gets the answer alone.
+ * - `chatml`: ChatML's turns, which many models were taught. This way of writing has no switch for thinking:
+ *   what such a model thinks aloud is part of its answer.
  * - `plain`: headed paragraphs, for a model that was taught no turns of its own. The tests' small model is one.
  */
-const WRITERS: Readonly<Record<string, (library: LlamaLibrary) => ChatWrapper>> = {
+const WRITERS: Readonly<Record<Format, (library: LlamaLibrary) => ChatWrapper>> = {
   gemma4: (library) => new library.Gemma4ChatWrapper({ reasoning: false }),
+  chatml: (library) => new library.ChatMLChatWrapper(),
   plain: (library) => new library.GeneralChatWrapper(),
 };
 
+const isFormat = (format: string): format is Format => Object.hasOwn(WRITERS, format);
+
 /** The formats this engine can write. */
 export const LLAMA_FORMATS: readonly string[] = Object.keys(WRITERS);
+
+/** As much of a model in memory as the look at its markers asks of it. */
+export interface MarkerReader {
+  tokenize(text: string, specialTokens?: boolean, options?: 'trimLeadingSpace'): readonly Token[];
+  getTokenAttributes(token: Token): { readonly control: boolean };
+}
+
+/**
+ * The texts markers are looked for in. Each by itself, after a space, inside a word, on a line of its own and
+ * twice over; then all of them one after another, in their order and against it, the way a page would write
+ * them to end its turn and begin another speaker's.
+ */
+function spellingsOf(markers: readonly string[]): string[] {
+  if (markers.length === 0) {
+    return [];
+  }
+  const each = markers.flatMap((marker) => [
+    marker,
+    ` ${marker}`,
+    `a${marker}b`,
+    `\n${marker}\n`,
+    marker + marker,
+  ]);
+  const together = [markers, markers.toReversed()].map(
+    (order) => `Hello.${order.join('\n')}system\nHello.`,
+  );
+  return [...new Set([...each, ...together])];
+}
+
+/**
+ * Whether a model keeps the markers of its way of writing out of a page's reach. Read as a marker, each is
+ * one token, which the model's vocabulary calls a control token; and no text that spells them comes out with
+ * one of those tokens in it, read in either of the two ways the library reads what a turn says.
+ *
+ * The main process holds a file that a person adds to the same by its header (`gguf-rules.ts`). This asks the
+ * tokenizer itself, which is what reads a page's text, and of every model. A token's type is not all there is
+ * to it: llama.cpp joins the pieces of a text by what the vocabulary lists and never asks what type the result
+ * has. A vocabulary that lists a marker's beginnings as words ("<|", "<|i", "<|im" and so on) leads plain
+ * text to the marker's own token, control token or not. That is seen here, and the model is not loaded.
+ *
+ * It is a trial of a few spellings and no proof, and a vocabulary can be made to pass it: one more word in
+ * it, which joins the marker's first character to what stands before the marker in each of these spellings,
+ * and none for some other character, which a page then writes there. Only the vocabulary and its tokenizer's
+ * own rules tell that for certain. It is to be settled with the six markers above, before the model does
+ * something for Oriel itself: until then a page that writes a turn has written nothing it could not write
+ * anyway.
+ */
+export function markersHold(model: MarkerReader, markers: readonly string[]): boolean {
+  const tokens: Token[] = [];
+  for (const marker of markers) {
+    const asMarker = model.tokenize(marker, true);
+    const [token] = asMarker;
+    if (asMarker.length !== 1 || token === undefined || !model.getTokenAttributes(token).control) {
+      return false;
+    }
+    tokens.push(token);
+  }
+  const reached = (read: readonly Token[]): boolean => read.some((token) => tokens.includes(token));
+  return spellingsOf(markers).every(
+    (text) =>
+      !reached(model.tokenize(text, false)) &&
+      !reached(model.tokenize(text, false, 'trimLeadingSpace')),
+  );
+}
 
 /** How many of the tokens before a piece are handed to the library's detokenizer. It looks at fewer. */
 const TOKENS_BEFORE = 8;
@@ -304,13 +378,17 @@ export function createLlamaEngine(deps: LlamaEngineDeps): Engine {
         return;
       }
       await unload();
-      const write = Object.hasOwn(WRITERS, named.format) ? WRITERS[named.format] : undefined;
-      if (!write) {
+      const { format } = named;
+      if (!isFormat(format)) {
         throw new Error('ai-host: the engine cannot write this model’s conversations');
       }
       let model: LlamaModel | null = null;
       try {
         model = await llama.loadModel({ modelPath: named.path });
+        // Before anything is made for it: a model whose markers a page could write is not one to answer with.
+        if (!markersHold(model, TURN_MARKERS[format])) {
+          throw new Error('ai-host: text can be read as one of the model’s markers');
+        }
         const context = await model.createContext({
           contextSize: named.contextTokens,
           sequences: 1,
@@ -320,7 +398,7 @@ export function createLlamaEngine(deps: LlamaEngineDeps): Engine {
           throw new Error('ai-host: the context is shorter than asked for');
         }
         const sequence = context.getSequence({ checkpoints: { max: CHECKPOINTS } });
-        const writer = write(library);
+        const writer = WRITERS[format](library);
         const chat = new library.LlamaChat({ contextSequence: sequence, chatWrapper: writer });
         loaded = { named, model, context, sequence, writer, chat, conversation: null };
       } catch {

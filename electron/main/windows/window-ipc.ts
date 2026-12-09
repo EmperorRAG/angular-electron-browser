@@ -2,7 +2,7 @@ import { app } from 'electron';
 import type { CommandId, Snapshot } from '@oriel/contract';
 import { clearBrowsingData } from '../browsing-data/clear-data';
 import type { InvokeHandlers } from '../ipc/register';
-import type { ConfirmOpen, Services } from '../services';
+import type { AddAsk, ConfirmOpen, Services } from '../services';
 import { scaleInsets } from './layout';
 import type { PageArea } from './page-area';
 import type { OrielWindow } from './window';
@@ -15,6 +15,8 @@ export interface WindowHandlerDeps {
   readonly runCommand: (id: CommandId) => void;
   /** Asks, on this window, whether a downloaded file that can run programs is to be opened. */
   readonly confirmOpen: ConfirmOpen;
+  /** Asks, on this window, for a model file to add, and whether the one that was picked is to be added. */
+  readonly addAsk: AddAsk;
   /** The window UI has drawn itself for this change of its view's size (`WindowState.viewChange`). */
   readonly onDrawn: (change: number) => void;
   /** The window UI draws over the page area, or has stopped. `modal`: what it shows has the keyboard. */
@@ -140,10 +142,13 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
 
     'data:clear': (request) => clearBrowsingData(request, profile),
 
-    'ai:download': () => services.ai.download(),
-    'ai:cancel': () => services.ai.cancel(),
-    'ai:remove': () => services.ai.remove(),
-    'ai:restart': () => services.ai.restart(),
+    'ai:download': ({ id }) => services.ai.download(id),
+    'ai:cancel': ({ id }) => services.ai.cancel(id),
+    'ai:remove': ({ id }) => services.ai.remove(id),
+    'ai:restart': ({ id }) => services.ai.restart(id),
+    // The window UI names no file and is told of none: the person picks one in the system's own dialog, and
+    // the UI hears only what became of it. Where `AiState.canAdd` says no, this rejects.
+    'ai:add-file': () => services.ai.addFile(deps.addAsk),
 
     'licences:list': () => services.licences.list(),
     'licences:text': ({ id }) => services.licences.text(id),

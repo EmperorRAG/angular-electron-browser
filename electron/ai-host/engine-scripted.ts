@@ -8,11 +8,16 @@
  * - `/words 40`: forty words, `word 1` to `word 40`.
  * - `/system`: the conversation's system prompt, or `(none)`.
  * - `/turns`: how many turns the conversation holds as the engine was given it, the system prompt included.
+ * - `/model`: how the model it was given writes its turns and how long its conversations may be, as
+ *   `gemma4 2048`: what tells one model from another here. Never where its file is.
  * - `/fail`: one word, then an error.
  * - `/stall`: nothing, until it is stopped. The engine gets no further, and its process still hears.
  * - `/hang`: nothing, ever. The engine keeps the one thread of its process, which hears nothing more.
  * - anything else: `Echo: ` and the message itself, exactly as it came.
  * With a schema, it writes the plainest JSON that follows it.
+ *
+ * A model whose file's name ends in `never-loads.gguf` is never loaded: the engine sets about it and does not
+ * come back, as native code may over a file. Its process still hears.
  *
  * A token is a word, in what it reads and in what it writes. A turn costs two tokens more than its words, and
  * a conversation one more than its turns.
@@ -43,6 +48,9 @@ export interface ScriptedOptions {
 
 /** What the engine says it computes on. */
 export const SCRIPTED_DEVICE = 'scripted';
+
+/** How the name of a model's file ends that this engine never comes back from loading. */
+export const NEVER_LOADS = 'never-loads.gguf';
 
 const wordsOf = (text: string): string[] => text.split(/\s+/).filter(Boolean);
 
@@ -162,7 +170,7 @@ interface Script {
   readonly end?: 'fails' | 'stalls' | 'hangs';
 }
 
-function script(turns: readonly Turn[]): Script {
+function script(turns: readonly Turn[], model: HostModel): Script {
   const last = turns.findLast((turn) => turn.role === 'user')?.text ?? '';
   const [command, argument] = wordsOf(last);
   switch (command) {
@@ -176,6 +184,8 @@ function script(turns: readonly Turn[]): Script {
       return { pieces: piecesOf(turns.find((turn) => turn.role === 'system')?.text ?? '(none)') };
     case '/turns':
       return { pieces: [String(turns.length)] };
+    case '/model':
+      return { pieces: piecesOf(`${model.format} ${model.contextTokens}`) };
     case '/fail':
       return { pieces: ['Almost'], end: 'fails' };
     case '/stall':
@@ -214,15 +224,21 @@ export function createScriptedEngine(options: ScriptedOptions = {}): Engine {
   /** The tokens read and the pieces written so far. */
   let steps = 0;
 
-  function needsModel(): void {
+  /** The model in memory. Without one the engine neither counts nor writes. */
+  function needsModel(): HostModel {
     if (!loaded) {
       throw new Error('ai-host: no model is loaded');
     }
+    return loaded;
   }
 
   return {
     start: () => Promise.resolve(SCRIPTED_DEVICE),
     load(model) {
+      if (model.path.endsWith(NEVER_LOADS)) {
+        // Whoever waits for this waits for good.
+        return new Promise<void>(() => undefined);
+      }
       loaded = model;
       return Promise.resolve();
     },
@@ -235,10 +251,10 @@ export function createScriptedEngine(options: ScriptedOptions = {}): Engine {
       return scriptedCount(turns);
     },
     async generate(turns, { signal, schema, maxTokens, onText }): Promise<Generated> {
-      needsModel();
+      const model = needsModel();
       const { pieces, end }: Script = schema
         ? { pieces: piecesOf(JSON.stringify(sampleOf(schema), null, 1)) }
-        : script(turns);
+        : script(turns, model);
       steps += scriptedCount(turns);
       if (end === 'hangs') {
         hang();

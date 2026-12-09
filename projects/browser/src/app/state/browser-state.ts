@@ -31,7 +31,7 @@ const EMPTY: Slices = {
   prompts: { prompts: [] },
   settings: DEFAULT_SETTINGS,
   sitePermissions: { sites: [] },
-  ai: { model: null, status: { kind: 'absent' } },
+  ai: { models: [], chosen: null, picked: null, active: null, canAdd: false },
 };
 
 type SliceSignals = { readonly [K in SliceName]: WritableSignal<Revisioned<Slices[K]>> };

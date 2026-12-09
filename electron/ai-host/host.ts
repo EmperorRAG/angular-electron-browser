@@ -19,6 +19,7 @@ import {
   MAX_ASKS,
   type AskOp,
   type Caller,
+  type EnginePhase,
   type FromHost,
   type HostModel,
 } from './protocol';
@@ -73,8 +74,33 @@ export function callerOf(details: unknown): Caller | null {
   return isCaller(caller) ? caller : null;
 }
 
+/**
+ * An engine that says to main when it sets about a model's file and when it is done with it, well or not
+ * (`phase`). Main gives each a time to be done in: nobody asks a host that works for no site whether it is
+ * there, and reading a file is where native code may never come back. The host does one piece of the engine's
+ * work at a time (`sessions.ts`), so main hears of one such thing at a time.
+ */
+export function phasedEngine(engine: Engine, post: (message: FromHost) => void): Engine {
+  async function during(phase: EnginePhase, work: () => Promise<void>): Promise<void> {
+    post({ type: 'phase', phase, done: false });
+    try {
+      await work();
+    } finally {
+      post({ type: 'phase', phase, done: true });
+    }
+  }
+  return {
+    start: () => engine.start(),
+    load: (model) => during('load', () => engine.load(model)),
+    unload: () => during('unload', () => engine.unload()),
+    count: (turns) => engine.count(turns),
+    generate: (turns, options) => engine.generate(turns, options),
+    progress: () => engine.progress(),
+  };
+}
+
 export function createHost(deps: HostDeps): Host {
-  const { engine } = deps;
+  const engine = phasedEngine(deps.engine, deps.post);
   /** The questions that are with main, by id: what to do with the answer. */
   const asks = new Map<number, (allowed: boolean) => void>();
   /** How many of them each site's pages have put. */

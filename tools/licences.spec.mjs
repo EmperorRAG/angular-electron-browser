@@ -218,6 +218,8 @@ function workspace({ files = {}, lock = {} } = {}) {
     'tools/notices/llama.cpp.txt': 'llama.cpp, under MIT.',
     'tools/notices/reflink.txt': 'reflink declares MIT and brings no text.',
     'tools/notices/gemma.txt': 'Gemma 4, under Apache-2.0.',
+    'tools/notices/gemma-heretic.txt':
+      'A copy of Gemma 4 E4B that igorls changed, under Apache-2.0.',
   });
   all['package-lock.json'] = JSON.stringify({ packages: { '': {}, ...packages, ...lock } });
   for (const [name, text] of Object.entries({ ...all, ...files })) {
@@ -260,9 +262,10 @@ describe('the licences tool', () => {
     ]);
     expect(shown(result, 'model')).toEqual([
       { id: 'model-1', name: 'Gemma 4 E4B', version: '', licence: 'Apache-2.0' },
-      { id: 'model-2', name: 'Gemma 4 E2B', version: '', licence: 'Apache-2.0' },
+      { id: 'model-2', name: 'E4B Heretic', version: '', licence: 'Apache-2.0' },
+      { id: 'model-3', name: 'Gemma 4 E2B', version: '', licence: 'Apache-2.0' },
     ]);
-    expect(result.parts).toBe(16);
+    expect(result.parts).toBe(17);
   });
 
   it('starts the engine with llama.cpp and its library, then each package it needs once, by name', async () => {
@@ -320,6 +323,10 @@ describe('the licences tool', () => {
     expect(text('design', 'Material Symbols')).toBe('The icons, under Apache-2.0.');
     expect(text('model', 'Gemma 4 E4B')).toBe('Gemma 4, under Apache-2.0.');
     expect(text('model', 'Gemma 4 E2B')).toBe('Gemma 4, under Apache-2.0.');
+    // A copy that somebody changed has a notice of its own: it says what was changed, and by whom.
+    expect(text('model', 'E4B Heretic')).toBe(
+      'A copy of Gemma 4 E4B that igorls changed, under Apache-2.0.',
+    );
   });
 
   it('writes a list the main process takes whole', async () => {
@@ -585,7 +592,7 @@ describe('the licences tool', () => {
       expect(result.credits).toBeNull();
       expect(fs.readdirSync(path.join(root, OUT))).toEqual(['licences.json']);
       expect(summary(result)).toBe(
-        "Licences: 16 parts in 6 groups, without Chromium's credits: Electron's binary is not installed (npx install-electron).",
+        "Licences: 17 parts in 6 groups, without Chromium's credits: Electron's binary is not installed (npx install-electron).",
       );
     });
 
@@ -609,7 +616,7 @@ describe('the licences tool', () => {
       const second = await run(process.execPath, [TOOL], { cwd: root });
 
       expect(first.stdout).toBe(
-        "Licences: 16 parts in 6 groups, and Chromium's credits (2 projects).\n",
+        "Licences: 17 parts in 6 groups, and Chromium's credits (2 projects).\n",
       );
       expect(second.stdout).toBe(first.stdout);
       expect(first.stderr).toBe('');

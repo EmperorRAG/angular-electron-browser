@@ -122,6 +122,17 @@ export const NOTICES = [
   },
   {
     group: 'model',
+    name: 'E4B Heretic',
+    licence: 'Apache-2.0',
+    // A copy of Gemma 4 E4B that igorls changed. The notice says what was changed and by whom, before the licence.
+    file: 'gemma-heretic.txt',
+    pin: {
+      model: 'gemma-4-e4b-heretic',
+      sha256: '53c0148162ad198784ddf49caa7b1f4497085429b86482143bf898daf4f80050',
+    },
+  },
+  {
+    group: 'model',
     name: 'Gemma 4 E2B',
     licence: 'Apache-2.0',
     file: 'gemma.txt',

@@ -1,7 +1,7 @@
 import type { ElectronApplication, FrameLocator, Page } from '@playwright/test';
 import type { Prompt } from '@oriel/contract';
 import { expect, invoke, pageByUrl, SITE, slice } from './app';
-import { DOWNLOAD, modelStatus } from './model';
+import { DOWNLOAD, MODEL_ID, modelStatus } from './model';
 
 /**
  * The fixture site's page that uses the language model (`/ai`), as the tests work it: by its buttons, as a
@@ -20,7 +20,7 @@ export async function load(app: ElectronApplication, ui: Page, url: string): Pro
 
 /** Fetches the model's file and switches the feature on, as the person does in Settings. */
 export async function switchOn(ui: Page): Promise<void> {
-  await invoke(ui, 'ai:download');
+  await invoke(ui, 'ai:download', { id: MODEL_ID });
   await expect.poll(() => modelStatus(ui), DOWNLOAD).toEqual({ kind: 'ready' });
   await invoke(ui, 'settings:set', { onDeviceAi: true });
 }

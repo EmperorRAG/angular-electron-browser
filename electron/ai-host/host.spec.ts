@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Engine } from './engine';
 import { createScriptedEngine } from './engine-scripted';
-import { MAX_SITE_ASKS, callerOf, createHost, type Host } from './host';
+import { MAX_SITE_ASKS, callerOf, createHost, phasedEngine, type Host } from './host';
 import type { ContextState, ModelBase } from './page-model';
 import { isFromHost, MAX_ASKS, type FromHost, type HostModel } from './protocol';
 
@@ -33,11 +33,17 @@ const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve,
 
 /** A question of the host's own: may the engine read the file, and has main heard whose text comes next. */
 type Own = Extract<FromHost, { type: 'load' | 'busy' }>;
+/** What the host says of its engine's loads and unloads. */
+type Phase = Extract<FromHost, { type: 'phase' }>;
 
 function setup(engine: Engine = createScriptedEngine({ wait: () => Promise.resolve() })): {
   readonly host: Host;
-  /** What the host told main, in order. */
+  /** What the host told main, in order, but for what it said of its engine's loads and unloads. */
   readonly posted: FromHost[];
+  /** What it said of those, in order. */
+  readonly phases: Phase[];
+  /** The kinds of everything it told main, in order. */
+  readonly kinds: string[];
   /** The questions of pages that main has not answered. */
   readonly asked: () => Extract<FromHost, { type: 'ask' }>[];
   /**
@@ -49,12 +55,20 @@ function setup(engine: Engine = createScriptedEngine({ wait: () => Promise.resol
   readonly own: Own[];
 } {
   const posted: FromHost[] = [];
+  const phases: Phase[] = [];
+  const kinds: string[] = [];
   const own: Own[] = [];
   let holding = false;
   const host: Host = createHost({
     engine,
     Base,
     post: (message) => {
+      if (message.type === 'phase') {
+        kinds.push(`${message.phase} ${message.done ? 'done' : 'begun'}`);
+        phases.push(message);
+        return;
+      }
+      kinds.push(message.type);
       posted.push(message);
       if (message.type !== 'load' && message.type !== 'busy') {
         return;
@@ -72,6 +86,8 @@ function setup(engine: Engine = createScriptedEngine({ wait: () => Promise.resol
   return {
     host,
     posted,
+    phases,
+    kinds,
     asked: () => {
       const asks = posted.filter((message) => message.type === 'ask').slice(answered);
       answered += asks.length;
@@ -89,7 +105,11 @@ async function running(): Promise<ReturnType<typeof setup>> {
   const made = setup();
   await made.host.start();
   made.host.receive({ type: 'config', model: MODEL });
+  // Whatever was in memory is let go of for the model main names. Nothing was: it is over in a moment.
+  await settle();
   made.posted.length = 0;
+  made.phases.length = 0;
+  made.kinds.length = 0;
   return made;
 }
 
@@ -128,6 +148,86 @@ describe('callerOf', () => {
     for (const each of wrong) {
       expect(callerOf(each), JSON.stringify(each)).toBeNull();
     }
+  });
+});
+
+describe('an engine that says when it sets about a model’s file', () => {
+  /** An engine whose every call is noted, and whose load and unload end when the test says so. */
+  function noted(): {
+    readonly engine: Engine;
+    readonly said: string[];
+    readonly end: (how?: Error) => void;
+  } {
+    const said: string[] = [];
+    let ending: { resolve: () => void; reject: (why: Error) => void } | null = null;
+    const held = (what: string) => (): Promise<void> => {
+      said.push(what);
+      return new Promise<void>((resolve, reject) => {
+        ending = { resolve, reject };
+      });
+    };
+    const inner: Engine = {
+      start: () => Promise.resolve('cpu'),
+      load: held('engine loads'),
+      unload: held('engine unloads'),
+      count: () => Promise.resolve(7),
+      generate: () => Promise.resolve({ text: 'Yes.', stop: 'done' }),
+      progress: () => 41,
+    };
+    return {
+      engine: phasedEngine(inner, (message) => {
+        said.push(message.type === 'phase' ? `${message.phase} ${message.done}` : message.type);
+      }),
+      said,
+      end: (how) => (how ? ending?.reject(how) : ending?.resolve()),
+    };
+  }
+
+  it('says so before the engine reads the file, and that it is done once the engine is', async () => {
+    const { engine, said, end } = noted();
+    const loading = engine.load(MODEL);
+    await settle();
+    expect(said).toEqual(['load false', 'engine loads']);
+    end();
+    await loading;
+    expect(said).toEqual(['load false', 'engine loads', 'load true']);
+  });
+
+  it('says the same of letting go of a model', async () => {
+    const { engine, said, end } = noted();
+    const letting = engine.unload();
+    await settle();
+    expect(said).toEqual(['unload false', 'engine unloads']);
+    end();
+    await letting;
+    expect(said).toEqual(['unload false', 'engine unloads', 'unload true']);
+  });
+
+  it('says that it is done when the engine failed, and fails as the engine did', async () => {
+    const { engine, said, end } = noted();
+    const loading = engine.load(MODEL);
+    await settle();
+    end(new Error('no model'));
+    await expect(loading).rejects.toThrow('no model');
+    expect(said).toEqual(['load false', 'engine loads', 'load true']);
+  });
+
+  it('is the engine in everything else, and says nothing for it', async () => {
+    const { engine, said } = noted();
+    await expect(engine.start()).resolves.toBe('cpu');
+    await expect(engine.count([])).resolves.toBe(7);
+    await expect(
+      engine.generate([], {
+        conversation: 1,
+        signal: new AbortController().signal,
+        schema: null,
+        maxTokens: 8,
+        prefix: '',
+        onText: () => undefined,
+      }),
+    ).resolves.toEqual({ text: 'Yes.', stop: 'done' });
+    expect(engine.progress()).toBe(41);
+    expect(said).toEqual([]);
   });
 });
 
@@ -498,11 +598,58 @@ describe('the host', () => {
     await expect(PageModel?.availability({})).resolves.toBe('unavailable');
   });
 
-  it('lets go of the model when main says so, and says nothing for it', async () => {
+  it('lets go of the model when main says so, and says when it set about that and when it was done', async () => {
     const made = await running();
     made.host.receive({ type: 'unload' });
     await settle();
     expect(made.posted).toEqual([]);
+    expect(made.phases).toEqual([
+      { type: 'phase', phase: 'unload', done: false },
+      { type: 'phase', phase: 'unload', done: true },
+    ]);
+  });
+
+  it('says when its engine sets about the model’s file, after main said it may, and when it has read it', async () => {
+    const made = await running();
+    const making = made.host.modelFor(details())?.create({});
+    await settle();
+    answer(made, true);
+    await making;
+    // The question whether the page may, the question whether the file may be read, then the reading. Only
+    // after it is the engine at work for the site: the file is nobody's text.
+    expect(made.kinds).toEqual(['ask', 'load', 'load begun', 'load done', 'busy', 'idle']);
+    expect(made.phases).toEqual([
+      { type: 'phase', phase: 'load', done: false },
+      { type: 'phase', phase: 'load', done: true },
+    ]);
+  });
+
+  it('says that a load is done when the file could not be loaded, before it says that the model failed', async () => {
+    const scripted = createScriptedEngine({ wait: () => Promise.resolve() });
+    const made = setup({ ...scripted, load: () => Promise.reject(new Error('no model')) });
+    await made.host.start();
+    made.host.receive({ type: 'config', model: MODEL });
+    await settle();
+    made.kinds.length = 0;
+    const making = made.host.modelFor(details())?.create({});
+    await settle();
+    answer(made, true);
+    await expect(making).rejects.toThrow(/^ai-host: unavailable$/);
+    expect(made.kinds).toEqual(['ask', 'load', 'load begun', 'load done', 'engine']);
+  });
+
+  it('says nothing of a load that main did not allow: the engine never set about the file', async () => {
+    const made = await running();
+    made.hold();
+    const making = made.host.modelFor(details())?.create({});
+    await settle();
+    answer(made, true);
+    await settle();
+    const [question] = made.own;
+    expect(question?.type).toBe('load');
+    made.host.receive({ type: 'answer', id: question?.id ?? -1, allowed: false });
+    await expect(making).rejects.toThrow(/^ai-host: unavailable$/);
+    expect(made.phases).toEqual([]);
   });
 
   it('tells main when the model’s file cannot be loaded', async () => {

@@ -14,8 +14,18 @@ import {
   state,
   switchOn,
 } from '../support/ai';
-import { expect, invoke, launchApp, slice, test as base } from '../support/app';
-import { catalogueFor, modelStatus, newRun, runApp, tinyCatalogueFor } from '../support/model';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { expect, invoke, launchApp, test as base } from '../support/app';
+import {
+  catalogueFor,
+  MODEL_FILE,
+  MODEL_ID,
+  modelStatus,
+  newRun,
+  runApp,
+  tinyCatalogueFor,
+} from '../support/model';
 
 /**
  * The engine that runs a model: llama.cpp in the AI host, as a packaged Oriel runs it, with nothing answered by
@@ -102,7 +112,39 @@ test.describe('the engine', () => {
 
     // The engine ran where it belongs, and is still there.
     expect(await hostPids(app)).toHaveLength(1);
-    expect((await slice(ui, 'ai')).status).toEqual({ kind: 'ready' });
+    expect(await modelStatus(ui)).toEqual({ kind: 'ready' });
+  });
+
+  test('a model that is removed right after it answered is gone from the disk, and stays gone', async ({
+    app,
+    ui,
+    profile,
+  }) => {
+    await switchOn(ui);
+    const page = await load(app, ui, AI);
+    await available(page, ENGINE);
+    await startAndAnswer(ui, page, { allow: true, remember: false });
+    await expect(conversation(page)).toHaveText('open', { timeout: ENGINE });
+    await ask(page, 'Once upon a time', { stopAfter: 3 });
+    await expect(state(page)).toHaveText('failed: AbortError', { timeout: ENGINE });
+    const [host] = await hostPids(app);
+    expect(host).toBeDefined();
+    const file = path.join(profile, 'data', 'oriel', 'models', MODEL_FILE);
+    expect(existsSync(file)).toBe(true);
+
+    // The engine has the file open, and where an open file cannot be deleted (on Windows) a deletion made now
+    // would fail. The person is told at once that the model is gone; the file goes when the host has said
+    // that its engine let go of it.
+    await invoke(ui, 'ai:remove', { id: MODEL_ID });
+    expect(await modelStatus(ui)).toEqual({ kind: 'absent' });
+    await expect.poll(() => existsSync(file), { timeout: 30_000 }).toBe(false);
+    // And it stays gone: a file that could not be deleted would be the model's again a moment later.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(existsSync(file)).toBe(false);
+    expect(await modelStatus(ui)).toEqual({ kind: 'absent' });
+    expect(await availability(page)).toBe('unavailable');
+    // Nobody ended the host for it: its engine let go of the file by itself.
+    expect(await hostPids(app)).toEqual([host]);
   });
 });
 
@@ -127,10 +169,37 @@ test.describe('the engine and a file that is no model', () => {
       expect(await availability(page)).toBe('unavailable');
 
       // The person tries again in Settings: the host is back, with the same file.
-      await invoke(ui, 'ai:restart');
+      await invoke(ui, 'ai:restart', { id: MODEL_ID });
       await expect.poll(() => modelStatus(ui)).toEqual({ kind: 'ready' });
       await expect.poll(() => hostPids(app)).toHaveLength(1);
       await available(page, ENGINE);
     });
   });
+});
+
+test.describe('the engine and a model without the markers its turns are written with', () => {
+  test.describe.configure({ timeout: 240_000 });
+
+  for (const format of ['chatml', 'gemma4'] as const) {
+    test(`a model that is said to read ${format} turns, and has no such markers, answers nobody`, async ({
+      profile,
+    }) => {
+      // The real small model, fetched and checked: the right bytes. Its catalogue says a way of writing turns
+      // of it that it was never taught, so that way's markers are words like any others to its tokenizer, and
+      // a page could write them. The engine looks before it answers with a model, whoever named the format.
+      const named = tinyCatalogueFor(profile, newRun(), format);
+      await runApp(profile, named, async (app, ui) => {
+        await switchOn(ui);
+        const page = await load(app, ui, AI);
+        await available(page, ENGINE);
+        await startAndAnswer(ui, page, { allow: true, remember: false });
+        await expect(conversation(page)).toHaveText(/^refused: /, { timeout: ENGINE });
+        // As with a file the engine cannot read: the site is told that there is no model, Settings says that
+        // the model stopped working, and nothing runs for it.
+        await expect.poll(() => modelStatus(ui)).toEqual({ kind: 'stopped' });
+        await expect.poll(() => hostPids(app)).toEqual([]);
+        expect(await availability(page)).toBe('unavailable');
+      });
+    });
+  }
 });

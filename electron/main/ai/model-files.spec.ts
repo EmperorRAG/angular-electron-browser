@@ -18,14 +18,9 @@ import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createMemoryStorage } from '../persistence/memory-storage';
 import type { JsonFile } from '../services';
+import { checkedRecord, readAiDocument } from './ai-document';
 import type { CatalogueModel } from './catalogue';
-import {
-  checkedRecord,
-  createModelFiles,
-  hashFile,
-  type ModelFiles,
-  readChecked,
-} from './model-files';
+import { createModelFiles, hashFile, type ModelFiles } from './model-files';
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'oriel-model-files-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -108,96 +103,6 @@ describe('createModelFiles', () => {
       createModelFiles({ folder, model: { ...MODEL, file: '../escape.gguf' }, record }),
     ).toThrow();
     expect(() => createModelFiles({ folder: 'models', model: MODEL, record })).toThrow();
-  });
-});
-
-describe('readChecked', () => {
-  const good = {
-    size: 4096,
-    mtimeMs: 1_700_000_000_123.25,
-    ctimeMs: 1_700_000_000_456.5,
-    ino: 8_650_752,
-    sha256: 'a'.repeat(64),
-  };
-
-  it('reads what this module writes', () => {
-    expect(readChecked({ checked: { 'fieldwork-small': good } })).toEqual(
-      new Map([['fieldwork-small', good]]),
-    );
-  });
-
-  it('keeps only what this module could have written', () => {
-    expect(readChecked(undefined).size).toBe(0);
-    expect(readChecked([good]).size).toBe(0);
-    expect(readChecked({ checked: [good] }).size).toBe(0);
-    expect(readChecked({ 'fieldwork-small': good }).size).toBe(0);
-    const saved = JSON.parse(
-      JSON.stringify({
-        checked: {
-          'fieldwork-small': { ...good, path: '/elsewhere' },
-          'Upper-Case': good,
-          '../escape': good,
-          'no-size': { ...good, size: 0 },
-          'float-size': { ...good, size: 1.5 },
-          'string-size': { ...good, size: '4096' },
-          'no-time': { ...good, mtimeMs: null },
-          'past-time': { ...good, mtimeMs: -1 },
-          'no-change-time': {
-            size: good.size,
-            mtimeMs: good.mtimeMs,
-            ino: good.ino,
-            sha256: good.sha256,
-          },
-          'text-change-time': { ...good, ctimeMs: '1700000000456.5' },
-          'past-change-time': { ...good, ctimeMs: -1 },
-          'no-number': {
-            size: good.size,
-            mtimeMs: good.mtimeMs,
-            ctimeMs: good.ctimeMs,
-            sha256: good.sha256,
-          },
-          'text-number': { ...good, ino: '8650752' },
-          'negative-number': { ...good, ino: -1 },
-          'upper-hash': { ...good, sha256: 'A'.repeat(64) },
-          'short-hash': { ...good, sha256: 'a'.repeat(63) },
-          'not-an-entry': 'checked',
-        },
-      }),
-    );
-    expect(readChecked(saved)).toEqual(new Map([['fieldwork-small', good]]));
-    // Windows numbers its files past what a number holds exactly. Such a number is still the same each time.
-    const far = { ...good, ino: 2 ** 60 + 2 ** 20 };
-    expect(readChecked(JSON.parse(JSON.stringify({ checked: { far } }))).get('far')).toEqual(far);
-    // JSON.parse makes `__proto__` a key of its own, as a stranger's document would have it.
-    const sneaky: unknown = JSON.parse(`{"checked":{"__proto__":${JSON.stringify(good)}}}`);
-    expect(readChecked(sneaky).size).toBe(0);
-  });
-});
-
-describe('checkedRecord', () => {
-  it('holds for the very file that was hashed, and for nothing that differs from it in any way', () => {
-    put(file(), BYTES);
-    const stats = statSync(file());
-    const { size, mtimeMs, ctimeMs, ino } = stats;
-    const exact = { size, mtimeMs, ctimeMs, ino, sha256: MODEL.sha256 };
-    const kept = checkedRecord(record, MODEL);
-    expect(kept.holds(stats)).toBe(false);
-    kept.keep(exact);
-    expect(kept.holds(stats)).toBe(true);
-    // Each of these alone is a file that was written again, given another name's place, or never hashed.
-    for (const other of [
-      { ...exact, size: size + 1 },
-      { ...exact, mtimeMs: mtimeMs + 1 },
-      { ...exact, ctimeMs: ctimeMs + 1 },
-      { ...exact, ino: ino + 1 },
-      { ...exact, sha256: sha(OTHER) },
-    ]) {
-      kept.keep(other);
-      expect(kept.holds(stats), JSON.stringify(other)).toBe(false);
-    }
-    kept.keep(exact);
-    kept.forget();
-    expect(kept.holds(stats)).toBe(false);
   });
 });
 
@@ -426,7 +331,7 @@ describe('a models folder that is a link', () => {
 
   it('loses nothing when the model is removed, but for the record', async () => {
     await finished();
-    expect(readChecked(record.read()).has(MODEL.id)).toBe(true);
+    expect(readAiDocument(record.read()).checked.has(MODEL.id)).toBe(true);
     // The folder that was Oriel's own is exchanged for a link, with files of these names behind it.
     rmSync(folder, { recursive: true });
     rmSync(path.join(root, `linked-${count}`), { recursive: true, force: true });
@@ -489,7 +394,7 @@ describe('finish', () => {
     expect(readFileSync(file())).toEqual(Buffer.from(BYTES));
     // The record is of the file where it now is: taking its name changed the time the system keeps for it.
     const stats = statSync(file());
-    expect(readChecked(record.read()).get(MODEL.id)).toEqual({
+    expect(readAiDocument(record.read()).checked.get(MODEL.id)).toEqual({
       size: BYTES.length,
       mtimeMs: stats.mtimeMs,
       ctimeMs: stats.ctimeMs,
@@ -548,9 +453,12 @@ describe('check', () => {
       checked: { other: { size: 1, mtimeMs: 1, ctimeMs: 1, ino: 1, sha256: 'b'.repeat(64) } },
     });
     await finished();
-    expect([...readChecked(record.read()).keys()].sort()).toEqual(['fieldwork-small', 'other']);
+    expect([...readAiDocument(record.read()).checked.keys()].sort()).toEqual([
+      'fieldwork-small',
+      'other',
+    ]);
     await files.removeAll();
-    expect([...readChecked(record.read()).keys()]).toEqual(['other']);
+    expect([...readAiDocument(record.read()).checked.keys()]).toEqual(['other']);
   });
 });
 
@@ -627,5 +535,38 @@ describe('removeAll', () => {
   it('says so when something cannot be deleted', async () => {
     mkdirSync(path.join(part(), 'inside'), { recursive: true });
     expect(await files.removeAll()).toBe(false);
+  });
+});
+
+describe('removeNow', () => {
+  it('deletes the file and the part in the very step, and leaves the record', async () => {
+    await finished();
+    put(part(), BYTES.subarray(0, 10));
+    files.removeNow();
+    expect(existsSync(file())).toBe(false);
+    expect(existsSync(part())).toBe(false);
+    // The next run goes by the disk: nothing is there.
+    expect(readAiDocument(record.read()).checked.has(MODEL.id)).toBe(true);
+    expect(files.look()).toEqual({ kind: 'none' });
+  });
+
+  it('is content with nothing to delete, and says nothing of what cannot be deleted', () => {
+    expect(() => files.removeNow()).not.toThrow();
+    mkdirSync(path.join(file(), 'inside'), { recursive: true });
+    put(part(), BYTES.subarray(0, 10));
+    expect(() => files.removeNow()).not.toThrow();
+    expect(existsSync(path.join(file(), 'inside'))).toBe(true);
+    expect(existsSync(part())).toBe(false);
+  });
+
+  it('deletes nothing in a models folder that is a link', () => {
+    const elsewhere = linkedFolder();
+    const whole = path.join(elsewhere, MODEL.file);
+    const partial = path.join(elsewhere, `${MODEL.file}.part`);
+    writeFileSync(whole, BYTES);
+    writeFileSync(partial, BYTES.subarray(0, 10));
+    files.removeNow();
+    expect(existsSync(whole)).toBe(true);
+    expect(existsSync(partial)).toBe(true);
   });
 });

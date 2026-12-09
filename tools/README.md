@@ -131,7 +131,7 @@ export const STATES = [
 ```
 
 - `name` — shows in every problem's label, after the file name: `tab-menu.mjs · tab menu open over a web page · dark-hc`.
-- `steps(page, mock)` — optional. `page` is the Playwright page. `mock` drives the mock main process, and each method returns a promise: `mock.slice(name)` reads a slice, `mock.set(name, value)` replaces one, `mock.patchTab(id, patch)` changes a tab, `mock.emit(channel, payload)` sends the UI an event, `mock.invoke(channel, arg)` makes a request as the UI does, `mock.calls()` lists the requests made so far and `mock.prompts(tabId)` returns ready-made prompts (`permission`, `signIn`, `external`). The mock starts with three tabs: `mock-1` is the New tab page and is active, `mock-2` shows `https://tides.example/za/hout-bay` and `mock-3` shows `http://radio.example/live`. The rest of the seed is in `projects/browser/src/app/mock/mock-seed.ts`. A state in which the main process refuses a request, or answers it otherwise than the mock does, wraps `globalThis.__orielMock.invoke` from the page before the steps make that request: `fail` in `a11y-states/settings.mjs`, `fail` and `answer` in `a11y-states/licences.mjs`.
+- `steps(page, mock)` — optional. `page` is the Playwright page. `mock` drives the mock main process, and each method returns a promise: `mock.slice(name)` reads a slice, `mock.set(name, value)` replaces one, `mock.patchTab(id, patch)` changes a tab, `mock.emit(channel, payload)` sends the UI an event, `mock.invoke(channel, arg)` makes a request as the UI does, `mock.answerAddFile(answer)` says how the person answers the dialogs of every `ai:add-file` from then on (`{ kind: 'added', name, sizeBytes }`, `{ kind: 'refused', reason }` or, as it starts, `{ kind: 'cancelled' }`; the mock lists an added file being copied), `mock.calls()` lists the requests made so far and `mock.prompts(tabId)` returns ready-made prompts (`permission`, `signIn`, `external`). The mock starts with three tabs: `mock-1` is the New tab page and is active, `mock-2` shows `https://tides.example/za/hout-bay` and `mock-3` shows `http://radio.example/live`. The rest of the seed is in `projects/browser/src/app/mock/mock-seed.ts`. A state in which the main process refuses a request, or answers it otherwise than the mock does, wraps `globalThis.__orielMock.invoke` from the page before the steps make that request: `fail` in `a11y-states/settings.mjs`, `fail` and `answer` in `a11y-states/licences.mjs`.
 - `proof` — a selector (CSS, or Playwright's `role=…`) for something that is visible only in this state. It must show within 3 seconds and still show after axe has run.
 - `skip` — optional: axe rule ids to skip in this state only. The gate accepts `landmark-one-main` and `page-has-heading-one` (while a web page shows, the page is a native view outside this document) and `region` (an overlay sits outside every landmark). Oriel's own pages and the error, certificate and crashed states skip nothing.
 - `viewport` — optional. The default is 1280 × 800.
@@ -189,7 +189,7 @@ It prints `check-chunks: ori-history-page is in main-….js, which the app start
 
 `dist/licences/credits.json` is that copy's pin: its size and its SHA-256, as `{"bytes":5598557,"sha256":"…"}`. The main process gives a tab the document only while it is a plain file of that size and with that hash (`electron/main/licences/credits.ts`). It looks anew each time it is asked: when the Licences page asks whether there are credits to offer, and at each press on its button. That takes a few milliseconds. A document that is not the pinned one is not offered, and one line on the error stream says so, without a path. A checkout has the three files together in `dist/licences/`; a package keeps the list and the pin inside its archive and the document beside it (Packaging, below).
 
-**Notices.** `tools/notices/` holds the licence texts that no package brings: llama.cpp's (the library's compiled files carry none), Material Symbols', Gemma 4's, and `@reflink/reflink`'s (the package declares MIT and has no licence file; the notice says so, then gives the MIT licence's standard wording). `NOTICES` at the top of the script pins each to what it was written for: a package's name and version, llama.cpp's tag, or a model's id and SHA-256. An upgrade of one stops the build until someone has read the notice again and moved the pin; so does a notice that is not used, or one for a package that brings a licence file of its own now.
+**Notices.** `tools/notices/` holds the licence texts that no package brings: llama.cpp's (the library's compiled files carry none), Material Symbols', Gemma 4's, E4B Heretic's (a copy of Gemma 4 E4B that somebody else changed: its notice says what was changed and by whom, then gives the licence), and `@reflink/reflink`'s (the package declares MIT and has no licence file; the notice says so, then gives the MIT licence's standard wording). `NOTICES` at the top of the script pins each to what it was written for: a package's name and version, llama.cpp's tag, or a model's id and SHA-256. An upgrade of one stops the build until someone has read the notice again and moved the pin; so does a notice that is not used, or one for a package that brings a licence file of its own now.
 
 **The build stops** for a part without a licence text, and for a list the main process would not read: the limits are `LICENCE_LIMITS` in `electron/main/licences/licences.ts` and `MAX_LICENCE_TEXT_LENGTH` in the contract, and `licences.spec.mjs` holds the tool to them. Without Electron's binary (`node_modules/electron/dist`, as in CI's job of builds and checks) it writes the list without the credits and their pin, and says so. It ends with one line: `Licences: 122 parts in 6 groups, and Chromium's credits (498 projects).`
 
@@ -222,17 +222,18 @@ The end-to-end tests start the app with `--disable-audio-output` (`launchApp` in
 
 ### The language model in the tests
 
-No test fetches a model from anywhere but the fixture site, and none waits minutes for one. Three environment variables, which only an unpackaged Oriel reads, set that up (`e2e/support/model.ts`, `e2e/support/ai.ts`):
+No test fetches a model from anywhere but the fixture site, and none waits minutes for one. Four environment variables, which only an unpackaged Oriel reads, set that up (`e2e/support/model.ts`, `e2e/support/ai.ts`):
 
-- `ORIEL_AI_CATALOGUE` names a file with the catalogue of models to offer, in place of the pinned Gemma 4 files: one model, at a `/models/` address of the fixture site.
+- `ORIEL_AI_CATALOGUE` names a file with the catalogue of models to offer, in place of the pinned Gemma 4 files: one model or two, at `/models/` addresses of the fixture site.
 - `ORIEL_AI_ENGINE=scripted` starts the AI host with an engine that answers by rule (`electron/ai-host/engine-scripted.ts`), so that the tests of who may use the model, and of what a page is told, need no model at all. A host that runs from a package ignores it.
 - `ORIEL_AI_PING_MS` is the time between two of the main process's questions to a host at work, whether it is there: a whole number of milliseconds from 50 to the usual 10,000. The main process ends a host after half a minute of silence, and one whose engine gets no further for ten minutes. The tests of that ask for 200 ms, so that they take seconds, and tell the scripted engine to `/hang` or to `/stall`. The variable can only make the watch quicker.
+- `ORIEL_AI_LOAD_LIMIT_MS` is the time the main process gives the engine to read a model's file into memory: a whole number of milliseconds from 250 to the usual 600,000, which is ten minutes. Nobody asks a host whether it is there while it does that, so this time alone ends a load that hangs: the host is stopped, and the model is said to have stopped working until the person asks again in Settings. The test of that asks for half a second, and its catalogue keeps the model's file under a name that ends in `never-loads.gguf`, which the scripted engine never comes back from loading (`NEVER_LOADS`). The variable can only make the limit tighter, and it is the main process's own: the host is started without it. A host has three minutes to start its engine and one to let go of a model, and no variable changes those: they have unit tests alone (`electron/main/ai/host-supervisor.spec.ts`).
 
 Oriel takes itself for packaged when Electron says so, and also when it runs from an archive (`isPackaged` in `electron/main/paths.ts`): Electron goes by the program's file name alone, and a copy of the app can be given another.
 
-A fourth variable is for the tests of the Licences page, and again only an unpackaged Oriel reads it. `ORIEL_LICENCES_DIR` names a folder that holds the three files of `dist/licences/`, in place of the build's own (`licenceFilesFor` in `electron/main/paths.ts`). `e2e/specs/licences.spec.ts` copies the build's folder into the test's profile and changes one byte of the credits there: Oriel must then offer none. The packaging check names an empty folder in it at its smoke start: a packaged Oriel that looked there would read no licence at all.
+A fifth variable is for the tests of the Licences page, and again only an unpackaged Oriel reads it. `ORIEL_LICENCES_DIR` names a folder that holds the three files of `dist/licences/`, in place of the build's own (`licenceFilesFor` in `electron/main/paths.ts`). `e2e/specs/licences.spec.ts` copies the build's folder into the test's profile and changes one byte of the credits there: Oriel must then offer none. The packaging check names an empty folder in it at its smoke start: a packaged Oriel that looked there would read no licence at all.
 
-`e2e/specs/ai.spec.ts` uses the scripted engine, `ai-download.spec.ts` the made bytes, and `ai-engine.spec.ts` the real engine with the model of 1.2 MB in `e2e/fixtures/models/` (`NOTICE.txt` there says where it comes from): it is fetched, checked, loaded and asked, and what it writes reaches the page.
+`e2e/specs/ai.spec.ts` uses the scripted engine, `ai-download.spec.ts` the made bytes, and `ai-engine.spec.ts` the real engine with the model of 1.2 MB in `e2e/fixtures/models/` (`NOTICE.txt` there says where it comes from): it is fetched, checked, loaded and asked, and what it writes reaches the page. `ai-choice.spec.ts` offers two models, and the person chooses between them. `ai-add.spec.ts` adds the small model as a file of the person's own: the file lies in a folder of the test's profile, and the test answers the system's file dialog and main's question in the main process, where it also notes what each was to show. `withMarkers` in `electron/testing/gguf.ts` makes a second file of the small model, whose vocabulary and template are ChatML's: two added files are then told apart by what the engine is given. The spec's last test runs the real engine on the file that was added.
 
 ## Packaging
 
@@ -262,16 +263,39 @@ Electron's check of the archive does not reach what lies beside it. So a package
     "file": "stories260K.gguf",
     "minMemoryBytes": 1,
     "format": "plain",
-    "contextTokens": 2048
+    "contextTokens": 2048,
+    "note": "A model of 260 thousand weights that writes short stories for children. It is here for Oriel’s tests."
   }
 ]
 ```
 
-- Every field is needed and no other is taken. `format` says how the model's conversations are written out: `gemma4` for a Gemma 4 model, `plain` for a model that was taught no turns of its own. `minMemoryBytes` is the memory a computer must report to be offered the model.
+- Every field but `note` and `pick` is needed, and no other is taken. `format` says how the model's conversations are written out: `gemma4` for a Gemma 4 model, `chatml` for a model that was taught ChatML's turns, `plain` for a model that was taught no turns of its own. `minMemoryBytes` is the memory a computer must report to be offered the model.
+- `note` is a sentence or two that Settings shows with the model: what a person should know of it before they choose it, 400 characters at most. `"pick": "chosen"` leaves a model to the person alone: it is listed, ready without a download, and Oriel never takes it by itself. A model that does not say (or says `"auto"`) is one Oriel may pick.
 - The script measures each file's size and SHA-256 and writes the list into the archive (`electron/ai-models.json`). The files go beside the archive, in `<resources>/models/`, with any `LICENSE`, `NOTICE` or `COPYING` file of the folder. Each model also gets a part in the last group of the list of licences inside the archive, with the text of those files: a folder without any stops the packaging.
-- Only a packaged Oriel reads that list. It offers a computer the first listed model it has the memory for, before any model it would have to fetch, and hashes the file before the engine may read it. A file that is missing or not the listed one is never loaded: Settings says the model stopped working, and nothing is fetched in its place.
-- With models, the start in step 5 must also say that the app took every listed model and, where the computer has the memory for one, that its file was found and is the listed one: `oriel:smoke:models 1 stories-260k ready`. Then the AI host's engine must have read that file and hold the model in memory: `oriel:smoke:model-ok stories-260k`. The host is a process of its own, and on a Mac it answers to the system for itself, so main's finding the file does not say that the host can read it. Together they prove the file's way into the app and into the engine, not that the engine answers with the model: `e2e/specs/ai-engine.spec.ts` runs one.
+- Only a packaged Oriel reads that list. It offers a computer every listed model it has the memory for, before the models it would have to fetch, and answers with the first of them that it may pick by itself, unless the person chose another. It hashes a file before the engine may read it. A file that is missing or not the listed one is never loaded: Settings says the model stopped working, and nothing is fetched in its place.
+- With models, the start in step 5 must also say that the app took every listed model and, where the computer has the memory for one that Oriel may pick by itself, that its file was found and is the listed one: `oriel:smoke:models 1 stories-260k ready`. Then the AI host's engine must have read that file and hold the model in memory: `oriel:smoke:model-ok stories-260k`. The host is a process of its own, and on a Mac it answers to the system for itself, so main's finding the file does not say that the host can read it. Together they prove the file's way into the app and into the engine, not that the engine answers with the model: `e2e/specs/ai-engine.spec.ts` runs one.
 - Shipping a model is distributing it. Its licence says what has to go with it.
+
+A package that carries E4B Heretic takes a folder with igorls's file (the catalogue in `electron/main/ai/catalogue.ts` has its address, its size and its SHA-256), a copy of `tools/notices/gemma-heretic.txt` named `NOTICE.txt`, and this list. The id is the catalogue's, so Settings lists the model once, as the one that came with Oriel:
+
+```json
+[
+  {
+    "id": "gemma-4-e4b-heretic",
+    "name": "E4B Heretic",
+    "publisher": "igorls",
+    "licence": "Apache License 2.0",
+    "file": "gemma-4-E4B-it-qat-q4_0-unquantized-heretic-Q4_0.gguf",
+    "minMemoryBytes": 13958643712,
+    "format": "gemma4",
+    "contextTokens": 8192,
+    "pick": "chosen",
+    "note": "A changed copy of Google’s Gemma 4 E4B. The tool Heretic took out its refusals, so it answers what the original declines. Made by igorls, not by Google or by Oriel."
+  }
+]
+```
+
+With `"pick": "chosen"` the model is there for the person to choose. Without that line, it is what such a package's Oriel answers every allowed site with, on a computer with the memory for it, unasked.
 
 The bundle id is `io.github.emperorrag.oriel`. The Windows company name is a placeholder at the top of the script. The icon is the one `npm run app-icon` drew (Application icon, below). On macOS the packager looks first for an icon made with Apple's Icon Composer and warns when there is none; Oriel has none, and the script does not pass that one warning on.
 

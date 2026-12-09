@@ -6,7 +6,7 @@
 import { app, type NativeImage, nativeImage, nativeTheme, protocol, screen } from 'electron';
 import { mkdirSync, watch } from 'node:fs';
 import path from 'node:path';
-import { type AiState, ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
+import { type AiModelState, type AiState, ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
 import { createQuitHold } from './app/quit-hold';
 import { createServices, shippedModels } from './app/services';
 import { installAppMenu } from './commands/app-menu';
@@ -89,14 +89,15 @@ function reloadUiWhenRebuilt(windows: WindowManager): void {
   });
 }
 
-/** The `ai` slice once nothing is hashing the model's file any more. */
-function settledAi(ai: Services['ai']): Promise<AiState> {
+/** The model in use and where it stands, once nothing is hashing its file any more. `null`: there is none. */
+function settledAi(ai: Services['ai']): Promise<AiModelState | null> {
   return new Promise((resolve) => {
     let stop = (): void => undefined;
     const look = (state: AiState): void => {
-      if (state.status.kind !== 'checking') {
+      const inUse = state.models.find(({ model }) => model.id === state.active) ?? null;
+      if (inUse?.status.kind !== 'checking') {
         stop();
-        resolve(state);
+        resolve(inUse);
       }
     };
     stop = ai.subscribe(look);
@@ -118,13 +119,14 @@ async function smokeEngine(ai: Services['ai']): Promise<void> {
       ? 'oriel:smoke:ai-failed'
       : `oriel:smoke:ai-ok ${DEVICE.test(device) ? device : 'unknown'}`,
   );
-  const { model, status } = await settledAi(ai);
+  const inUse = await settledAi(ai);
   const count = shippedModels().length;
-  // A model without a source is one that came with Oriel. Its id is one the list's rules let through.
-  if (model?.source !== null) {
+  // Only a model that came with Oriel is spoken of. Its id is one the list's rules let through.
+  if (inUse?.model.origin !== 'shipped') {
     console.log(`oriel:smoke:models ${count}`);
     return;
   }
+  const { model, status } = inUse;
   console.log(`oriel:smoke:models ${count} ${model.id} ${status.kind}`);
   if (status.kind === 'ready') {
     console.log(`oriel:smoke:model-${(await ai.warm()) ? 'ok' : 'failed'} ${model.id}`);

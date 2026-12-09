@@ -14,8 +14,10 @@ import path from 'node:path';
 import type { JsonFile } from '../services';
 import { createStore } from '../store';
 import type { FileState } from './ai-state';
+import { checkedRecord } from './ai-document';
 import { isPlainFileName, type ShippedModel } from './catalogue';
-import { checkedRecord, entryAt, hashFile } from './model-files';
+import { createModelLines, type ModelLines } from './job-line';
+import { entryAt, hashFile } from './model-files';
 import type { ModelStore } from './model-store';
 
 export interface ShippedStoreDeps {
@@ -24,6 +26,11 @@ export interface ShippedStoreDeps {
   readonly folder: string;
   /** The document `ai`, where what was hashed is recorded. */
   readonly record: JsonFile;
+  /**
+   * The lines every model's long work waits in (`job-line.ts`): this file is hashed when no other is. Without
+   * them the store has lines of its own, and waits for nobody.
+   */
+  readonly lines?: ModelLines;
 }
 
 const READY: FileState = { kind: 'ready' };
@@ -44,6 +51,7 @@ export function createShippedStore(deps: ShippedStoreDeps): ModelStore {
   }
   const file = path.join(path.resolve(deps.folder), model.file);
   const record = checkedRecord(deps.record, model);
+  const lines = deps.lines ?? createModelLines();
 
   /** The file as the list has it: a plain file of the listed size. */
   function listed(): Stats | undefined {
@@ -63,7 +71,10 @@ export function createShippedStore(deps: ShippedStoreDeps): ModelStore {
   let hashing: AbortController | null = null;
   let closed = false;
 
-  /** Hashes the file and says what it is. Resolves with whether it is the listed one. */
+  /**
+   * Hashes the file, once no other model's file is being hashed, and says what it is. Resolves with whether it
+   * is the listed one.
+   */
   async function check(): Promise<boolean> {
     epoch += 1;
     const mine = epoch;
@@ -73,7 +84,10 @@ export function createShippedStore(deps: ShippedStoreDeps): ModelStore {
     store.set(CHECKING);
     let next: FileState;
     try {
-      const hashed = await hashFile(file, model.sizeBytes, controller.signal);
+      // A look that a later one has overtaken leaves the line without a word: `mine` is then not the last.
+      const hashed = await lines.hash.run(controller.signal, () =>
+        hashFile(file, model.sizeBytes, controller.signal),
+      );
       if (mine !== epoch) {
         return false;
       }

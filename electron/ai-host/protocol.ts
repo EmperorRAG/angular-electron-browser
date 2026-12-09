@@ -90,7 +90,17 @@ export type FromHost =
    */
   | { readonly type: 'pong'; readonly progress: number }
   /** The answer to a `warm`: whether the model main named is in memory now. */
-  | { readonly type: 'warmed'; readonly ok: boolean };
+  | { readonly type: 'warmed'; readonly ok: boolean }
+  /**
+   * The engine sets about putting the model in memory (`load`) or letting go of what it holds (`unload`), or
+   * is done with that, well or not (`done: true`). Neither is work for a site, so nobody asks meanwhile
+   * whether the host is there: main gives each a time to be done in instead (`host-supervisor.ts`). A file is
+   * read by native code here, and a file of a stranger's make is where that code may never come back.
+   */
+  | { readonly type: 'phase'; readonly phase: EnginePhase; readonly done: boolean };
+
+/** What the engine does to a model's file that is no site's work: it reads it into memory, or lets go of it. */
+export type EnginePhase = 'load' | 'unload';
 
 export type FromMain =
   /** The model to answer with, or `null`: answer nobody, and let go of what is in memory. */
@@ -200,6 +210,12 @@ export function isFromHost(value: unknown): value is FromHost {
       );
     case 'warmed':
       return hasOnly(value, ['type', 'ok']) && typeof value['ok'] === 'boolean';
+    case 'phase':
+      return (
+        hasOnly(value, ['type', 'phase', 'done']) &&
+        (value['phase'] === 'load' || value['phase'] === 'unload') &&
+        typeof value['done'] === 'boolean'
+      );
     default:
       return false;
   }
