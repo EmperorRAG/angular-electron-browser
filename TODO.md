@@ -1,6 +1,6 @@
 # Oriel: what is left for you
 
-Written by Claude Code, last on 9 December 2026, with pull request #3. "I" is Claude and "you" are the owner. This file is your checklist. No build or gate reads it.
+Written by Claude Code, last on 9 December 2026, with pull request <<OPEN: the number of the translation pull request>>. "I" is Claude and "you" are the owner. This file is your checklist. No build or gate reads it.
 
 ## Where things stand
 
@@ -12,18 +12,24 @@ Written by Claude Code, last on 9 December 2026, with pull request #3. "I" is Cl
   - The nine faults of the library, each fixed in the library, with the app's way round it deleted.
   - The accessibility gates judge every text's contrast, also under Material's own boxes and below the fold of a page. Until now they passed over more than a third of the window UI's texts without a word (`tools/README.md`, "Contrast that axe leaves unjudged").
 - **GitHub** is set as section 1 of the old list asked. The ruleset `main` is active: a pull request and four checks are required (`Build, checks and unit tests`, `End to end (ubuntu-24.04)`, `End to end (macos-26)`, `End to end (windows-2025)`), and force pushes and deletions are blocked. Merged branches are deleted by themselves. Pull request #1 has its pictures and its notes.
-- **Pull request #3** (`feat/model-choice`, "C" in the plan of 9 December) holds the first part of that plan, which is what section 6 of this file's first list asked for:
+- **Pull request #3** is merged (9 December, 16:48, `f17eb54`): "C" in the plan of 9 December, which is what section 6 of this file's first list asked for:
   - A choice of model in Settings, On-device AI: "Chosen by Oriel", or any model the computer has room for, each with its own Download and Remove.
   - "Add a model file…": a GGUF file of your own. Oriel reads its header by rules of its own, asks you, copies the file and pins the copy.
   - E4B Heretic: igorls's changed copy of Gemma 4 E4B, an entry that nobody gets unasked.
   - The engine asks each model's own tokenizer about its turn markers before it answers with the model.
   - A start, a load and an unload of the model each have a time to be done in, and Remove waits until the engine has let go of the file.
-- **Nothing else is started.** On 9 December you cut that day's plan to pull request C alone. Page translation (D) and picture translation (E) are planned, and wait with everything in section 5 until you ask.
+- **Pull request <<OPEN: number>>** (`feat/translation`) is a draft: page translation, a first version, as you asked for it on 9 December ("in a non-perfect manner which can be refined at a latter stage"), with the model's check in it ("Both, check off by default"). You approved its plan at 19:14.
+  - German and Japanese pages translated into English on the computer, by Bergamot, the engine Firefox translates with, in a view of its own that no window shows. The text is replaced where it stands, and "Show original" puts it back.
+  - The language files come from Mozilla's server, only when you ask for one, each pinned twice. "Always translate" uses files that are there and fetches nothing.
+  - Settings, Translation: "Offer to translate pages", the two languages, and "Check translations with the model on this computer", off at first: with it on, Gemma 4 E4B or E2B reads sentences that look wrong and may correct them.
+  - Five changes to the browser's architecture, each with its sentences in `CLAUDE.md`. The pull request's description says what stands against each one's risk.
+- **Nothing else is started.** Picture translation (E) waits with everything in section 5 until you ask.
 
 ## 1. Merge
 
 - [x] **Pull request #2** is merged (9 December, with a merge commit).
-- [ ] **Pull request #3**, with "Create a merge commit" as well. It is a draft: press "Ready for review" first. `feat/model-choice` has taken `main` in, so the pull request lists its own commits alone.
+- [x] **Pull request #3** is merged (9 December, with a merge commit).
+- [ ] **Pull request <<OPEN: number>>**, page translation, with "Create a merge commit" as well. It is a draft: press "Ready for review" first. <<OPEN: CI's result on the pull request, and whether `feat/translation` has taken `main` in>>
 
 ## 2. Try it
 
@@ -46,7 +52,7 @@ Written by Claude Code, last on 9 December 2026, with pull request #3. "I" is Cl
   ```
 
   Then start Oriel and open Settings (Cmd+,). Under "On-device AI" the model reads "Download stopped." Press **Continue**: Oriel fetches the last 2 MiB from Hugging Face and checks the whole file. Then switch on "Let sites use an AI model on this computer", open `https://chrome.dev/web-ai-demos/prompt-api-playground/` and press **Allow** when Oriel asks. The copy is a clone, so it takes no extra space on the disk.
-- [ ] **New with pull request #3**, in Settings under "On-device AI". Until #3 is merged, run it from `feat/model-choice`.
+- [ ] **New with pull request #3**, in Settings under "On-device AI".
   - The choice "Model": "Chosen by Oriel" first, then every model this Mac has room for, each with its maker, licence, size and state.
   - "Add a model file…": pick a `.gguf` file. Oriel says what it found in the file and asks before it copies anything. A file that is no model Oriel runs is refused, with the reason.
   - **E4B Heretic without downloading 5.2 GB.** igorls's file is on this Mac too, and its SHA-256 is the pinned one. With Oriel closed:
@@ -59,6 +65,11 @@ Written by Claude Code, last on 9 December 2026, with pull request #3. "I" is Cl
     ```
 
     In Settings, "E4B Heretic" then reads "Download stopped." Press **Continue**, and choose it once it is ready. I ran this on 9 December in a profile of its own: the last 2 MiB came from igorls's repository, the whole file hashed to its pin, the model answered, and Remove deleted the file.
+- [ ] **New with pull request <<OPEN: number>>**, page translation. Until it is merged, run it from `feat/translation`.
+  - Open a page in German or Japanese. A Translate action comes into the toolbar, and its popup says "This page is in German." The first time it offers "Download German (24 MB) and translate" (Japanese is 46 MB), then "Translate", and "Always translate German".
+  - While it works, the popup counts the blocks it has written ("Translating…" and so many of so many) and offers "Show original". Once it is done it says "Translated from German."
+  - On a page whose language Oriel cannot tell, "Translate page…" in the View menu or in the Oriel menu opens the same popup with "Translate from German" and "Translate from Japanese".
+  - Settings, Translation: "Offer to translate pages", the two languages with their size, their state, Download, Cancel or Remove, and "Always translate" for each; and "Check translations with the model on this computer", off. With it on, and Gemma 4 E4B or E2B in use under On-device AI, the popup also says how many sentences the model read and how many it changed.
 
 ## 3. With you at the Mac
 
@@ -70,23 +81,24 @@ Each needs about ten minutes with the screen unlocked. I ask in the chat when I 
 
 ## 4. Before a release
 
-- [ ] **A screen-reader pass**, with VoiceOver on macOS and NVDA on Windows: the shell, Oriel's six pages, the questions (permission, sign-in, another app's link), the menus and the three error states. New since the last list: the full-screen notice (is its line said while the page has the keyboard?), the Licences page, the find bar's count, and the notice with "Dismiss". `design-system/accessibility.md` asks for one pass per release, and the automated gates cannot stand in for it.
+- [ ] **A screen-reader pass**, with VoiceOver on macOS and NVDA on Windows: the shell, Oriel's six pages, the questions (permission, sign-in, another app's link), the menus and the three error states. New since the last list: the full-screen notice (is its line said while the page has the keyboard?), the Licences page, the find bar's count, and the notice with "Dismiss". New with page translation: the Translate action and its popup; the words said once when a translation ends, fails or is put back ("Translated from German", "Translation stopped", "Showing the original"); whether speech takes up the `lang="en"` that a translated page carries; and Settings, Translation, with what it says when a language's files change. `design-system/accessibility.md` asks for one pass per release, and the automated gates cannot stand in for it.
 - [ ] **What only a person can check.** No test of mine covers these:
   - Windows by hand. CI builds, tests and packages there, and nobody has used it.
   - A downloaded program opened on macOS shows the Gatekeeper question, and on Windows the "from the internet" warning. Oriel's mark for macOS has a test, and CI's Windows job now reads Windows's mark back from a downloaded file. I saw neither question.
   - Forced colours (a Windows contrast theme). The gates do not emulate them yet (section 5).
   - A real keyboard that is not a US one: new tab, close tab, Quit and Settings.
-- [ ] **For a signed release:** a signing identity and notarisation. Ask me for the rest once you have the identity: the engine's native files signed before the list of their hashes is written, the cookie-encryption fuse switched on, and someone who knows licences reading the notices. The Licences page shows every text that ships. Whether they are complete for a release (FFmpeg's LGPL in Electron, the NOTICE files of Apache packages, Gemma's terms) is not mine to say.
+- [ ] **For a signed release:** a signing identity and notarisation. Ask me for the rest once you have the identity: the engine's native files signed before the list of their hashes is written, the cookie-encryption fuse switched on, and someone who knows licences reading the notices. The Licences page shows every text that ships. Whether they are complete for a release (FFmpeg's LGPL in Electron, the NOTICE files of Apache packages, Gemma's terms) is not mine to say. New with page translation, what the helper who wrote Bergamot's notices could not establish: whether sse_mathfun and compiler-rt end up in the linked binary, whether any of Eigen's files under BSD or LGPL are compiled in, whether Emscripten's dlmalloc is linked (it is public domain, and there is no text for it), whether Emscripten's tag 3.1.8 is exactly what built the binary, and the language files' licence, MPL 2.0, which rests on the word of the README of `mozilla/translations`.
 
 ## 5. What I do next, and what waits
 
 In this order. Nothing of it is dropped.
 
-1. **The rest of the plan of 9 December, when you ask for it:** D (page translation by a translation engine, with the model checking doubtful sentences), then E (text in pictures, Japanese first). Neither is started.
+1. **When you ask for it:** page translation refined, from what its first version leaves (section 7), the plan's two extras first: "Translate page" and "Show original" in the page's context menu, and `alt`, `title`, `placeholder` and `aria-label` translated and put back. Then E (text in pictures, Japanese first). Neither is started.
 2. **Forced colours and a virtual screen reader in the gates:** the same labels on every system, emulated forced colours with checks on focus rings and edges, and transcripts of what a screen reader would say, committed and compared. A pull request of its own.
-3. **The design-system page republished** from what `main` then holds. What changed in the library since the page was made: the permission prompt's sixth kind (`language-model`) and its icon, the find bar and the omnibox as Signal Forms controls, the suggestion kind `tab`, `OriNotice`, `OriOpensToChoose`, the bookmark bar's own overflow, and the fixes to the download item, the clear-data dialog, auto-select, the tab's menu and `oriBytes`.
+3. **The design-system page republished** from what `main` then holds. What changed in the library since the page was made: the permission prompt's sixth kind (`language-model`) and its icon, the icon `translate`, the find bar and the omnibox as Signal Forms controls, the suggestion kind `tab`, `OriNotice`, `OriOpensToChoose`, the bookmark bar's own overflow, and the fixes to the download item, the clear-data dialog, auto-select, the tab's menu and `oriBytes`.
 4. **Pull request B, five known limits:** the first five rows of the table in section 7.
 5. **On this Mac:** the model put into your profile (the commands of section 2, then one start), and the clean-up of section 8.
+6. **A fix of #2's description**, when you ask: <<OPEN: what is to be fixed in it>>.
 
 ## 6. Decisions
 
@@ -98,8 +110,23 @@ In this order. Nothing of it is dropped.
 
 - **7, `disclaim` for the AI host on a Mac.** In, on trial, until the check of section 3.
 - **11, Greek and Hebrew keyboards.** A spike ended this one. Nothing tells Greek's key at Q from Programmer Dvorak's semicolon, and Chromium's layout map describes the first installed layout that types a to z, not the one in use. So the key matching stays as it is. What a person meets: on macOS nothing, since its Greek and Hebrew layouts type the Latin letter with Command. On Linux, Hebrew's Q and W reach their commands through the menu, and Greek's key at Q runs none. Windows is untried. Leave it, or tell me to look for another way.
-- **12, six of Gemma 4's markers.** Open, and not settled in pull request #3: the plan settled them for the check of a translation, which went with D. What #3 did instead: the engine asks a model's own tokenizer before it answers with it, and loads no model whose turn markers are not control tokens, or whose tokenizer makes a marker of text that spells one. That look is a trial of a few spellings and no proof, and the six markers are as they were. The security review of #3 found one more gap of the kind: a vocabulary with a longer token that holds a marker and the text after it (`<|im_start|>user` and a line break) passes both looks. That is read in the library's source, not tried. Neither crosses a line while a page writes every role of its own conversation and the model is given no tool. Both are to be settled before the model does something for Oriel itself (`CLAUDE.md`), so before D.
+- **12, six of Gemma 4's markers.** Settled in pull request <<OPEN: number>> for the model's check of a translation, and for nothing else. Before the model sees a check, the host reads its turn with the model's own tokenizer and refuses it when any token is a control token or a user-defined one: that takes the six markers and every marker's own token. What that cannot see, a longer token of an ordinary kind that holds a marker's text, Gemma 4 E4B's vocabulary does not have: read on 9 December from the pinned file and from the source of the llama.cpp that `node-llama-cpp` 3.22.4 bundles, and tried on 40,022 texts. E2B's tokenizer is E4B's byte for byte, so the check takes both. That proof is of these two files under this one version of the library: after an upgrade of `node-llama-cpp` it is to be run again (its script: <<OPEN: where C0's proof script is kept>>), and any other model's vocabulary read before it may check. Still open, and to be settled for each before it is built: a tool for the model, its thinking, and any other work for Oriel (`CLAUDE.md`). What #3 did stands as well: the engine asks a model's own tokenizer before it answers with it, and the longer token that holds a marker and the text after it (`<|im_start|>user` and a line break) is read in the library's source, not tried.
 - **Of decision 9, what was not built:** the engine library's build tools inside a package, and graphics cards on Linux and Windows. Both wait for the library's own fix (its issue 698).
+- **The plan of page translation went ahead on my defaults**, as the plan said it would unless you changed them when you approved. Each can still be turned the other way:
+
+  | Choice | My default, built | The other way |
+  | --- | --- | --- |
+  | What "automatic" means | Offered in the toolbar; translated by itself only in a language marked "Always translate" | Every page in a language that is on the computer |
+  | Where language files come from | Mozilla's server, pinned. I found no terms of Mozilla's for other programs fetching from it | A mirror in your GitHub releases, which MPL 2.0 allows: your account, 70 MB up |
+  | The engine's files | In the repository, about 5 MB | Fetched by `npm run setup` under their pins |
+  | The check in a private window | None | As in a normal window |
+  | A correction on screen | Takes the first wording's place, and the popup counts | Corrected sentences are marked |
+  | Working copies | Up to fifteen at once, outside the workspace, and one reload of the window at the end | Two at a time |
+  | Oriel's windows on this Mac's screen | Short runs here, the long ones in containers | Everything in containers |
+  | Leaving draft | The pull request stays a draft, and you mark it ready | I mark it ready after the last green run |
+
+- **New, from pull request <<OPEN: number>>:**
+  - Japanese into English 3.1. Mozilla's records list it beside 3.0, and Oriel pins 3.0, whose files were fetched and hashed on 9 December. A newer version is a new pin, written after its files are fetched and hashed. Tell me if you want it.
 - **New, from pull request #3:**
   - Three more ways of writing turns. A file whose template is Gemma 2 or 3's, Llama 3's or Mistral's is refused today: Oriel names those and writes none of them. To write one I need the header of a real file of its kind, about 48 MB of downloads for the three. Tell me if you want them.
   - E4B Heretic's smaller sibling, for computers that get E2B. Not built: one more entry in the catalogue, made the same way, if you want it.
@@ -135,14 +162,30 @@ In this order. Nothing of it is dropped.
 | Site icons that need cookies | By design: icons are fetched without credentials |
 | One answer of the model at a time; the processor only on Linux and Windows; only the Prompt API | The model's memory; the library's open fix; Electron |
 | Signing, updates, installers, extensions, sync | Need you, or are out of scope |
+| Translation reads no frame, no shadow tree, no `alt`, `title`, `placeholder` or `aria-label`, and not the tab's title | Page translation refined (section 5) |
+| Text that appears after a page was translated stays as it was; Show original, then Translate once more, takes it | Watching the page, later |
+| A page's language is what it declares, and Japanese is told by its kana; German and Japanese only, into English only | A detector (`eld`) and more languages, later |
+| A page is translated from its top down, not what is on screen first; one engine view for every tab, on one thread | Later |
+| A sentence whose links come back in another order is translated piece by piece, which reads worse | By design: Oriel moves no element |
+| No "never translate" list, no entry in the page's context menu, and a corrected sentence is not marked | Later; the marking is yours to decide (section 6) |
+| The application menu's "Show original" is always enabled; for a tab that is not translated it does nothing. The Oriel menu's row follows the tab | The application menu follows no tab's state today |
+| "Show original" shows the page as not translated at once, and asks the page to put its text back three times; a page that answers none of them stays translated | Rare: a page whose script has stopped answering |
+| The popup's count can end below its total: blocks that were blank, left out or changed by the page meanwhile are counted in the total alone | Words of its own, later |
+| "This page is longer than Oriel reads" is said too when one block of more than 6,000 characters was left as it was | Words of its own, later |
+| The model's check: only Gemma 4 E4B or E2B as the catalogue pins them; none in a private window or on an `http:` page from another computer; one sentence at a time, twelve a page at most, and a sentence the page changed meanwhile still takes one of the twelve | By design, in this version |
+| Japanese with full-width digits always looks doubtful to the check's rules, and a correction of it is refused | The rules learn full-width digits, later |
+| Tests with real language files ran on this Mac only; CI runs the real engine on files that are no model | By design: no test fetches from outside |
 
 ## 8. Clean-up (all optional)
 
-- [ ] `docker rmi mcr.microsoft.com/playwright:v1.65.2-noble` frees 3.63 GB. I keep the image while this work goes on: a local Linux run of the tests needs it, and fetching it again takes hours on your line. Its container (`oriel-linux-e2e`) and its volume (`oriel-linux-cache`) are mine, and I remove them at the end.
+- [ ] `docker rmi mcr.microsoft.com/playwright:v1.65.2-noble` frees 3.63 GB. I keep the image while this work goes on: a local Linux run of the tests needs it, and fetching it again takes hours on your line. Its containers (`oriel-linux-e2e`, and `oriel-linux-e2e-2` if one was made) are mine, and I remove them at the end. I keep its volume (`oriel-linux-cache`) with the image: it holds the downloads a run needs.
 - [ ] The hand-over folder, `~/.claude/projects/-Users-mjb-Projects-angular-electron-browser/handover/`:
   - `pr1-description.md`, `pr1-notes.md` and `pictures/` are on GitHub now and can go.
   - `helper-branches.bundle` (1.1 MB) holds the 25 helper branches of the first build. Ten of them carry unfinished commits that exist nowhere else. Nothing in `main` needs it.
   - `models/gemma-4-E4B_q4_0-it.gguf` (5.2 GB): section 2. `models/heretic-igorls/` holds the Heretic build for pull request C (5.15 GB).
+  - `translation/` (169 MB): the German and the Japanese language files as they were fetched from Mozilla's server on 9 December, with `fetch.log`. Oriel fetches its own when you press Download, so they are only for trying, and can go.
+  - `spikes/`: the notes and scripts of the spikes of pull request C (`c-model-choice.md`, `scripts/`). <<OPEN: whether the spikes of page translation and C0's proof script join them>>
+- [ ] The helpers' working copies of page translation, in my scratch folder outside the workspace, are mine to remove at the end. <<OPEN: removed>>
 - [ ] `release/` and `dist/` are build output that git ignores. `npm run build` and `npm run package` make them again.
 
 ## 9. When you want more from me
