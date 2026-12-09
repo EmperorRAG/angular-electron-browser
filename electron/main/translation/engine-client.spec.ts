@@ -684,6 +684,22 @@ describe('createEngineClient', () => {
       expect(t.deps.open).not.toHaveBeenCalled();
     });
 
+    it('a binary that fails its check is a failed start: every call waiting then answers engine', async () => {
+      const t = setup();
+      t.deps.wasm.mockRejectedValueOnce(new Error('pin'));
+      const first = follow(t.client.translate('de', 'en', ['eins'], false, never()));
+      const second = follow(t.client.translate('de', 'en', ['zwei'], false, never()));
+      await settle();
+      expect(first.value()).toEqual({ ok: false, why: 'engine' });
+      expect(second.value()).toEqual({ ok: false, why: 'engine' });
+      expect(t.deps.wasm).toHaveBeenCalledTimes(1);
+      expect(t.deps.open).not.toHaveBeenCalled();
+      expect(await t.client.translate('de', 'en', ['drei'], false, never())).toEqual({
+        ok: true,
+        texts: ['DREI'],
+      });
+    });
+
     it("when a pair's files cannot be read", async () => {
       const t = setup();
       t.deps.files.mockRejectedValueOnce(new Error('disk'));

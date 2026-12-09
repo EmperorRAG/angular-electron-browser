@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   ENGINE_BINARY_PIN,
   readEngineBinary,
@@ -72,6 +72,35 @@ describe('readEngineBinary', () => {
     await expect(
       readEngineBinary({ scripted: false, file: path.join(folder, 'absent'), pin }),
     ).rejects.toThrow();
+  });
+
+  it('never reads a file whose size is not the pin', async () => {
+    const { pin } = binary('sized.wasm', new Uint8Array([1, 2, 3, 4]));
+    const read = vi.fn(async (): Promise<Uint8Array> => new Uint8Array([1, 2, 3, 4]));
+    await expect(
+      readEngineBinary({
+        scripted: false,
+        file: 'any',
+        pin,
+        disk: { size: async () => pin.sizeBytes + 1, read },
+      }),
+    ).rejects.toThrow('not the pinned one');
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('refuses bytes of another length than the size it was told, by their hash', async () => {
+    const { pin } = binary('grown.wasm', new Uint8Array([1, 2, 3, 4]));
+    await expect(
+      readEngineBinary({
+        scripted: false,
+        file: 'any',
+        pin,
+        disk: {
+          size: async () => pin.sizeBytes,
+          read: async () => new Uint8Array([1, 2, 3, 4, 5]),
+        },
+      }),
+    ).rejects.toThrow('not the pinned one');
   });
 
   it('holds the real path to the real pin', async () => {

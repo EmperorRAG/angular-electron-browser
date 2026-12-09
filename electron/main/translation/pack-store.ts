@@ -197,6 +197,9 @@ export function createPacks(deps: PacksDeps): Packs {
 
     download(from) {
       const pack = packOf(from);
+      // After `close` every store refuses a download, a cancel and a removal of its own (`ModelStore.close`), so
+      // no test can tell this check from theirs. It stays, here and below, so that this module keeps its word
+      // without leaning on what another does inside.
       if (closed || !pack) {
         return;
       }

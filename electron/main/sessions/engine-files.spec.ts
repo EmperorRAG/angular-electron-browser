@@ -50,6 +50,8 @@ describe('resolveEngineFile', () => {
       'oriel://engines:8080/engine.js',
       'oriel://user@engines/engine.js',
       'oriel://user:pass@engines/engine.js',
+      // A password without a user name.
+      'oriel://:secret@engines/engine.js',
       'oriel://chrome/engine.js',
       'oriel://engines.example/engine.js',
       'https://engines/engine.js',
