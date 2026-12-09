@@ -214,7 +214,7 @@ test.describe('picture translation', () => {
     ]);
   });
 
-  test('a picture that its site gives only with a cookie or to its own pages is skipped and counted', async ({
+  test('a picture its site gives only with a cookie is skipped and counted; one without text is read', async ({
     app,
     ui,
     run,
@@ -230,11 +230,12 @@ test.describe('picture translation', () => {
     ).toBe(320);
 
     await translatePictures(ui);
+    // Three gone through: `three` with its lines, `secret` skipped, and `blank`, read and holding no line.
     expect(await picturesOf(ui)).toEqual({
       phase: 'done',
       from: 'ja',
-      done: 2,
-      total: 2,
+      done: 3,
+      total: 3,
       lines: 3,
       skipped: 1,
       more: false,
@@ -243,11 +244,51 @@ test.describe('picture translation', () => {
     expect(await overlaysOf(page)).toEqual([
       { after: 'first', lang: 'en', lines: ['hello', 'world', 'cat'] },
     ]);
-    await expect(await showPopup(ui)).toContainText('1 picture could not be read.');
+    const popup = await showPopup(ui);
+    await expect(popup).toContainText('2 pictures read, 3 lines translated.');
+    await expect(popup).toContainText('1 picture could not be read.');
     // Main asked once, with neither the cookie nor a referrer, and was refused.
     expect((await pictureRequests(run)).filter(byMain)).toMatchObject([
       { name: 'secret.png', cookie: null, referer: null },
     ]);
+  });
+
+  test('a picture gone through is not read again, skipped or without text, until the original is shown', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    await downloadJapanese(ui);
+    await load(app, ui, `${OTHER_SITE}/pictures/cookie-set`);
+    const page = await loadPictures(app, ui, picturesPage('cookie', run));
+    await translatePictures(ui);
+    expect(await picturesOf(ui)).toMatchObject({ done: 3, total: 3, lines: 3, skipped: 1 });
+
+    // Nothing is left: the next press goes through no picture, and the lines on the page stay counted.
+    await pressInPopup(ui, TRANSLATE_PICTURES);
+    await expect
+      .poll(() => picturesOf(ui), FETCH)
+      .toEqual({
+        phase: 'done',
+        from: 'ja',
+        done: 0,
+        total: 0,
+        lines: 3,
+        skipped: 0,
+        more: false,
+        problem: null,
+      });
+    expect(await overlaysOf(page)).toEqual([
+      { after: 'first', lang: 'en', lines: ['hello', 'world', 'cat'] },
+    ]);
+    expect((await pictureRequests(run)).filter(byMain)).toHaveLength(1);
+
+    // "Show original" forgets what was gone through, so the next press reads all three again.
+    await pressInPopup(ui, 'Show original');
+    await expect(overlayHosts(page)).toHaveCount(0);
+    await translatePictures(ui);
+    expect(await picturesOf(ui)).toMatchObject({ done: 3, total: 3, lines: 3, skipped: 1 });
+    expect((await pictureRequests(run)).filter(byMain)).toHaveLength(2);
   });
 
   test('a canvas the page drew is read, from "Translate page…" on a page whose language Oriel cannot tell', async ({
@@ -445,11 +486,13 @@ test.describe('picture translation', () => {
     await endReader(app);
     await expect
       .poll(() => picturesOf(ui), FETCH)
-      .toMatchObject({ phase: 'failed', problem: 'reader' });
+      .toMatchObject({ phase: 'failed', problem: 'reader', lines: 0 });
+    // A run that fails takes every box it put on the page away.
+    await expect(overlayHosts(page)).toHaveCount(0);
     const popup = await showPopup(ui);
     await expect(popup).toContainText('Reading the pictures stopped.');
 
-    // Once is no reason to leave the site alone: a new view reads the pictures that have no box yet.
+    // Once is no reason to leave the site alone: a new view reads the pictures again.
     await popup.getByRole('button', { name: 'Try pictures again' }).click();
     await untilPictures(ui, 'done', 60_000);
     expect(await overlayTexts(page)).toEqual(Array.from({ length: 6 }, () => ['cat']));

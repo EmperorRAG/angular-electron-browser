@@ -1145,6 +1145,8 @@ const DRAWINGS = {
   small: { width: 64, height: 64, regions: [{ colour: 'red', x: 8, y: 8, w: 48, h: 48 }] },
   // Ten times as long as it is wide: a strip, which is not read.
   strip: { width: 200, height: 2000, regions: [{ colour: 'red', x: 20, y: 100, w: 160, h: 200 }] },
+  // White alone: read, and no line in it.
+  blank: { width: 240, height: 180, regions: [] },
 };
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -1253,12 +1255,13 @@ const PICTURE_PAGES = {
   // One picture from the other name, another site: the page may show it, not read it. Main fetches it again.
   cross: (run, other) =>
     picturesIn(`<p>${drawing('three', run, { id: 'first', host: other })}</p>`),
-  // A picture of the page's site, and one of the other name that its server gives only with the cookie, or to a
-  // page of this site: main's fetch carries neither, so it is skipped and counted.
+  // A picture of the page's site, one of the other name that its server gives only with the cookie, or to a
+  // page of this site (main's fetch carries neither, so it is skipped and counted), and one without text.
   cookie: (run, other) =>
     picturesIn(
       `<p>${drawing('three', run, { id: 'first' })}</p>` +
-        `<p>${drawing('secret', run, { id: 'secret', host: other })}</p>`,
+        `<p>${drawing('secret', run, { id: 'secret', host: other })}</p>` +
+        `<p>${drawing('blank', run, { id: 'blank' })}</p>`,
     ),
   // No language declared and no kana: Oriel cannot tell it. Its canvas is drawn as `three`.
   canvas: () =>
