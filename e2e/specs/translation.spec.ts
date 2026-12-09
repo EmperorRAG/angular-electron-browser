@@ -1,0 +1,628 @@
+import type { Page } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { load } from '../support/ai';
+import { chooseMenuItem, expect, invoke, launchApp, slice, test as base } from '../support/app';
+import { runApp } from '../support/model';
+import {
+  closePopup,
+  download,
+  endEngine,
+  enginePid,
+  FETCH,
+  filesOf,
+  keepNodes,
+  langOf,
+  languageCatalogueFor,
+  languageRow,
+  languagesFolder,
+  languagesOf,
+  markupOf,
+  newPackRun,
+  nodesReplaced,
+  openInNewTab,
+  openPrivateWindow,
+  OTHER_SITE,
+  packedFilesOf,
+  packInfo,
+  packRequests,
+  packsAskedFor,
+  type PackRun,
+  phaseOf,
+  popupOf,
+  pressInPopup,
+  request,
+  showPopup,
+  translateAction,
+  translateFromPopup,
+  TRANSLATE,
+  translationOf,
+  translationSettings,
+  untilPhase,
+  watchEngine,
+} from '../support/translation';
+
+/**
+ * Page translation as a person meets it: the toolbar's action and its popup, the menus, Settings, and the page's
+ * own text, which Oriel's script rewrites where it stands. The engine is the one that answers by rule
+ * (ORIEL_TRANSLATION_ENGINE=scripted, which only an unpackaged Oriel takes), so what each fixture page says once
+ * translated is known word for word; the language files are the fixture site's small ones, pinned like Mozilla's
+ * and fetched only when the person asks. The last test runs the real engine.
+ */
+
+const test = base.extend<{
+  /** How the fixture site serves this test's language files. */
+  packs: PackRun;
+  /** `real`: the engine that ships, without ORIEL_TRANSLATION_ENGINE. */
+  engine: 'scripted' | 'real';
+  /** The run of the fixture site this test's language files are fetched in. */
+  run: string;
+}>({
+  packs: ['whole', { option: true }],
+  engine: ['scripted', { option: true }],
+  run: async ({ packs }, use) => {
+    await use(newPackRun(packs));
+  },
+  app: async ({ profile, run, engine }, use) => {
+    const app = await launchApp(profile, {
+      ...(await languageCatalogueFor(profile, run)),
+      ...(engine === 'scripted' ? { ORIEL_TRANSLATION_ENGINE: 'scripted' } : {}),
+    });
+    await use(app);
+    await app.close();
+  },
+});
+
+/** The German page once translated, block by block. */
+const GERMAN_TRANSLATED = {
+  h1: 'hello world',
+  '#plain': 'the house is small.',
+  '#sentence': 'today is the house small and the is a dog.',
+  '#link': 'house',
+};
+
+/** The German page as it is: the blocks above, and every block that translation leaves alone. */
+const GERMAN_AS_IT_IS = {
+  h1: 'Hallo Welt',
+  '#plain': 'Das Haus ist klein.',
+  '#sentence': 'Heute ist das Haus klein und das ist ein Hund.',
+  '#link': 'Haus',
+};
+const LEFT_ALONE = {
+  '#editable': 'Das ist ein Hund.',
+  '#code': 'Hallo Welt',
+  '#kept': 'Das ist eine Katze.',
+  '#marked': 'Das ist ein Haus.',
+  '#hidden': 'Das ist ein Hund.',
+};
+
+/** What each selector's element of `page` says, as text. */
+async function textsOf(
+  page: Page,
+  selectors: Readonly<Record<string, string>>,
+): Promise<Record<string, string>> {
+  const texts: Record<string, string> = {};
+  for (const selector of Object.keys(selectors)) {
+    texts[selector] = (await page.locator(selector).textContent()) ?? '';
+  }
+  return texts;
+}
+
+const sha256Of = (file: string): string =>
+  createHash('sha256').update(readFileSync(file)).digest('hex');
+
+test.describe('page translation', () => {
+  test('a German page is offered, and an English one and one of an unknown language are not', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    await load(app, ui, TRANSLATE.german);
+    await expect(translateAction(ui)).toBeVisible();
+    await expect.poll(() => translationOf(ui)).toMatchObject({ phase: 'offered', from: 'de' });
+    const popup = await showPopup(ui);
+    await expect(popup).toContainText('This page is in German.');
+    await expect(
+      popup.getByRole('button', { name: /^Download German \(.+\) and translate$/ }),
+    ).toBeVisible();
+    await expect(
+      popup.getByRole('checkbox', { name: 'Always translate German' }),
+    ).not.toBeChecked();
+    await closePopup(ui);
+    // Looking at a page's language fetches nothing.
+    expect(await packRequests(run)).toEqual([]);
+
+    await load(app, ui, TRANSLATE.english);
+    await expect.poll(() => phaseOf(ui)).toBe('none');
+    await expect(translateAction(ui)).toHaveCount(0);
+
+    // German, but nothing says so, and a guess is not made.
+    await load(app, ui, TRANSLATE.undeclared);
+    await expect.poll(() => phaseOf(ui)).toBe('none');
+    await expect(translateAction(ui)).toHaveCount(0);
+
+    // Japanese is told by its kana, without a word from the page.
+    await load(app, ui, TRANSLATE.japanese);
+    await expect.poll(() => translationOf(ui)).toMatchObject({ phase: 'offered', from: 'ja' });
+    await expect(await showPopup(ui)).toContainText('This page is in Japanese.');
+    expect(await packRequests(run)).toEqual([]);
+  });
+
+  test('"Download German and translate" fetches the pinned files, then writes the text where it stands', async ({
+    app,
+    ui,
+    profile,
+    run,
+  }) => {
+    const page = await load(app, ui, TRANSLATE.german);
+    await expect.poll(() => phaseOf(ui)).toBe('offered');
+    expect(await keepNodes(page)).toBeGreaterThan(10);
+
+    await pressInPopup(ui, /^Download German \(.+\) and translate$/);
+    await untilPhase(ui, 'translated');
+    expect(await textsOf(page, GERMAN_TRANSLATED)).toEqual(GERMAN_TRANSLATED);
+    // Text is written into the nodes it was read from: every element, the link too, and every text node is the
+    // object it was. The page says that it is in English now.
+    expect(await nodesReplaced(page)).toBe(0);
+    expect(await langOf(page)).toBe('en');
+    const popup = await showPopup(ui);
+    await expect(popup).toContainText('Translated from German.');
+    await expect(popup.getByRole('button', { name: 'Show original' })).toBeVisible();
+    await expect(popup.getByRole('checkbox', { name: 'Always translate German' })).toBeVisible();
+
+    // The three files of German, each once, and nothing of Japanese.
+    expect(await packsAskedFor(run)).toEqual([
+      'de-en.lex.zst',
+      'de-en.model.zst',
+      'de-en.vocab.zst',
+    ]);
+    expect(await filesOf(ui, 'de')).toEqual({ kind: 'ready' });
+    expect(await filesOf(ui, 'ja')).toEqual({ kind: 'absent' });
+    // Kept packed, as they were fetched, under their pins.
+    const info = await packInfo();
+    expect(packedFilesOf(profile)).toEqual(['de-en.lex.zst', 'de-en.model.zst', 'de-en.vocab.zst']);
+    for (const name of packedFilesOf(profile)) {
+      expect(sha256Of(path.join(languagesFolder(profile), name)), name).toBe(
+        info[name.replace(/\.zst$/, '')]?.sha256,
+      );
+    }
+  });
+
+  test('form fields, editable text, code and what a page marks as not to be translated are left as they are', async ({
+    app,
+    ui,
+  }) => {
+    await download(ui, 'de');
+    const page = await load(app, ui, TRANSLATE.german);
+    await translateFromPopup(ui);
+    expect(await textsOf(page, GERMAN_TRANSLATED)).toEqual(GERMAN_TRANSLATED);
+    expect(await textsOf(page, LEFT_ALONE)).toEqual(LEFT_ALONE);
+    await expect(page.getByLabel('Name')).toHaveValue('Hallo Welt');
+    await expect(page.getByLabel('Notiz')).toHaveValue('Das Haus ist klein.');
+    await expect(page.locator('#note')).toHaveText('Das Haus ist klein.');
+  });
+
+  test('"Show original" puts back exactly the markup there was, from the popup and from the menu', async ({
+    app,
+    ui,
+  }) => {
+    await download(ui, 'de');
+    const page = await load(app, ui, TRANSLATE.german);
+    await expect.poll(() => phaseOf(ui)).toBe('offered');
+    const original = await markupOf(page);
+
+    await translateFromPopup(ui);
+    expect(await markupOf(page)).not.toBe(original);
+    await pressInPopup(ui, 'Show original');
+    await untilPhase(ui, 'offered');
+    expect(await markupOf(page)).toBe(original);
+    expect(await langOf(page)).toBe('de');
+    await expect(await showPopup(ui)).toContainText('This page is in German.');
+    await closePopup(ui);
+
+    // Again, and back through the application menu this time.
+    await translateFromPopup(ui);
+    await closePopup(ui);
+    await chooseMenuItem(app, 'page.showOriginal');
+    await untilPhase(ui, 'offered');
+    expect(await markupOf(page)).toBe(original);
+  });
+
+  test('a page under the strictest policy is translated all the same', async ({ app, ui }) => {
+    await download(ui, 'de');
+    const page = await load(app, ui, TRANSLATE.strict);
+    await keepNodes(page);
+    await translateFromPopup(ui);
+    const translated = {
+      h1: 'hello world',
+      '#plain': 'the house is small.',
+      '#sentence': 'the is a dog.',
+      '#link': 'dog',
+    };
+    expect(await textsOf(page, translated)).toEqual(translated);
+    expect(await nodesReplaced(page)).toBe(0);
+  });
+
+  test('a sentence with links keeps its links where they stand, also when the engine moves them', async ({
+    app,
+    ui,
+  }) => {
+    await download(ui, 'de');
+    // The engine keeps the link's tag where it was: the sentence goes as one, around its link.
+    const german = await load(app, ui, TRANSLATE.german);
+    await keepNodes(german);
+    await translateFromPopup(ui);
+    expect(await textsOf(german, GERMAN_TRANSLATED)).toEqual(GERMAN_TRANSLATED);
+    expect(await nodesReplaced(german)).toBe(0);
+    await expect(german.locator('#sentence a')).toHaveAttribute('href', '/translate/english');
+
+    // The engine sends the two links back the other way round. Oriel moves no element: the sentence is
+    // translated text by text, and each link stays the element it was, where it was, with its own word.
+    const reversed = await load(app, ui, TRANSLATE.reversed);
+    await keepNodes(reversed);
+    await translateFromPopup(ui);
+    const translated = {
+      '#sentence': 'the house and die cat sind umgekehrt.',
+      '#first': 'house',
+      '#second': 'cat',
+    };
+    expect(await textsOf(reversed, translated)).toEqual(translated);
+    expect(await nodesReplaced(reversed)).toBe(0);
+    await expect(reversed.locator('#sentence a')).toHaveCount(2);
+    await expect(reversed.locator('#sentence a').first()).toHaveAttribute('id', 'first');
+  });
+
+  test('going to another page in the middle of a translation writes nothing into the next page', async ({
+    app,
+    ui,
+  }) => {
+    test.setTimeout(90_000);
+    await download(ui, 'de');
+    await load(app, ui, TRANSLATE.slow);
+    await pressInPopup(ui, 'Translate');
+    // Some blocks are written, and more are on their way: each batch takes 1.5 seconds.
+    await expect
+      .poll(async () => {
+        const now = await translationOf(ui);
+        return now.phase === 'working' && now.done > 0 && now.done < now.total;
+      }, FETCH)
+      .toBe(true);
+    await expect(await showPopup(ui)).toContainText(/Translating… \d+ of \d+/);
+    await expect(popupOf(ui).getByRole('button', { name: 'Show original' })).toBeVisible();
+    await closePopup(ui);
+
+    const next = await load(app, ui, TRANSLATE.german);
+    // Longer than the batches left of the page before would take.
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+    expect(await textsOf(next, GERMAN_AS_IT_IS)).toEqual(GERMAN_AS_IT_IS);
+    expect(await langOf(next)).toBe('de');
+    expect(await translationOf(ui)).toMatchObject({ phase: 'offered', from: 'de', done: 0 });
+  });
+
+  test('"Always translate German" translates German pages by itself, also after a new start', async ({
+    profile,
+    run,
+  }) => {
+    test.setTimeout(90_000);
+    const env = {
+      ...(await languageCatalogueFor(profile, run)),
+      ORIEL_TRANSLATION_ENGINE: 'scripted',
+    };
+    await runApp(profile, env, async (app, ui) => {
+      await download(ui, 'de');
+      await load(app, ui, TRANSLATE.german);
+      const popup = await showPopup(ui);
+      await popup.getByRole('checkbox', { name: 'Always translate German' }).check();
+      await expect
+        .poll(async () => (await languagesOf(ui)).pairs.find((pair) => pair.from === 'de')?.always)
+        .toBe(true);
+      await closePopup(ui);
+
+      // The next German page is translated without a press.
+      const strict = await load(app, ui, TRANSLATE.strict);
+      await expect(strict.locator('h1')).toHaveText('hello world', FETCH);
+      expect(await phaseOf(ui)).toBe('translated');
+      // Japanese is not German.
+      await load(app, ui, TRANSLATE.japanese);
+      await expect.poll(() => phaseOf(ui)).toBe('offered');
+    });
+
+    await runApp(profile, env, async (app, ui) => {
+      const german = await load(app, ui, TRANSLATE.german);
+      const { activeId: germanTab } = await slice(ui, 'tabs');
+      await expect(german.locator('h1')).toHaveText('hello world', FETCH);
+
+      // Settings shows it, and takes it back.
+      const section = await translationSettings(ui);
+      const always = languageRow(section, 'German').getByRole('checkbox', {
+        name: 'Always translate German',
+      });
+      await expect(always).toBeChecked();
+      await always.uncheck();
+      await expect
+        .poll(async () => (await languagesOf(ui)).pairs.find((pair) => pair.from === 'de')?.always)
+        .toBe(false);
+      await invoke(ui, 'tab:activate', { id: germanTab ?? '' });
+      await load(app, ui, TRANSLATE.reversed);
+      await expect.poll(() => phaseOf(ui)).toBe('offered');
+    });
+  });
+
+  test('Settings lists the languages, downloads one and removes it', async ({
+    app,
+    ui,
+    profile,
+    run,
+  }) => {
+    const section = await translationSettings(ui);
+    await expect(section.getByRole('switch', { name: 'Offer to translate pages' })).toBeChecked();
+    const german = languageRow(section, 'German');
+    await expect(german).toContainText('Not downloaded');
+    await expect(languageRow(section, 'Japanese')).toContainText('Not downloaded');
+    expect(await packRequests(run)).toEqual([]);
+
+    await german.getByRole('button', { name: 'Download German' }).click();
+    await expect(german).toContainText('On this computer', FETCH);
+    expect(await packsAskedFor(run)).toEqual([
+      'de-en.lex.zst',
+      'de-en.model.zst',
+      'de-en.vocab.zst',
+    ]);
+    expect(packedFilesOf(profile)).toHaveLength(3);
+
+    // Remove asks first.
+    await german.getByRole('button', { name: 'Remove German' }).click();
+    const sure = ui.getByRole('alertdialog');
+    await sure.getByRole('button', { name: 'Remove' }).click();
+    await expect(german).toContainText('Not downloaded');
+    expect(await filesOf(ui, 'de')).toEqual({ kind: 'absent' });
+    await expect.poll(() => packedFilesOf(profile)).toEqual([]);
+
+    // A German page offers the download again.
+    await openInNewTab(app, ui, TRANSLATE.german);
+    await expect(
+      (await showPopup(ui)).getByRole('button', { name: /^Download German \(.+\) and translate$/ }),
+    ).toBeVisible();
+  });
+
+  test('"Offer to translate pages" off: a German page gets no action', async ({ app, ui }) => {
+    const section = await translationSettings(ui);
+    await section.getByRole('switch', { name: 'Offer to translate pages' }).click();
+    await expect
+      .poll(async () => (await slice(ui, 'settings')) as unknown as Record<string, unknown>)
+      .toMatchObject({ translationOffer: false });
+    await openInNewTab(app, ui, TRANSLATE.german);
+    await expect.poll(() => phaseOf(ui)).toBe('none');
+    await expect(translateAction(ui)).toHaveCount(0);
+  });
+
+  test('"Translate page…" offers both languages for a page whose language Oriel cannot tell', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    const page = await load(app, ui, TRANSLATE.undeclared);
+    await expect.poll(() => phaseOf(ui)).toBe('none');
+    await expect(translateAction(ui)).toHaveCount(0);
+
+    // From the application menu.
+    await chooseMenuItem(app, 'page.translate');
+    const popup = popupOf(ui);
+    await expect(popup).toContainText('Oriel cannot tell which language this page is in.');
+    await expect(popup.getByRole('button', { name: 'Translate from Japanese' })).toBeVisible();
+    // The files are not here: the language chosen is fetched first, and the page is translated then.
+    await popup.getByRole('button', { name: 'Translate from German' }).click();
+    await untilPhase(ui, 'translated');
+    const translated = {
+      h1: 'hello world',
+      '#plain': 'the house is small.',
+      '#more': 'today is die cat a dog.',
+    };
+    expect(await textsOf(page, translated)).toEqual(translated);
+    expect(await packsAskedFor(run)).toEqual([
+      'de-en.lex.zst',
+      'de-en.model.zst',
+      'de-en.vocab.zst',
+    ]);
+    await closePopup(ui);
+
+    // From the Oriel menu, on another page Oriel cannot tell.
+    await load(app, ui, `${TRANSLATE.undeclared}?again=1`);
+    await expect.poll(() => phaseOf(ui)).toBe('none');
+    await ui.getByRole('button', { name: 'Oriel menu' }).click();
+    await ui.getByRole('menuitem', { name: 'Translate page…' }).click();
+    await expect(popupOf(ui)).toContainText('Oriel cannot tell which language this page is in.');
+  });
+
+  test('a Japanese page is fetched for and translated', async ({ app, ui, run }) => {
+    const page = await load(app, ui, TRANSLATE.japanese);
+    await pressInPopup(ui, /^Download Japanese \(.+\) and translate$/);
+    await untilPhase(ui, 'translated');
+    const translated = {
+      h1: 'hello、world。',
+      '#cat': 'cat、hello、world。',
+      '#again': 'hello、hello、cat。',
+    };
+    expect(await textsOf(page, translated)).toEqual(translated);
+    expect(await langOf(page)).toBe('en');
+    await expect(await showPopup(ui)).toContainText('Translated from Japanese.');
+    expect(await packsAskedFor(run)).toEqual([
+      'ja-en.lex.zst',
+      'ja-en.model.zst',
+      'ja-en.vocab.zst',
+    ]);
+  });
+
+  test('a private window offers no download and fetches nothing, and uses the files that are there', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    const privateUi = await openPrivateWindow(app, ui);
+    expect((await languagesOf(privateUi)).canChange).toBe(false);
+    await load(app, privateUi, `${TRANSLATE.german}?window=private`);
+    await expect.poll(() => phaseOf(privateUi)).toBe('offered');
+    const popup = await showPopup(privateUi);
+    await expect(popup).toContainText(
+      'German is not on this computer. A private window downloads nothing.',
+    );
+    await expect(popup.getByRole('button')).toHaveCount(0);
+    await closePopup(privateUi);
+    expect(await packRequests(run)).toEqual([]);
+
+    // Fetched in the other window, the files are there for this one too.
+    await download(ui, 'de');
+    const page = await load(app, privateUi, `${TRANSLATE.german}?window=private&again=1`);
+    await translateFromPopup(privateUi);
+    expect(await textsOf(page, GERMAN_TRANSLATED)).toEqual(GERMAN_TRANSLATED);
+  });
+
+  test('an engine view that is ended in the middle stops the translation, and the next one works', async ({
+    app,
+    ui,
+  }) => {
+    test.setTimeout(90_000);
+    await download(ui, 'de');
+    const page = await load(app, ui, TRANSLATE.slow);
+    await pressInPopup(ui, 'Translate');
+    await untilPhase(ui, 'working');
+    const first = await enginePid(app);
+    expect(first).not.toBeNull();
+
+    await endEngine(app);
+    await expect
+      .poll(() => translationOf(ui), FETCH)
+      .toMatchObject({
+        phase: 'failed',
+        problem: 'engine',
+      });
+    const popup = await showPopup(ui);
+    await expect(popup).toContainText('The translation stopped.');
+
+    // Once is no reason to leave the site alone: a new view takes the work.
+    await popup.getByRole('button', { name: 'Try again' }).click();
+    await untilPhase(ui, 'translated', 60_000);
+    await expect(page.locator('h1')).toHaveText('hello world, langsam');
+    await expect(page.locator('#p-48')).toHaveText('page 48: the house is langsam.');
+    const second = await enginePid(app);
+    expect(second).not.toBeNull();
+    expect(second).not.toBe(first);
+  });
+
+  test('an engine that fails twice on a site leaves that site alone until the next start', async ({
+    app,
+    ui,
+  }) => {
+    await download(ui, 'de');
+    await load(app, ui, TRANSLATE.crash);
+    await pressInPopup(ui, 'Translate');
+    await expect
+      .poll(() => translationOf(ui), FETCH)
+      .toMatchObject({
+        phase: 'failed',
+        problem: 'engine',
+      });
+    const popup = await showPopup(ui);
+    await expect(popup).toContainText('The translation stopped.');
+
+    await popup.getByRole('button', { name: 'Try again' }).click();
+    await expect
+      .poll(() => translationOf(ui), FETCH)
+      .toMatchObject({
+        phase: 'failed',
+        problem: 'site',
+      });
+    const twice = await showPopup(ui);
+    await expect(twice).toContainText(
+      'Translation stopped twice on this site. It stays off here until Oriel is started again.',
+    );
+    await expect(twice.getByRole('button')).toHaveCount(0);
+    await closePopup(ui);
+
+    // Another site is translated as ever.
+    const other = await load(app, ui, `${OTHER_SITE}/translate/german`);
+    await translateFromPopup(ui);
+    await expect(other.locator('h1')).toHaveText('hello world');
+  });
+
+  test.describe('a file with a wrong byte', () => {
+    test.use({ packs: 'wrong' });
+
+    test('is refused, and kept nowhere', async ({ app, ui, profile }) => {
+      await load(app, ui, TRANSLATE.german);
+      await pressInPopup(ui, /^Download German \(.+\) and translate$/);
+      await expect
+        .poll(() => translationOf(ui), FETCH)
+        .toMatchObject({
+          phase: 'failed',
+          problem: 'files',
+        });
+      const popup = await showPopup(ui);
+      await expect(popup).toContainText('German could not be downloaded.');
+      await expect(popup.getByRole('button', { name: 'Try again' })).toBeVisible();
+      await closePopup(ui);
+      expect(await filesOf(ui, 'de')).toEqual({ kind: 'failed', reason: 'mismatch' });
+      expect(packedFilesOf(profile)).not.toContain('de-en.model.zst');
+
+      const section = await translationSettings(ui);
+      await expect(languageRow(section, 'German')).toContainText('Download failed');
+    });
+  });
+
+  test.describe('a download that takes its time', () => {
+    test.use({ packs: 'slow' });
+
+    test('shows its progress, and Cancel offers the page again', async ({ app, ui, profile }) => {
+      await load(app, ui, TRANSLATE.german);
+      await pressInPopup(ui, /^Download German \(.+\) and translate$/);
+      await expect.poll(() => phaseOf(ui)).toBe('fetching');
+      const popup = await showPopup(ui);
+      await expect(popup).toContainText('Downloading German…');
+      await expect(popup.getByRole('progressbar', { name: 'Downloading German' })).toBeVisible();
+
+      await popup.getByRole('button', { name: 'Cancel' }).click();
+      await untilPhase(ui, 'offered');
+      await expect(await showPopup(ui)).toContainText('This page is in German.');
+      expect((await filesOf(ui, 'de'))?.kind).toBe('absent');
+      expect(packedFilesOf(profile)).toEqual([]);
+    });
+  });
+});
+
+/**
+ * The engine that ships: Mozilla's Bergamot as WebAssembly, in its view and under its policy, with the fixture's
+ * small files, which are no model. It must start, refuse the files, and leave Oriel as it was. This is the test
+ * of the real engine under its policy on every system CI runs.
+ */
+test.describe('the real engine', () => {
+  test.use({ engine: 'real' });
+
+  test('starts under its policy, stops at files that are no model, and Oriel goes on', async ({
+    app,
+    ui,
+  }) => {
+    test.setTimeout(120_000);
+    const page = await load(app, ui, TRANSLATE.german);
+    await pressInPopup(ui, /^Download German \(.+\) and translate$/);
+    const seen = await watchEngine(app);
+
+    await expect
+      .poll(() => translationOf(ui), { timeout: 90_000 })
+      .toMatchObject({
+        phase: 'failed',
+        problem: 'engine',
+      });
+    // The engine started: it was the files that it could not load.
+    expect(await seen()).toContain('ready');
+    await expect(await showPopup(ui)).toContainText('The translation stopped.');
+    await closePopup(ui);
+    expect(await textsOf(page, GERMAN_AS_IT_IS)).toEqual(GERMAN_AS_IT_IS);
+
+    // The browser goes on: another page loads and shows, and a new tab opens.
+    const english = await load(app, ui, TRANSLATE.english);
+    await expect(english.locator('h1')).toHaveText('Hello world');
+    await invoke(ui, 'tab:new', { url: `${TRANSLATE.english}?tab=2` });
+    await expect.poll(async () => (await slice(ui, 'tabs')).tabs.length).toBe(2);
+  });
+});

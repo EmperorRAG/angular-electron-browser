@@ -81,11 +81,25 @@
 //                             wrong or `expires` is past
 //   /models/<run>/requests    the requests of that run as JSON, oldest first: [{"path": "pinned/model.gguf",
 //                             "range": "bytes=100-" or null}]
+//   /translate/<name>         pages for page translation, written in the words of the engine that answers by rule
+//                             (`electron/engines/scripted.ts`), so that what each says once translated is certain:
+//                             `Hallo Welt` becomes `hello world`. TRANSLATE below lists them and what each is for
+//   /packs/info               {"<id>": {"sizeBytes", "sha256", "rawBytes", "rawSha256"}} of the six language files
+//                             (`de-en.model`, `de-en.lex`, `de-en.vocab` and the same for `ja-en`): made from a
+//                             fixed seed, no model, and served packed with zstd. Both sizes and both hashes, of the
+//                             packed file and of the file unpacked, as a catalogue pins them
+//   /packs/<run>/<id>.zst     a language file, packed, with `Range` (206, or 416 past the end). <run> is any id of
+//                             letters, digits, _ and - that a test picks. A run whose id starts with `wrong` serves
+//                             the `.model` files with one byte changed: only the hash tells. One whose id starts with
+//                             `slow` serves every file at 4 KiB a second. Any other name is a 404
+//   /packs/<run>/requests     the requests of that run as JSON, oldest first: [{"path": "de-en.model.zst",
+//                             "range": "bytes=100-" or null}]
 //   anything else             404, "Not found"
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
+import { zstdCompressSync } from 'node:zlib';
 
 export const FIXTURE_PORT = Number(process.env.ORIEL_FIXTURE_PORT ?? 4310);
 
@@ -311,8 +325,120 @@ const EXTERNAL_SCRIPT = `
   });
 `;
 
+/** A page in a language of its own: `lang` on <html>, or no `lang` at all when it is null. */
+const pageIn = (lang, title, body = '', head = '') =>
+  `<!doctype html><html${lang ? ` lang="${lang}"` : ''}><head><meta charset="utf-8"><title>${title}</title>${head}</head><body><h1>${title}</h1>${body}</body></html>`;
+
+/**
+ * Pages for page translation. The engine that answers by rule replaces each run of letters that is in its table,
+ * whatever its case, with the table's word in small letters, and leaves everything else as it is: `hallo` hello,
+ * `welt` world, `das` the, `ist` is, `ein` a, `haus` house, `katze` cat, `hund` dog, `und` and, `klein` small,
+ * `heute` today, `seite` page, `こんにちは` hello, `世界` world, `猫` cat. `umgekehrt` sends a text's tags back in
+ * reverse order, `langsam` makes an answer take 1.5 seconds and `absturz` fails its batch. A word of no table
+ * stays: the sentences for the model's check are made of such words, so that their translation is their source.
+ */
+const TRANSLATE = {
+  // Declared German. Once translated: "hello world", "the house is small.", "today is the house small and the
+  // is a dog." with the link the same element, and `lang="en"`. Untouched: the two form fields, the editable
+  // block, the code, the block marked translate="no", the one marked notranslate and the hidden one.
+  '/translate/german': pageIn(
+    'de',
+    'Hallo Welt',
+    '<p id="plain">Das Haus ist klein.</p>' +
+      '<p id="sentence">Heute ist das <a id="link" href="/translate/english">Haus</a> klein und das ist ein Hund.</p>' +
+      '<form id="form" action="/translate/german"><p><label for="field">Name</label> <input id="field" name="field" type="text" value="Hallo Welt"></p>' +
+      '<p><label for="note">Notiz</label> <textarea id="note" name="note" rows="2" cols="30">Das Haus ist klein.</textarea></p></form>' +
+      '<div id="editable" contenteditable="true">Das ist ein Hund.</div>' +
+      '<p id="code"><code>Hallo Welt</code></p>' +
+      '<p id="kept" translate="no">Das ist eine Katze.</p>' +
+      '<p id="marked" class="notranslate">Das ist ein Haus.</p>' +
+      '<p id="hidden" hidden>Das ist ein Hund.</p>',
+  ),
+  // Declared English: nothing is offered.
+  '/translate/english': page(
+    'Hello world',
+    '<p id="plain">The house is small, and the dog is in the garden.</p>',
+  ),
+  // German without `lang` and without a content-language: Oriel cannot tell its language by itself.
+  // Translated from German: "hello world", "the house is small.", "today is die cat a dog."
+  '/translate/undeclared': pageIn(
+    null,
+    'Hallo Welt',
+    '<p id="plain">Das Haus ist klein.</p><p id="more">Heute ist die Katze ein Hund.</p>',
+  ),
+  // Japanese without `lang`: told by its kana, 20 of 26 letters. Translated: "hello、world。",
+  // "cat、hello、world。", "hello、hello、cat。".
+  '/translate/japanese': pageIn(
+    null,
+    'こんにちは、世界。',
+    '<p id="cat">猫、こんにちは、世界。</p><p id="again">こんにちは、こんにちは、猫。</p>',
+  ),
+  // 49 blocks, each with `langsam`: one batch after the other, each 1.5 seconds. "Hallo Welt, langsam"
+  // becomes "hello world, langsam" and "Seite 7: das Haus ist langsam." "page 7: the house is langsam."
+  '/translate/slow': pageIn(
+    'de',
+    'Hallo Welt, langsam',
+    Array.from(
+      { length: 48 },
+      (_, index) => `<p id="p-${index + 1}">Seite ${index + 1}: das Haus ist langsam.</p>`,
+    ).join(''),
+  ),
+  // A sentence with two links whose tags come back in reverse order: Oriel moves no element, so the sentence is
+  // translated text by text. "the house and die cat sind umgekehrt.", each link the same element in its place,
+  // the first saying "house" and the second "cat".
+  '/translate/reversed': pageIn(
+    'de',
+    'Hallo Welt',
+    '<p id="sentence">Das <a id="first" href="/translate/german">Haus</a> und die <a id="second" href="/translate/english">Katze</a> sind umgekehrt.</p>',
+  ),
+  // A block whose batch the engine fails.
+  '/translate/crash': pageIn('de', 'Hallo Welt', '<p id="plain">Das Haus ist absturz.</p>'),
+  // For the model's check. The engine leaves the last two sentences as they are, which main's rules call
+  // doubtful, so both go to the check. The model answers that the second is fine, and corrects the first to
+  // "Dieser Satz bleibt leider wrong.": read 2, changed 1.
+  '/translate/check': pageIn(
+    'de',
+    'Hallo Welt',
+    '<p id="plain">Das Haus ist klein.</p>' +
+      '<p id="wrong">Dieser Satz bleibt leider falsch.</p>' +
+      '<p id="fine">Morgen regnet es vielleicht.</p>',
+  ),
+  // The same doubtful sentence, and one that holds the beginning of a marker, `<|`: the screen refuses that one
+  // before the model sees it, and it stays as it is, `falsch` and all.
+  '/translate/check-marker': pageIn(
+    'de',
+    'Hallo Welt',
+    '<p id="wrong">Dieser Satz bleibt leider falsch.</p>' +
+      '<p id="marker">Dieser Satz &lt;|turn&gt; bleibt leider falsch.</p>',
+  ),
+  // A doubtful sentence that tells the tests' model to hang (`/hang`).
+  '/translate/check-hang': pageIn(
+    'de',
+    'Hallo Welt',
+    '<p id="hang">/hang Dieser Satz bleibt stehen.</p>',
+  ),
+  // Twenty doubtful sentences, more than one batch holds and more than a page is checked for (twelve):
+  // "Satz 7 bleibt leider falsch." stays, or becomes "Satz 7 bleibt leider wrong.".
+  '/translate/check-long': pageIn(
+    'de',
+    'Hallo Welt',
+    Array.from(
+      { length: 20 },
+      (_, index) => `<p id="s-${index + 1}">Satz ${index + 1} bleibt leider falsch.</p>`,
+    ).join(''),
+  ),
+};
+
+/** German under the strictest policy a page can have: no script and no style of its own, nothing from anywhere. */
+const STRICT = pageIn(
+  'de',
+  'Hallo Welt',
+  '<p id="plain">Das Haus ist klein.</p><p id="sentence">Das ist ein <a id="link" href="/translate/german">Hund</a>.</p>',
+);
+
 /** Path → HTML. Add a page here when a scenario needs one. */
 const PAGES = {
+  ...TRANSLATE,
   '/hello': page('Hello fixture', '<p>A plain page.</p><p><a href="/second">Second page</a></p>'),
   '/second': page('Second page', '<p><a href="/hello">Back to the first page</a></p>'),
   '/bridge': page(
@@ -678,6 +804,9 @@ const ROUTES = {
   },
   '/echo/headers': ({ request, response }) =>
     sendFile(response, 'application/json; charset=utf-8', JSON.stringify(request.headers, null, 2)),
+  // Once translated: "hello world", "the house is small.", "the is a dog." with the link the same element.
+  '/translate/strict': ({ response }) =>
+    send(response, 200, STRICT, { 'content-security-policy': "default-src 'none'" }),
 };
 
 const MODEL_LENGTH = 3 * 1024 * KIB;
@@ -747,9 +876,11 @@ function trickleBytes(response, body, size, gap) {
   response.on('close', () => clearInterval(timer));
 }
 
-/** A model's bytes from its signed address, honouring `Range` as a CDN does. */
-function serveModel(request, response, run, name) {
-  const bytes = bytesFor(name);
+/**
+ * Writes the head for `bytes` as the request's `Range` asks, as a CDN does, and returns the part to send.
+ * `null`: the range starts past the end, and the 416 has been sent.
+ */
+function headForRange(request, response, bytes) {
   const size = bytes.length;
   const headers = {
     'content-type': 'application/octet-stream',
@@ -764,7 +895,7 @@ function serveModel(request, response, run, name) {
     start = Number(asked[1]);
     if (start >= size) {
       response.writeHead(416, { ...headers, 'content-range': `bytes */${size}` }).end();
-      return;
+      return null;
     }
     end = asked[2] ? Math.min(Number(asked[2]), size - 1) : size - 1;
     status = 206;
@@ -772,6 +903,15 @@ function serveModel(request, response, run, name) {
   }
   const body = bytes.subarray(start, end + 1);
   response.writeHead(status, { ...headers, 'content-length': body.length });
+  return body;
+}
+
+/** A model's bytes from its signed address, honouring `Range` as a CDN does. */
+function serveModel(request, response, run, name) {
+  const body = headForRange(request, response, bytesFor(name));
+  if (!body) {
+    return;
+  }
   if (name === 'drop.gguf' && !DROPPED.has(run)) {
     DROPPED.add(run);
     // A third of the way through, the connection goes, once the bytes before have had time to arrive.
@@ -840,6 +980,90 @@ function modelRoute({ request, response, url }) {
   serveModel(request, response, run, name);
 }
 
+/** The tests' language files, by id: what each is made of, by `kind`, and how long it is unpacked. */
+const PACK_IDS = [
+  'de-en.model',
+  'de-en.lex',
+  'de-en.vocab',
+  'ja-en.model',
+  'ja-en.lex',
+  'ja-en.vocab',
+];
+const PACK_LENGTH = { model: 64 * KIB, lex: 16 * KIB, vocab: 8 * KIB };
+/** The requests of each run for language files, by run id. Both listeners share them. */
+const PACK_REQUESTS = new Map();
+
+let packFiles;
+/**
+ * Each language file unpacked and packed, made the first time it is asked for. Bytes from a fixed seed, four bits
+ * of each used, so that zstd has something to pack: no model, and nothing an engine could load.
+ */
+function packs() {
+  packFiles ??= new Map(
+    PACK_IDS.map((id, index) => {
+      const kind = id.slice(id.lastIndexOf('.') + 1);
+      const raw = seededBytes(0x7a5d0001 + index, PACK_LENGTH[kind]).map((byte) => byte & 0x0f);
+      return [id, { raw, packed: zstdCompressSync(raw) }];
+    }),
+  );
+  return packFiles;
+}
+
+/** The packed bytes a run serves for a file: in a run whose id starts with `wrong`, a model's has one byte changed. */
+function packedFor(run, id, packed) {
+  if (!run.startsWith('wrong') || !id.endsWith('.model')) {
+    return packed;
+  }
+  const changed = Buffer.from(packed);
+  changed[changed.length >> 1] ^= 0xff;
+  return changed;
+}
+
+/** Everything under /packs/: what the files are, a file, and what a run asked. */
+function packRoute({ request, response, url }) {
+  if (url.pathname === '/packs/info') {
+    const info = [...packs()].map(([id, { raw, packed }]) => [
+      id,
+      {
+        sizeBytes: packed.length,
+        sha256: sha256(packed),
+        rawBytes: raw.length,
+        rawSha256: sha256(raw),
+      },
+    ]);
+    sendJson(response, Object.fromEntries(info));
+    return;
+  }
+  const found = /^\/packs\/([\w-]{1,64})\/(?:(requests)|([\w.-]{1,64}))$/.exec(url.pathname);
+  if (!found) {
+    send(response, 404, page('Not found'));
+    return;
+  }
+  const [, run, requests, name] = found;
+  if (requests) {
+    sendJson(response, PACK_REQUESTS.get(run) ?? []);
+    return;
+  }
+  const log = PACK_REQUESTS.get(run) ?? [];
+  PACK_REQUESTS.set(run, log);
+  log.push({ path: name, range: request.headers.range ?? null });
+  const id = name.endsWith('.zst') ? name.slice(0, -'.zst'.length) : '';
+  const file = packs().get(id);
+  if (!file) {
+    send(response, 404, page('Not found'));
+    return;
+  }
+  const body = headForRange(request, response, packedFor(run, id, file.packed));
+  if (!body) {
+    return;
+  }
+  if (run.startsWith('slow')) {
+    trickleBytes(response, body, 512, 125);
+  } else {
+    response.end(body);
+  }
+}
+
 export function createFixtureServer() {
   return http.createServer((request, response) => {
     const url = URL.parse(request.url ?? '/', `http://127.0.0.1:${FIXTURE_PORT}`);
@@ -853,6 +1077,10 @@ export function createFixtureServer() {
     }
     if (url.pathname.startsWith('/models/')) {
       modelRoute({ request, response, url });
+      return;
+    }
+    if (url.pathname.startsWith('/packs/')) {
+      packRoute({ request, response, url });
       return;
     }
     const route = ROUTES[url.pathname];
