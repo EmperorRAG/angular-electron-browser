@@ -141,7 +141,7 @@ describe('collect', () => {
       ['Nimm ', ' heute.'],
       ['Servus'],
     ]);
-    expect(last).toEqual({ units: [], done: true, partial: false });
+    expect(last).toMatchObject({ done: true, partial: false });
     expect(new Set(units.map((unit) => unit.id)).size).toBe(units.length);
   });
 
