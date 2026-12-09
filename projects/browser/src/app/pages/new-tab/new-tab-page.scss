@@ -78,6 +78,12 @@
       var(--mat-sys-on-surface) calc(var(--mat-sys-pressed-state-layer-opacity) * 100%),
       var(--mat-sys-surface-container-low)
     );
+
+    // On the pressed tile the muted colour falls short of 7:1 (6.63:1 in the light theme), so while the press
+    // lasts the address takes the colour of the title.
+    .new-tab__address {
+      color: var(--mat-sys-on-surface);
+    }
   }
 
   &:focus-visible {
