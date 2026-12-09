@@ -32,7 +32,19 @@ export interface EngineBinaryOptions {
   /** `ENGINE_BINARY_PATH`, unless a test names another. */
   readonly file?: string;
   readonly pin?: { readonly sizeBytes: number; readonly sha256: string };
+  /** The file system, unless a test stands in for it. */
+  readonly disk?: EngineBinaryDisk;
 }
+
+export interface EngineBinaryDisk {
+  size(file: string): Promise<number>;
+  read(file: string): Promise<Uint8Array>;
+}
+
+const DISK: EngineBinaryDisk = {
+  size: async (file) => (await stat(file)).size,
+  read: (file) => readFile(file),
+};
 
 /**
  * The binary's bytes, read fresh and held to the pin, or `null` for the engine that answers by rule. Rejects
@@ -45,15 +57,14 @@ export async function readEngineBinary(options: EngineBinaryOptions): Promise<Ui
   }
   const file = options.file ?? ENGINE_BINARY_PATH;
   const pin = options.pin ?? ENGINE_BINARY_PIN;
+  const disk = options.disk ?? DISK;
   // The size first, so that a file of another size is never read whole.
-  const { size } = await stat(file);
-  if (size !== pin.sizeBytes) {
+  if ((await disk.size(file)) !== pin.sizeBytes) {
     throw new Error('The engine binary is not the pinned one.');
   }
-  const bytes = await readFile(file);
-  if (bytes.byteLength !== pin.sizeBytes) {
-    throw new Error('The engine binary is not the pinned one.');
-  }
+  const bytes = await disk.read(file);
+  // What was read is held to the hash alone: bytes of another length, from a file that changed since its size
+  // was taken, have another hash too.
   if (createHash('sha256').update(bytes).digest('hex') !== pin.sha256) {
     throw new Error('The engine binary is not the pinned one.');
   }
