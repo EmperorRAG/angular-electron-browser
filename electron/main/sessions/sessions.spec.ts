@@ -8,57 +8,72 @@ import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 type Handler = (request: Request) => Promise<Response>;
+type PermissionRequest = (
+  contents: unknown,
+  permission: string,
+  callback: (granted: boolean) => void,
+) => void;
+type DisplayMedia = (request: unknown, callback: (streams: unknown) => void) => void;
+type BeforeRequest = (details: unknown, callback: (answer: { cancel: boolean }) => void) => void;
+type Prevented = (event: { preventDefault: () => void }) => void;
+
+/** What a stand-in session has had set on it. */
+interface Recorded {
+  readonly partition: string;
+  readonly handlers: Map<string, Handler>;
+  readonly events: Map<string, Prevented>;
+  permissionRequest: PermissionRequest | null;
+  permissionCheck: (() => boolean) | null;
+  devicePermission: (() => boolean) | null;
+  displayMedia: DisplayMedia | null;
+  spellChecker: boolean;
+  filter: { urls: string[] } | null;
+  beforeRequest: BeforeRequest | null;
+}
 
 /** A session that records what is set on it. */
 function fakeSession(partition: string) {
-  const handlers = new Map<string, Handler>();
-  const events = new Map<string, (event: { preventDefault: () => void }) => void>();
-  const made = {
+  const recorded: Recorded = {
     partition,
-    handlers,
-    events,
-    protocol: {
-      handle: vi.fn((scheme: string, handler: Handler) => handlers.set(scheme, handler)),
-    },
-    permissionRequest: null as
-      | ((contents: unknown, permission: string, callback: (granted: boolean) => void) => void)
-      | null,
-    permissionCheck: null as (() => boolean) | null,
-    devicePermission: null as (() => boolean) | null,
-    displayMedia: null as ((request: unknown, callback: (streams: unknown) => void) => void) | null,
+    handlers: new Map(),
+    events: new Map(),
+    permissionRequest: null,
+    permissionCheck: null,
+    devicePermission: null,
+    displayMedia: null,
     spellChecker: true,
-    filter: null as { urls: string[] } | null,
-    beforeRequest: null as
-      ((details: unknown, callback: (answer: { cancel: boolean }) => void) => void) | null,
-    setPermissionRequestHandler(handler: NonNullable<typeof made.permissionRequest>) {
-      made.permissionRequest = handler;
+    filter: null,
+    beforeRequest: null,
+  };
+  return Object.assign(recorded, {
+    protocol: {
+      handle: vi.fn((scheme: string, handler: Handler) => recorded.handlers.set(scheme, handler)),
+    },
+    setPermissionRequestHandler(handler: PermissionRequest) {
+      recorded.permissionRequest = handler;
     },
     setPermissionCheckHandler(handler: () => boolean) {
-      made.permissionCheck = handler;
+      recorded.permissionCheck = handler;
     },
     setDevicePermissionHandler(handler: () => boolean) {
-      made.devicePermission = handler;
+      recorded.devicePermission = handler;
     },
-    setDisplayMediaRequestHandler(handler: NonNullable<typeof made.displayMedia>) {
-      made.displayMedia = handler;
+    setDisplayMediaRequestHandler(handler: DisplayMedia) {
+      recorded.displayMedia = handler;
     },
     setSpellCheckerEnabled(enabled: boolean) {
-      made.spellChecker = enabled;
+      recorded.spellChecker = enabled;
     },
-    on(event: string, listener: (event: { preventDefault: () => void }) => void) {
-      events.set(event, listener);
+    on(event: string, listener: Prevented) {
+      recorded.events.set(event, listener);
     },
     webRequest: {
-      onBeforeRequest(
-        filter: { urls: string[] },
-        listener: NonNullable<typeof made.beforeRequest>,
-      ) {
-        made.filter = filter;
-        made.beforeRequest = listener;
+      onBeforeRequest(filter: { urls: string[] }, listener: BeforeRequest) {
+        recorded.filter = filter;
+        recorded.beforeRequest = listener;
       },
     },
-  };
-  return made;
+  });
 }
 
 const electron = vi.hoisted(() => ({
