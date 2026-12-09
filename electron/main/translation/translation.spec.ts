@@ -835,13 +835,23 @@ describe('show original', () => {
     expect(t.state(tab.id).phase).toBe('translated');
   });
 
-  it('does nothing on a page that is not being translated', async () => {
+  it('does nothing on a page that is not working or translated', async () => {
     const t = setup();
     const tab = await t.open();
     t.translation.showOriginal(tab.id);
     t.translation.showOriginal('nobody');
     await t.drain();
     expect(t.script.log).toEqual(['probe t1']);
+    // The menu's item is always enabled: a failed page stays as it is.
+    t.engine.answerWith(() => ({ ok: false, why: 'engine' }));
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    const failed = t.state(tab.id);
+    expect(failed).toMatchObject({ phase: 'failed', problem: 'engine' });
+    t.translation.showOriginal(tab.id);
+    await t.drain();
+    expect(t.state(tab.id)).toEqual(failed);
+    expect(t.script.log.filter((line) => line.startsWith('restore'))).toEqual([]);
   });
 });
 

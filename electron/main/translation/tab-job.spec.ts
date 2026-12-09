@@ -4,8 +4,10 @@ import { MAX_BATCH_LENGTH, MAX_BATCH_TEXTS, MAX_TEXT_LENGTH } from '../../engine
 import type { Check, CheckVerdict, Doubtful } from '../ai/check-types';
 import type { Timers } from '../ipc/throttle';
 import {
+  aside,
   batchesOf,
   type JobCounts,
+  MAX_COLLECTS,
   PAGE_RETRY_MS,
   PAGE_TRIES,
   planUnits,
@@ -154,16 +156,35 @@ describe('the plan of a collect’s worth', () => {
     ]);
   });
 
-  it('sends a unit that cannot be encoded text by text, and keeps white space as it is', () => {
+  it('sends a unit that cannot be encoded text by text, each text without its white space', () => {
     // Two texts side by side cannot be encoded.
-    const { plans, asks } = planUnits([unit(3, 'Hallo', ' ', 1, 'Welt', -1)]);
+    const { plans, asks } = planUnits([unit(3, 'Hallo ', ' ', 1, ' Welt', -1)]);
     expect(plans).toEqual([
-      { mode: 'texts', unit: unit(3, 'Hallo', ' ', 1, 'Welt', -1), asks: [0, null, 1] },
+      {
+        mode: 'texts',
+        unit: unit(3, 'Hallo ', ' ', 1, ' Welt', -1),
+        pieces: [
+          { text: { lead: '', core: 'Hallo', trail: ' ' }, ask: 0 },
+          { text: { lead: ' ', core: '', trail: '' }, ask: null },
+          { text: { lead: ' ', core: 'Welt', trail: '' }, ask: 1 },
+        ],
+      },
     ]);
     expect(asks).toEqual([
       { html: false, text: 'Hallo' },
       { html: false, text: 'Welt' },
     ]);
+  });
+
+  it('keeps white space aside at the start and the end of a text, and nowhere else', () => {
+    expect(aside(' \u00a0Hallo  Welt\n')).toEqual({
+      lead: ' \u00a0',
+      core: 'Hallo  Welt',
+      trail: '\n',
+    });
+    expect(aside('   ')).toEqual({ lead: '   ', core: '', trail: '' });
+    expect(aside('')).toEqual({ lead: '', core: '', trail: '' });
+    expect(planUnits([unit(1, '  Haus ')]).asks).toEqual([{ html: false, text: 'Haus' }]);
   });
 
   it('sends markup up to MAX_TEXT_LENGTH, and text by text past it', () => {
@@ -176,16 +197,28 @@ describe('the plan of a collect’s worth', () => {
     expect(asks).toEqual([{ html: false, text: over }]);
   });
 
-  it('sends no text longer than MAX_TEXT_LENGTH: its unit stays as it is', () => {
+  it('sends no text longer than MAX_TEXT_LENGTH, as it is sent: its unit stays as it is', () => {
     const edge = 'a'.repeat(MAX_TEXT_LENGTH);
-    expect(planUnits([unit(1, edge)]).asks).toEqual([{ html: false, text: edge }]);
-    expect(planUnits([unit(1, `${edge}a`)])).toEqual({ plans: [], asks: [] });
+    // Measured without the white space that is kept aside.
+    expect(planUnits([unit(1, ` ${edge} `)])).toMatchObject({
+      asks: [{ html: false, text: edge }],
+      cut: false,
+    });
+    expect(planUnits([unit(1, `${edge}a`)])).toEqual({ plans: [], asks: [], cut: true });
     // Text by text, one long text keeps the whole unit as it is.
-    expect(planUnits([unit(2, 'Hallo', 1, `${edge}a`, -1, ' ')])).toEqual({ plans: [], asks: [] });
+    expect(planUnits([unit(2, 'Hallo', 1, `${edge}a`, -1, ' ')])).toEqual({
+      plans: [],
+      asks: [],
+      cut: true,
+    });
   });
 
   it('sends nothing for a unit of white space alone', () => {
-    expect(planUnits([unit(1, '  '), unit(2, ' ', ' ')])).toEqual({ plans: [], asks: [] });
+    expect(planUnits([unit(1, '  '), unit(2, ' ', ' ')])).toEqual({
+      plans: [],
+      asks: [],
+      cut: false,
+    });
   });
 });
 
@@ -280,18 +313,32 @@ describe('one tab’s run', () => {
     await runTabJob(run.deps);
     expect(run.engineCalls.map((call) => [call.html, call.texts])).toEqual([
       [true, ['Das ist <span x="1">ein Haus</span> und <span x="2">Katze</span>']],
-      [false, ['Das ist ', 'ein Haus', ' und ', 'Katze']],
+      [false, ['Das ist', 'ein Haus', 'und', 'Katze']],
     ]);
     expect(run.applied).toEqual([[{ id: 1, texts: ['the is ', 'a house', ' and ', 'cat'] }]]);
   });
 
-  it('writes no unit whose text is too long, and sends it nowhere', async () => {
+  it('writes no unit whose text is too long, sends it nowhere, and counts the page as read in part', async () => {
     const long = 'a'.repeat(MAX_TEXT_LENGTH + 1);
     const run = setup({ collects: [collected([unit(1, long), unit(2, 'Haus')], true)] });
-    await runTabJob(run.deps);
+    expect(await runTabJob(run.deps)).toEqual({ kind: 'translated', partial: true });
     expect(run.engineCalls.flatMap((call) => call.texts)).toEqual(['Haus']);
     expect(run.applied).toEqual([[{ id: 2, texts: ['house'] }]]);
-    expect(run.last()).toMatchObject({ done: 1, total: 2 });
+    expect(run.last()).toMatchObject({ done: 1, total: 2, partial: true });
+  });
+
+  it('puts each text’s white space back round its translation, and writes white space alone as it was', async () => {
+    const run = setup({
+      collects: [collected([unit(1, ' Hallo '), unit(2, 'Das ', ' ', 1, ' Haus', -1)], true)],
+    });
+    await runTabJob(run.deps);
+    expect(run.engineCalls.flatMap((call) => call.texts)).toEqual(['Hallo', 'Das', 'Haus']);
+    expect(run.applied).toEqual([
+      [
+        { id: 1, texts: [' hello '] },
+        { id: 2, texts: ['the ', ' ', ' house'] },
+      ],
+    ]);
   });
 
   it('cuts a collect’s worth into batches within the engine’s limits', async () => {
@@ -399,14 +446,40 @@ describe('the page answers null', () => {
     expect(run.applied).toHaveLength(PAGE_TRIES);
   });
 
-  it('takes a collect that gives nothing and is not done for no answer', async () => {
-    const run = setup({ collects: [collected([]), collected([]), collected([])] });
+  it('calls collect again when it gives nothing and is not done', async () => {
+    const run = setup({
+      collects: [collected([]), collected([]), collected([]), collected([unit(1, 'Haus')], true)],
+    });
+    expect(await runTabJob(run.deps)).toEqual({ kind: 'translated', partial: false });
+    expect(run.collectCalls()).toBe(4);
+    expect(run.applied).toEqual([[{ id: 1, texts: ['house'] }]]);
+  });
+
+  it(`calls collect ${MAX_COLLECTS} times at most, and then counts the page as read in part`, async () => {
+    const run = setup({ collects: Array.from({ length: MAX_COLLECTS + 1 }, () => collected([])) });
+    expect(await runTabJob(run.deps)).toEqual({ kind: 'translated', partial: true });
+    expect(run.collectCalls()).toBe(MAX_COLLECTS);
+    expect(run.last()).toMatchObject({ partial: true });
+    const last = setup({
+      collects: [
+        ...Array.from({ length: MAX_COLLECTS - 1 }, () => collected([])),
+        collected([unit(1, 'Haus')], true),
+      ],
+    });
+    expect(await runTabJob(last.deps)).toEqual({ kind: 'translated', partial: false });
+  });
+
+  it('counts a null that comes at the last collect it may make, and asks no more', async () => {
+    const run = setup({
+      collects: [...Array.from({ length: MAX_COLLECTS - 1 }, () => collected([])), null, null],
+    });
     const ended = runTabJob(run.deps);
-    for (let i = 0; i < PAGE_TRIES; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       await settle();
       run.clock.fire();
     }
-    expect(await ended).toEqual({ kind: 'failed', problem: 'page' });
+    expect(await ended).toEqual({ kind: 'translated', partial: true });
+    expect(run.collectCalls()).toBe(MAX_COLLECTS);
   });
 });
 
@@ -494,7 +567,12 @@ describe('the check', () => {
     const run = setup({
       collects: [
         collected(
-          [unit(1, 'Hallo'), unit(2, 'Das ist ', 1, 'Haus', -1), unit(3, 'Welt'), unit(4, 'Katze')],
+          [
+            unit(1, 'Hallo'),
+            unit(2, 'Das ist ', 1, 'Haus', -1),
+            unit(3, 'Welt'),
+            unit(4, ' Katze '),
+          ],
           true,
         ),
       ],
@@ -523,7 +601,7 @@ describe('the check', () => {
     await settle();
     expect(model.most()).toBe(1);
     // The correction is written like any other text, and counted once the page has written it.
-    expect(run.applied.at(-1)).toEqual([{ id: 4, texts: ['kitten'] }]);
+    expect(run.applied.at(-1)).toEqual([{ id: 4, texts: [' kitten '] }]);
     expect(run.last()).toEqual({ done: 4, total: 4, partial: false, checked: 2, changed: 1 });
   });
 

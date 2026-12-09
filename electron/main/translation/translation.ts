@@ -469,7 +469,7 @@ export function createTranslation(deps: TranslationDeps): Translation {
         return;
       }
       const { phase } = tab.state;
-      if (phase !== 'working' && phase !== 'translated' && phase !== 'failed') {
+      if (phase !== 'working' && phase !== 'translated') {
         return;
       }
       stopRun(tab);

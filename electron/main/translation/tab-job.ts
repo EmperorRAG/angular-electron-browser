@@ -2,16 +2,19 @@
  * One tab's run: the page's text read, translated batch by batch and written back, from the top of the page
  * down, and afterwards the doubtful sentences checked by the model, one after another.
  *
- * - `collect` until the page says `done`. Each unit goes as plain text when it is one text and no element, as
- *   Oriel's markup when it can be encoded within `MAX_TEXT_LENGTH`, and otherwise text by text. A unit whose
- *   markup comes back in a form `decode` refuses goes again text by text. A text longer than
- *   `MAX_TEXT_LENGTH` is not sent, and its unit stays as it is. Text that is only white space is not sent
- *   either: it stays as it is, so that words round an element do not run together.
- * - The engine gets batches of at most `MAX_BATCH_TEXTS` texts and `MAX_BATCH_LENGTH` characters, plain and
- *   markup in calls of their own (`html` is one flag a call), in the order of the page. `apply` after each
- *   collect's worth.
- * - A page call that answers `null` is made again after a pause; three in a row and the page has failed. So
- *   has a `collect` that gives nothing and is not done, which no honest script answers.
+ * - `collect` until the page says `done`, `MAX_COLLECTS` calls a run at most: past that, the page counts as read
+ *   in part. A `collect` may give no unit and not be done (the script's walk ran out of time): it is called
+ *   again.
+ * - Each unit goes as plain text when it is one text and no element, as Oriel's markup when it can be encoded
+ *   within `MAX_TEXT_LENGTH`, and otherwise text by text. A unit whose markup comes back in a form `decode`
+ *   refuses goes again text by text. A plain text, and each text of a unit that goes text by text, keeps its
+ *   white space at its start and its end aside, and gets it back round its translation; a text of white space
+ *   alone is not sent, and is written as it was.
+ * - What the engine is sent is measured as it is sent. A text longer than `MAX_TEXT_LENGTH` is not sent, its
+ *   unit stays as it is, and the page counts as read in part. The engine gets batches of at most
+ *   `MAX_BATCH_TEXTS` texts and `MAX_BATCH_LENGTH` characters, plain and markup in calls of their own (`html`
+ *   is one flag a call), in the order of the page. `apply` after each collect's worth.
+ * - A page call that answers `null` is made again after a pause; three in a row and the page has failed.
  * - The check runs beside the translation and never holds it up: the run ends when the page is written, and
  *   the checks of its last batch go on after. One check at a time, and a stop ends them.
  *
@@ -36,6 +39,8 @@ import type {
 export const PAGE_TRIES = 3;
 /** How long to wait before a page call that answered `null` is made again. */
 export const PAGE_RETRY_MS = 300;
+/** The most `collect` calls of one run: past them, the page counts as read in part. */
+export const MAX_COLLECTS = 400;
 
 /** The page, as one run calls it: bound to its document's token, and silent once the run is stopped. */
 export interface JobPage {
@@ -84,47 +89,78 @@ interface Ask {
   readonly text: string;
 }
 
+/** A text with its white space at the start and at the end kept aside. */
+interface Aside {
+  readonly lead: string;
+  readonly core: string;
+  readonly trail: string;
+}
+
+/** A text of the page as it goes to the engine: its ask, or `null` when it is written as it was. */
+interface Piece {
+  readonly text: Aside;
+  readonly ask: number | null;
+}
+
 /** How one unit goes to the engine. */
 type Plan =
   /** One text: its answer is the unit's text. */
-  | { readonly mode: 'plain'; readonly unit: Unit; readonly ask: number }
+  | {
+      readonly mode: 'plain';
+      readonly unit: Unit;
+      readonly piece: Piece & { readonly ask: number };
+    }
   /** Oriel's markup: its answer is decoded. */
   | { readonly mode: 'markup'; readonly unit: Unit; readonly ask: number }
-  /** Text by text: for each text of the unit, its ask, or `null` when it stays as it is. */
-  | { readonly mode: 'texts'; readonly unit: Unit; readonly asks: readonly (number | null)[] };
+  /** Text by text. */
+  | { readonly mode: 'texts'; readonly unit: Unit; readonly pieces: readonly Piece[] };
 
-/** A sentence that went as plain text, for the check. */
+/** A sentence that went as plain text, for the check: as it was sent, and its white space. */
 interface Sentence {
   readonly id: number;
   readonly source: string;
   readonly translation: string;
+  readonly lead: string;
+  readonly trail: string;
 }
 
 const STOP = Symbol('stop');
 const FAIL = Symbol('fail');
+const OVER = Symbol('over');
 
 const textsOf = (parts: readonly Part[]): string[] =>
   parts.filter((part): part is string => typeof part === 'string');
 
-const isBlank = (text: string): boolean => text.trim() === '';
+/** `text`'s white space at its start and its end, and what lies between. Linear in the text's length. */
+export function aside(text: string): Aside {
+  const start = text.length - text.trimStart().length;
+  const end = Math.max(start, text.trimEnd().length);
+  return { lead: text.slice(0, start), core: text.slice(start, end), trail: text.slice(end) };
+}
+
+/** The translation of a text that was sent without its white space, with that white space back round it. */
+const around = (text: Aside, translation: string): string => text.lead + translation + text.trail;
 
 /**
  * The plan of each unit, and the texts it sends, in the page's order. Units that send nothing are left out:
- * their text stays as it is.
+ * their text stays as it is. `cut`: a unit was left as it is because a text of it is too long to send.
  */
 export function planUnits(
   units: readonly Unit[],
   textByText: ReadonlySet<number> = new Set(),
-): { readonly plans: readonly Plan[]; readonly asks: readonly Ask[] } {
+): { readonly plans: readonly Plan[]; readonly asks: readonly Ask[]; readonly cut: boolean } {
   const plans: Plan[] = [];
   const asks: Ask[] = [];
+  let cut = false;
   const ask = (text: string, html: boolean): number => asks.push({ html, text }) - 1;
   for (const unit of units) {
     const { parts } = unit;
     if (!textByText.has(unit.id) && isPlain(parts)) {
-      const text = parts[0] as string;
-      if (!isBlank(text) && text.length <= MAX_TEXT_LENGTH) {
-        plans.push({ mode: 'plain', unit, ask: ask(text, false) });
+      const text = aside(parts[0] as string);
+      if (text.core.length > MAX_TEXT_LENGTH) {
+        cut = true;
+      } else if (text.core !== '') {
+        plans.push({ mode: 'plain', unit, piece: { text, ask: ask(text.core, false) } });
       }
       continue;
     }
@@ -135,17 +171,24 @@ export function planUnits(
         continue;
       }
     }
-    const texts = textsOf(parts);
-    if (texts.some((text) => text.length > MAX_TEXT_LENGTH) || texts.every(isBlank)) {
+    const texts = textsOf(parts).map(aside);
+    if (texts.some((text) => text.core.length > MAX_TEXT_LENGTH)) {
+      cut = true;
+      continue;
+    }
+    if (texts.every((text) => text.core === '')) {
       continue;
     }
     plans.push({
       mode: 'texts',
       unit,
-      asks: texts.map((text) => (isBlank(text) ? null : ask(text, false))),
+      pieces: texts.map((text) => ({
+        text,
+        ask: text.core === '' ? null : ask(text.core, false),
+      })),
     });
   }
-  return { plans, asks };
+  return { plans, asks, cut };
 }
 
 /**
@@ -238,19 +281,22 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
 
   let misses = 0;
   /**
-   * A page call, made again after a pause while it answers `null` or an answer that is no use. `FAIL` when it
-   * did so `PAGE_TRIES` times in a row, counted across calls; `STOP` when the run was stopped.
+   * A page call, made again after a pause while it answers `null`. `FAIL` when it did so `PAGE_TRIES` times in
+   * a row, counted across calls; `STOP` when the run was stopped; `OVER` when `more` says no more calls.
    */
   const fromPage = async <T>(
     call: () => Promise<T | null>,
-    useful: (answer: T) => boolean = () => true,
-  ): Promise<T | typeof STOP | typeof FAIL> => {
+    more: () => boolean = () => true,
+  ): Promise<T | typeof STOP | typeof FAIL | typeof OVER> => {
     for (;;) {
+      if (!more()) {
+        return OVER;
+      }
       const answer = await untilStopped(call);
       if (answer === STOP || signal.aborted) {
         return STOP;
       }
-      if (answer !== null && useful(answer)) {
+      if (answer !== null) {
         misses = 0;
         return answer;
       }
@@ -306,15 +352,23 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
   const translateUnits = async (
     units: readonly Unit[],
   ): Promise<
-    { readonly writes: readonly Write[]; readonly sentences: readonly Sentence[] } | EngineFailure
+    | {
+        readonly writes: readonly Write[];
+        readonly sentences: readonly Sentence[];
+        readonly cut: boolean;
+      }
+    | EngineFailure
   > => {
     const written = new Map<number, Write>();
     const sentences: Sentence[] = [];
+    let cut = false;
     const round = async (
       these: readonly Unit[],
       textByText: ReadonlySet<number>,
     ): Promise<readonly Unit[] | EngineFailure> => {
-      const { plans, asks } = planUnits(these, textByText);
+      const plan = planUnits(these, textByText);
+      const { plans, asks } = plan;
+      cut ||= plan.cut;
       if (asks.length === 0) {
         return [];
       }
@@ -326,9 +380,16 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
       for (const plan of plans) {
         const { unit } = plan;
         if (plan.mode === 'plain') {
-          const translation = answers[plan.ask] ?? '';
-          written.set(unit.id, { id: unit.id, texts: [translation] });
-          sentences.push({ id: unit.id, source: unit.parts[0] as string, translation });
+          const { text, ask } = plan.piece;
+          const translation = answers[ask] ?? '';
+          written.set(unit.id, { id: unit.id, texts: [around(text, translation)] });
+          sentences.push({
+            id: unit.id,
+            source: text.core,
+            translation,
+            lead: text.lead,
+            trail: text.trail,
+          });
         } else if (plan.mode === 'markup') {
           const texts = decode(answers[plan.ask] ?? '', unit.parts);
           if (texts === null) {
@@ -337,9 +398,8 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
             written.set(unit.id, { id: unit.id, texts });
           }
         } else {
-          const source = textsOf(unit.parts);
-          const texts = plan.asks.map((ask, at) =>
-            ask === null ? (source[at] ?? '') : (answers[ask] ?? ''),
+          const texts = plan.pieces.map(({ text, ask }) =>
+            ask === null ? around(text, text.core) : around(text, answers[ask] ?? ''),
           );
           written.set(unit.id, { id: unit.id, texts });
         }
@@ -361,7 +421,7 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
       const write = written.get(unit.id);
       return write ? [write] : [];
     });
-    return { writes, sentences };
+    return { writes, sentences, cut };
   };
 
   // ---------------------------------------------------------------------------------------------------------
@@ -393,7 +453,9 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
     }
     // Written like any other text; the page writes it only where the node still holds the first translation.
     const applied = await untilStopped(() =>
-      deps.page.apply([{ id: sentence.id, texts: [verdict.better] }]),
+      deps.page.apply([
+        { id: sentence.id, texts: [sentence.lead + verdict.better + sentence.trail] },
+      ]),
     );
     if (applied === STOP || applied === null || signal.aborted) {
       return;
@@ -431,11 +493,16 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
     if (check === null || sentences.length === 0 || signal.aborted || !deps.checkOn()) {
       return;
     }
-    const picked = deps.doubtful(
-      sentences.map(({ source, translation }) => ({ source, translation })),
-      deps.from,
-      deps.to,
-    );
+    let picked: readonly number[];
+    try {
+      picked = deps.doubtful(
+        sentences.map(({ source, translation }) => ({ source, translation })),
+        deps.from,
+        deps.to,
+      );
+    } catch {
+      return;
+    }
     const seen = new Set<number>();
     for (const place of picked) {
       const sentence = Number.isInteger(place) && !seen.has(place) ? sentences[place] : undefined;
@@ -444,22 +511,30 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
         waiting.push(sentence);
       }
     }
-    void pumpChecks(check);
+    // A listener that throws while it is told the counts must not leave a rejection that nobody handles.
+    pumpChecks(check).catch(() => undefined);
   };
 
   // ---------------------------------------------------------------------------------------------------------
   // The run.
 
+  let collects = 0;
+  const collect = (): Promise<Collected | null> => {
+    collects += 1;
+    return deps.page.collect();
+  };
   for (;;) {
-    const collected = await fromPage(
-      () => deps.page.collect(),
-      (answer) => answer.done || answer.units.length > 0,
-    );
+    const collected = await fromPage(collect, () => collects < MAX_COLLECTS);
     if (collected === STOP) {
       return { kind: 'stopped' };
     }
     if (collected === FAIL) {
       return { kind: 'failed', problem: 'page' };
+    }
+    if (collected === OVER) {
+      partial = true;
+      report();
+      return { kind: 'translated', partial };
     }
     total += collected.units.length;
     partial ||= collected.partial;
@@ -472,12 +547,17 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
     if (typeof translated === 'string') {
       return { kind: 'failed', problem: translated };
     }
+    if (translated.cut && !partial) {
+      partial = true;
+      report();
+    }
     if (translated.writes.length > 0) {
       const applied = await fromPage(() => deps.page.apply(translated.writes));
       if (applied === STOP) {
         return { kind: 'stopped' };
       }
-      if (applied === FAIL) {
+      // An apply is never held to a number of calls: `OVER` does not come from it.
+      if (applied === FAIL || applied === OVER) {
         return { kind: 'failed', problem: 'page' };
       }
       if (applied.written > 0) {
