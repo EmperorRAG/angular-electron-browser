@@ -58,7 +58,11 @@ function sentences(count: number): string {
   return `${COUNT.format(count)} ${SENTENCES.select(count) === 'one' ? 'sentence' : 'sentences'}`;
 }
 
-function progressOf(name: string, pair: LanguagePair | undefined, bytes: TranslateFacts['bytes']) {
+function progressOf(
+  name: string,
+  pair: LanguagePair | undefined,
+  bytes: TranslateFacts['bytes'],
+): TranslateProgress {
   const size = pair?.sizeBytes ?? 0;
   const received =
     pair?.files.kind === 'downloading'
