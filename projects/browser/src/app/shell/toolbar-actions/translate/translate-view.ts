@@ -252,7 +252,7 @@ function pageView(facts: TranslateFacts): PageView {
   }
 }
 
-/** A picture reader with its language's own files: a picture's text is read with the one, translated with the other. */
+/** A picture reader and its language's files: a picture's text is read with one, translated with the other. */
 interface Offer {
   readonly reader: PictureReader;
   readonly pair: LanguagePair;
@@ -295,8 +295,9 @@ function cannotRead({ reader }: Offer, privateWindow: boolean): string {
 }
 
 /**
- * What the popup offers for one picture reader: its button, which fetches first what is missing, or why there is
- * none. While the page's own text is fetched or written (`busy`), no button starts reading its pictures.
+ * What the popup offers for one picture reader: its button, which fetches first what is missing, or why
+ * there is none. While the page's own text is fetched or written (`busy`), no button starts reading its
+ * pictures.
  */
 function offerPart(offer: Offer, facts: TranslateFacts, busy: boolean): Part {
   const name = languageName(offer.reader.from);
@@ -458,8 +459,8 @@ function picturesView(facts: TranslateFacts, page: PageView): PicturesView | nul
 }
 
 /**
- * What the popup says and offers for the active tab: the part for the page's own text, and under it the part for
- * the text in its pictures.
+ * What the popup says and offers for the active tab: the part for the page's own text, and under it the part
+ * for the text in its pictures.
  */
 export function translateView(facts: TranslateFacts): TranslateView {
   const page = pageView(facts);
@@ -518,8 +519,8 @@ export interface PicturesSeen {
 
 /**
  * The words said once to a screen reader when the active tab's pictures change phase, or `null`: that their
- * text was translated, that none was read, or that reading them stopped. As for the page's text, nothing is said
- * for progress, for another tab, or for a tab that went to another page.
+ * text was translated, that none was read, or that reading them stopped. As for the page's text, nothing is
+ * said for progress, for another tab, or for a tab that went to another page.
  */
 export function picturesNews(before: PicturesSeen | undefined, now: PicturesSeen): string | null {
   if (
