@@ -29,6 +29,7 @@ import type {
 import type { AddAsk } from './ai/ai';
 import type { Favicons } from './favicons/favicons';
 import type { Store } from './store';
+import type { Pictures } from './translation/pictures/types';
 import type { Translation } from './translation/types';
 
 export type { AddAsk };
@@ -280,6 +281,11 @@ export interface Services {
   readonly ai: Ai;
   /** Page translation: one for the whole browser, whose tabs are told apart by their ids. */
   readonly translation: Translation;
+  /**
+   * The text in pictures, read and translated: one for the whole browser, beside page translation, whose tabs
+   * it reaches through that service (`Translation.pageOf`).
+   */
+  readonly pictures: Pictures;
   /** The normal profile's site icons. Bookmarks show them in every window, a private one too. */
   readonly favicons: Favicons;
   readonly licences: Licences;

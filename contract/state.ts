@@ -11,6 +11,7 @@ import type {
   OriTabData,
 } from '../projects/oriel-ui/src/lib/models';
 import type { InternalPage } from './internal-pages';
+import type { TabPictures } from './pictures';
 import type { Settings } from './settings';
 import type { LanguagesState, TabTranslation } from './translation';
 
@@ -98,6 +99,8 @@ export interface TabState extends OriTabData {
   readonly blockedPopups: number;
   /** Whether Oriel offers to translate the page, and how far a translation has got. */
   readonly translation: TabTranslation;
+  /** How far the translation of the text in the page's pictures has got. */
+  readonly pictures: TabPictures;
 }
 
 export interface TabsState {
