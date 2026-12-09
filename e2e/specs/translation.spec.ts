@@ -3,15 +3,26 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { load } from '../support/ai';
-import { chooseMenuItem, expect, invoke, launchApp, slice, test as base } from '../support/app';
+import {
+  chooseMenuItem,
+  expect,
+  invoke,
+  launchApp,
+  SITE,
+  slice,
+  test as base,
+} from '../support/app';
 import { runApp } from '../support/model';
 import {
   closePopup,
+  collectGarbage,
   download,
+  engineContentsId,
+  enginePreferences,
   endEngine,
-  enginePid,
   FETCH,
   filesOf,
+  inEngine,
   keepNodes,
   langOf,
   languageCatalogueFor,
@@ -22,6 +33,7 @@ import {
   newPackRun,
   nodesReplaced,
   openInNewTab,
+  openOtherWindow,
   openPrivateWindow,
   OTHER_SITE,
   packedFilesOf,
@@ -32,11 +44,13 @@ import {
   phaseOf,
   popupOf,
   pressInPopup,
+  runningEngine,
   showPopup,
   translateAction,
   translateFromPopup,
   TRANSLATE,
   translationOf,
+  translationDocumentOf,
   translationSettings,
   untilPhase,
   watchEngine,
@@ -94,6 +108,7 @@ const LEFT_ALONE = {
   '#kept': 'Das ist eine Katze.',
   '#marked': 'Das ist ein Haus.',
   '#hidden': 'Das ist ein Hund.',
+  '#invisible': 'Das ist ein Haus.',
 };
 
 /** What each selector's element of `page` says, as text. */
@@ -215,7 +230,8 @@ test.describe('page translation', () => {
     expect(await markupOf(page)).not.toBe(original);
     await pressInPopup(ui, 'Show original');
     await untilPhase(ui, 'offered');
-    expect(await markupOf(page)).toBe(original);
+    // The state changes at once, and the page is put back right after.
+    await expect.poll(() => markupOf(page)).toBe(original);
     expect(await langOf(page)).toBe('de');
     await expect(await showPopup(ui)).toContainText('This page is in German.');
     await closePopup(ui);
@@ -225,7 +241,7 @@ test.describe('page translation', () => {
     await closePopup(ui);
     await chooseMenuItem(app, 'page.showOriginal');
     await untilPhase(ui, 'offered');
-    expect(await markupOf(page)).toBe(original);
+    await expect.poll(() => markupOf(page)).toBe(original);
   });
 
   test('a page under the strictest policy is translated all the same', async ({ app, ui }) => {
@@ -388,9 +404,7 @@ test.describe('page translation', () => {
   test('"Offer to translate pages" off: a German page gets no action', async ({ app, ui }) => {
     const section = await translationSettings(ui);
     await section.getByRole('switch', { name: 'Offer to translate pages' }).click();
-    await expect
-      .poll(async () => (await slice(ui, 'settings')) as unknown as Record<string, unknown>)
-      .toMatchObject({ translationOffer: false });
+    await expect.poll(async () => (await slice(ui, 'settings')).translationOffer).toBe(false);
     await openInNewTab(app, ui, TRANSLATE.german);
     await expect.poll(() => phaseOf(ui)).toBe('none');
     await expect(translateAction(ui)).toHaveCount(0);
@@ -487,8 +501,7 @@ test.describe('page translation', () => {
     const page = await load(app, ui, TRANSLATE.slow);
     await pressInPopup(ui, 'Translate');
     await untilPhase(ui, 'working');
-    const first = await enginePid(app);
-    expect(first).not.toBeNull();
+    const first = await runningEngine(app);
 
     await endEngine(app);
     await expect
@@ -497,17 +510,21 @@ test.describe('page translation', () => {
         phase: 'failed',
         problem: 'engine',
       });
+    // What was written is taken back: the page is as it was.
+    await expect(page.locator('h1')).toHaveText('Hallo Welt, langsam');
+    await expect(page.locator('#p-24')).toHaveText('Seite 24: das Haus ist langsam.');
+    expect(await langOf(page)).toBe('de');
     const popup = await showPopup(ui);
     await expect(popup).toContainText('The translation stopped.');
 
-    // Once is no reason to leave the site alone: a new view takes the work.
+    // Once is no reason to leave the site alone: a new view takes the work, from the top of the page.
     await popup.getByRole('button', { name: 'Try again' }).click();
     await untilPhase(ui, 'translated', 60_000);
     await expect(page.locator('h1')).toHaveText('hello world, langsam');
+    await expect(page.locator('#p-24')).toHaveText('page 24: the house is langsam.');
     await expect(page.locator('#p-48')).toHaveText('page 48: the house is langsam.');
-    const second = await enginePid(app);
-    expect(second).not.toBeNull();
-    expect(second).not.toBe(first);
+    expect(await translationOf(ui)).toMatchObject({ done: 49, total: 49 });
+    expect(await runningEngine(app)).not.toBe(first);
   });
 
   test('an engine that fails twice on a site leaves that site alone until the next start', async ({
@@ -515,7 +532,7 @@ test.describe('page translation', () => {
     ui,
   }) => {
     await download(ui, 'de');
-    await load(app, ui, TRANSLATE.crash);
+    const crash = await load(app, ui, TRANSLATE.crash);
     await pressInPopup(ui, 'Translate');
     await expect
       .poll(() => translationOf(ui), FETCH)
@@ -533,6 +550,8 @@ test.describe('page translation', () => {
         phase: 'failed',
         problem: 'site',
       });
+    await expect(crash.locator('#plain')).toHaveText('Das Haus ist absturz.');
+    expect(await langOf(crash)).toBe('de');
     const twice = await showPopup(ui);
     await expect(twice).toContainText(
       'Translation stopped twice on this site. It stays off here until Oriel is started again.',
@@ -540,10 +559,227 @@ test.describe('page translation', () => {
     await expect(twice.getByRole('button')).toHaveCount(0);
     await closePopup(ui);
 
+    // A new document of the site starts that way, without a word sent to the engine.
+    await load(app, ui, TRANSLATE.german);
+    await expect
+      .poll(() => translationOf(ui), FETCH)
+      .toMatchObject({
+        phase: 'failed',
+        from: 'de',
+        problem: 'site',
+      });
+
     // Another site is translated as ever.
     const other = await load(app, ui, `${OTHER_SITE}/translate/german`);
     await translateFromPopup(ui);
     await expect(other.locator('h1')).toHaveText('hello world');
+  });
+
+  test('German, then Japanese, then German again in one run: one engine view does them all', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    test.setTimeout(90_000);
+    // Only its link holds the view, which is never shown: a view held by nothing is ended at main's next
+    // collection of garbage, as the real files of a second language once brought about. The fixture's files are
+    // small, and no collection need come by itself, so the test asks main for one after each language. That the
+    // view is held, it shows only as far as these collections reach.
+    const german = await load(app, ui, TRANSLATE.german);
+    await pressInPopup(ui, /^Download German \(.+\) and translate$/);
+    await untilPhase(ui, 'translated');
+    expect(await textsOf(german, GERMAN_TRANSLATED)).toEqual(GERMAN_TRANSLATED);
+    const engine = await engineContentsId(app);
+    expect(engine).not.toBeNull();
+    await collectGarbage(app);
+    expect(await engineContentsId(app)).toBe(engine);
+
+    const japanese = await load(app, ui, TRANSLATE.japanese);
+    await pressInPopup(ui, /^Download Japanese \(.+\) and translate$/);
+    await untilPhase(ui, 'translated');
+    await expect(japanese.locator('h1')).toHaveText('hello、world。');
+    await expect(japanese.locator('#cat')).toHaveText('cat、hello、world。');
+    await collectGarbage(app);
+    expect(await engineContentsId(app)).toBe(engine);
+
+    const again = await load(app, ui, `${TRANSLATE.german}?again=1`);
+    await translateFromPopup(ui);
+    expect(await textsOf(again, GERMAN_TRANSLATED)).toEqual(GERMAN_TRANSLATED);
+    expect(await engineContentsId(app)).toBe(engine);
+    expect(await packsAskedFor(run)).toEqual([
+      'de-en.lex.zst',
+      'de-en.model.zst',
+      'de-en.vocab.zst',
+      'ja-en.lex.zst',
+      'ja-en.model.zst',
+      'ja-en.vocab.zst',
+    ]);
+  });
+
+  test('the engine view keeps its rules: sandboxed, without Node, under its policy, and going nowhere', async ({
+    app,
+    ui,
+  }) => {
+    await download(ui, 'de');
+    await load(app, ui, TRANSLATE.german);
+    await translateFromPopup(ui);
+    const engine = await engineContentsId(app);
+    expect(engine).not.toBeNull();
+    expect(await enginePreferences(app)).toEqual({
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    });
+
+    // Addresses on the fixture site in a run of their own, which the site records and nothing else asks for.
+    const elsewhere = newPackRun();
+    const at = (id: string): string => JSON.stringify(`${SITE}/packs/${elsewhere}/${id}.zst`);
+    expect(await inEngine(app, '[typeof process, typeof require]')).toEqual([
+      'undefined',
+      'undefined',
+    ]);
+    expect(
+      await inEngine(
+        app,
+        `(() => { try { eval('1'); return 'ran'; } catch (error) { return error.name; } })()`,
+      ),
+    ).toBe('EvalError');
+    expect(
+      await inEngine(app, `fetch(${at('de-en.lex')}).then(() => 'fetched', (error) => error.name)`),
+    ).toBe('TypeError');
+    expect(
+      await inEngine(
+        app,
+        `navigator.permissions.query({ name: 'geolocation' }).then((status) => status.state)`,
+      ),
+    ).toBe('denied');
+    expect(
+      await inEngine(
+        app,
+        `Promise.race([Notification.requestPermission(), new Promise((answer) => setTimeout(() => answer('no answer'), 5000))])`,
+      ),
+    ).toBe('denied');
+    const allContents = (): Promise<number> =>
+      app.evaluate(({ webContents }) => webContents.getAllWebContents().length);
+    const before = await allContents();
+    expect(await inEngine(app, `String(window.open(${at('de-en.model')}))`)).toBe('null');
+
+    // Sent elsewhere, the page stays the same document at the same address.
+    await inEngine(
+      app,
+      `globalThis.orielStayed = true; location.href = ${at('de-en.vocab')}; 'sent'`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(
+      await inEngine(
+        app,
+        '[location.href, globalThis.orielStayed === true, document.documentElement.dataset.state]',
+      ),
+    ).toEqual(['oriel://engines/engine.html', true, 'ready']);
+    expect(await allContents()).toBe(before);
+    expect(await engineContentsId(app)).toBe(engine);
+    expect(await packRequests(elsewhere)).toEqual([]);
+
+    // And it still translates.
+    const again = await load(app, ui, `${TRANSLATE.german}?again=1`);
+    await translateFromPopup(ui);
+    expect(await textsOf(again, GERMAN_TRANSLATED)).toEqual(GERMAN_TRANSLATED);
+  });
+
+  test('a private window fetches, cancels, removes and marks nothing, even when its UI asks main itself', async ({
+    profile,
+  }) => {
+    test.setTimeout(120_000);
+    // Japanese comes at once and German slowly, so that there is a download to cancel.
+    const quick = newPackRun();
+    const slow = newPackRun('slow');
+    const env = {
+      ...(await languageCatalogueFor(profile, quick, { de: slow })),
+      ORIEL_TRANSLATION_ENGINE: 'scripted',
+    };
+    await runApp(profile, env, async (app, ui) => {
+      const privateUi = await openPrivateWindow(app, ui);
+      const asked = async (): Promise<number> =>
+        (await packRequests(quick)).length + (await packRequests(slow)).length;
+      const asItIs = async (): Promise<unknown> => ({
+        languages: await languagesOf(ui),
+        document: translationDocumentOf(profile),
+        files: packedFilesOf(profile),
+        asked: await asked(),
+      });
+      /** Every change of the languages' files, asked through the private window's own bridge. */
+      const askEverything = async (): Promise<void> => {
+        await invoke(privateUi, 'languages:download', { from: 'de' });
+        await invoke(privateUi, 'languages:download', { from: 'ja' });
+        await invoke(privateUi, 'languages:cancel', { from: 'de' });
+        await invoke(privateUi, 'languages:remove', { from: 'ja' });
+        await invoke(privateUi, 'languages:always', { from: 'de', always: true });
+        await invoke(privateUi, 'languages:always', { from: 'ja', always: true });
+        // Long enough for a download to ask the site, a file to go or the document to be written.
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+      };
+
+      // Nothing on the computer: nothing is fetched or marked.
+      const empty = await asItIs();
+      await askEverything();
+      expect(await asItIs()).toEqual(empty);
+      expect(await asked()).toBe(0);
+
+      // Japanese on the computer: it stays. Main writes what its files hashed to a moment after the download.
+      await download(ui, 'ja');
+      await expect
+        .poll(async () => {
+          const first = translationDocumentOf(profile);
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          return (
+            first?.includes('ja-en.vocab') === true && first === translationDocumentOf(profile)
+          );
+        }, FETCH)
+        .toBe(true);
+      const withJapanese = await asItIs();
+      await askEverything();
+      expect(await asItIs()).toEqual(withJapanese);
+
+      // German on its way, from the ordinary window: the private window does not stop it.
+      await invoke(ui, 'languages:download', { from: 'de' });
+      await expect.poll(async () => (await filesOf(ui, 'de'))?.kind).toBe('downloading');
+      await invoke(privateUi, 'languages:cancel', { from: 'de' });
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect((await filesOf(ui, 'de'))?.kind).toBe('downloading');
+      await expect.poll(() => filesOf(ui, 'de'), { timeout: 60_000 }).toEqual({ kind: 'ready' });
+      expect(await packsAskedFor(slow)).toEqual([
+        'de-en.lex.zst',
+        'de-en.model.zst',
+        'de-en.vocab.zst',
+      ]);
+      // Marked "Always translate" by nobody.
+      const written = JSON.parse(translationDocumentOf(profile) ?? '{}') as { always?: unknown };
+      expect(written.always ?? []).toEqual([]);
+    });
+  });
+
+  test("a window's UI cannot translate a tab of another window, or show its original", async ({
+    app,
+    ui,
+  }) => {
+    await download(ui, 'de');
+    const other = await openOtherWindow(app, ui);
+    const page = await load(app, other, `${TRANSLATE.german}?window=other`);
+    await expect.poll(() => phaseOf(other)).toBe('offered');
+    const tab = (await slice(other, 'tabs')).activeId ?? '';
+
+    // Asked by the first window's UI, straight through its bridge.
+    await invoke(ui, 'translation:translate', { id: tab, from: 'de' });
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(await phaseOf(other)).toBe('offered');
+    expect(await textsOf(page, GERMAN_AS_IT_IS)).toEqual(GERMAN_AS_IT_IS);
+
+    // Translated in its own window, it stays so when the first window asks for the original.
+    await translateFromPopup(other);
+    await invoke(ui, 'translation:show-original', { id: tab });
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(await phaseOf(other)).toBe('translated');
+    expect(await textsOf(page, GERMAN_TRANSLATED)).toEqual(GERMAN_TRANSLATED);
   });
 
   test.describe('a file with a wrong byte', () => {
@@ -607,9 +843,9 @@ test.describe('the real engine', () => {
     ui,
   }) => {
     test.setTimeout(120_000);
+    const seen = await watchEngine(app);
     const page = await load(app, ui, TRANSLATE.german);
     await pressInPopup(ui, /^Download German \(.+\) and translate$/);
-    const seen = await watchEngine(app);
 
     await expect
       .poll(() => translationOf(ui), { timeout: 90_000 })
