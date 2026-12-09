@@ -36,13 +36,16 @@ const platform: OrielPlatform =
  * proves that the packaged files, the `oriel:` protocol, the preload and the bridge all work together, that an
  * icon file is read from where the package keeps it, that the engine's native files load from where the
  * package put them, and that a model the package was given is found, is the file that was listed, and is one
- * the engine reads from where the package keeps it. Beside that, the translation engine starts once in a view
+ * the engine reads from where the package keeps it. After that, the translation engine starts once in a view
  * of its own from the files inside the archive, and main reads the page script there
  * (`translation/translation-smoke.ts`).
  */
 const smoke = process.env['ORIEL_SMOKE'] === '1';
-/** Long enough for a system that looks native files over the first time they are loaded: a quarter of a minute. */
-const SMOKE_TIMEOUT_MS = 60_000;
+/**
+ * The whole smoke start's limit: two minutes. Its parts run one after another, and on a slow runner the AI part
+ * and the licences alone have taken half a minute, then translation may take its own limit of half a minute.
+ */
+const SMOKE_TIMEOUT_MS = 120_000;
 /** What an engine may be said to compute on, in the smoke start's own line. */
 const DEVICE = /^[a-z0-9-]{1,32}$/;
 
@@ -232,20 +235,27 @@ async function start(): Promise<void> {
           const { width, height } = icon.image.getSize();
           console.log(`oriel:smoke:icon ${icon.where} ${width}x${height}`);
         }
-        // Translation's part runs beside the rest: its own limit then ends it well within the smoke start's.
-        void Promise.all([
-          smokeEngine(services.ai).then(() => smokeLicences(services, windows)),
-          smokeTranslation({
-            wasm: () => readEngineBinary({ scripted: false }),
-            open: openEngineView,
-            pageScript: createPageSource(),
-            timers: GLOBAL_TIMERS,
-          }).then((lines) => {
+        // Translation's part comes last, so that nothing else starts beside its engine view.
+        void smokeEngine(services.ai)
+          .then(() => smokeLicences(services, windows))
+          .then(() =>
+            smokeTranslation({
+              wasm: () => readEngineBinary({ scripted: false }),
+              open: openEngineView,
+              pageScript: createPageSource(),
+              now: GLOBAL_TIMERS.now,
+              timers: GLOBAL_TIMERS,
+            }),
+          )
+          .then(({ lines, notes }) => {
             for (const line of lines) {
               console.log(line);
             }
-          }),
-        ]).then(() => app.quit());
+            for (const note of notes) {
+              console.error(note);
+            }
+          })
+          .then(() => app.quit());
       }
     },
   });
