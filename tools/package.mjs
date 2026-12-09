@@ -38,9 +38,12 @@
 //   5. Starts the packaged app with ORIEL_SMOKE=1 on a throwaway profile, waits for the UI's first render and
 //      for the AI host to load the engine's native files, hears what the app made of the models it was
 //      given, how many parts its list of licences holds, and that a tab loaded Chromium's credits from beside
-//      the archive. Last it hears that the translation engine started from the archive (its binary held to
-//      its pin, its view's preload, page and scripts), and how large the page script was that main read there.
-//      The app gives up after 120 seconds, and this script ends it after 150.
+//      the archive. Then it hears that the translation engine started from the archive (its binary held to
+//      its pin, its view's preload, page and scripts), and how large the page script was that main read there;
+//      last, that the picture reader started from there too (ONNX Runtime's binary held to its pin, the
+//      reader's view, page and both scripts, and ONNX Runtime's self-test). A start that failed says at which
+//      step and how long each step took until then. The app gives up after 180 seconds, and this script ends
+//      it after 210.
 //
 // Models. `--models <folder>` names a folder with the .gguf files and a `models.json` that lists them: for each,
 // `id`, `name`, `publisher`, `licence`, `file`, `minMemoryBytes`, `format` (how its conversations are written:
@@ -295,8 +298,8 @@ const SMOKE_MODEL_OK = /^oriel:smoke:model-ok (\S+)$/;
  * `oriel:smoke:icon window 512x512`. A packaged Oriel says so on Linux alone.
  */
 const SMOKE_ICON = /^oriel:smoke:icon (window|dock) (\d+)x(\d+)$/;
-/** The app gives up by itself after 120 seconds (electron/main/main.ts). This catches one that hangs. */
-const SMOKE_GUARD_MS = 150_000;
+/** The app gives up by itself after 180 seconds (electron/main/main.ts). This catches one that hangs. */
+const SMOKE_GUARD_MS = 210_000;
 /** How many parts the list of licences inside the archive holds, as the app read it. */
 const SMOKE_LICENCES = /^oriel:smoke:licences (\d+)$/;
 /** The app found Chromium's credits beside the archive to be the pinned document, and a tab loaded them. */
@@ -305,10 +308,12 @@ const SMOKE_CREDITS_OK = 'oriel:smoke:credits-ok';
  * The real translation engine started from the archive: main read its binary there and found it the pinned one,
  * a view opened with the engine's preload and loaded its page and both scripts from there, took `start` with the
  * binary and said `ready` (electron/main/translation/translation-smoke.ts). Otherwise the step that failed, in
- * Oriel's own words: `oriel:smoke:translation-failed refused`.
+ * Oriel's own words, and how long each step that ended took, in whole milliseconds:
+ * `oriel:smoke:translation-failed timeout binary 12 view 640`.
  */
 const SMOKE_TRANSLATION_OK = 'oriel:smoke:translation-ok';
-const SMOKE_TRANSLATION_FAILED = /^oriel:smoke:translation-failed ([a-z]+)$/;
+const SMOKE_TRANSLATION_FAILED =
+  /^oriel:smoke:translation-failed ([a-z]+)((?: (?:binary|view|ready) \d{1,9})*)$/;
 /**
  * The page script's text as main read it from the archive, by its size in bytes, which must be the staged file's:
  * `oriel:smoke:page-script 23900`.
@@ -322,6 +327,19 @@ const SMOKE_PAGE_SCRIPT_FAILED = 'oriel:smoke:page-script-failed';
  */
 const SMOKE_TRANSLATION_TIMES =
   /^oriel:smoke:translation-times binary (\d{1,9}) view (\d{1,9}) ready (\d{1,9})$/;
+/**
+ * The picture reader started from the archive, after the translation engine's view had ended: main read ONNX
+ * Runtime's binary there and found it the pinned one, a view in the reader's own session loaded its page, its
+ * script and ONNX Runtime's from there, took `start` with the binary, ran ONNX Runtime's self-test model and said
+ * `ready`. Otherwise the step that failed and the times, in the translation engine's words:
+ * `oriel:smoke:reader-failed refused binary 20 view 55 ready 90`. On stderr, its times as the engine's are
+ * (`oriel:smoke:reader-times`), which the summary names.
+ */
+const SMOKE_READER_OK = 'oriel:smoke:reader-ok';
+const SMOKE_READER_FAILED =
+  /^oriel:smoke:reader-failed ([a-z]+)((?: (?:binary|view|ready) \d{1,9})*)$/;
+const SMOKE_READER_TIMES =
+  /^oriel:smoke:reader-times binary (\d{1,9}) view (\d{1,9}) ready (\d{1,9})$/;
 /** What the app says of its smoke start on stderr: a failure prints these lines after stdout's. */
 const SMOKE_NOTE = /^oriel:smoke:/;
 /** The most of each stream that a failure prints: its end. */
@@ -1270,8 +1288,9 @@ function checkSignature(app) {
  * the one this computer is offered and says `oriel:smoke:model-ok` for it, and quits. On Linux it also says with
  * `oriel:smoke:icon` that it read the picture it gives its windows. After all that it starts the translation
  * engine once from the archive (`oriel:smoke:translation-ok`) and reads the page script there
- * (`oriel:smoke:page-script <bytes>`, which must be `pageScriptBytes`, the staged file's size). On stderr it
- * says how long the engine's start took, and why its view did not open when it did not.
+ * (`oriel:smoke:page-script <bytes>`, which must be `pageScriptBytes`, the staged file's size), and then the
+ * picture reader (`oriel:smoke:reader-ok`). On stderr it says how long each start took, and why a view did not
+ * open when it did not.
  */
 function smokeStart(binary, shipped, licences, pageScriptBytes) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oriel-package-'));
@@ -1308,17 +1327,22 @@ function smokeStart(binary, shipped, licences, pageScriptBytes) {
     ? (iconProblem(icon) ??
       modelsProblem(models, loaded, shipped) ??
       licencesProblem(Number(parts), licences, lines) ??
-      translationProblem(lines, pageScriptBytes))
+      translationProblem(lines, pageScriptBytes) ??
+      startProblem(lines, READER_START))
     : smokeFailure(run, seconds);
   if (!problem) {
     const model = models[2] ? `, the model ${models[2]} ${models[3]} and loaded by the host` : '';
     const windows = icon ? ", the windows' icon read from the archive" : '';
-    const times = stderr.map((line) => SMOKE_TRANSLATION_TIMES.exec(line)).find(Boolean);
-    const took = times ? ` (view ${times[2]} ms, ready ${times[3]} ms)` : '';
+    const took = (pattern) => {
+      const times = stderr.map((line) => pattern.exec(line)).find(Boolean);
+      return times ? ` (view ${times[2]} ms, ready ${times[3]} ms)` : '';
+    };
     return (
       `${SMOKE_OK}${windows}, the engine on ${engine}${model}, ${parts} licences and Chromium's ` +
-      `credits loaded in a tab from beside the archive, the translation engine started${took} and the ` +
-      `page script read (${pageScriptBytes} bytes) from inside it, after ${seconds} s`
+      `credits loaded in a tab from beside the archive, the translation engine started` +
+      `${took(SMOKE_TRANSLATION_TIMES)} and the page script read (${pageScriptBytes} bytes) from inside ` +
+      `it, the picture reader started${took(SMOKE_READER_TIMES)} with ONNX Runtime's self-test, after ` +
+      `${seconds} s`
     );
   }
   // What the app said on stdout, then what it said of its smoke start on stderr, then the rest of stderr.
@@ -1444,19 +1468,74 @@ const TRANSLATION_STEPS = {
 };
 
 /**
+ * What each step of the picture reader's start means when the app says it failed (the same steps as the
+ * engine's). Its limit is the reader protocol's for a start, READER_START_MS in electron/engines/reader-protocol.ts.
+ */
+const READER_STEPS = {
+  binary:
+    "main could not read ONNX Runtime's binary from the archive, or it is not the pinned one " +
+    '(electron/main/translation/pictures/reader-pin.ts)',
+  view:
+    `the reader's view did not open: its page did not load from ${ENGINES_STAGED}/ in the archive ` +
+    '(the error is on stderr: oriel:smoke:reader view <errno> <code>)',
+  slow: "the reader's view had not opened within 60 seconds",
+  start: "the reader view's port took no message",
+  refused:
+    'the reader view answered its start with something other than `ready`: ONNX Runtime did not start, ' +
+    'or its self-test model did not run',
+  gone: "the reader view's process ended before it answered",
+  timeout:
+    "the reader view did not answer within its protocol's limit for a start, 60 seconds: its preload, one " +
+    "of its scripts or ONNX Runtime's self-test did not finish",
+};
+
+/** The translation engine's start and the picture reader's, as `startProblem` reads them. */
+const TRANSLATION_START = {
+  what: 'the translation engine',
+  ok: SMOKE_TRANSLATION_OK,
+  failed: SMOKE_TRANSLATION_FAILED,
+  steps: TRANSLATION_STEPS,
+};
+const READER_START = {
+  what: 'the picture reader',
+  ok: SMOKE_READER_OK,
+  failed: SMOKE_READER_FAILED,
+  steps: READER_STEPS,
+};
+
+/** The times a failure's line gives, in words: `binary 12 ms, view 640 ms`. */
+function stepTimes(steps) {
+  const said = [...steps.matchAll(/ ([a-z]+) (\d+)/g)].map(([, name, ms]) => `${name} ${ms} ms`);
+  return said.length ? `the steps that ended took ${said.join(', ')}` : 'no step ended';
+}
+
+/**
+ * What is wrong with what the app said of one view's start, or nothing. It must have said that the view started;
+ * a failure's line names the step it stopped at and how long each step before took.
+ */
+function startProblem(lines, start) {
+  if (lines.includes(start.ok)) {
+    return null;
+  }
+  const failed = lines.map((line) => start.failed.exec(line)).find(Boolean);
+  if (!failed) {
+    return `the app said nothing of ${start.what} (no ${start.ok})`;
+  }
+  const [line, step, steps] = failed;
+  const meaning = Object.hasOwn(start.steps, step)
+    ? start.steps[step]
+    : 'a step this script does not know';
+  return `${start.what} did not start (${line}): ${meaning}; ${stepTimes(steps)}`;
+}
+
+/**
  * What is wrong with what the app said of translation, or nothing. The real translation engine must have
  * started from the archive, and main must have read the page script there whole: as many bytes as were staged.
  */
 function translationProblem(lines, pageScriptBytes) {
-  if (!lines.includes(SMOKE_TRANSLATION_OK)) {
-    const step = lines.map((line) => SMOKE_TRANSLATION_FAILED.exec(line)?.[1]).find(Boolean);
-    if (!step) {
-      return `the app said nothing of the translation engine (no ${SMOKE_TRANSLATION_OK})`;
-    }
-    const meaning = Object.hasOwn(TRANSLATION_STEPS, step)
-      ? TRANSLATION_STEPS[step]
-      : 'a step this script does not know';
-    return `the translation engine did not start: oriel:smoke:translation-failed ${step}, ${meaning}`;
+  const started = startProblem(lines, TRANSLATION_START);
+  if (started) {
+    return started;
   }
   const read = lines.map((line) => SMOKE_PAGE_SCRIPT.exec(line)?.[1]).find(Boolean);
   if (read === undefined) {
