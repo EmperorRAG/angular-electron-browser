@@ -3,10 +3,11 @@
  * page takes it from there. Both files run here against a stand-in window and a stand-in `ipcRenderer`.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ENGINE_PORT_CHANNEL } from './engine-protocol';
 
 const ipc = vi.hoisted(() => ({
-  once: vi.fn<(channel: string, listener: (event: { ports: unknown[] }) => void) => void>(),
-  on: vi.fn(),
+  on: vi.fn<(channel: string, listener: (event: { ports: unknown[] }) => void) => void>(),
+  once: vi.fn(),
 }));
 vi.mock('electron', () => ({ ipcRenderer: ipc }));
 
@@ -44,6 +45,7 @@ let root: { dataset: Record<string, string> };
 
 beforeEach(() => {
   vi.resetModules();
+  ipc.on.mockReset();
   ipc.once.mockReset();
   win = fakeWindow();
   root = { dataset: {} };
@@ -59,9 +61,8 @@ afterEach(() => {
 async function load(): Promise<(event: { ports: unknown[] }) => void> {
   await import('../preload/engine-preload');
   await import('./engine-page');
-  const [channel, listener] = ipc.once.mock.calls[0] ?? [];
-  expect(channel).toBe('engine:port');
-  expect(ipc.on).not.toHaveBeenCalled();
+  expect(ipc.on).toHaveBeenCalledTimes(1);
+  const [, listener] = ipc.on.mock.calls[0] ?? [];
   if (listener === undefined) {
     throw new Error('no listener');
   }
@@ -69,43 +70,57 @@ async function load(): Promise<(event: { ports: unknown[] }) => void> {
 }
 
 describe('the engine view’s port', () => {
+  it('is taken by the preload on the channel the protocol names, the same text twice', async () => {
+    await load();
+    expect(ENGINE_PORT_CHANNEL).toBe('engine:port');
+    expect(ipc.on.mock.calls[0]?.[0]).toBe(ENGINE_PORT_CHANNEL);
+    expect(ipc.once).not.toHaveBeenCalled();
+  });
+
   it('goes from main through the preload to the page, which answers on it', async () => {
     const fromMain = await load();
     expect(root.dataset['state']).toBe('starting');
     const port = fakePort();
     fromMain({ ports: [port] });
-    expect(win.posted).toEqual([
-      { data: 'oriel-engine-port', origin: 'oriel://engines', ports: [port] },
-    ]);
+    expect(win.posted).toEqual([{ data: ENGINE_PORT_CHANNEL, origin: '*', ports: [port] }]);
     expect(port.onmessage).toBeTypeOf('function');
     port.onmessage?.({ data: { type: 'start', wasm: null } });
     await vi.waitFor(() => expect(port.postMessage).toHaveBeenCalledWith({ type: 'ready' }));
     expect(root.dataset['state']).toBe('ready');
   });
 
-  it('is taken once, from the window itself, with that message and one port only', async () => {
+  it('is taken once: the first port of the first message from the window itself with that text', async () => {
     await load();
     const first = fakePort();
     const second = fakePort();
-    win.dispatch({ source: {}, data: 'oriel-engine-port', ports: [first] });
-    win.dispatch({ source: win, data: 'other', ports: [first] });
-    win.dispatch({ source: win, data: 'oriel-engine-port', ports: [first, second] });
-    win.dispatch({ source: win, data: 'oriel-engine-port', ports: [] });
-    expect(first.onmessage).toBeNull();
-    win.dispatch({ source: win, data: 'oriel-engine-port', ports: [first] });
-    win.dispatch({ source: win, data: 'oriel-engine-port', ports: [second] });
+    win.dispatch({ source: {}, data: ENGINE_PORT_CHANNEL, ports: [second] });
+    win.dispatch({ source: null, data: ENGINE_PORT_CHANNEL, ports: [second] });
+    win.dispatch({ source: win, data: 'other', ports: [second] });
+    win.dispatch({ source: win, data: { channel: ENGINE_PORT_CHANNEL }, ports: [second] });
+    expect(second.onmessage).toBeNull();
+    win.dispatch({ source: win, data: ENGINE_PORT_CHANNEL, ports: [first, second] });
+    win.dispatch({ source: win, data: ENGINE_PORT_CHANNEL, ports: [second] });
     expect(first.onmessage).toBeTypeOf('function');
     expect(second.onmessage).toBeNull();
   });
 
-  it('carries only what the guard takes: anything else is dropped unanswered', async () => {
+  it('works on nothing the guard refuses, and answers it only as the kind it claims', async () => {
     const fromMain = await load();
     const port = fakePort();
     fromMain({ ports: [port] });
-    port.onmessage?.({ data: { type: 'start', wasm: 'not bytes' } });
     port.onmessage?.({ data: '{"type":"start","wasm":null}' });
+    port.onmessage?.({ data: { type: 'drop' } });
+    port.onmessage?.({ data: { type: 'start', wasm: 'not bytes' } });
+    await vi.waitFor(() =>
+      expect(port.postMessage).toHaveBeenCalledWith({
+        type: 'failed',
+        what: 'start',
+        id: null,
+        pair: null,
+      }),
+    );
     await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(port.postMessage).not.toHaveBeenCalled();
-    expect(root.dataset['state']).toBe('starting');
+    expect(port.postMessage).toHaveBeenCalledTimes(1);
+    expect(root.dataset['state']).toBe('failed');
   });
 });

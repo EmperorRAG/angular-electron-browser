@@ -62,28 +62,76 @@ function setUp(options: { backend?: EngineBackend; bergamot?: () => Promise<Engi
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
 
 describe('the engine page’s core', () => {
-  it('drops a message that is not one main may send, and answers nothing', async () => {
+  it('answers nothing to a message that claims to be nothing it answers', async () => {
     const { core, posts, marks, bergamot } = setUp();
     for (const data of [
       null,
+      undefined,
       'start',
-      { type: 'start' },
-      { type: 'start', wasm: [0, 97, 115, 109] },
-      { type: 'start', wasm: null, extra: 1 },
-      { ...LOAD, pair: 'ja-en' },
-      { ...translate(1, ['a']), id: -1 },
-      translate(
-        1,
-        Array.from({ length: MAX_BATCH_TEXTS + 1 }, () => 'a'),
-      ),
+      42,
+      ['start'],
       { type: 'drop' },
+      { type: 'drop', pair: 'de-en', extra: 1 },
       { type: 'ready' },
+      { type: 'translated', id: 1, texts: [] },
+      { kind: 'start', wasm: null },
     ]) {
       core.heard(data);
     }
     await settle();
     expect(posts).toEqual([]);
     expect(marks).toEqual([]);
+    expect(bergamot).not.toHaveBeenCalled();
+  });
+
+  it('answers a message the guard refuses as a failure of the kind it claims, and works on none', async () => {
+    const { core, backend, posted } = setUp();
+    core.heard({ type: 'start', wasm: bytes() });
+    core.heard(LOAD);
+    const refused: readonly unknown[] = [
+      { ...LOAD, pair: 'ja-en' },
+      { ...LOAD, model: [1, 2] },
+      { ...LOAD, pair: 'Ein Satz der Seite' },
+      { ...translate(1, ['a']), id: -1 },
+      { ...translate(2.5, ['a']), pair: 'de-en' },
+      translate(
+        3,
+        Array.from({ length: MAX_BATCH_TEXTS + 1 }, () => 'a'),
+      ),
+      { ...translate(4, ['a']), pair: 'Ein Satz der Seite' },
+      { ...translate(5, ['a']), texts: 'Ein Satz der Seite' },
+      { type: 'start', wasm: null, extra: 1 },
+    ];
+    refused.forEach((data) => core.heard(data));
+    const posts = await posted(2 + refused.length);
+    expect(posts.slice(2)).toEqual([
+      { type: 'failed', what: 'load', id: null, pair: 'ja-en' },
+      { type: 'failed', what: 'load', id: null, pair: 'de-en' },
+      { type: 'failed', what: 'load', id: null, pair: null },
+      { type: 'failed', what: 'translate', id: null, pair: 'de-en' },
+      { type: 'failed', what: 'translate', id: null, pair: 'de-en' },
+      { type: 'failed', what: 'translate', id: 3, pair: 'de-en' },
+      { type: 'failed', what: 'translate', id: 4, pair: null },
+      { type: 'failed', what: 'translate', id: 5, pair: 'de-en' },
+      { type: 'failed', what: 'start', id: null, pair: null },
+    ]);
+    expect(backend.load).toHaveBeenCalledTimes(1);
+    expect(backend.translate).not.toHaveBeenCalled();
+    expect(JSON.stringify(posts)).not.toMatch(/Satz/);
+    for (const message of posts) {
+      expect(isFromEngine(message)).toBe(true);
+    }
+  });
+
+  it('fails a start the guard refuses, and the engine then starts no more', async () => {
+    const { core, marks, bergamot, posted } = setUp();
+    core.heard({ type: 'start', wasm: [0, 97, 115, 109] });
+    core.heard({ type: 'start', wasm: bytes() });
+    expect(await posted(2)).toEqual([
+      { type: 'failed', what: 'start', id: null, pair: null },
+      { type: 'failed', what: 'start', id: null, pair: null },
+    ]);
+    expect(marks).toEqual(['failed']);
     expect(bergamot).not.toHaveBeenCalled();
   });
 
