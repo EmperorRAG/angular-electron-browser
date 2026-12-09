@@ -121,7 +121,7 @@ export class TranslateAction {
 
   /**
    * The phase, where it was seen last: a change of it on the same page is news to a screen reader. Each look is
-   * a news of its own, so that the same words are said again when they are news again.
+   * a value of its own, so that the same words are said again when they are news again.
    */
   private readonly news = linkedSignal<TranslationSeen, { readonly words: string | null }>({
     source: () => {
@@ -179,8 +179,9 @@ export class TranslateAction {
   }
 
   protected setAlways(from: string, event: MatCheckboxChange): void {
+    // Taken, it comes back in the languages slice, which the checkbox follows.
     this.bridge.invoke('languages:always', { from, always: event.checked }).then(
-      () => this.putBack(),
+      () => undefined,
       () => {
         this.notifier.show({
           message: `Always translate ${languageName(from)} was not changed. Try again.`,
@@ -191,7 +192,7 @@ export class TranslateAction {
   }
 
   /**
-   * Shows main's choice again once it has answered, whatever it made of the person's.
+   * Shows main's choice again, after a choice that was not taken.
    *
    * Signal Forms gives a control a value only when it differs from the one it gave it last, and the control
    * made the person's choice itself. So main's choice goes back after the view has drawn the person's.
