@@ -8,6 +8,7 @@ import {
   linkedSignal,
   signal,
 } from '@angular/core';
+import { disabled, form, FormField } from '@angular/forms/signals';
 import { MatButton } from '@angular/material/button';
 import { MatCheckbox } from '@angular/material/checkbox';
 import { MatIcon } from '@angular/material/icon';
@@ -20,6 +21,8 @@ import { ListFocus } from '../../shared/list-focus';
 import { BrowserState } from '../../state/browser-state';
 import { Notifier } from '../../state/notifier';
 import {
+  alwaysChoices,
+  type AlwaysChoices,
   alwaysRefused,
   LANGUAGE_ACTIONS,
   type LanguageActionId,
@@ -28,16 +31,10 @@ import {
   languagesPhase,
   languagesView,
   type LanguageView,
-  PRIVATE_NOTE,
+  lockedNote,
   removeQuestion,
+  sameChoices,
 } from './translation-view';
-
-/** "Always translate" as the person last set it, while the main process has not answered yet. */
-interface Asked {
-  readonly always: boolean;
-  /** Tells this request apart from a later one about the same language. */
-  readonly turn: number;
-}
 
 let nextId = 0;
 let nextTurn = 0;
@@ -55,7 +52,7 @@ let nextTurn = 0;
  */
 @Component({
   selector: 'ori-translation-languages',
-  imports: [ListFocus, MatButton, MatCheckbox, MatIcon],
+  imports: [FormField, ListFocus, MatButton, MatCheckbox, MatIcon],
   providers: [OriBytes],
   templateUrl: './translation.html',
   styleUrl: './translation.scss',
@@ -74,10 +71,13 @@ export class TranslationLanguages {
   /** Starts every id in the list: ids are unique in the window, and several tabs can show Settings. */
   protected readonly id = `ori-translation-${nextId++}`;
   protected readonly actions = LANGUAGE_ACTIONS;
-  protected readonly privateNote = PRIVATE_NOTE;
 
   private readonly format = (bytes: number): string => this.bytes.transform(bytes);
-  protected readonly canChange = computed(() => this.state.languages().canChange);
+  private readonly canChange = computed(() => this.state.languages().canChange);
+  /** Why this window cannot change the languages, in place of their buttons: it is private, or Oriel saves nothing. */
+  protected readonly note = computed(() =>
+    lockedNote(this.canChange(), this.state.window().private),
+  );
   protected readonly languages = computed(() =>
     languagesView(this.state.languages(), languageName, this.format),
   );
@@ -98,8 +98,22 @@ export class TranslationLanguages {
       previous ? languagesNews(previous.source, now, languageName) : '',
   });
 
-  /** "Always translate" for each language whose request is on its way, by code. */
-  private readonly asked = signal<ReadonlyMap<string, Asked>>(new Map());
+  /** Main's "Always translate" for each language. A download that moves on changes none of it. */
+  private readonly alwaysOfMain = computed(() => alwaysChoices(this.state.languages()), {
+    equal: sameChoices,
+  });
+  /**
+   * The checkboxes' model, one field for each language: it follows main's choices, and holds the person's while it
+   * is on its way there. Where the window cannot change the languages, every checkbox shows main's choice and is
+   * unavailable.
+   */
+  private readonly always = linkedSignal<AlwaysChoices>(() => this.alwaysOfMain());
+  protected readonly alwaysForm = form(this.always, (path) => {
+    disabled(path, { when: () => !this.canChange() });
+  });
+
+  /** The newest request about each language's "Always translate", by code: the one whose answer counts. */
+  private readonly turns = signal<ReadonlyMap<string, number>>(new Map());
 
   /** Starts the ids of a language's row. */
   protected prefixOf(view: LanguageView): string {
@@ -112,11 +126,6 @@ export class TranslationLanguages {
     return view.reason ? `${prefix}-state ${prefix}-reason` : `${prefix}-state`;
   }
 
-  /** What the checkbox shows: the person's click at once, then what the main process holds. */
-  protected alwaysOf(view: LanguageView): boolean {
-    return this.asked().get(view.from)?.always ?? view.always;
-  }
-
   protected act(action: LanguageActionId, view: LanguageView): void {
     if (action === 'remove') {
       void this.remove(view);
@@ -127,15 +136,16 @@ export class TranslationLanguages {
   }
 
   /**
-   * Asks the main process to translate a language by itself, or no longer. The checkbox shows the click until the
-   * main process has answered, and then what it holds, which a refusal leaves as it was.
+   * Asks the main process to translate a language by itself, or no longer. The checkbox's field holds the click
+   * until the main process has answered, and then what the main process holds: its new choice, or the old one
+   * after a refusal, which a notice also says. The site-information popup's choices work the same way.
    */
   protected async setAlways(view: LanguageView, always: boolean): Promise<void> {
     const { from } = view;
     const turn = nextTurn++;
-    this.asked.update((asked) => new Map(asked).set(from, { always, turn }));
-    // The answer may come before the click is drawn. Were the checkbox told the old value then, it would take it
-    // for no change, and keep the click: it goes back to the main process's value only once the click is drawn.
+    this.turns.update((turns) => new Map(turns).set(from, turn));
+    // Signal Forms gives a control a value only when it differs from the one it gave it last, and the checkbox
+    // made the click itself. Main's choice goes back once the click is drawn, even if the answer comes first.
     const drawn = new Promise<void>((resolve) => {
       afterNextRender(() => resolve(), { injector: this.injector });
     });
@@ -145,15 +155,12 @@ export class TranslationLanguages {
       this.notifier.show({ message: alwaysRefused(view.name) });
     }
     await drawn;
-    this.asked.update((asked) => {
-      // A later click about the same language is still on its way: its answer says what the checkbox shows.
-      if (asked.get(from)?.turn !== turn) {
-        return asked;
-      }
-      const left = new Map(asked);
-      left.delete(from);
-      return left;
-    });
+    // A later click about the same language is still on its way: its answer says what the checkbox shows.
+    if (this.turns().get(from) !== turn) {
+      return;
+    }
+    const held = this.alwaysOfMain()[from] ?? false;
+    this.always.update((choices) => ({ ...choices, [from]: held }));
   }
 
   /** Remove deletes files that take a while to fetch again: it asks first. */
