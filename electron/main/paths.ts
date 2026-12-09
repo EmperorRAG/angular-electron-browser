@@ -8,7 +8,8 @@ export const PRELOAD_PATH = path.join(__dirname, 'preload.js');
 export const AI_HOST_PATH = path.join(__dirname, 'ai-host.js');
 /**
  * Folder the translation engine's view is served from at `oriel://engines/`, beside the UI build: its page,
- * engine.js, and Mozilla's script and binary (`tools/electron-build.mjs`, `copyEngines`).
+ * engine.js, and Mozilla's script and binary (`tools/electron-build.mjs`, `copyEngines`). The picture reader's
+ * view is served from it too, at `oriel://reader/`: its page, reader.js, and ONNX Runtime's script and binary.
  */
 export const ENGINES_ROOT = path.join(__dirname, '..', 'engines');
 /** The engine view's preload, which passes the port main hands it to the page. */
@@ -17,6 +18,11 @@ export const ENGINE_PRELOAD_PATH = path.join(__dirname, 'engine-preload.js');
 export const PAGE_SCRIPT_PATH = path.join(__dirname, 'page-script.js');
 /** Bergamot's binary. It is never served: main reads it, checks its pin and sends its bytes to the view. */
 export const ENGINE_BINARY_PATH = path.join(ENGINES_ROOT, 'bergamot-translator.wasm');
+/**
+ * ONNX Runtime's binary, which the picture reader runs on (`tools/ort-files.mjs`). It is never served either:
+ * main reads it, checks its pin and sends its bytes to the reader's view.
+ */
+export const READER_BINARY_PATH = path.join(ENGINES_ROOT, 'ort.wasm');
 /**
  * The list of the models that came with this copy of Oriel. `tools/package.mjs --models` writes it into the
  * archive, beside main.js, where Electron's check of the archive covers it. A package without models has none.
