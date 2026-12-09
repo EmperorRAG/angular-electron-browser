@@ -74,7 +74,7 @@ interface Taps {
 }
 
 /**
- * Bilinear weights from `inSize` pixels to `outSize`, made as Pillow makes them (the filter widens as the
+ * Bilinear weights that make `inSize` pixels `outSize`, made as Pillow makes them (the filter widens as the
  * picture shrinks, so a smaller picture is an average and not a sample): the text reader was trained on
  * pictures that Pillow made smaller.
  */
