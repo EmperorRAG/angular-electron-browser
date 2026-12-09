@@ -93,8 +93,9 @@ export const isAutoPick = (model: OfferedModel): boolean => model.pick !== 'chos
 const GIB = 1024 ** 3;
 
 /**
- * Largest first. Both are Google's own 4-bit files of Gemma 4, under the Apache License 2.0, and neither asks
- * for an account.
+ * Largest first. E4B and E2B are Google's own 4-bit files of Gemma 4. E4B Heretic is a copy of E4B that somebody
+ * else changed: it is the person's alone to pick, and its entry says what it is and who made it. All three are
+ * under the Apache License 2.0, and none asks for an account.
  *
  * The memory a model needs is counted against what the system reports, which is less than what the computer
  * was sold with: firmware and built-in graphics keep some back. A computer sold with 16 GB reports between 13.9
@@ -113,6 +114,22 @@ export const CATALOGUE: readonly CatalogueModel[] = [
     minMemoryBytes: 13 * GIB,
     format: 'gemma4',
     contextTokens: 8192,
+  },
+  {
+    id: 'gemma-4-e4b-heretic',
+    name: 'E4B Heretic',
+    publisher: 'igorls',
+    licence: 'Apache License 2.0',
+    file: 'gemma-4-E4B-it-qat-q4_0-unquantized-heretic-Q4_0.gguf',
+    sizeBytes: 5_154_939_200,
+    sha256: '53c0148162ad198784ddf49caa7b1f4497085429b86482143bf898daf4f80050',
+    url: 'https://huggingface.co/igorls/gemma-4-E4B-it-qat-q4_0-unquantized-heretic-GGUF/resolve/ec364adda837e01d00a125afc6014c1fc98af1e4/gemma-4-E4B-it-qat-q4_0-unquantized-heretic-Q4_0.gguf',
+    // As much as the model it was made from: its file is as long, to within 2,080 bytes.
+    minMemoryBytes: 13 * GIB,
+    format: 'gemma4',
+    contextTokens: 8192,
+    pick: 'chosen',
+    note: 'A changed copy of Google’s Gemma 4 E4B. The tool Heretic took out its refusals, so it answers what the original declines. Made by igorls, not by Google or by Oriel.',
   },
   {
     id: 'gemma-4-e2b',

@@ -7,6 +7,7 @@
     "file": "stories260K.gguf",
     "minMemoryBytes": 1,
     "format": "plain",
-    "contextTokens": 2048
+    "contextTokens": 2048,
+    "note": "A model of 260 thousand weights that writes short stories for children. It is here for Oriel’s tests."
   }
 ]

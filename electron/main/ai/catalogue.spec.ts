@@ -93,6 +93,36 @@ describe('the catalogue', () => {
       expect(entry.minMemoryBytes, entry.id).toBeGreaterThan(entry.sizeBytes);
     }
   });
+
+  it('leaves a copy that somebody changed to the person alone, and says of it what it is and whose', () => {
+    const changed = CATALOGUE.filter((entry) => entry.publisher !== 'Google');
+    expect(changed.map((entry) => entry.id)).toEqual(['gemma-4-e4b-heretic']);
+    for (const entry of changed) {
+      expect(isAutoPick(entry), entry.id).toBe(false);
+      expect(entry.note, entry.id).toMatch(/^A changed copy of /);
+      expect(entry.note, entry.id).toContain(
+        `Made by ${entry.publisher}, not by Google or by Oriel.`,
+      );
+      // Its name is its own: nobody reads it as the model it was made from.
+      expect(entry.name, entry.id).not.toMatch(/gemma/i);
+    }
+    // What its first maker gives is what its name says: Oriel may pick it, and there is nothing to say of it.
+    const own = CATALOGUE.filter((entry) => entry.publisher === 'Google');
+    expect(own.map((entry) => entry.id)).toEqual(['gemma-4-e4b', 'gemma-4-e2b']);
+    for (const entry of own) {
+      expect(isAutoPick(entry), entry.id).toBe(true);
+      expect(entry.note, entry.id).toBeUndefined();
+    }
+  });
+
+  it('puts the changed copy after the model it was made from, and asks as much memory for it', () => {
+    const ids = CATALOGUE.map((entry) => entry.id);
+    expect(ids.indexOf('gemma-4-e4b-heretic')).toBe(ids.indexOf('gemma-4-e4b') + 1);
+    const [first, copy] = CATALOGUE.slice(ids.indexOf('gemma-4-e4b'));
+    expect(copy?.minMemoryBytes).toBe(first?.minMemoryBytes);
+    expect(copy?.format).toBe(first?.format);
+    expect(copy?.contextTokens).toBe(first?.contextTokens);
+  });
 });
 
 describe('offeredModels', () => {
@@ -195,6 +225,20 @@ describe('pickModel', () => {
     expect(picked(8 * GIB)).toBe('gemma-4-e2b');
     expect(picked(7.2 * GIB)).toBe('gemma-4-e2b');
     expect(picked(4 * GIB)).toBeUndefined();
+  });
+
+  it('offers the changed copy to a computer with room for it, and picks it for none', () => {
+    const offered = (memory: number): string[] => offeredModels(memory).map((entry) => entry.id);
+    expect(offered(16 * GIB)).toEqual(['gemma-4-e4b', 'gemma-4-e4b-heretic', 'gemma-4-e2b']);
+    expect(offered(13 * GIB - 1)).toEqual(['gemma-4-e2b']);
+    expect(offered(8 * GIB)).toEqual(['gemma-4-e2b']);
+    for (const memory of [4, 7, 7.2, 8, 12.9, 13, 13.9, 16, 24, 32, 48, 64, 128, 512]) {
+      expect(picked(memory * GIB), `${memory} GiB`).not.toBe('gemma-4-e4b-heretic');
+    }
+    // Not even where nothing else is left to pick.
+    const alone = CATALOGUE.filter((entry) => entry.id === 'gemma-4-e4b-heretic');
+    expect(offeredModels(48 * GIB, alone)).toEqual(alone);
+    expect(picked(48 * GIB, alone)).toBeUndefined();
   });
 });
 

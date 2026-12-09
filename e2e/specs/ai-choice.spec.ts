@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { totalmem } from 'node:os';
 import path from 'node:path';
 import {
   AI,
@@ -215,5 +216,86 @@ test.describe('the choice of a model', () => {
       });
     });
     expect(saved()).toBe('');
+  });
+});
+
+/**
+ * Oriel's own catalogue, which an Oriel that is given none of the tests' reads. Nothing is fetched here: no
+ * download is asked for. Which of its models a computer is offered goes by the memory the system reports, and
+ * the copy that somebody changed is as large as the model it was made from.
+ */
+const HERETIC = 'gemma-4-e4b-heretic';
+const HERETIC_NOTE =
+  'A changed copy of Google’s Gemma 4 E4B. The tool Heretic took out its refusals, so it answers what the original declines. Made by igorls, not by Google or by Oriel.';
+const ROOM_FOR_E4B = 13 * 1024 ** 3;
+
+test.describe('the models Oriel is built with', () => {
+  test('list the copy that somebody changed after the model it was made from, say what it is, and leave it to the person', async ({
+    profile,
+  }) => {
+    test.skip(
+      totalmem() < ROOM_FOR_E4B,
+      'A computer with less memory is offered neither of the two.',
+    );
+
+    await runApp(profile, { ORIEL_AI_ENGINE: 'scripted' }, async (_app, ui) => {
+      const offered = await slice(ui, 'ai');
+      expect(offered.models.map(({ model }) => model.id)).toEqual([
+        'gemma-4-e4b',
+        HERETIC,
+        'gemma-4-e2b',
+      ]);
+      expect(offered.models.map(({ status }) => status.kind)).toEqual([
+        'absent',
+        'absent',
+        'absent',
+      ]);
+      expect(offered.models[1]?.model).toEqual({
+        id: HERETIC,
+        name: 'E4B Heretic',
+        publisher: 'igorls',
+        licence: 'Apache License 2.0',
+        sizeBytes: 5_154_939_200,
+        origin: 'fetched',
+        source: 'huggingface.co',
+        note: HERETIC_NOTE,
+      });
+      // Oriel's pick is Google's own model, and nothing of the other is said for the two that are Google's.
+      expect(offered).toMatchObject({ chosen: null, picked: 'gemma-4-e4b', active: 'gemma-4-e4b' });
+      expect(offered.models[0]?.model.note).toBeNull();
+      expect(offered.models[2]?.model.note).toBeNull();
+
+      // Settings says with it what it is, where a screen reader hears it with the choice.
+      await invoke(ui, 'settings:set', { onDeviceAi: true });
+      await invoke(ui, 'tab:new', { url: 'oriel://settings/ai' });
+      const section = ui.getByRole('group', { name: 'On-device AI', exact: true });
+      const models = section.getByRole('radiogroup', { name: 'Model' });
+      const radios = models.getByRole('radio');
+      await expect(radios).toHaveCount(4);
+      for (const [at, name] of [
+        'Chosen by Oriel',
+        'Gemma 4 E4B',
+        'E4B Heretic',
+        'Gemma 4 E2B',
+      ].entries()) {
+        await expect(radios.nth(at)).toHaveAccessibleName(name);
+      }
+      const changed = models.getByRole('radio', { name: 'E4B Heretic', exact: true });
+      await expect(changed).not.toBeChecked();
+      await expect(changed).toHaveAccessibleDescription(
+        /A changed copy of Google’s Gemma 4 E4B\..*Made by igorls, not by Google or by Oriel\./,
+      );
+      await expect(models.getByRole('radio', { name: 'Chosen by Oriel' })).toBeChecked();
+      await expect(section.getByText(HERETIC_NOTE)).toBeVisible();
+
+      // It is in use once the person chooses it, and only then. Its file is not here: no site is answered.
+      await changed.check();
+      await expect.poll(() => inUse(ui)).toEqual({ chosen: HERETIC, active: HERETIC });
+      expect((await slice(ui, 'settings')).aiModel).toBe(HERETIC);
+      expect(await statusOf(ui, HERETIC)).toEqual({ kind: 'absent' });
+
+      await models.getByRole('radio', { name: 'Chosen by Oriel' }).check();
+      await expect.poll(() => inUse(ui)).toEqual({ chosen: null, active: 'gemma-4-e4b' });
+    });
   });
 });

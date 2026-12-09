@@ -1,4 +1,4 @@
-Gemma 4 is a family of language models that Google makes and gives under the Apache License, Version 2.0. Oriel does not come with one: when you ask for the model in Settings, Oriel fetches Google's own file of Gemma 4 E4B or Gemma 4 E2B, whichever this computer has the memory for, from Google's repository on Hugging Face (https://huggingface.co/google). The text of the licence follows.
+Gemma 4 is a family of language models that Google makes and gives under the Apache License, Version 2.0. Oriel does not come with one: when you ask for a model in Settings, Oriel fetches Google's own file of Gemma 4 E4B or of Gemma 4 E2B from Google's repository on Hugging Face (https://huggingface.co/google). Which of the two is yours to choose there; until you do, Oriel takes the larger one this computer has the memory for. The text of the licence follows.
 
 
                                  Apache License

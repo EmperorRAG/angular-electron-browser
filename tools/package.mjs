@@ -34,7 +34,10 @@
 //
 // Models. `--models <folder>` names a folder with the .gguf files and a `models.json` that lists them: for each,
 // `id`, `name`, `publisher`, `licence`, `file`, `minMemoryBytes`, `format` (how its conversations are written:
-// `gemma4`, `chatml` or `plain`) and `contextTokens`. Their sizes and SHA-256s are measured here and written into the archive
+// `gemma4`, `chatml` or `plain`) and `contextTokens`. An entry may also say `pick` (`chosen`: the model is the
+// person's alone to choose in Settings, and Oriel never takes it by itself; `auto`, which is the same as saying
+// nothing: Oriel may) and `note` (a sentence or two that Settings shows with the model: what a person should
+// know of it before they choose it). Their sizes and SHA-256s are measured here and written into the archive
 // (electron/ai-models.json); the files go beside it, in <resources>/models, with any LICENSE, NOTICE or COPYING
 // file of the folder. A computer with room for one of them is offered it before any model it would have to
 // fetch, and the app hashes the file before the engine reads it. Shipping a model is distributing it: its
@@ -160,8 +163,14 @@ const MODEL_FIELDS = [
   'format',
   'contextTokens',
 ];
+/** What an entry may say besides, and need not: who may pick the model, and what a person should know of it. */
+const MODEL_OPTIONAL_FIELDS = ['pick', 'note'];
 /** The formats the engine can write a conversation in: CHAT_FORMATS of electron/main/ai/catalogue.ts. */
 const CHAT_FORMATS = ['gemma4', 'chatml', 'plain'];
+/** Who may make a model the computer's own: MODEL_PICKS of electron/main/ai/catalogue.ts. */
+const MODEL_PICKS = ['auto', 'chosen'];
+/** The longest note: MAX_NOTE_LENGTH of electron/main/ai/catalogue.ts. */
+const MAX_NOTE_LENGTH = 400;
 const MAX_MODELS = 16;
 /** The list of the models inside the archive: the app reads it there (electron/main/paths.ts). */
 const MODELS_LIST = 'electron/ai-models.json';
@@ -404,10 +413,10 @@ function modelProblems(entry) {
   if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
     return ['is not an object'];
   }
-  const isText = (value) =>
+  const isText = (value, most = 200) =>
     typeof value === 'string' &&
     value.trim() !== '' &&
-    value.length <= 200 &&
+    value.length <= most &&
     !/[\u0000-\u001f\u007f]/.test(value);
   const isCount = (value, least, most = Number.MAX_SAFE_INTEGER) =>
     Number.isSafeInteger(value) && value >= least && value <= most;
@@ -429,11 +438,23 @@ function modelProblems(entry) {
     format: [CHAT_FORMATS.includes(entry.format), `one of ${CHAT_FORMATS.join(', ')}`],
     contextTokens: [isCount(entry.contextTokens, 1, 1 << 20), 'a whole number from 1 to 1048576'],
   };
-  const unknown = Object.keys(entry).filter((key) => !MODEL_FIELDS.includes(key));
+  const optional = {
+    pick: [MODEL_PICKS.includes(entry.pick), `one of ${MODEL_PICKS.join(', ')}`],
+    note: [
+      isText(entry.note, MAX_NOTE_LENGTH),
+      `a sentence or two of text, ${MAX_NOTE_LENGTH} characters at most`,
+    ],
+  };
+  const unknown = Object.keys(entry).filter(
+    (key) => !MODEL_FIELDS.includes(key) && !MODEL_OPTIONAL_FIELDS.includes(key),
+  );
   return [
     ...MODEL_FIELDS.filter((field) => !rules[field][0]).map(
       (field) => `\`${field}\` must be ${rules[field][1]}`,
     ),
+    ...MODEL_OPTIONAL_FIELDS.filter(
+      (field) => Object.hasOwn(entry, field) && !optional[field][0],
+    ).map((field) => `\`${field}\`, when an entry has it, must be ${optional[field][1]}`),
     ...(unknown.length ? [`has fields the list does not know (${unknown.join(', ')})`] : []),
   ];
 }
@@ -487,6 +508,9 @@ function readModels(folder) {
       minMemoryBytes: entry.minMemoryBytes,
       format: entry.format,
       contextTokens: entry.contextTokens,
+      // Only what an entry says: one that names nobody is a model Oriel may pick, as the app reads it.
+      ...(entry.pick === 'chosen' ? { pick: entry.pick } : {}),
+      ...(Object.hasOwn(entry, 'note') ? { note: entry.note } : {}),
     };
   });
   const notices = fs
@@ -494,7 +518,10 @@ function readModels(folder) {
     .filter((entry) => entry.isFile() && NOTICE_NAME.test(entry.name))
     .map((entry) => entry.name)
     .sort();
-  return { folder, models, notices };
+  // The models the list leaves to the person alone, as the list itself says it. The packaged app's start is
+  // held to this, and not to what was written into the archive from it: so the writing is checked too.
+  const chosen = entries.filter((entry) => entry.pick === 'chosen').map((entry) => entry.id);
+  return { folder, models, notices, chosen };
 }
 
 /**
@@ -666,8 +693,11 @@ function stageLicences(packages, shipped) {
           'the text of its licence.',
       );
     }
+    // A model of the catalogue that also came with the package is listed once, as Settings lists it once: with
+    // the text that came with its file.
+    const here = new Set(shipped.models.map((model) => model.name));
     groups.model = [
-      ...(groups.model ?? []),
+      ...(groups.model ?? []).filter((entry) => !here.has(entry.name)),
       ...shipped.models.map((model) => ({
         name: model.name,
         version: '',
@@ -1185,8 +1215,9 @@ function iconProblem(icon) {
 
 /**
  * What is wrong with what the app said of its models, or nothing. It must have taken every model of the list,
- * and when this computer has the memory for one of them, that one must be offered, with its file hashed and
- * found to be the listed one, and the AI host's engine must have read it (`loaded`: the model it said so of).
+ * and when this computer has the memory for one of them that Oriel may pick by itself, that one must be the
+ * model in use, with its file hashed and found to be the listed one, and the AI host's engine must have read it
+ * (`loaded`: the model it said so of).
  */
 function modelsProblem([, count, id, state], loaded, shipped) {
   const given = shipped?.models ?? [];
@@ -1196,15 +1227,22 @@ function modelsProblem([, count, id, state], loaded, shipped) {
       'in electron/main/ai/catalogue.ts (readShipped)'
     );
   }
-  // The first with room, as pickModel has it. The app counts the same memory.
-  const offered = given.find((model) => os.totalmem() >= model.minMemoryBytes);
+  // The first with room that Oriel may pick by itself, as pickModel has it: a model that is the person's alone
+  // to choose is listed, and is nobody's until they choose it. The app counts the same memory.
+  const chosen = shipped?.chosen ?? [];
+  const offered = given.find(
+    (model) => !chosen.includes(model.id) && os.totalmem() >= model.minMemoryBytes,
+  );
   if (offered && (id !== offered.id || state !== 'ready')) {
     return id === offered.id
       ? `the file of ${id} is ${state}, not ready`
       : `this computer should be offered ${offered.id}, and was offered ${id ?? 'none of the models'}`;
   }
   if (!offered && id) {
-    return `this computer has too little memory for any of the models, and was offered ${id}`;
+    return (
+      "none of the models is this computer's unasked (too little memory for it, or the person's alone to " +
+      `choose), and the app took ${id}`
+    );
   }
   if (offered && loaded !== offered.id) {
     return (

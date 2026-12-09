@@ -189,7 +189,7 @@ It prints `check-chunks: ori-history-page is in main-….js, which the app start
 
 `dist/licences/credits.json` is that copy's pin: its size and its SHA-256, as `{"bytes":5598557,"sha256":"…"}`. The main process gives a tab the document only while it is a plain file of that size and with that hash (`electron/main/licences/credits.ts`). It looks anew each time it is asked: when the Licences page asks whether there are credits to offer, and at each press on its button. That takes a few milliseconds. A document that is not the pinned one is not offered, and one line on the error stream says so, without a path. A checkout has the three files together in `dist/licences/`; a package keeps the list and the pin inside its archive and the document beside it (Packaging, below).
 
-**Notices.** `tools/notices/` holds the licence texts that no package brings: llama.cpp's (the library's compiled files carry none), Material Symbols', Gemma 4's, and `@reflink/reflink`'s (the package declares MIT and has no licence file; the notice says so, then gives the MIT licence's standard wording). `NOTICES` at the top of the script pins each to what it was written for: a package's name and version, llama.cpp's tag, or a model's id and SHA-256. An upgrade of one stops the build until someone has read the notice again and moved the pin; so does a notice that is not used, or one for a package that brings a licence file of its own now.
+**Notices.** `tools/notices/` holds the licence texts that no package brings: llama.cpp's (the library's compiled files carry none), Material Symbols', Gemma 4's, E4B Heretic's (a copy of Gemma 4 E4B that somebody else changed: its notice says what was changed and by whom, then gives the licence), and `@reflink/reflink`'s (the package declares MIT and has no licence file; the notice says so, then gives the MIT licence's standard wording). `NOTICES` at the top of the script pins each to what it was written for: a package's name and version, llama.cpp's tag, or a model's id and SHA-256. An upgrade of one stops the build until someone has read the notice again and moved the pin; so does a notice that is not used, or one for a package that brings a licence file of its own now.
 
 **The build stops** for a part without a licence text, and for a list the main process would not read: the limits are `LICENCE_LIMITS` in `electron/main/licences/licences.ts` and `MAX_LICENCE_TEXT_LENGTH` in the contract, and `licences.spec.mjs` holds the tool to them. Without Electron's binary (`node_modules/electron/dist`, as in CI's job of builds and checks) it writes the list without the credits and their pin, and says so. It ends with one line: `Licences: 122 parts in 6 groups, and Chromium's credits (498 projects).`
 
@@ -262,16 +262,39 @@ Electron's check of the archive does not reach what lies beside it. So a package
     "file": "stories260K.gguf",
     "minMemoryBytes": 1,
     "format": "plain",
-    "contextTokens": 2048
+    "contextTokens": 2048,
+    "note": "A model of 260 thousand weights that writes short stories for children. It is here for Oriel’s tests."
   }
 ]
 ```
 
-- Every field is needed and no other is taken. `format` says how the model's conversations are written out: `gemma4` for a Gemma 4 model, `chatml` for a model that was taught ChatML's turns, `plain` for a model that was taught no turns of its own. `minMemoryBytes` is the memory a computer must report to be offered the model.
+- Every field but `note` and `pick` is needed, and no other is taken. `format` says how the model's conversations are written out: `gemma4` for a Gemma 4 model, `chatml` for a model that was taught ChatML's turns, `plain` for a model that was taught no turns of its own. `minMemoryBytes` is the memory a computer must report to be offered the model.
+- `note` is a sentence or two that Settings shows with the model: what a person should know of it before they choose it, 400 characters at most. `"pick": "chosen"` leaves a model to the person alone: it is listed, ready without a download, and Oriel never takes it by itself. A model that does not say (or says `"auto"`) is one Oriel may pick.
 - The script measures each file's size and SHA-256 and writes the list into the archive (`electron/ai-models.json`). The files go beside the archive, in `<resources>/models/`, with any `LICENSE`, `NOTICE` or `COPYING` file of the folder. Each model also gets a part in the last group of the list of licences inside the archive, with the text of those files: a folder without any stops the packaging.
-- Only a packaged Oriel reads that list. It offers a computer the first listed model it has the memory for, before any model it would have to fetch, and hashes the file before the engine may read it. A file that is missing or not the listed one is never loaded: Settings says the model stopped working, and nothing is fetched in its place.
-- With models, the start in step 5 must also say that the app took every listed model and, where the computer has the memory for one, that its file was found and is the listed one: `oriel:smoke:models 1 stories-260k ready`. Then the AI host's engine must have read that file and hold the model in memory: `oriel:smoke:model-ok stories-260k`. The host is a process of its own, and on a Mac it answers to the system for itself, so main's finding the file does not say that the host can read it. Together they prove the file's way into the app and into the engine, not that the engine answers with the model: `e2e/specs/ai-engine.spec.ts` runs one.
+- Only a packaged Oriel reads that list. It offers a computer every listed model it has the memory for, before the models it would have to fetch, and answers with the first of them that it may pick by itself, unless the person chose another. It hashes a file before the engine may read it. A file that is missing or not the listed one is never loaded: Settings says the model stopped working, and nothing is fetched in its place.
+- With models, the start in step 5 must also say that the app took every listed model and, where the computer has the memory for one that Oriel may pick by itself, that its file was found and is the listed one: `oriel:smoke:models 1 stories-260k ready`. Then the AI host's engine must have read that file and hold the model in memory: `oriel:smoke:model-ok stories-260k`. The host is a process of its own, and on a Mac it answers to the system for itself, so main's finding the file does not say that the host can read it. Together they prove the file's way into the app and into the engine, not that the engine answers with the model: `e2e/specs/ai-engine.spec.ts` runs one.
 - Shipping a model is distributing it. Its licence says what has to go with it.
+
+A package that carries E4B Heretic takes a folder with igorls's file (the catalogue in `electron/main/ai/catalogue.ts` has its address, its size and its SHA-256), a copy of `tools/notices/gemma-heretic.txt` named `NOTICE.txt`, and this list. The id is the catalogue's, so Settings lists the model once, as the one that came with Oriel:
+
+```json
+[
+  {
+    "id": "gemma-4-e4b-heretic",
+    "name": "E4B Heretic",
+    "publisher": "igorls",
+    "licence": "Apache License 2.0",
+    "file": "gemma-4-E4B-it-qat-q4_0-unquantized-heretic-Q4_0.gguf",
+    "minMemoryBytes": 13958643712,
+    "format": "gemma4",
+    "contextTokens": 8192,
+    "pick": "chosen",
+    "note": "A changed copy of Google’s Gemma 4 E4B. The tool Heretic took out its refusals, so it answers what the original declines. Made by igorls, not by Google or by Oriel."
+  }
+]
+```
+
+With `"pick": "chosen"` the model is there for the person to choose. Without that line, it is what such a package's Oriel answers every allowed site with, on a computer with the memory for it, unasked.
 
 The bundle id is `io.github.emperorrag.oriel`. The Windows company name is a placeholder at the top of the script. The icon is the one `npm run app-icon` drew (Application icon, below). On macOS the packager looks first for an icon made with Apple's Icon Composer and warns when there is none; Oriel has none, and the script does not pass that one warning on.
 

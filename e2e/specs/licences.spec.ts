@@ -36,11 +36,11 @@ const installed = (name: string): string => versionOf(path.join('node_modules', 
 /** The page in the tab on show. A page in a background tab stays in the document, hidden and inert. */
 const licencesPage = (ui: Page) => ui.locator('main:not([hidden]) ori-licences-page');
 
-/** A group of the page, by its heading. */
+/** A group of the page, by its whole heading: "The language model" is not "The language model’s engine". */
 const group = (ui: Page, title: string) =>
   licencesPage(ui)
     .locator('section')
-    .filter({ has: ui.getByRole('heading', { name: title }) });
+    .filter({ has: ui.getByRole('heading', { name: title, exact: true }) });
 
 /** The parts a group lists: each part's name, then its version and licence. */
 const partsOf = (ui: Page, title: string): Promise<string[][]> =>
@@ -118,9 +118,31 @@ test.describe('the Licences page', () => {
     const engine = await partsOf(ui, 'The language model’s engine');
     expect(engine[0]?.[0]).toBe('llama.cpp');
     expect(engine).toContainEqual(['node-llama-cpp', `${installed('node-llama-cpp')}, MIT`]);
-    expect((await partsOf(ui, 'The language model')).map(([name]) => name)).toContain(
-      'Gemma 4 E4B',
-    );
+    // The catalogue's models, in its order: the copy that somebody changed is listed under its own name.
+    expect(await partsOf(ui, 'The language model')).toEqual([
+      ['Gemma 4 E4B', 'Apache-2.0'],
+      ['E4B Heretic', 'Apache-2.0'],
+      ['Gemma 4 E2B', 'Apache-2.0'],
+    ]);
+  });
+
+  test('says of the copy that somebody changed what was changed and by whom, before its licence', async ({
+    ui,
+  }) => {
+    await invoke(ui, 'tab:new', { url: LICENCES_URL });
+
+    await part(ui, 'E4B Heretic').click();
+
+    const region = ui.getByRole('region', { name: /^E4B Heretic/ });
+    await expect(region.locator('.licences__text')).toContainText('Apache License');
+    const text = (await region.locator('.licences__text').textContent()) ?? '';
+    expect(text.startsWith('E4B Heretic is a changed copy of Gemma 4 E4B')).toBe(true);
+    expect(text).toContain('Google did not make this copy, and neither did Oriel: igorls made it');
+    expect(text).toContain('the tool Heretic took out its refusals');
+    expect(text).toContain('Gemma is a trademark of Google LLC.');
+    // The notice comes first, and the whole licence after it.
+    expect(text.indexOf('TERMS AND CONDITIONS FOR USE')).toBeGreaterThan(text.indexOf('trademark'));
+    expect(text).toContain('END OF TERMS AND CONDITIONS');
   });
 
   test('opens a part to the text of its licence', async ({ ui }) => {
