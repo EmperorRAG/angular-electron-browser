@@ -108,6 +108,7 @@ export class TranslateAction {
       tabId: this.tab().id,
       translation: this.tab().translation,
       languages: this.state.languages(),
+      privateWindow: this.state.window().private,
       bytes: (bytes) => this.bytes.transform(bytes),
     }),
   );

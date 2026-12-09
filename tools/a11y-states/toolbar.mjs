@@ -247,6 +247,49 @@ export const STATES = [
     proof: `${TRANSLATE_POPUP} >> role=button[name="Translate from Japanese"]`,
   },
   {
+    // Oriel keeps nothing on disk, in a window that is not private: no control, and focus on the heading.
+    name: 'translate popup, offered, the language is not here, Oriel cannot save files',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      translatePopup(
+        page,
+        mock,
+        { phase: 'offered' },
+        { german: { files: { kind: 'absent' } }, canChange: false },
+      ),
+    proof: `${TRANSLATE_POPUP} >> text=Oriel cannot save files now, so it downloads nothing.`,
+  },
+  {
+    // A download that may not be fetched again: no "Try again".
+    name: 'translate popup, failed: files, private window',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => {
+      await makePrivate(mock);
+      await translatePopup(
+        page,
+        mock,
+        { phase: 'failed', problem: 'files' },
+        { german: { files: { kind: 'absent' } }, canChange: false },
+      );
+    },
+    proof: `${TRANSLATE_POPUP} >> text=German is not on this computer. A private window downloads nothing.`,
+  },
+  {
+    // No language is here, and a private window fetches none: the popup says so, and offers nothing.
+    name: 'translate popup, opened by its command, no language here, private window',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => {
+      await makePrivate(mock);
+      await translating(
+        mock,
+        { phase: 'none', from: null },
+        { german: { files: { kind: 'absent' } }, canChange: false },
+      );
+      await mock.emit('command', { id: 'page.translate', from: 'ui' });
+    },
+    proof: `${TRANSLATE_POPUP} >> text=None of the languages Oriel translates is on this computer.`,
+  },
+  {
     name: 'bookmark added',
     skip: OVER_WEB_PAGE,
     steps: async (page, mock) => {
