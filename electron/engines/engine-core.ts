@@ -6,12 +6,7 @@
  * A failure is answered with what failed, the batch's id and the pair, and never with a text: neither of a
  * page nor of the engine. Nothing here logs.
  */
-import {
-  type FromEngine,
-  isToEngine,
-  maxAnswerLength,
-  type ToEngine,
-} from './engine-protocol';
+import { type FromEngine, isToEngine, maxAnswerLength, type ToEngine } from './engine-protocol';
 
 /** What the page's document says it is, in `data-state`: the tests read it. */
 export type EngineState = 'starting' | 'ready' | 'failed';
@@ -76,8 +71,11 @@ export function createEngineCore(deps: EngineCoreDeps): EngineCore {
     line = line.then(work).catch(() => undefined);
   };
 
-  const failed = (what: 'start' | 'load' | 'translate', id: number | null, pair: string | null): void =>
-    deps.post({ type: 'failed', what, id, pair });
+  const failed = (
+    what: 'start' | 'load' | 'translate',
+    id: number | null,
+    pair: string | null,
+  ): void => deps.post({ type: 'failed', what, id, pair });
 
   function start(wasm: Uint8Array | null): void {
     if (phase !== 'idle') {

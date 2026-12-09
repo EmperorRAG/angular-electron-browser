@@ -12,7 +12,12 @@ const LOAD: ToEngine = {
   lex: bytes(4),
   vocab: bytes(2),
 };
-const translate = (id: number, texts: readonly string[], html = false, pair = 'de-en'): ToEngine => ({
+const translate = (
+  id: number,
+  texts: readonly string[],
+  html = false,
+  pair = 'de-en',
+): ToEngine => ({
   type: 'translate',
   id,
   pair,
@@ -67,7 +72,10 @@ describe('the engine page’s core', () => {
       { type: 'start', wasm: null, extra: 1 },
       { ...LOAD, pair: 'ja-en' },
       { ...translate(1, ['a']), id: -1 },
-      translate(1, Array.from({ length: MAX_BATCH_TEXTS + 1 }, () => 'a')),
+      translate(
+        1,
+        Array.from({ length: MAX_BATCH_TEXTS + 1 }, () => 'a'),
+      ),
       { type: 'drop' },
       { type: 'ready' },
     ]) {
@@ -191,7 +199,12 @@ describe('the engine page’s core', () => {
     const { core, backend, posted } = setUp();
     core.heard({ type: 'start', wasm: bytes() });
     core.heard(translate(5, ['a'], false, 'ja-en'));
-    expect((await posted(2))[1]).toEqual({ type: 'failed', what: 'translate', id: 5, pair: 'ja-en' });
+    expect((await posted(2))[1]).toEqual({
+      type: 'failed',
+      what: 'translate',
+      id: 5,
+      pair: 'ja-en',
+    });
     expect(backend.translate).not.toHaveBeenCalled();
   });
 
@@ -209,12 +222,7 @@ describe('the engine page’s core', () => {
   });
 
   it('fails an answer that is not as many strings, each within its bound', async () => {
-    const answers: unknown[][] = [
-      ['A'],
-      ['A', 'B', 'C'],
-      ['A', 2],
-      ['A', 'x'.repeat(2 * 8 + 257)],
-    ];
+    const answers: unknown[][] = [['A'], ['A', 'B', 'C'], ['A', 2], ['A', 'x'.repeat(2 * 8 + 257)]];
     const backend = fakeBackend({
       translate: vi.fn(() => Promise.resolve(answers.shift() as readonly string[])),
     });
@@ -277,7 +285,12 @@ describe('the engine page’s core', () => {
     core.heard({ type: 'drop', pair: 'de-en' });
     core.heard({ type: 'drop', pair: 'ja-en' });
     core.heard(translate(6, ['a']));
-    expect((await posted(3))[2]).toEqual({ type: 'failed', what: 'translate', id: 6, pair: 'de-en' });
+    expect((await posted(3))[2]).toEqual({
+      type: 'failed',
+      what: 'translate',
+      id: 6,
+      pair: 'de-en',
+    });
     expect(backend.drop).toHaveBeenCalledTimes(1);
     expect(backend.drop).toHaveBeenCalledWith('de-en');
   });
