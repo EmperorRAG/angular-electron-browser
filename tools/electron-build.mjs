@@ -4,6 +4,7 @@
 //   electron/ai-host/main.ts            -> dist/electron/ai-host.js         (the utility process that runs the language model)
 //   electron/preload/engine-preload.ts  -> dist/electron/engine-preload.js  (the translation engine view's preload)
 //   electron/engines/engine-page.ts     -> dist/engines/engine.js           (the engine view's page, oriel://engines/)
+//   electron/engines/reader-page.ts     -> dist/engines/reader.js           (the picture reader's page, oriel://reader/)
 //   electron/page-script/page-script.ts -> dist/electron/page-script.js     (what main runs in a web page to translate it)
 //
 //   npm run build:electron                 production bundles
@@ -19,6 +20,9 @@
 // loaded by engine.html after Mozilla's script, and main runs the page script's text in a page's isolated world.
 // So the page script has no source map in a development build either: a line that names one would be part of
 // the text main runs.
+//
+// The reader's page is ONE module instead: reader.html loads it as one, and it imports ONNX Runtime's own file
+// (`./ort.js`, copied beside it, never bundled), which reads `import.meta.url` and so runs only as a module.
 //
 // The icon files that a run shows itself go beside the bundles, in dist/electron/icons/: the main process
 // finds them from where it runs (electron/main/windows/app-icon.ts says which run shows which). The engine
@@ -111,6 +115,14 @@ export function targets(dev = false) {
       ...script,
       entryPoints: ['electron/engines/engine-page.ts'],
       outfile: `${ENGINES_OUT}/engine.js`,
+    },
+    /** One module for a page: it imports ONNX Runtime's file from beside it, and bundles everything else. */
+    readerPage: {
+      ...script,
+      format: 'esm',
+      external: ['./ort.js'],
+      entryPoints: ['electron/engines/reader-page.ts'],
+      outfile: `${ENGINES_OUT}/reader.js`,
     },
     pageScript: {
       ...script,
