@@ -1,6 +1,6 @@
 # Oriel: what is left for you
 
-Written by Claude Code, last on 9 December 2026, with pull request #2. "I" is Claude and "you" are the owner. This file is your checklist. No build or gate reads it.
+Written by Claude Code, last on 9 December 2026, with pull request #3. "I" is Claude and "you" are the owner. This file is your checklist. No build or gate reads it.
 
 ## Where things stand
 
@@ -12,12 +12,18 @@ Written by Claude Code, last on 9 December 2026, with pull request #2. "I" is Cl
   - The nine faults of the library, each fixed in the library, with the app's way round it deleted.
   - The accessibility gates judge every text's contrast, also under Material's own boxes and below the fold of a page. Until now they passed over more than a third of the window UI's texts without a word (`tools/README.md`, "Contrast that axe leaves unjudged").
 - **GitHub** is set as section 1 of the old list asked. The ruleset `main` is active: a pull request and four checks are required (`Build, checks and unit tests`, `End to end (ubuntu-24.04)`, `End to end (macos-26)`, `End to end (windows-2025)`), and force pushes and deletions are blocked. Merged branches are deleted by themselves. Pull request #1 has its pictures and its notes.
-- **Next** is the plan you approved on 9 December: a model you choose and the Heretic build (pull request C), page translation (D) and picture translation (E). What waits behind it is in section 5.
+- **Pull request #3** (`feat/model-choice`, "C" in the plan of 9 December) holds the first part of that plan, which is what section 6 of this file's first list asked for:
+  - A choice of model in Settings, On-device AI: "Chosen by Oriel", or any model the computer has room for, each with its own Download and Remove.
+  - "Add a model file…": a GGUF file of your own. Oriel reads its header by rules of its own, asks you, copies the file and pins the copy.
+  - E4B Heretic: igorls's changed copy of Gemma 4 E4B, an entry that nobody gets unasked.
+  - The engine asks each model's own tokenizer about its turn markers before it answers with the model.
+  - A start, a load and an unload of the model each have a time to be done in, and Remove waits until the engine has let go of the file.
+- **Nothing else is started.** On 9 December you cut that day's plan to pull request C alone. Page translation (D) and picture translation (E) are planned, and wait with everything in section 5 until you ask.
 
 ## 1. Merge
 
 - [ ] **Pull request #2**, with "Create a merge commit": the branch holds three merges of helper branches, which "Rebase and merge" would take apart.
-- [ ] Later, in this order and the same way: C, D and E. Each holds the commits of the one before until that one is merged.
+- [ ] Then **pull request #3**, the same way. Until #2 is merged it shows #2's commits as well. Tell me when #2 is merged: `feat/model-choice` then takes `main` in.
 
 ## 2. Try it
 
@@ -40,6 +46,19 @@ Written by Claude Code, last on 9 December 2026, with pull request #2. "I" is Cl
   ```
 
   Then start Oriel and open Settings (Cmd+,). Under "On-device AI" the model reads "Download stopped." Press **Continue**: Oriel fetches the last 2 MiB from Hugging Face and checks the whole file. Then switch on "Let sites use an AI model on this computer", open `https://chrome.dev/web-ai-demos/prompt-api-playground/` and press **Allow** when Oriel asks. The copy is a clone, so it takes no extra space on the disk.
+- [ ] **New with pull request #3**, in Settings under "On-device AI". Until #3 is merged, run it from `feat/model-choice`.
+  - The choice "Model": "Chosen by Oriel" first, then every model this Mac has room for, each with its maker, licence, size and state.
+  - "Add a model file…": pick a `.gguf` file. Oriel says what it found in the file and asks before it copies anything. A file that is no model Oriel runs is refused, with the reason.
+  - **E4B Heretic without downloading 5.2 GB.** igorls's file is on this Mac too, and its SHA-256 is the pinned one. With Oriel closed:
+
+    ```bash
+    mkdir -p ~/Library/Application\ Support/Oriel/oriel/models
+    cp -c ~/.claude/projects/-Users-mjb-Projects-angular-electron-browser/handover/models/heretic-igorls/gemma-4-E4B-it-qat-q4_0-unquantized-heretic-Q4_0.gguf \
+          ~/Library/Application\ Support/Oriel/oriel/models/gemma-4-E4B-it-qat-q4_0-unquantized-heretic-Q4_0.gguf.part
+    truncate -s 5152842048 ~/Library/Application\ Support/Oriel/oriel/models/gemma-4-E4B-it-qat-q4_0-unquantized-heretic-Q4_0.gguf.part
+    ```
+
+    In Settings, "E4B Heretic" then reads "Download stopped." Press **Continue**, and choose it once it is ready. I ran this on 9 December in a profile of its own: the last 2 MiB came from igorls's repository, the whole file hashed to its pin, the model answered, and Remove deleted the file.
 
 ## 3. With you at the Mac
 
@@ -63,7 +82,7 @@ Each needs about ten minutes with the screen unlocked. I ask in the chat when I 
 
 In this order. Nothing of it is dropped.
 
-1. **The plan of 9 December:** pull request C (a list of models in Settings, "Add a model file…", the Heretic build as an entry nobody gets unasked), then D (page translation, with the model checking doubtful sentences), then E (text in pictures, Japanese first).
+1. **The rest of the plan of 9 December, when you ask for it:** D (page translation by a translation engine, with the model checking doubtful sentences), then E (text in pictures, Japanese first). Neither is started.
 2. **Forced colours and a virtual screen reader in the gates:** the same labels on every system, emulated forced colours with checks on focus rings and edges, and transcripts of what a screen reader would say, committed and compared. A pull request of its own.
 3. **The design-system page republished** from what `main` then holds. What changed in the library since the page was made: the permission prompt's sixth kind (`language-model`) and its icon, the find bar and the omnibox as Signal Forms controls, the suggestion kind `tab`, `OriNotice`, `OriOpensToChoose`, the bookmark bar's own overflow, and the fixes to the download item, the clear-data dialog, auto-select, the tab's menu and `oriBytes`.
 4. **Pull request B, five known limits:** the first five rows of the table in section 7.
@@ -79,9 +98,13 @@ In this order. Nothing of it is dropped.
 
 - **7, `disclaim` for the AI host on a Mac.** In, on trial, until the check of section 3.
 - **11, Greek and Hebrew keyboards.** A spike ended this one. Nothing tells Greek's key at Q from Programmer Dvorak's semicolon, and Chromium's layout map describes the first installed layout that types a to z, not the one in use. So the key matching stays as it is. What a person meets: on macOS nothing, since its Greek and Hebrew layouts type the Latin letter with Command. On Linux, Hebrew's Q and W reach their commands through the menu, and Greek's key at Q runs none. Windows is untried. Leave it, or tell me to look for another way.
-- **12, six of Gemma 4's markers.** Settled in pull request C, as `CLAUDE.md` demands before the model does something for Oriel: the check of a translation is the first such thing.
+- **12, six of Gemma 4's markers.** Open, and not settled in pull request #3: the plan settled them for the check of a translation, which went with D. What #3 did instead: the engine asks a model's own tokenizer before it answers with it, and loads no model whose turn markers are not control tokens, or whose tokenizer makes a marker of text that spells one. That look is a trial of a few spellings and no proof, and the six markers are as they were. Neither crosses a line while a page writes every role of its own conversation and the model is given no tool. Both are to be settled before the model does something for Oriel itself (`CLAUDE.md`), so before D.
 - **Of decision 9, what was not built:** the engine library's build tools inside a package, and graphics cards on Linux and Windows. Both wait for the library's own fix (its issue 698).
-- **New, from this round:**
+- **New, from pull request #3:**
+  - Three more ways of writing turns. A file whose template is Gemma 2 or 3's, Llama 3's or Mistral's is refused today: Oriel names those and writes none of them. To write one I need the header of a real file of its kind, about 48 MB of downloads for the three. Tell me if you want them.
+  - E4B Heretic's smaller sibling, for computers that get E2B. Not built: one more entry in the catalogue, made the same way, if you want it.
+  - The record of an added file is not sealed. Whoever can write `ai.json` can change a file's pin, and such a program can already do more than that. Sealing it with the system's key store was the plan's other way.
+- **New, from the round of pull request #2:**
   - Scroll positions and what was typed into forms, kept across a restart. It would write what people typed to disk, passwords included.
   - Location. Electron needs a Google API key for it, which Oriel cannot ship.
   - Ctrl+6 on an AZERTY keyboard. Closing that gap costs zoom-out on the same key.
@@ -98,6 +121,11 @@ In this order. Nothing of it is dropped.
 | A page's own `blob:` link opens the new tab page | Pull request B |
 | Under `npm run start:ui` the mock reports Linux on every system | Pull request B |
 | On Windows, a fetched model that was removed is there again at the next start, when the browser was quit before the engine had let go of the file | A quit waits for nobody: Remove once more |
+| A model file whose template is Gemma 2 or 3's, Llama 3's or Mistral's is refused | Yours to decide (section 6) |
+| A ChatML model that thinks aloud writes its thoughts into its answers | A way of writing turns of its own, later |
+| A model that the engine refuses, for its markers or because it cannot read the file, reads "stopped working" like any other | Words of its own, later |
+| An added file whose copy is gone or was changed can only be removed, and added again | By design: Oriel keeps no way back to your file |
+| Adding a file on a Mac's disk that cannot clone copies it whole without a count of the bytes | macOS's `cp` says nothing while it works |
 | Scroll positions and form contents after a restore; location; Ctrl+6 on AZERTY | Yours to decide (section 6) |
 | A chooser for client certificates; dragging a page's link; folders inside folders in the bookmark bar; tabs of other windows as suggestions | Features of their own |
 | Clearing site data by time range; `Notification.permission`; the wording of `alert` and `confirm` | Electron's limits |
