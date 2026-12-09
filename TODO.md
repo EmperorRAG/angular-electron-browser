@@ -198,7 +198,7 @@ In this order. Nothing of it is dropped.
 | A failure of the engine counts against the site whose work it held at that moment, whatever caused it, and against the site of a tab that waited through two failures | Later |
 | A language that was removed stays loaded in the engine until the engine has been idle for five minutes | Later: main sends the engine's `drop` |
 | "Offer to translate pages" takes effect from the next page that loads; "Translate page…" from the application menu does nothing in a tab without a web page | Later |
-| A kept language file that cannot be read: the popup says it could not be downloaded, Settings says it is on this computer, and "Try again" repeats it | Remove it and download it again; words of their own later |
+| A kept language file that cannot be read: the popup says it could not be downloaded, Settings says it is on this computer, and "Try again" repeats it | Remove it and download it again, once downloads work (section 6); words of their own later |
 | With the check on, a page learns that it is on, can use the model as a narrow rewriting service (twelve sentences each time it loads), and reaches the model's engine without a permission of its own: four crashes in ten minutes stop the model for every site | By design while the switch is on, and it is off at first |
 | Not tried: a translated page that Back brings out of the back-forward cache may keep its translation while Oriel offers nothing for it | Reload it; a test later |
 | "This page is longer than Oriel reads" is said too when one block of more than 6,000 characters was left as it was | Words of its own, later |
