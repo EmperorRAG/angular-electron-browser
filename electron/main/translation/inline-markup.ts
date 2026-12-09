@@ -22,9 +22,14 @@ const openTag = (n: number): string => `<span x="${n}">`;
 const CLOSE_TAG = '</span>';
 /**
  * The tags the reader takes, tried at each `<` of the answer. An opening tag's number is the first group that
- * matched; a match without one is a closing tag. Each part of the pattern has a bounded length, so a try costs
- * the same however long the answer is. To take another spelling of the same tags, change this line alone: for
- * either quotation mark, say `<span x=(?:"(\d{1,16})"|'(\d{1,16})')>|<\/span>`.
+ * matched; a match without one is a closing tag. To take another spelling of the same tags, change this line
+ * alone: for either quotation mark, say `<span x=(?:"(\d{1,16})"|'(\d{1,16})')>|<\/span>`.
+ *
+ * The flag must stay `y`: the tag is read where its `<` is. With `g` the reader would look further on from a
+ * stray `<` and take a later tag for it. The bound on the digits changes no answer, and is no test's to
+ * notice: Oriel's numbers are safe integers, 16 digits at most, so a longer one is refused by the comparison
+ * with the number that was sent; and since a tag that fails refuses the whole answer, the reader stays linear
+ * with `\d+` too. It stays to say what Oriel writes. Keep the pattern free of nested repetition.
  */
 const TAG = /<span x="(\d{1,16})">|<\/span>/y;
 
@@ -76,6 +81,8 @@ export function canEncode(parts: readonly Part[]): boolean {
       continue;
     }
     lastWasText = false;
+    // `part === 0` is never the only thing that refuses: 0 would go on to the close below, which refuses it,
+    // because every number open is positive. It stays to say that 0 is no element's number.
     if (!Number.isSafeInteger(part) || part === 0) return false;
     if (part > 0) {
       if (seen.has(part)) return false;
@@ -193,6 +200,9 @@ function readPlaces(answer: string, plan: Plan): string[] | null {
     if (found[0] === '<') {
       const place = answered.length;
       const tag = readTag(answer, where);
+      // `place >= tags.length` (a tag more than were sent) refuses nothing that would get through without
+      // it: past the end `tags[place]` is undefined, which no tag's `open` is, and the count at the end
+      // refuses an answer with a tag too many as well. It stays to keep the read inside `tags`.
       if (tag === null || place >= tags.length || tag.open !== tags[place] || !endPlace()) {
         return null;
       }
