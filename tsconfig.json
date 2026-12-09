@@ -56,6 +56,9 @@
       "path": "./electron/tsconfig.ai-host.json"
     },
     {
+      "path": "./electron/tsconfig.engines.json"
+    },
+    {
       "path": "./tsconfig.node.json"
     }
   ]

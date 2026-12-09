@@ -1,9 +1,10 @@
 // npm start — the browser in development.
 //
-// Watch builds run side by side: the window UI (ng build --watch, into dist/browser), and the main process, the
-// preload and the AI host (esbuild, into dist/electron). The app starts once all of them have built. It loads the
-// UI from oriel://chrome/ exactly as a packaged app does (never from a dev server), reloads the UI when
-// dist/browser changes, and restarts when the main process, the preload or the AI host changes.
+// Watch builds run side by side: the window UI (ng build --watch, into dist/browser), and every bundle of
+// tools/electron-build.mjs (esbuild: the main process, the two preloads, the AI host and the page script into
+// dist/electron, the translation engine's page into dist/engines). The app starts once all of them have built. It
+// loads the UI from oriel://chrome/ exactly as a packaged app does (never from a dev server), reloads the UI when
+// dist/browser changes, and restarts when any of those bundles changes.
 //
 // Before the app first starts, tools/licences.mjs writes the list of licences that the licences page shows, as
 // `npm run build` does. The UI's watch build lists its packages for it (--extract-licenses), which the
