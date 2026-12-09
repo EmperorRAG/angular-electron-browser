@@ -21,6 +21,7 @@ Written by Claude Code, last on 9 December 2026, with pull request <<OPEN: the n
 - **Pull request <<OPEN: number>>** (`feat/translation`) is a draft: page translation, a first version, as you asked for it on 9 December ("in a non-perfect manner which can be refined at a latter stage"), with the model's check in it ("Both, check off by default"). You approved its plan at 19:14.
   - German and Japanese pages translated into English on the computer, by Bergamot, the engine Firefox translates with, in a view of its own that no window shows. The text is replaced where it stands, and "Show original" puts it back.
   - The language files come from Mozilla's server, only when you ask for one, each pinned twice. "Always translate" uses files that are there and fetches nothing.
+  - "Translate page…" and "Show original" in the View menu, in the Oriel menu and in a web page's own right-click menu.
   - Settings, Translation: "Offer to translate pages", the two languages, and "Check translations with the model on this computer", off at first: with it on, Gemma 4 E4B or E2B reads sentences that look wrong and may correct them.
   - Five changes to the browser's architecture, each with its sentences in `CLAUDE.md`. The pull request's description says what stands against each one's risk.
 - **Nothing else is started.** Picture translation (E) waits with everything in section 5 until you ask.
@@ -68,7 +69,7 @@ Written by Claude Code, last on 9 December 2026, with pull request <<OPEN: the n
 - [ ] **New with pull request <<OPEN: number>>**, page translation. Until it is merged, run it from `feat/translation`.
   - Open a page in German or Japanese. A Translate action comes into the toolbar, and its popup says "This page is in German." The first time it offers "Download German (24 MB) and translate" (Japanese is 46 MB), then "Translate", and "Always translate German".
   - While it works, the popup counts the blocks it has written ("Translating…" and so many of so many) and offers "Show original". Once it is done it says "Translated from German."
-  - On a page whose language Oriel cannot tell, "Translate page…" in the View menu or in the Oriel menu opens the same popup with "Translate from German" and "Translate from Japanese".
+  - On a page whose language Oriel cannot tell, "Translate page…" in the View menu, in the Oriel menu or in the page's right-click menu opens the same popup with "Translate from German" and "Translate from Japanese". While a page is translated, its right-click menu also has "Show original".
   - Settings, Translation: "Offer to translate pages", the two languages with their size, their state, Download, Cancel or Remove, and "Always translate" for each; and "Check translations with the model on this computer", off. With it on, and Gemma 4 E4B or E2B in use under On-device AI, the popup also says how many sentences the model read and how many it changed.
 
 ## 3. With you at the Mac
@@ -93,12 +94,13 @@ Each needs about ten minutes with the screen unlocked. I ask in the chat when I 
 
 In this order. Nothing of it is dropped.
 
-1. **When you ask for it:** page translation refined, from what its first version leaves (section 7), the plan's two extras first: "Translate page" and "Show original" in the page's context menu, and `alt`, `title`, `placeholder` and `aria-label` translated and put back. Then E (text in pictures, Japanese first). Neither is started.
+1. **When you ask for it:** page translation refined, from what its first version leaves (section 7), the plan's extra that did not fit first: `alt`, `title`, `placeholder` and `aria-label` translated, and put back by "Show original". (The other extra, "Translate page…" and "Show original" in the page's right-click menu, is in pull request <<OPEN: number>>.) Then E (text in pictures, Japanese first). Neither is started.
 2. **Forced colours and a virtual screen reader in the gates:** the same labels on every system, emulated forced colours with checks on focus rings and edges, and transcripts of what a screen reader would say, committed and compared. A pull request of its own.
 3. **The design-system page republished** from what `main` then holds. What changed in the library since the page was made: the permission prompt's sixth kind (`language-model`) and its icon, the icon `translate`, the find bar and the omnibox as Signal Forms controls, the suggestion kind `tab`, `OriNotice`, `OriOpensToChoose`, the bookmark bar's own overflow, and the fixes to the download item, the clear-data dialog, auto-select, the tab's menu and `oriBytes`.
 4. **Pull request B, five known limits:** the first five rows of the table in section 7.
 5. **On this Mac:** the model put into your profile (the commands of section 2, then one start), and the clean-up of section 8.
 6. **A fix of #2's description**, when you ask: <<OPEN: what is to be fixed in it>>.
+7. **A fix outside page translation**, found while it was built: the bookmark star's editor (`shell/toolbar-actions/bookmark-star/bookmark-star.ts`) keeps its state in a `linkedSignal` whose source is the whole tab, so any update of the tab, such as a page's title or its loading, may close the editor while it is open. The Translate popup had the same pattern and got a source of its own; the star wants the same, in a pull request of its own or with the next one.
 
 ## 6. Decisions
 
@@ -126,6 +128,8 @@ In this order. Nothing of it is dropped.
   | Leaving draft | The pull request stays a draft, and you mark it ready | I mark it ready after the last green run |
 
 - **New, from pull request <<OPEN: number>>:**
+  - One engine view for every tab, a private window's too. The security review found that a fault inside Bergamot's WebAssembly, or an engine that was taken over, could answer one tab's batch with another tab's text. A view for each profile (ordinary and private), or for each site, closes that, at the cost of one more engine, with its languages loaded, for each. Tell me which, or leave it.
+  - A correction that turns a negation round. The model is asked to mend a wrong negation, so today a correction may say the opposite of the first translation. A rule that refuses every correction that adds or drops a negation word would keep the model from such mistakes and from mending them. Tell me if you want it.
   - Japanese into English 3.1. Mozilla's records list it beside 3.0, and Oriel pins 3.0, whose files were fetched and hashed on 9 December. A newer version is a new pin, written after its files are fetched and hashed. Tell me if you want it.
 - **New, from pull request #3:**
   - Three more ways of writing turns. A file whose template is Gemma 2 or 3's, Llama 3's or Mistral's is refused today: Oriel names those and writes none of them. To write one I need the header of a real file of its kind, about 48 MB of downloads for the three. Tell me if you want them.
@@ -167,13 +171,20 @@ In this order. Nothing of it is dropped.
 | A page's language is what it declares, and Japanese is told by its kana; German and Japanese only, into English only | A detector (`eld`) and more languages, later |
 | A page is translated from its top down, not what is on screen first; one engine view for every tab, on one thread | Later |
 | A sentence whose links come back in another order is translated piece by piece, which reads worse | By design: Oriel moves no element |
-| No "never translate" list, no entry in the page's context menu, and a corrected sentence is not marked | Later; the marking is yours to decide (section 6) |
+| No "never translate" list, and a corrected sentence is not marked | Later; the marking is yours to decide (section 6) |
 | The application menu's "Show original" is always enabled; for a tab that is not translated it does nothing. The Oriel menu's row follows the tab | The application menu follows no tab's state today |
 | "Show original" shows the page as not translated at once, and asks the page to put its text back three times; a page that answers none of them stays translated | Rare: a page whose script has stopped answering |
-| The popup's count can end below its total: blocks that were blank, left out or changed by the page meanwhile are counted in the total alone | Words of its own, later |
+| The popup's count can end below its total: blocks that were blank, left out or changed by the page meanwhile are counted in the total alone. Once a page is translated the popup shows no count | Words of its own, later |
+| One engine view serves every tab, a private window's too: a fault inside the engine could bring one tab's text into another tab's translation | Yours to decide (section 6) |
+| A correction of the model's can turn a sentence's meaning round, and words of somebody else's that share a run of text with the site's own can steer its rewrite | Yours to decide (section 6) |
+| A failure of the engine counts against the site whose text it held at that moment, whatever caused it | Later |
+| A language that was removed stays loaded in the engine until the engine has been idle for five minutes | Later: main sends the engine's `drop` |
+| "Offer to translate pages" takes effect from the next page that loads; "Translate page…" from the application menu does nothing in a tab without a web page | Later |
+| A kept language file that cannot be read: the popup says it could not be downloaded, Settings says it is on this computer, and "Try again" repeats it | Remove it and download it again; words of their own later |
+| With the check on, a page learns that it is on, can use the model as a narrow rewriting service (twelve sentences each time it loads), and reaches the model's engine without a permission of its own: four crashes in ten minutes stop the model for every site | By design while the switch is on, and it is off at first |
+| Not tried: a translated page that Back brings out of the back-forward cache may keep its translation while Oriel offers nothing for it | Reload it; a test later |
 | "This page is longer than Oriel reads" is said too when one block of more than 6,000 characters was left as it was | Words of its own, later |
 | The model's check: only Gemma 4 E4B or E2B as the catalogue pins them; none in a private window or on an `http:` page from another computer; one sentence at a time, twelve a page at most, and a sentence the page changed meanwhile still takes one of the twelve | By design, in this version |
-| Japanese with full-width digits always looks doubtful to the check's rules, and a correction of it is refused | The rules learn full-width digits, later |
 | Tests with real language files ran on this Mac only; CI runs the real engine on files that are no model | By design: no test fetches from outside |
 
 ## 8. Clean-up (all optional)

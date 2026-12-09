@@ -264,6 +264,8 @@ Electron's check of the archive does not reach what lies beside it. So a package
 
 **One line of `node-llama-cpp` is patched while staging, on Linux.** Before the library loads its native file there, it tries the file out in a child process, and a child process cannot start once the `RunAsNode` fuse is off: a packaged Oriel would find no engine. The patch skips that trial inside a utility process. `ENGINE_PATCH` at the top of the script pins the file's SHA-256 before and after; the hash before is checked on every system, so an upgrade of the library stops the packaging until someone has looked at the patch again.
 
+**An upgrade of `node-llama-cpp` has one more step, which no gate takes.** The model's check of a translation rests on what was read of Gemma 4 E4B's and E2B's vocabularies against the source of the llama.cpp that `node-llama-cpp` 3.22.4 bundles (`CLAUDE.md`, the check's markers): with special tokens off, the only markers that plain text can come out as are user-defined tokens, which the host's screen refuses, and no longer token of an ordinary kind holds a marker's text. Read the check models' vocabularies again against the new version's source before the upgrade is merged, and read any new check model's before it joins `CHECK_MODEL_IDS`. <<OPEN: where the note of how they were read, and its script, are kept>>
+
 ### Models that come with the package
 
 `npm run package -- --models <folder>` makes a package whose language model is ready without a download. The folder holds the `.gguf` files and a `models.json` that lists them:
