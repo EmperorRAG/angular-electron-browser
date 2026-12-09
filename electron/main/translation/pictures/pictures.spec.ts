@@ -120,11 +120,13 @@ function fakeFiles<T extends { readonly from: string; readonly files: LanguageFi
 /** A document in a tab, as the fake script sees it. */
 interface FakeDocument {
   readonly token: string;
-  /** What `pictures` lists, less those that have an overlay. */
+  /** What `pictures` lists, less those gone through, as the script does: those `pixels` was asked for. */
   readonly pictures: readonly number[];
   readonly more: boolean;
   /** The overlays shown, by the picture's id. */
   readonly overlays: Map<number, Shown>;
+  /** The pictures `pixels` was asked for, until `clear`. */
+  readonly through: Set<number>;
 }
 
 /**
@@ -159,14 +161,16 @@ function fakePages() {
       const document = owner(door, token);
       if (!document) return null;
       const pictures = document.pictures
-        .filter((id) => !document.overlays.has(id))
+        .filter((id) => !document.through.has(id))
         .map((id) => ({ id, kind: 'img' as const, url: null, width: 800, height: 600 }));
       return { pictures, more: document.more } satisfies PictureList;
     },
     pixels: async (door, token, id) => {
       log.push(`pixels ${token} ${id}`);
       await holds.pixels;
-      if (!owner(door, token)) return null;
+      const document = owner(door, token);
+      if (!document) return null;
+      document.through.add(id);
       return { ok: true, width: 800, height: 600, bytes: pngOf(id) } satisfies PixelsRead;
     },
     overlay: async (door, token, shown) => {
@@ -180,7 +184,9 @@ function fakePages() {
     clear: async (door, token) => {
       log.push(`clear ${token}`);
       await Promise.resolve();
-      owner(door, token)?.overlays.clear();
+      const document = owner(door, token);
+      document?.overlays.clear();
+      document?.through.clear();
       return true;
     },
   };
@@ -224,7 +230,13 @@ function fakePages() {
     ): FakeDocument {
       made += 1;
       const { more = false, ...rest } = fields;
-      const document: FakeDocument = { token: `t${made}`, pictures, more, overlays: new Map() };
+      const document: FakeDocument = {
+        token: `t${made}`,
+        pictures,
+        more,
+        overlays: new Map(),
+        through: new Set(),
+      };
       documents.set(tabId, document);
       facts.set(tabId, {
         id: tabId,
@@ -626,6 +638,14 @@ describe('failures', () => {
     expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'reader' }));
     expect(document.overlays.size).toBe(0);
     expect(t.pages.log.at(-1)).toBe('clear t1');
+    // So Try again reads every picture again.
+    t.reader.answers.delete(3);
+    t.pictures.translate('tab1', 'ja');
+    await t.drain();
+    expect(t.state('tab1')).toEqual(
+      state({ phase: 'done', from: 'ja', done: 3, total: 3, lines: 6 }),
+    );
+    expect(t.reader.reads).toEqual(['ja 1', 'ja 2', 'ja 3', 'ja 1', 'ja 2', 'ja 3']);
   });
 });
 
