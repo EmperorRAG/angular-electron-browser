@@ -895,6 +895,140 @@ describe('the observer', () => {
   });
 });
 
+/**
+ * Records the listeners added to each element and not removed since, by their event's name, and answers a
+ * way to read them. It wraps the DOM's own methods, which still do their work.
+ */
+function trackListeners(): (element: EventTarget | null | undefined) => string[] {
+  type Listening = {
+    addEventListener(type: string, listener: unknown, options?: unknown): void;
+  } & {
+    removeEventListener(type: string, listener: unknown, options?: unknown): void;
+  };
+  const target = Object.getPrototypeOf(Node.prototype) as Listening;
+  const live = new Map<unknown, { type: string; listener: unknown }[]>();
+  const add = target.addEventListener;
+  const drop = target.removeEventListener;
+  vi.spyOn(target, 'addEventListener').mockImplementation(function (
+    this: unknown,
+    type: string,
+    listener: unknown,
+    options?: unknown,
+  ) {
+    live.set(this, [...(live.get(this) ?? []), { type, listener }]);
+    add.call(this as Listening, type, listener, options);
+  });
+  vi.spyOn(target, 'removeEventListener').mockImplementation(function (
+    this: unknown,
+    type: string,
+    listener: unknown,
+    options?: unknown,
+  ) {
+    const left = (live.get(this) ?? []).filter(
+      (entry) => entry.type !== type || entry.listener !== listener,
+    );
+    live.set(this, left);
+    drop.call(this as Listening, type, listener, options);
+  });
+  return (element) => (live.get(element) ?? []).map((entry) => entry.type).sort();
+}
+
+describe('an <img> that loads another picture', () => {
+  it('loses its host at once, and is listed again as a picture not gone through', () => {
+    const listeners = trackListeners();
+    page(img('a'));
+    const oriel = script();
+    list(oriel);
+    expect(oriel.pixels('t', 1)).toMatchObject({ ok: true });
+    expect(oriel.overlay('t', shown(1))).toBe(true);
+    const [picture] = [...document.images];
+    expect(listeners(picture)).toEqual(['error', 'load']);
+    picture?.setAttribute('data-current', address('b'));
+    picture?.dispatchEvent(new Event('load'));
+    expect(hosts()).toEqual([]);
+    expect(listeners(picture)).toEqual([]);
+    expect(watch.disconnected).toBe(1);
+    expect(list(oriel).pictures).toMatchObject([{ id: 1, url: address('b') }]);
+  });
+
+  it('loses its host when loading another picture fails too', () => {
+    page(img('a'));
+    const oriel = script();
+    list(oriel);
+    oriel.overlay('t', shown(1));
+    document.images[0]?.setAttribute('data-current', address('b'));
+    document.images[0]?.dispatchEvent(new Event('error'));
+    expect(hosts()).toEqual([]);
+  });
+
+  it('keeps its host on a load of the same picture; a canvas gets no listener', () => {
+    const listeners = trackListeners();
+    page(`${img('a')}<canvas width="400" height="400"></canvas>`);
+    const oriel = script();
+    list(oriel);
+    oriel.overlay('t', shown(1));
+    oriel.overlay('t', shown(2));
+    document.images[0]?.dispatchEvent(new Event('load'));
+    document.images[0]?.dispatchEvent(new Event('error'));
+    expect(hosts().length).toBe(2);
+    expect(listeners(document.images[0])).toEqual(['error', 'load']);
+    expect(listeners(document.querySelector('canvas'))).toEqual([]);
+  });
+
+  it('adds its listeners once for a second overlay of the same picture', () => {
+    const listeners = trackListeners();
+    page(img('a'));
+    const oriel = script();
+    list(oriel);
+    oriel.overlay('t', shown(1, [line('one')]));
+    oriel.overlay('t', shown(1, [line('two')]));
+    expect(listeners(document.images[0])).toEqual(['error', 'load']);
+  });
+
+  it('takes its listeners away with clear, and with a host that goes for another reason', () => {
+    const listeners = trackListeners();
+    page(`${img('a')}${img('b')}`);
+    const oriel = script();
+    list(oriel);
+    oriel.overlay('t', shown(1));
+    oriel.overlay('t', shown(2));
+    const [a, b] = [...document.images];
+    a?.remove();
+    watch.fire();
+    expect(listeners(a)).toEqual([]);
+    expect(listeners(b)).toEqual(['error', 'load']);
+    expect(oriel.clear('t')).toBe(true);
+    expect(listeners(b)).toEqual([]);
+    // A later load of another picture finds nothing of the script's.
+    b?.setAttribute('data-current', address('z'));
+    b?.dispatchEvent(new Event('load'));
+    expect(hosts()).toEqual([]);
+  });
+
+  it('never throws into the page from its listener', () => {
+    page(img('a'));
+    const oriel = script();
+    list(oriel);
+    oriel.overlay('t', shown(1));
+    const [host] = hosts();
+    if (host !== undefined) {
+      host.remove = () => {
+        throw new Error('remove');
+      };
+    }
+    const errors: unknown[] = [];
+    const caught = (event: Event): void => {
+      errors.push(event);
+      event.preventDefault();
+    };
+    window.addEventListener('error', caught);
+    document.images[0]?.setAttribute('data-current', address('b'));
+    document.images[0]?.dispatchEvent(new Event('load'));
+    window.removeEventListener('error', caught);
+    expect(errors).toEqual([]);
+  });
+});
+
 describe('clear', () => {
   it('removes every host and stops the observer, and the pictures keep their ids', () => {
     page(`${img('a')}${img('b')}<p>Hallo</p>`);
