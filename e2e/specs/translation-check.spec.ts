@@ -8,16 +8,15 @@ import {
   FETCH,
   languageCatalogueFor,
   newPackRun,
+  openInNewTab,
   OTHER_SITE,
   phaseOf,
-  pressInPopup,
   request,
   showPopup,
   TRANSLATE,
   translateFromPopup,
   translationOf,
   translationSettings,
-  untilPhase,
 } from '../support/translation';
 
 /**
@@ -52,19 +51,47 @@ const test = base.extend<{ watchEveryMs: number | null }>({
 const CORRECTED = 'Dieser Satz bleibt leider wrong.';
 const LEFT = 'Dieser Satz bleibt leider falsch.';
 
+/** Waits until the AI host runs: a check is given to a host that is there. */
+async function hostRuns(app: ElectronApplication): Promise<void> {
+  await expect.poll(() => hostPids(app), { timeout: 20_000 }).toHaveLength(1);
+}
+
 /** The model fetched and on, German fetched, and the check on: what a person does in Settings. */
-async function checkOn(ui: Page): Promise<void> {
+async function checkOn(app: ElectronApplication, ui: Page): Promise<void> {
   await switchOn(ui);
   await download(ui, 'de');
   await request(ui, 'settings:set', { translationCheck: true });
+  await hostRuns(app);
 }
 
-/** Loads `url` in the active tab, translates it from the popup and returns the page once it is translated. */
-async function translated(app: ElectronApplication, ui: Page, url: string): Promise<Page> {
-  const page = await load(app, ui, url);
+/** Translates the page on show from the popup, once it is offered, and waits until it is translated. */
+async function translateHere(ui: Page): Promise<void> {
   await expect.poll(() => phaseOf(ui)).toBe('offered');
   await translateFromPopup(ui);
+  await closePopup(ui);
+}
+
+/** Loads `url` in the tab on show, translates it, and returns its page. */
+async function translated(app: ElectronApplication, ui: Page, url: string): Promise<Page> {
+  const page = await load(app, ui, url);
+  await translateHere(ui);
   return page;
+}
+
+/**
+ * Opens `url` in a new tab, translates it, and returns its page and the tab. A page that is to be left alone is
+ * translated in a tab of its own, and looked at again once another page has had its check: a correction that
+ * came late would be there by then.
+ */
+async function translatedInNewTab(
+  app: ElectronApplication,
+  ui: Page,
+  url: string,
+): Promise<{ readonly page: Page; readonly tab: string }> {
+  const page = await openInNewTab(app, ui, url);
+  const { activeId } = await slice(ui, 'tabs');
+  await translateHere(ui);
+  return { page, tab: activeId ?? '' };
 }
 
 test.describe("the model's check of a translation", () => {
@@ -74,7 +101,6 @@ test.describe("the model's check of a translation", () => {
   }) => {
     await switchOn(ui);
     await download(ui, 'de');
-    const { activeId: firstTab } = await slice(ui, 'tabs');
     // Off until the person switches it on, and Settings says what it does.
     const section = await translationSettings(ui);
     const check = section.getByRole('switch', {
@@ -88,10 +114,9 @@ test.describe("the model's check of a translation", () => {
     await expect
       .poll(async () => (await slice(ui, 'settings')) as unknown as Record<string, unknown>)
       .toMatchObject({ translationCheck: true });
+    await hostRuns(app);
 
-    // In the tab the person had before Settings.
-    await invoke(ui, 'tab:activate', { id: firstTab ?? '' });
-    const page = await translated(app, ui, TRANSLATE.check);
+    const { page } = await translatedInNewTab(app, ui, TRANSLATE.check);
     await expect(page.locator('#wrong')).toHaveText(CORRECTED, FETCH);
     // The sentence the model found right stays as the engine wrote it, and so does what was never doubtful.
     await expect(page.locator('#fine')).toHaveText('Morgen regnet es vielleicht.');
@@ -104,8 +129,9 @@ test.describe("the model's check of a translation", () => {
   });
 
   test('a sentence with a marker in it is left as it is', async ({ app, ui }) => {
-    await checkOn(ui);
+    await checkOn(app, ui);
     const page = await translated(app, ui, TRANSLATE.checkMarker);
+    // The other doubtful sentence of the page is corrected: the check ran.
     await expect(page.locator('#wrong')).toHaveText(CORRECTED, FETCH);
     await expect(page.locator('#marker')).toHaveText('Dieser Satz <|turn> bleibt leider falsch.');
   });
@@ -113,59 +139,75 @@ test.describe("the model's check of a translation", () => {
   test('with either switch off, no sentence goes to the model', async ({ app, ui }) => {
     await switchOn(ui);
     await download(ui, 'de');
+    await hostRuns(app);
     // The check is off, as it is until the person switches it on.
-    const page = await translated(app, ui, TRANSLATE.check);
-    await expect(page.locator('#plain')).toHaveText('the house is small.');
-    await expect(page.locator('#wrong')).toHaveText(LEFT);
-    expect(await translationOf(ui)).toMatchObject({ checked: 0, changed: 0 });
+    const checkOff = await translatedInNewTab(app, ui, TRANSLATE.check);
+    await expect(checkOff.page.locator('#plain')).toHaveText('the house is small.');
     await expect(await showPopup(ui)).not.toContainText('The model read');
     await closePopup(ui);
 
     // The check on, and On-device AI off.
     await request(ui, 'settings:set', { translationCheck: true, onDeviceAi: false });
-    const again = await translated(app, ui, `${TRANSLATE.check}?again=1`);
-    await expect(again.locator('#plain')).toHaveText('the house is small.');
-    await expect(again.locator('#wrong')).toHaveText(LEFT);
-    expect(await translationOf(ui)).toMatchObject({ checked: 0, changed: 0 });
+    await expect.poll(() => hostPids(app)).toEqual([]);
+    const aiOff = await translatedInNewTab(app, ui, `${TRANSLATE.check}?ai=off`);
+    await expect(aiOff.page.locator('#plain')).toHaveText('the house is small.');
 
-    // Both on: the same page is checked.
+    // Both on: a page is checked.
     await request(ui, 'settings:set', { onDeviceAi: true });
-    const checked = await translated(app, ui, `${TRANSLATE.check}?again=2`);
-    await expect(checked.locator('#wrong')).toHaveText(CORRECTED, FETCH);
+    await hostRuns(app);
+    const bothOn = await translatedInNewTab(app, ui, `${TRANSLATE.check}?both=on`);
+    await expect(bothOn.page.locator('#wrong')).toHaveText(CORRECTED, FETCH);
+
+    // By now a check of the two pages before would have come back.
+    for (const { page, tab } of [checkOff, aiOff]) {
+      await expect(page.locator('#wrong')).toHaveText(LEFT);
+      expect(await translationOf(ui, tab)).toMatchObject({ checked: 0, changed: 0 });
+    }
   });
 
   test('a site that is blocked for the model gets no check, and another site does', async ({
     app,
     ui,
   }) => {
-    await checkOn(ui);
+    await checkOn(app, ui);
     await invoke(ui, 'permissions:set', {
       origin: SITE,
       permission: 'language-model',
       setting: 'block',
     });
-    const blocked = await translated(app, ui, TRANSLATE.check);
-    await expect(blocked.locator('#plain')).toHaveText('the house is small.');
-    await expect(blocked.locator('#wrong')).toHaveText(LEFT);
-    expect(await translationOf(ui)).toMatchObject({ checked: 0, changed: 0 });
+    const blocked = await translatedInNewTab(app, ui, TRANSLATE.check);
+    await expect(blocked.page.locator('#plain')).toHaveText('the house is small.');
 
-    const other = await translated(app, ui, `${OTHER_SITE}/translate/check`);
-    await expect(other.locator('#wrong')).toHaveText(CORRECTED, FETCH);
+    const other = await translatedInNewTab(app, ui, `${OTHER_SITE}/translate/check`);
+    await expect(other.page.locator('#wrong')).toHaveText(CORRECTED, FETCH);
+
+    await expect(blocked.page.locator('#wrong')).toHaveText(LEFT);
+    expect(await translationOf(ui, blocked.tab)).toMatchObject({ checked: 0, changed: 0 });
   });
 
   test('a page is checked for twelve sentences at most, over more than one batch', async ({
     app,
     ui,
   }) => {
-    await checkOn(ui);
+    await checkOn(app, ui);
     const page = await translated(app, ui, TRANSLATE.checkLong);
-    await expect.poll(async () => (await translationOf(ui)).changed, FETCH).toBeGreaterThan(0);
+    /** What the page says and what main counts, once neither changes for a second. */
+    const settled = async (): Promise<string> => {
+      const look = async (): Promise<string> =>
+        JSON.stringify([await page.locator('p').allTextContents(), await translationOf(ui)]);
+      const first = await look();
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      return first === (await look()) ? first : '';
+    };
+    await expect.poll(settled, FETCH).not.toBe('');
+
     const sentences = await page.locator('p').allTextContents();
     expect(sentences).toHaveLength(20);
     const corrected = sentences.filter((text) => /^Satz \d+ bleibt leider wrong\.$/.test(text));
     const left = sentences.filter((text) => /^Satz \d+ bleibt leider falsch\.$/.test(text));
     expect(corrected.length + left.length).toBe(20);
     const { checked, changed } = await translationOf(ui);
+    expect(changed).toBeGreaterThan(0);
     expect(changed).toBe(corrected.length);
     expect(checked).toBeGreaterThanOrEqual(changed);
     expect(checked).toBeLessThanOrEqual(12);
@@ -182,28 +224,27 @@ test.describe("the model's check of a translation", () => {
       ui,
     }) => {
       test.setTimeout(120_000);
-      await checkOn(ui);
-      await expect.poll(() => hostPids(app)).toHaveLength(1);
+      await checkOn(app, ui);
       const [first] = await hostPids(app);
 
       // The tests' model takes the one thread of its process over the sentence, and never gives it back.
       const page = await translated(app, ui, TRANSLATE.checkHang);
       await expect.poll(() => replaced(app, first), { timeout: 30_000 }).toBe(true);
       await expect(page.locator('#hang')).toHaveText('/hang Dieser Satz bleibt stehen.');
-      await untilPhase(ui, 'translated');
       const [second] = await hostPids(app);
 
-      // Once more on the same site: from then on, that site has no model.
+      // Once more on the same site: from then on, that site has no model, and no check.
       await translated(app, ui, `${TRANSLATE.checkHang}?again=1`);
       await expect.poll(() => replaced(app, second), { timeout: 30_000 }).toBe(true);
       const ai = await load(app, ui, `${SITE}/ai`);
       expect(await availability(ai)).toBe('unavailable');
-      const unchecked = await translated(app, ui, TRANSLATE.check);
-      await expect(unchecked.locator('#wrong')).toHaveText(LEFT);
+      const refused = await translatedInNewTab(app, ui, TRANSLATE.check);
 
       // Another site is checked by the host that came after.
-      const other = await translated(app, ui, `${OTHER_SITE}/translate/check`);
-      await expect(other.locator('#wrong')).toHaveText(CORRECTED, FETCH);
+      const other = await translatedInNewTab(app, ui, `${OTHER_SITE}/translate/check`);
+      await expect(other.page.locator('#wrong')).toHaveText(CORRECTED, FETCH);
+      await expect(refused.page.locator('#wrong')).toHaveText(LEFT);
+      expect(await translationOf(ui, refused.tab)).toMatchObject({ checked: 0, changed: 0 });
     });
   });
 });

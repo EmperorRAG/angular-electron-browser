@@ -32,7 +32,6 @@ import {
   phaseOf,
   popupOf,
   pressInPopup,
-  request,
   showPopup,
   translateAction,
   translateFromPopup,
@@ -313,7 +312,7 @@ test.describe('page translation', () => {
       await download(ui, 'de');
       await load(app, ui, TRANSLATE.german);
       const popup = await showPopup(ui);
-      await popup.getByRole('checkbox', { name: 'Always translate German' }).check();
+      await popup.getByRole('checkbox', { name: 'Always translate German' }).click();
       await expect
         .poll(async () => (await languagesOf(ui)).pairs.find((pair) => pair.from === 'de')?.always)
         .toBe(true);
@@ -339,7 +338,7 @@ test.describe('page translation', () => {
         name: 'Always translate German',
       });
       await expect(always).toBeChecked();
-      await always.uncheck();
+      await always.click();
       await expect
         .poll(async () => (await languagesOf(ui)).pairs.find((pair) => pair.from === 'de')?.always)
         .toBe(false);
@@ -619,7 +618,7 @@ test.describe('the real engine', () => {
         problem: 'engine',
       });
     // The engine started: it was the files that it could not load.
-    expect(await seen()).toContain('ready');
+    expect(seen()).toContain('ready');
     await expect(await showPopup(ui)).toContainText('The translation stopped.');
     await closePopup(ui);
     expect(await textsOf(page, GERMAN_AS_IT_IS)).toEqual(GERMAN_AS_IT_IS);

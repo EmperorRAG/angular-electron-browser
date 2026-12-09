@@ -375,30 +375,35 @@ export async function endEngine(app: ElectronApplication): Promise<void> {
 }
 
 /**
- * Watches the engine view's `data-state` from the moment its document is there, and returns what it has said so
- * far each time it is asked: `starting`, then `ready` or `failed`.
+ * Watches the engine view's `data-state` from the moment its document is there, and returns a look at what it has
+ * said so far: `starting`, then `ready` or `failed`. What it said is kept here, so it is still there when the view
+ * has gone.
  */
-export async function watchEngine(app: ElectronApplication): Promise<() => Promise<string[]>> {
+export async function watchEngine(app: ElectronApplication): Promise<() => readonly string[]> {
+  const seen: string[] = [];
   const page = await engineView(app);
+  await page.exposeFunction('noteEngineState', (state: string) => {
+    if (seen.at(-1) !== state) {
+      seen.push(state);
+    }
+  });
   await page.waitForLoadState('domcontentloaded');
   await page.evaluate(() => {
-    const seen: string[] = [];
-    const note = (): void => {
-      const state = document.querySelector('[data-state]')?.getAttribute('data-state') ?? '';
-      if (state && seen.at(-1) !== state) {
-        seen.push(state);
+    const { noteEngineState } = globalThis as unknown as {
+      noteEngineState(state: string): void;
+    };
+    const look = (): void => {
+      const state = document.querySelector('[data-state]')?.getAttribute('data-state');
+      if (state) {
+        noteEngineState(state);
       }
     };
-    note();
-    new MutationObserver(note).observe(document.documentElement, {
+    look();
+    new MutationObserver(look).observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['data-state'],
       subtree: true,
     });
-    (globalThis as unknown as { seenStates: string[] }).seenStates = seen;
   });
-  return () =>
-    page.evaluate(() => [
-      ...((globalThis as unknown as { seenStates?: string[] }).seenStates ?? []),
-    ]);
+  return () => [...seen];
 }
