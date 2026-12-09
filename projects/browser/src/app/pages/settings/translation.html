@@ -1,8 +1,9 @@
 <!--
   Always here and empty when the page opens, so that each change of a language's files is announced once, when it
-  happens. It never holds how far a download has got.
+  happens. It never holds how far a download has got. The second says the same of the picture readers.
 -->
 <p class="visually-hidden" role="status">{{ announcement() }}</p>
+<p class="visually-hidden" role="status">{{ readersAnnouncement() }}</p>
 
 <div class="languages">
   <span class="languages__label" [id]="id + '-label'">Languages</span>
@@ -56,7 +57,7 @@
             data-ori-part="main"
             [matButton]="action === 'remove' ? 'text' : 'outlined'"
             [attr.aria-label]="actions[action].name(view.name)"
-            [attr.aria-describedby]="describedBy(view)"
+            [attr.aria-describedby]="describedBy(prefix, view)"
             (click)="act(action, view)"
           >
             {{ actions[action].label }}
@@ -76,4 +77,73 @@
       </li>
     }
   </ul>
+</div>
+
+<!--
+  Text in pictures: a list made like the languages', of each language's picture reader. It has no "Always": a
+  page's pictures are read only when the person asks. Its own `ListFocus`, which outlives its rows: a language and
+  its picture reader share a code. Where there is no picture reader, there is no list.
+-->
+<div [oriListFocus]="readerEntries()" listName="[data-ori-name]" [listOtherwise]="otherwise()">
+  @if (readers().length > 0) {
+    <div class="languages">
+      <span class="languages__label" [id]="id + '-readers-label'">Text in pictures</span>
+      <p class="languages__hint" [id]="id + '-readers-hint'">{{ readersHint }}</p>
+      @if (note(); as note) {
+        <!-- The languages' note: the picture readers are fetched and removed by the same rule. -->
+        <p class="languages__note">{{ note }}</p>
+      }
+    </div>
+    <ul
+      class="list"
+      [attr.aria-labelledby]="id + '-readers-label'"
+      [attr.aria-describedby]="id + '-readers-hint'"
+    >
+      @for (view of readers(); track view.from) {
+        @let prefix = readerPrefixOf(view);
+        <li class="language" [attr.data-ori-entry]="view.from">
+          <div class="language__text">
+            <!-- Focus waits here while the row has no button. -->
+            <h3 class="language__name" tabindex="-1" data-ori-name [id]="prefix + '-name'">
+              {{ view.name }}
+            </h3>
+            <dl class="language__facts">
+              <div>
+                <dt class="visually-hidden">Size</dt>
+                <dd>{{ view.size }}</dd>
+              </div>
+              <div>
+                <dt class="visually-hidden">State</dt>
+                <dd class="language__state" [id]="prefix + '-state'">{{ view.state }}</dd>
+              </div>
+            </dl>
+            @if (view.reason; as reason) {
+              <!-- What went wrong is said in words; the colour and the icon only add to them. -->
+              <p class="language__reason" [id]="prefix + '-reason'">
+                <mat-icon svgIcon="ori:error" aria-hidden="true" />
+                <span>{{ reason }}</span>
+              </p>
+            }
+          </div>
+          @for (action of view.actions; track action) {
+            <!--
+              Named by its words and then by the language's picture reader, so that it is not taken for the
+              language's own button, and described by where the reader's files stand.
+            -->
+            <button
+              type="button"
+              class="language__action"
+              data-ori-part="main"
+              [matButton]="action === 'remove' ? 'text' : 'outlined'"
+              [attr.aria-label]="readerActions[action].name(view.name)"
+              [attr.aria-describedby]="describedBy(prefix, view)"
+              (click)="actOnReader(action, view)"
+            >
+              {{ readerActions[action].label }}
+            </button>
+          }
+        </li>
+      }
+    </ul>
+  }
 </div>
