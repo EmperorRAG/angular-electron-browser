@@ -59,8 +59,9 @@ interface Serve {
 
 /** What the server does for each address: as the test says, or as the catalogue's file is. */
 let serve: (url: string) => Serve = () => ({});
-/** Every address asked for, in order. */
+/** Every address asked for, in order, and the range each asked for. */
 let asked: string[] = [];
+let ranges: (string | undefined)[] = [];
 /** Bodies being read at once, and the most of them at any time. */
 let reading = 0;
 let most = 0;
@@ -70,6 +71,7 @@ const byUrl = new Map<string, Uint8Array>();
 const server = http.createServer((request, response) => {
   const url = `${origin}${request.url ?? ''}`;
   asked.push(url);
+  ranges.push(request.headers.range);
   const file = byUrl.get(url);
   const { bytes = file, holdAt, status } = serve(url);
   if (!bytes || (status !== undefined && status !== 200)) {
@@ -214,6 +216,7 @@ beforeEach(() => {
   };
   serve = () => ({});
   asked = [];
+  ranges = [];
   most = 0;
   for (const each of open.splice(0)) {
     each.close();
@@ -461,7 +464,14 @@ describe('a download', () => {
 
   it('that brings a file other than its pin fails as a mismatch, and stops the others', async () => {
     const encoder = at(JAPANESE, 1);
-    serve = (url) => (url === encoder.part.url ? { bytes: bytesOf(99, encoder.bytes.length) } : {});
+    const decoder = at(JAPANESE, 2);
+    // The decoder is fetched while the encoder is hashed, and its body never ends: only a stop ends it.
+    serve = (url) =>
+      url === encoder.part.url
+        ? { bytes: bytesOf(99, encoder.bytes.length) }
+        : url === decoder.part.url
+          ? { holdAt: 512 }
+          : {};
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const readers = readersWith();
     readers.download('ja');
@@ -469,11 +479,14 @@ describe('a download', () => {
       kind: 'failed',
       reason: 'mismatch',
     });
+    await vi.waitFor(() => expect(reading).toBe(0), { timeout: 5000, interval: 10 });
     await pause();
     expect(filesOf(readers, 'ja')).toEqual({ kind: 'failed', reason: 'mismatch' });
-    expect(asked).toEqual([at(JAPANESE, 0).part.url, encoder.part.url]);
+    expect(asked.slice(0, 2)).toEqual([at(JAPANESE, 0).part.url, encoder.part.url]);
+    expect(asked.slice(2).every((url) => url === decoder.part.url)).toBe(true);
     expect(existsSync(fileOf(encoder.part))).toBe(false);
     expect(existsSync(`${fileOf(encoder.part)}.part`)).toBe(false);
+    expect(existsSync(fileOf(decoder.part))).toBe(false);
     expect(await readers.files('ja')).toBeNull();
   });
 
@@ -509,13 +522,15 @@ describe('a download', () => {
     readers.cancel('ja');
     expect(await until(readers, 'ja', kind('absent'))).toEqual({ kind: 'absent' });
     await pause();
-    expect(asked).toEqual([detector.part.url]);
+    const before = asked.length;
+    expect(asked.every((url) => url === detector.part.url)).toBe(true);
     expect(statSync(`${fileOf(detector.part)}.part`).size).toBe(1024);
     hold = false;
     readers.download('ja');
     await until(readers, 'ja', kind('ready'));
     // The detector asked again, from where it stopped, and then the other three.
-    expect(asked).toEqual([detector.part.url, ...JAPANESE.map((each) => each.part.url)]);
+    expect(asked.slice(before)).toEqual(JAPANESE.map((each) => each.part.url));
+    expect(ranges[before]).toBe('bytes=1024-');
     const files = await readers.files('ja');
     expect(same(files?.detector, detector.bytes)).toBe(true);
   });
@@ -657,8 +672,9 @@ describe('remove', () => {
       interval: 10,
     });
     expect(filesOf(readers, 'ja')).toEqual({ kind: 'absent' });
+    await vi.waitFor(() => expect(reading).toBe(0), { timeout: 5000, interval: 10 });
     await pause();
-    expect(asked).toEqual([detector.part.url]);
+    expect(asked.every((url) => url === detector.part.url)).toBe(true);
   });
 });
 
@@ -696,8 +712,9 @@ describe('close', () => {
     readers.close();
     readers.download('ko');
     readers.remove('ja');
+    await vi.waitFor(() => expect(reading).toBe(0), { timeout: 5000, interval: 10 });
     await pause();
-    expect(asked).toEqual([detector.part.url]);
+    expect(asked.every((url) => url === detector.part.url)).toBe(true);
     expect(existsSync(`${fileOf(detector.part)}.part`)).toBe(true);
     expect(await readers.files('ja')).toBeNull();
   });
