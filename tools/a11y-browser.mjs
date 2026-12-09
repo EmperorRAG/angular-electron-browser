@@ -25,6 +25,7 @@ import {
   finish,
   launchChromium,
   settle,
+  surfaces,
   tabStripContract,
   toolbarContract,
   watchPage,
@@ -41,6 +42,8 @@ const VIEWPORT = { width: 1280, height: 800 };
  * the document has no main landmark and no level-one heading; an overlay may also sit outside every landmark.
  */
 const SKIPPABLE = ['landmark-one-main', 'page-has-heading-one', 'region'];
+// A question from a page is drawn over the page area: what is under it is not judged while it shows.
+surfaces.push('ori-prompt-layer');
 /** Colour tokens whose values differ in all four themes: what the theme check reads. */
 const THEME_TOKENS = [
   'mat-sys-on-surface',

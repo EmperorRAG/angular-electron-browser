@@ -38,7 +38,7 @@ With unchanged seeds, every generated file comes out byte for byte the same. Aft
 `a11y.mjs` serves the bundle with `tokens.css` compiled from `design-system/tokens.json` and runs, in Chromium:
 
 - axe-core 4.14 (tags `wcag2a`, `wcag2aa`, `wcag2aaa`, `wcag21a`, `wcag21aa`, `wcag22aa`, `best-practice`) on all 20 previews in light, dark, light-hc and dark-hc: 80 runs.
-- axe again with states open: omnibox suggestions, app menu, tab context menu, dialog, snack bar, focused tooltip and form errors, in all four themes: 28 runs.
+- axe again with states open: omnibox suggestions, a tab among them, the app menu opened with the pointer and with the keyboard, tab context menu, dialog, snack bar, focused tooltip and form errors, in all four themes: 36 runs.
 - The keyboard contracts of the tab strip (one tab stop, arrow keys, Enter, Ctrl+Shift+PageDown and Ctrl+Shift+PageUp with the focus staying on the tab that moved, Delete, and ARIA 1.2's rule that a tab list holds only tabs) and of the toolbar: 12 checks.
 - Any page error, console error or failed request.
 
@@ -50,6 +50,42 @@ Install Playwright's Chromium once with `npx playwright install chromium`, or po
 
 - It parks the pointer outside the page. Headless Chromium on Linux starts every page with the pointer at 0,0, and a tooltip that opens under the pointer closes itself again.
 - A state that is not reached is tried once more on a freshly opened page before it is reported as `state not reached`, and the state must still show after axe has run. It is one run however many tries it took. A state that needed the second try is not a problem, but the gate names it on stderr (`1 state(s) needed a second try:`), so that a state which keeps needing one gets looked at.
+
+### Contrast that axe leaves unjudged
+
+axe gives no verdict on a text's contrast when another element lies over it, also one that draws nothing. It reports the text as "incomplete", which fails nothing, and its rule for 7:1 (`color-contrast-enhanced`) passes what it cannot measure. Angular Material lays such boxes over its own text (the ripple of a menu item, the outline of a form field), and an empty layer over the page area once kept every text of Oriel's own pages from being measured. So the kit takes up every text that axe held back (`judge` in `a11y-kit.mjs`; `a11y-kit.spec.mjs` has a small page for each rule):
+
+- Boxes over a text that draw nothing are hidden for a moment, and axe judges the text again. The page is put back as it was. A box is not hidden while it is the background of another text that is judged in the same look, or that text's scroller: the text under it waits for the next look.
+- axe orders boxes without the top layer. A box that it takes to lie over a text in an open popover or modal dialog, while the box is under it in truth, is hidden for that text as well.
+- A text field without a value is judged by its own colours, with the label that rests in it hidden: they are the colours of what will be typed. Too little contrast there fails the rule (`#name (2.84:1, an empty field)`), where axe only asks for a test with a value entered.
+- A text of symbols only (a minus sign) or of one character is judged like any other. axe skips the first and holds back on the second.
+- A text under something that does draw is left alone when that is a surface that opens over other things: a bar that is sticky, a fixed surface over the text of another one (a select's panel over its dialog), or one that `surfaces` in the kit names. The previews gate adds the prompt of the BrowserChrome preview, and the gate of the window UI adds `ori-prompt-layer`. Under anything else the text is a problem: `color-contrast: not judged (under div.cover; axe: bgOverlap) — <selector>`. To axe, nothing that is fixed lies over a text of the page: it keeps the two apart, and judges a text under a menu or a dialog as if it were in sight.
+- A text that a box clips (`overflow: hidden`) is left alone where the box cuts it off: part of it is out of sight. What a scroller cuts off is owed a verdict from another place of the scroller (below).
+- Any other text without a verdict is a problem, with axe's reason: `color-contrast: not judged (axe: pseudoContent) — <selector>`. A pseudo-element with a background behind a text is such a reason, which is why the selected tab's rule is a border.
+
+### Text that a scroller has scrolled away
+
+To axe, whatever lies outside a box that clips is hidden, and it says nothing about it: no failure and no "incomplete". The window UI's `body` is such a box, and Oriel's pages scroll inside it. So axe passed over everything that a page holds below the fold: in the light theme 2,170 of 5,799 texts, in 64 of the 168 states. The kit judges them:
+
+- Every scroller (a box with `overflow` `auto` or `scroll` that holds more than it shows) is taken through its length, both ways where it scrolls both ways, and axe judges the contrast of what each place shows, by the rules above. A stride is what the scroller shows less 96px (less half of it in a scroller under 192px), so that a line which one place cuts off is whole at the next. A scroller inside a scroller is taken through wherever the outer one shows it. Then each is put back where it stood.
+- A text that a place leaves alone because of where the scroller stands is owed a verdict from another place: the scroller cuts it off there, a box around the scroller hides it, or a bar that sticks in the scroller lies over it. A text that no stride judges is looked for: it is brought to the middle of what its scrollers show, and then to six more places up and down from there. If none of them judges it, it is a problem: `color-contrast: not judged (no place of its scroller shows it clear; axe: bgOverlap) — <selector>`. The history page is why a text is looked for: in a small window its bar for the ticked visits takes a quarter of the page area, and no stride showed "Clear browsing data" clear of it.
+- Only a pass of `color-contrast` counts as a verdict. `color-contrast-enhanced` also passes every text under 4.5:1, which it leaves to the other rule, and every text that it could not measure.
+- While a popover or a modal dialog is open, only the scrollers inside the topmost one are moved: what is open may leave when something under it scrolls. What the page holds below the fold is judged in the states without it.
+- A rule that axe itself fails in is a problem: `color-contrast: axe failed, and judged nothing by this rule (<axe's message>) — <selector>`. axe reports a rule that throws as "incomplete" with a single node, which fails nothing, and the rule has then judged no element at all. axe 4.14 fails in two ways over a text in a scroller:
+  - **The text shows and its scroller does not** (`Cannot read properties of undefined (reading 'getCellFromPoint')`): the scroller lies outside a box that clips, or is hidden while the text is not. The kit keeps such scrollers out of its own looks, and hides no scroller while a text inside it is judged. A page that rests like that is reported.
+  - **The scroller shows in part, and its middle lies out of sight, past the last thing that shows around it** (`Element midpoint exceeds the grid bounds`). A scroller inside a scroller stands like that at some places of the outer one. axe keeps what it can see in a grid of cells of 200px, asks that grid what lies at the scroller's middle, and fails when the middle is in none of its cells. This one the kit mends (`teach` in `a11y-kit.mjs`): where axe fails in a rule, its grid learns to answer for such a point with the nearest cell, and axe is asked once more. No point that the grid knew gets another answer. What axe fails in after that is reported.
+
+What it costs: in the window UI's gate, 236 of the 672 state runs have a scroller to take through, at 1,476 places in all. On an Apple silicon Mac that is 83 seconds of the gate's 16 minutes.
+
+What the gates still do not judge:
+
+- Placeholder text. axe has no rule for it. The address field's placeholder is `on-surface-variant`, which `check:contrast` holds to 7:1 on every surface.
+- A text under a surface that is fixed or that the gate names, and a text that a clipping box cuts off, in that state. It is judged in the states where it shows.
+- What a box that clips holds out of sight until a script moves it. Only scrollers are taken through, and a scroller only the ways it scrolls: `overflow-x: hidden` keeps what it clips.
+- A text at every place of its scroller. It is judged at the first place that shows it clear, with the background it has there.
+- What a scroller holds, over a text outside that scroller. For what lies over a text, axe looks in the text's own scroller and in the boxes around it, never into another scroller. A scroller with a background of its own is seen there, and the text under it is a problem or lies under a surface. What a scroller without one holds over the text is not seen.
+- State layers that Material draws with a ripple element: the hover, focus and pressed layers of buttons. axe does not see them and judges the text on the plain surface. A state layer that is the row's own background is judged, and the tables have a hovered menu item and a pressed tile for that. The hover layer of a tab is a pseudo-element, which axe does not judge through, so no table hovers a tab.
+- The label of a button toggle while it has keyboard focus: it lies under Material's focus layer (`.mat-button-toggle-focus-overlay`, named in `surfaces`), and is judged without focus.
 
 ## Browser accessibility gate
 
