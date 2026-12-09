@@ -399,7 +399,8 @@ function noticeBook(root, notices) {
     /** The notice for a part of this group and name, or `undefined`. */
     find: (group, name) => notices.find((row) => row.group === group && row.name === name),
     /** The notice of the picture reader for this language, or `undefined`. */
-    reader: (from) => notices.find((row) => row.pin.reader !== undefined && row.pin.reader === from),
+    reader: (from) =>
+      notices.find((row) => row.pin.reader !== undefined && row.pin.reader === from),
     /** Reads a notice's text and marks it used. */
     use(row) {
       if (used.has(row)) {

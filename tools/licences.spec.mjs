@@ -457,9 +457,9 @@ describe('the licences tool', () => {
       version: ONNX_RUNTIME.version,
       license: ONNX_RUNTIME.licence,
     });
-    expect(fs.readdirSync(folder).filter((name) => /^(licen[cs]e|notice|copying)/i.test(name))).toEqual(
-      [],
-    );
+    expect(
+      fs.readdirSync(folder).filter((name) => /^(licen[cs]e|notice|copying)/i.test(name)),
+    ).toEqual([]);
     // The texts are microsoft/onnxruntime's, at the release's tag, and the notice says so.
     expect(repositoryNotice('onnxruntime.txt')).toContain(
       `https://github.com/microsoft/onnxruntime) at the tag v${ONNX_RUNTIME.version}`,
@@ -488,7 +488,9 @@ describe('the licences tool', () => {
     expect(text('ONNX Runtime Web').length).toBeLessThan(LIMITS.text);
     const reader = text('Picture reader for Japanese');
     expect(reader).toBe(repositoryNotice('picture-reader-ja.txt').trimEnd());
-    expect(reader).toContain('Apache License\n                           Version 2.0, January 2004');
+    expect(reader).toContain(
+      'Apache License\n                           Version 2.0, January 2004',
+    );
   });
 
   it('pins Bergamot’s two files by the size and the SHA-256 of the repository’s copies', () => {
@@ -716,7 +718,10 @@ describe('the licences tool', () => {
       );
       for (const files of [
         [script],
-        [...ORT.files, { ...binary, from: 'dist/ort-wasm-simd-threaded.jsep.wasm', as: 'jsep.wasm' }],
+        [
+          ...ORT.files,
+          { ...binary, from: 'dist/ort-wasm-simd-threaded.jsep.wasm', as: 'jsep.wasm' },
+        ],
         [script, { ...binary, as: 'ort-simd.wasm' }],
         [],
       ]) {
@@ -741,9 +746,7 @@ describe('the licences tool', () => {
         'node_modules/onnxruntime-web/package.json cannot be read as JSON',
       );
       await expect(
-        collect(
-          workspace({ files: { 'node_modules/onnxruntime-web/LICENSE': MIT('Microsoft') } }),
-        ),
+        collect(workspace({ files: { 'node_modules/onnxruntime-web/LICENSE': MIT('Microsoft') } })),
       ).rejects.toThrow('onnxruntime-web 1.31.1 brings licence files of its own now.');
     });
 
@@ -768,7 +771,13 @@ describe('the licences tool', () => {
       const [detector, ...others] = reader.parts;
       for (const parts of [
         [{ ...detector, sha256: '0'.repeat(64) }, ...others],
-        [{ ...detector, url: detector.url.replace(/\/resolve\/[0-9a-f]{40}\//, `/resolve/${'1'.repeat(40)}/`) }, ...others],
+        [
+          {
+            ...detector,
+            url: detector.url.replace(/\/resolve\/[0-9a-f]{40}\//, `/resolve/${'1'.repeat(40)}/`),
+          },
+          ...others,
+        ],
         others,
         [...reader.parts, { ...detector, id: 'ja.extra' }],
       ]) {
@@ -777,9 +786,7 @@ describe('the licences tool', () => {
       }
       const chinese = { ...reader, from: 'zh' };
       await expect(
-        collect(
-          workspace({ files: { [READER_CATALOGUE]: readerCatalogue([reader, chinese]) } }),
-        ),
+        collect(workspace({ files: { [READER_CATALOGUE]: readerCatalogue([reader, chinese]) } })),
       ).rejects.toThrow(`the picture reader for zh of ${READER_CATALOGUE} has no notice`);
     });
 
