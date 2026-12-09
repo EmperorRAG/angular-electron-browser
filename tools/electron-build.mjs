@@ -27,20 +27,27 @@
 // The icon files that a run shows itself go beside the bundles, in dist/electron/icons/: the main process
 // finds them from where it runs (electron/main/windows/app-icon.ts says which run shows which). The engine
 // view's page and Bergamot's two files (vendor/bergamot/, never edited) go beside engine.js, in dist/engines/.
-import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
+// The reader's page and ONNX Runtime's two files (tools/ort-files.mjs, never edited) go there too, beside
+// reader.js: the build stops when one of those two is not the file its pin names.
+import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { build, context } from 'esbuild';
+import { ORT_FOLDER, readOrtFiles } from './ort-files.mjs';
 
 const OUT = 'dist/electron';
 /** Made by `npm run app-icon`, and committed. The .icns is not among them: only a package uses that one. */
 const ICONS = ['oriel.png', 'oriel-mac.png', 'oriel.ico'];
 /** The folder `oriel://engines/` is served from (`ENGINES_ROOT` in electron/main/paths.ts). */
 const ENGINES_OUT = 'dist/engines';
-/** What the engine view loads besides engine.js, copied as it is: the page, and Mozilla's script and binary. */
+/**
+ * What the engine view loads besides engine.js, copied as it is: the page, and Mozilla's script and binary. And
+ * the reader view's page, which loads reader.js: ONNX Runtime's two files are copied from its package, checked.
+ */
 const ENGINE_FILES = [
   'electron/engines/engine.html',
   'vendor/bergamot/bergamot-translator.js',
   'vendor/bergamot/bergamot-translator.wasm',
+  'electron/engines/reader.html',
 ];
 
 export function copyIcons() {
@@ -50,10 +57,18 @@ export function copyIcons() {
   }
 }
 
-export function copyEngines() {
-  mkdirSync(ENGINES_OUT, { recursive: true });
+/**
+ * Copies the views' files into `out`. ONNX Runtime's two are read from the package in `ort` and held to their pins
+ * first: it throws, saying what is wrong, before anything is copied, and writes the bytes it checked.
+ */
+export function copyEngines({ ort = ORT_FOLDER, out = ENGINES_OUT } = {}) {
+  const checked = readOrtFiles(ort);
+  mkdirSync(out, { recursive: true });
   for (const file of ENGINE_FILES) {
-    copyFileSync(file, `${ENGINES_OUT}/${file.slice(file.lastIndexOf('/') + 1)}`);
+    copyFileSync(file, `${out}/${file.slice(file.lastIndexOf('/') + 1)}`);
+  }
+  for (const { pin, bytes } of checked) {
+    writeFileSync(`${out}/${pin.as}`, bytes);
   }
 }
 
@@ -159,6 +174,11 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     }
   }
   copyIcons();
-  copyEngines();
+  try {
+    copyEngines();
+  } catch (error) {
+    console.error(`electron-build: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
   await Promise.all(Object.values(targets(dev)).map((options) => build(options)));
 }
