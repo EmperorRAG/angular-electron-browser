@@ -28,7 +28,7 @@ const STRANGERS: readonly unknown[] = [
 ];
 
 const unit = (id: number, ...parts: (string | number)[]) => ({ id, parts });
-const collected = (units: unknown, done = false, partial = false) => ({ units, done, partial });
+const collected = <U>(units: U, done = false, partial = false) => ({ units, done, partial });
 
 describe('readProbe', () => {
   it('takes a probe and rebuilds it', () => {
