@@ -141,3 +141,30 @@ test.describe('the engine and a file that is no model', () => {
     });
   });
 });
+
+test.describe('the engine and a model without the markers its turns are written with', () => {
+  test.describe.configure({ timeout: 240_000 });
+
+  for (const format of ['chatml', 'gemma4'] as const) {
+    test(`a model that is said to read ${format} turns, and has no such markers, answers nobody`, async ({
+      profile,
+    }) => {
+      // The real small model, fetched and checked: the right bytes. Its catalogue says a way of writing turns
+      // of it that it was never taught, so that way's markers are words like any others to its tokenizer, and
+      // a page could write them. The engine looks before it answers with a model, whoever named the format.
+      const named = tinyCatalogueFor(profile, newRun(), format);
+      await runApp(profile, named, async (app, ui) => {
+        await switchOn(ui);
+        const page = await load(app, ui, AI);
+        await available(page, ENGINE);
+        await startAndAnswer(ui, page, { allow: true, remember: false });
+        await expect(conversation(page)).toHaveText(/^refused: /, { timeout: ENGINE });
+        // As with a file the engine cannot read: the site is told that there is no model, Settings says that
+        // the model stopped working, and nothing runs for it.
+        await expect.poll(() => modelStatus(ui)).toEqual({ kind: 'stopped' });
+        await expect.poll(() => hostPids(app)).toEqual([]);
+        expect(await availability(page)).toBe('unavailable');
+      });
+    });
+  }
+});

@@ -51,6 +51,25 @@ const chatmlModel = (): Uint8Array =>
     template: CHATML_TEMPLATE,
   });
 
+/**
+ * A copy like that one with more of its words renamed: every beginning of ChatML's first marker is a word of
+ * its vocabulary ("<|", "<|i", "<|im" and so on). Its header is as much in order: both markers are control
+ * tokens. What only a tokenizer shows is that this one joins a text that spells the marker into the marker's
+ * own token.
+ */
+const ledModel = (): Uint8Array => {
+  const [first] = TURN_MARKERS.chatml;
+  return withMarkers(readFileSync(STORIES), {
+    markers: TURN_MARKERS.chatml,
+    places: [510, 511],
+    template: CHATML_TEMPLATE,
+    pieces: Array.from({ length: first.length - 2 }, (_, index) => [
+      500 + index,
+      first.slice(0, index + 2),
+    ]),
+  });
+};
+
 /** Where the browser keeps models in a test's profile (`ORIEL_USER_DATA_DIR` is `<profile>/data`). */
 const modelsOf = (profile: string): string => path.join(profile, 'data', 'oriel', 'models');
 const filesIn = (folder: string): string[] =>
@@ -567,5 +586,33 @@ test.describe('a model file of the person’s own and the engine', () => {
     });
 
     expect(asLeft(original)).toEqual(left);
+  });
+
+  test('a file whose own words lead a page’s text to a marker is added by its header, and answers nobody', async ({
+    profile,
+  }) => {
+    // By its header this is a model that Oriel runs: ChatML by its template, and both of ChatML's markers
+    // control tokens of its vocabulary. So it is added. The engine asks the model's own tokenizer before it
+    // answers with any model, and this one reads a text that spells a marker as the marker: a page could end
+    // its turn with it and write another speaker's.
+    const env = await catalogueFor(profile, newRun(), 'model.gguf');
+    const original = mine(profile, 'led.gguf', ledModel());
+
+    await runApp(profile, env, async (app, ui) => {
+      await invoke(ui, 'settings:set', { onDeviceAi: true });
+      const id = await add(app, ui, original);
+      await expect.poll(() => addedIn(profile)).toMatchObject([{ id, format: 'chatml' }]);
+      expect(await invoke(ui, 'settings:set', { aiModel: id })).toMatchObject({ aiModel: id });
+
+      const page = await load(app, ui, AI);
+      await available(page, ENGINE);
+      await startAndAnswer(ui, page, { allow: true, remember: false });
+      await expect(conversation(page)).toHaveText(/^refused: /, { timeout: ENGINE });
+      // As with any file the engine cannot use: Settings says that the model stopped working, nothing runs
+      // for it, and a site is told that there is no model.
+      await expect.poll(() => statusOf(ui, id)).toEqual({ kind: 'stopped' });
+      await expect.poll(() => hostPids(app)).toEqual([]);
+      expect(await availability(page)).toBe('unavailable');
+    });
   });
 });

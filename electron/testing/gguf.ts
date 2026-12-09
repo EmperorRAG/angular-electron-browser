@@ -287,6 +287,10 @@ function headerOf(file: Uint8Array): GgufHeader {
  * template go: the tokens at `places` are renamed to `markers` and given the type `kind`, and the file gets
  * `template` as its chat template. The weights are the same, so the model makes no more sense of the markers
  * than before: this is for tests of what the engine and Oriel do with such a file, not of what it answers.
+ *
+ * `pieces` renames more tokens and leaves them ordinary words. A vocabulary whose words are the beginnings of
+ * a marker leads plain text to that marker, whatever type the marker's own token has: a tokenizer that joins
+ * pieces by what the vocabulary lists ends up at the longest one.
  */
 export function withMarkers(
   file: Uint8Array,
@@ -297,6 +301,8 @@ export function withMarkers(
     readonly template: string;
     /** The type the renamed tokens get. Left out: control. */
     readonly kind?: number;
+    /** More tokens to rename, by their numbers, each an ordinary word afterwards. */
+    readonly pieces?: readonly (readonly [place: number, word: string])[];
   },
 ): Uint8Array {
   const header = headerOf(file);
@@ -310,6 +316,15 @@ export function withMarkers(
   ) {
     throw new Error('testing: this file cannot be given markers');
   }
+  const renamed: (readonly [place: number, word: string, kind: number])[] = [
+    ...given.places.map(
+      (place, index) => [place, given.markers[index] ?? '', given.kind ?? TOKEN.control] as const,
+    ),
+    ...(given.pieces ?? []).map(([place, word]) => [place, word, TOKEN.normal] as const),
+  ];
+  if (new Set(renamed.map(([place]) => place)).size !== renamed.length) {
+    throw new Error('testing: a token is renamed twice');
+  }
   // A copy: a file read from disk may share its memory with others.
   const patched = new Uint8Array(file.subarray(0, header.headerEnd));
   const view = new DataView(patched.buffer, patched.byteOffset, patched.byteLength);
@@ -322,19 +337,15 @@ export function withMarkers(
       insert: joined([lengthAnd('tokenizer.chat_template'), valueBytes(text(given.template))]),
     },
   ];
-  given.places.forEach((place, index) => {
+  for (const [place, word, kind] of renamed) {
     const start = ranges[place * 2];
     const end = ranges[place * 2 + 1];
     if (start === undefined || end === undefined) {
       throw new Error(`testing: the vocabulary has no token ${place}`);
     }
-    view.setInt32(types.start + place * 4, given.kind ?? TOKEN.control, true);
-    edits.push({
-      at: start - 8,
-      remove: end - start + 8,
-      insert: lengthAnd(given.markers[index] ?? ''),
-    });
-  });
+    view.setInt32(types.start + place * 4, kind, true);
+    edits.push({ at: start - 8, remove: end - start + 8, insert: lengthAnd(word) });
+  }
   // From the file's end to its beginning, so that no edit moves the place of one still to be made.
   edits.sort((a, b) => b.at - a.at);
   let head: Uint8Array = patched;

@@ -113,8 +113,15 @@ export const TINY_MODEL: ModelInfo = {
   sha256: '270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d',
 };
 
-/** Writes a catalogue of the real small model, fetched from tiny.gguf in run `run`. */
-export function tinyCatalogueFor(profile: string, run: string): Record<string, string> {
+/**
+ * Writes a catalogue of the real small model, fetched from tiny.gguf in run `run`. `format` is what the
+ * catalogue says of how the model's turns are written: left to itself what is true of it, `plain`.
+ */
+export function tinyCatalogueFor(
+  profile: string,
+  run: string,
+  format: 'plain' | 'chatml' | 'gemma4' = 'plain',
+): Record<string, string> {
   return writeCatalogue(profile, [
     {
       id: MODEL_ID,
@@ -124,7 +131,7 @@ export function tinyCatalogueFor(profile: string, run: string): Record<string, s
       licence: 'MIT License',
       ...TINY_MODEL,
       url: `${SITE}/models/${run}/pinned/tiny.gguf`,
-      format: 'plain',
+      format,
       contextTokens: 2048,
     },
   ]);
