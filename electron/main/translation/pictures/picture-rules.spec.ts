@@ -205,8 +205,12 @@ describe('isLoopbackAddress', () => {
       '::',
       '::2',
       'fe80::1%lo0',
+      '::1%lo0',
       '8.8.8.8',
       'localhost',
+      // A loopback address through NAT64 or 6to4 is another computer's.
+      '64:ff9b::7f00:1',
+      '2002:7f00:1::1',
     ]) {
       expect(isLoopbackAddress(ip), ip).toBe(false);
     }

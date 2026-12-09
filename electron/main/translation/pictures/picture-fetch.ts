@@ -193,6 +193,11 @@ export function createPictureFetch(deps: PictureFetchDeps): PictureFetch {
         reject(new Error('Failed.'));
       }
       signal.addEventListener('abort', fail, { once: true });
+      // Ended while the request was being made: the listener came too late to hear it.
+      if (signal.aborted) {
+        fail();
+        return;
+      }
       // After a whole answer, the connection may still fail (a server that sends more than it said): the
       // answer stands.
       outgoing.on('error', () => {
@@ -250,9 +255,10 @@ export function createPictureFetch(deps: PictureFetchDeps): PictureFetch {
             if (!kind.ok) finish(done(refused(kind.why)));
           }
         });
+        // A body cut short ends in an error and then a close: the close decides, by whether it is whole.
         response.on('end', complete);
         response.on('close', complete);
-        response.on('error', fail);
+        response.on('error', () => undefined);
       });
       outgoing.end();
     });

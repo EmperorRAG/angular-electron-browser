@@ -640,6 +640,22 @@ describe('createPictureFetch', () => {
       expect(clock.waiting.size).toBe(0);
     });
 
+    it('stops a fetch whose signal ends while its request is being made', async () => {
+      const site = await serve(picture());
+      const controller = new AbortController();
+      const request = (options: RequestOptions): ClientRequest => {
+        controller.abort();
+        return httpRequest({ ...options, protocol: 'http:', port: site.port });
+      };
+      const got = await createPictureFetch(deps({ lookup: addresses('127.0.0.1'), request }))(
+        AWAY,
+        null,
+        controller.signal,
+      );
+      expect(got).toEqual(refused('stopped'));
+      expect(site.seen).toHaveLength(0);
+    });
+
     it('stops a fetch during its look-up', async () => {
       const controller = new AbortController();
       let asked = false;

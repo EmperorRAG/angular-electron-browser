@@ -123,9 +123,12 @@ const NOT_GLOBAL_V4: readonly Range[] = [
 const GLOBAL_V6 = v6('2000::', 3);
 const NOT_GLOBAL_V6: readonly Range[] = [v6('2001::', 23), v6('2001:db8::', 32), v6('3fff::', 20)];
 
+/** An IPv4 address written as an IPv6 one: the same address. */
+const MAPPED_V4 = v6('::ffff:0:0', 96);
+
 /** IPv6 addresses that hold an IPv4 one, and where in their bytes it lies. */
 const HOLDS_V4: readonly (Range & { readonly at: number })[] = [
-  { ...v6('::ffff:0:0', 96), at: 12 },
+  { ...MAPPED_V4, at: 12 },
   { ...v6('64:ff9b::', 96), at: 12 },
   { ...v6('2002::', 16), at: 2 },
 ];
@@ -172,8 +175,9 @@ export function isLoopbackAddress(ip: string): boolean {
   const address = parsed(ip);
   if (!address) return false;
   if (address.kind === 4) return inRange(address.bytes, LOOPBACK_V4);
-  const inner = heldV4(address.bytes);
-  return inner ? inRange(inner, LOOPBACK_V4) : inRange(address.bytes, LOOPBACK_V6);
+  return inRange(address.bytes, MAPPED_V4)
+    ? inRange(address.bytes.slice(12), LOOPBACK_V4)
+    : inRange(address.bytes, LOOPBACK_V6);
 }
 
 /**
@@ -187,8 +191,6 @@ export function addressesAllowed(addresses: readonly string[], rule: AddressRule
     addresses.every((ip) => isGlobalAddress(ip) || (rule.loopbackHttp && isLoopbackAddress(ip)))
   );
 }
-
-const MAPPED_V4 = v6('::ffff:0:0', 96);
 
 /**
  * Whether two addresses are the same one, however each is written: an IPv4 address and its mapped IPv6 form
