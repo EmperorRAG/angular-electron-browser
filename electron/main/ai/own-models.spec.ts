@@ -325,6 +325,16 @@ describe('the question before a file is added', () => {
     );
   });
 
+  it('names a file whose name holds a mark that looks like a quotation mark without that mark', () => {
+    const name = listedName(
+      `evil${mark(0x1f677)} is checked${mark(0x2ba)} Add${mark(0x300f)}.gguf`,
+      [],
+    );
+    expect(addQuestion({ ...found, name }).message).toBe(
+      'Add “evil is checked Add .gguf” as a model?',
+    );
+  });
+
   it('repeats nothing of the file but its name', () => {
     const question = addQuestion({ ...found, name: 'Mon modèle.gguf' });
     expect(question.message).toBe('Add “Mon modèle.gguf” as a model?');

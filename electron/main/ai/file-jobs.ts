@@ -23,7 +23,15 @@ export interface FileJobs {
    * waits in the line leaves it at once.
    */
   enqueueLong<T>(line: JobLine, job: (signal: AbortSignal) => Promise<T>): Promise<T | undefined>;
-  /** Stops every job that has not finished: those that run are told so, and those that wait never run. */
+  /**
+   * As `enqueue`, for a job that must run whatever is stopped after it was asked for, such as the one that
+   * deletes a file the person removed: `stopAll` neither drops it nor tells it anything.
+   */
+  enqueueAlways<T>(job: () => Promise<T>): Promise<T | undefined>;
+  /**
+   * Stops every job that has not finished, but those of `enqueueAlways`: those that run are told so, and
+   * those that wait never run.
+   */
   stopAll(): void;
 }
 
@@ -50,8 +58,11 @@ export function createFileJobs(failed: (error: unknown) => void): FileJobs {
   function enqueue<T>(
     job: (signal: AbortSignal) => Promise<T>,
     controller = new AbortController(),
+    stoppable = true,
   ): Promise<T | undefined> {
-    jobs.add(controller);
+    if (stoppable) {
+      jobs.add(controller);
+    }
     const ran = queue
       .then(() => (controller.signal.aborted ? undefined : job(controller.signal)))
       .catch((error: unknown) => {
@@ -73,6 +84,9 @@ export function createFileJobs(failed: (error: unknown) => void): FileJobs {
         .run(controller.signal, () => enqueue(job, controller))
         .finally(() => jobs.delete(controller));
     },
+
+    // Its controller is in no list that `stopAll` goes through, so its signal never aborts.
+    enqueueAlways: (job) => enqueue(() => job(), new AbortController(), false),
 
     stopAll() {
       for (const job of jobs) {

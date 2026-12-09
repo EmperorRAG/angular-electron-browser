@@ -789,6 +789,43 @@ describe('check', () => {
     expect(listed()).toEqual([{ ...MODEL, sha256: sha(BYTES) }]);
   });
 
+  /**
+   * Lists the model with the hash of `bytes` for its pin, as whoever can write the profile can, and puts those
+   * bytes under the copy's name, with a record of them that does not hold: they are hashed before anything else.
+   */
+  function planted(bytes: Uint8Array, change: Partial<AddedModel> = {}): OwnFiles {
+    const model: AddedModel = { ...MODEL, sizeBytes: bytes.length, ...change };
+    put(file(), bytes);
+    const pin = sha(bytes);
+    addedRecords(record).keep(
+      { ...model, sha256: pin },
+      { size: bytes.length, mtimeMs: 1, ctimeMs: 1, ino: 1, sha256: pin },
+    );
+    return filesWith({ model });
+  }
+
+  it('judges a copy before it hashes it: one that is no model is deleted, whatever its pin', async () => {
+    const files = planted(new Uint8Array(BYTES.length).fill(0x41));
+    expect(files.look()).toEqual({ kind: 'whole', checked: false });
+    expect(await files.check(live())).toBe(false);
+    expect(existsSync(file())).toBe(false);
+    expect(readAiDocument(record.read()).checked.size).toBe(0);
+    expect(files.look()).toEqual({ kind: 'none' });
+  });
+
+  it('deletes a copy whose header says another way of writing turns, or another length, than the list', async () => {
+    const chatml = planted(BYTES, { format: 'chatml' });
+    expect(await chatml.check(live())).toBe(false);
+    expect(existsSync(file())).toBe(false);
+    const longer = planted(OTHER_FACTS);
+    expect(await longer.check(live())).toBe(false);
+    expect(existsSync(file())).toBe(false);
+    // The same file, listed as its header says.
+    const fits = planted(OTHER_FACTS, { contextTokens: 8192 });
+    expect(await fits.check(live())).toBe(true);
+    expect(fits.unchanged()).toBe(true);
+  });
+
   it('says no when there is no copy, and of a model the document does not list', async () => {
     put(file(), BYTES);
     expect(await filesWith().check(live())).toBe(false);

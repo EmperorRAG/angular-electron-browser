@@ -95,7 +95,7 @@ export function createOwnStore(deps: OwnStoreDeps): ModelStore {
   /** Raised by every request that changes what should happen. What an older request finds out is dropped. */
   let epoch = 0;
   /** What runs for this model's copy, one thing after another. */
-  const { enqueue, enqueueLong, stopAll } = createFileJobs((error) =>
+  const { enqueueLong, enqueueAlways, stopAll } = createFileJobs((error) =>
     console.error("Oriel: an added model's file:", codeOf(error)),
   );
   let closed = false;
@@ -187,7 +187,12 @@ export function createOwnStore(deps: OwnStoreDeps): ModelStore {
     epoch += 1;
     stopAll();
     settle(ABSENT);
-    void enqueue(async () => {
+    // Nothing stopped after this stops it: the copy goes whatever comes after.
+    void enqueueAlways(async () => {
+      // The browser quit while this waited: nothing more is done.
+      if (closed) {
+        return;
+      }
       // Off the list before anything is waited for: a copy that outlives this run is then swept at the next.
       files.forget();
       // The engine may have the copy open: its host was told to let go of it, or ended.

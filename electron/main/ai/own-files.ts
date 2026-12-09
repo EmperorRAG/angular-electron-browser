@@ -15,7 +15,8 @@
  * anything else, can change while the question is open and while the copy is made. So the copy is looked at
  * again through one open handle: its header must say what the question said, and the hash is taken of the very
  * bytes that header was read from. Only then is it given its name and listed, with that hash for its pin. From
- * then on it is held to its pin as a fetched file is (`model-files.ts`).
+ * then on it is held to its pin as a fetched file is (`model-files.ts`), and a copy that is hashed again is
+ * judged again first, in the same way: a document that lists a copy and its pin says nothing of who wrote them.
  *
  * As everywhere in the models folder: nothing is read, written or deleted in a models folder that is itself a
  * link, the copy is made under a name that was not there and checked without following a link, and a file
@@ -41,7 +42,7 @@ import {
   type ModelFileFacts,
   type ModelFileVerdict,
 } from './gguf-rules';
-import { entryAt, hashFile, hashOpen, removeQuietly } from './model-files';
+import { entryAt, hashOpen, removeQuietly } from './model-files';
 import { ownerOfFile, ownFileName, ownPartName } from './own-models';
 
 /** `O_NOFOLLOW` where the system has it. Windows has none; there the name was made anew right before. */
@@ -128,8 +129,10 @@ export interface OwnFiles {
     progress: AddProgress,
   ): Promise<AddEnd>;
   /**
-   * Hashes the copy in place: `true` and recorded when it hashes to the model's pin, `false` and deleted
-   * otherwise. The model stays listed either way. Rejects when `signal` aborts, and when the disk fails.
+   * Judges the copy's header again and hashes the copy in place, through one handle: `true` and recorded when
+   * its header is a model of the listed way of writing turns and length of conversation, and it hashes to the
+   * model's pin; `false` and deleted otherwise. The model stays listed either way. Rejects when `signal`
+   * aborts, and when the disk fails.
    */
   check(signal: AbortSignal): Promise<boolean>;
   /**
@@ -400,18 +403,19 @@ export function createOwnFiles(deps: OwnFilesDeps): OwnFiles {
   }
 
   /**
-   * Looks at the part through one handle: a file of its own, as long as the model says, whose header says what
-   * the person was asked about. Resolves with what it hashed to, or with `null` when it is not that file.
-   * `synced`: its bytes were put on the disk when they were written.
+   * Looks at a copy, the part or the file, through one handle: a file of its own, as long as the model says,
+   * whose header says a model that `fits`. Resolves with what it hashed to, or with `null` when it is not such
+   * a file. `synced`: its bytes were put on the disk when they were written.
    */
   async function checkedCopy(
-    facts: ModelFileFacts,
+    at: string,
+    fits: (found: ModelFileFacts) => boolean,
     synced: boolean,
     signal: AbortSignal,
   ): Promise<Checked | null> {
     let handle: FileHandle;
     try {
-      handle = await open(part, constants.O_RDONLY | NO_FOLLOW);
+      handle = await open(at, constants.O_RDONLY | NO_FOLLOW);
     } catch (error) {
       // Nothing there, or a link.
       if (codeOf(error) === 'ENOENT' || codeOf(error) === 'ELOOP') {
@@ -434,7 +438,7 @@ export function createOwnFiles(deps: OwnFilesDeps): OwnFiles {
       // From here on nothing of the file may change: what is judged is what is hashed.
       const first = await handle.stat();
       const verdict = await judgeOpen(handle, size, deps.memoryBytes);
-      if (verdict?.kind !== 'model' || !sameFacts(verdict.facts, facts)) {
+      if (verdict?.kind !== 'model' || !fits(verdict.facts)) {
         return null;
       }
       const hashed = await hashOpen(handle, size, signal);
@@ -469,13 +473,16 @@ export function createOwnFiles(deps: OwnFilesDeps): OwnFiles {
       }
     }
     progress.checking();
-    const hashed = await checkedCopy(facts, !clone, signal);
+    // Its header must say what the person was asked about.
+    const hashed = await checkedCopy(part, (found) => sameFacts(found, facts), !clone, signal);
     if (!hashed) {
       return failed('mismatch');
     }
     await rename(part, file);
-    // A new name is a change to the file, so its change time is read where it now is. What else is the same
-    // says that this is the file that was hashed.
+    // A new name is a change to the file, so its change time is read where it now is. Its size, modification
+    // time and inode are compared with what was hashed: that tells another file under the name, and no more. A
+    // program of the same user could change bytes between the hash and the rename and set the time back. Such
+    // a program can rewrite the record as well, which is not sealed.
     const placed = entryAt(file);
     const checked = placed && { ...hashed, ctimeMs: placed.ctimeMs };
     if (!placed?.isFile() || !checked || !asItWas(checked, placed)) {
@@ -530,8 +537,17 @@ export function createOwnFiles(deps: OwnFilesDeps): OwnFiles {
       if (!ownFolder() || !pin) {
         return false;
       }
+      signal.throwIfAborted();
       const record = checkedRecord(deps.record, pin);
-      const hashed = await hashFile(file, size, signal);
+      // Judged as it was when it was added: a copy that the document lists with a pin was not therefore ever
+      // read by Oriel. The document holds no architecture, so its way of writing turns and its length of
+      // conversation are what the header must say.
+      const hashed = await checkedCopy(
+        file,
+        (found) => found.format === model.format && found.contextTokens === model.contextTokens,
+        true,
+        signal,
+      );
       if (hashed?.sha256 !== pin.sha256) {
         await rm(file, { force: true });
         record.forget();

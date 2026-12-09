@@ -11,11 +11,12 @@
 const UNPRINTABLE = /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]+/gu;
 
 /**
- * Double quotation marks, in every form Unicode has. Words that are shown between such marks must not bring
- * their own: one in the middle would end the quotation early, and the rest would read as Oriel's words. An
- * apostrophe closes nothing and stays.
+ * Double quotation marks, in every form Unicode has, and the marks that look like one: the double prime, the
+ * double acute, the Hebrew gershayim, the ditto mark, the corner brackets and the ornaments. Words that are
+ * shown between such marks must not bring their own: one in the middle would end the quotation early, and the
+ * rest would read as Oriel's words. An apostrophe closes nothing and stays.
  */
-const DOUBLE_QUOTATION_MARKS = /["«»“-‟″‶❝❞⹂〝-〟＂]+/g;
+const DOUBLE_QUOTATION_MARKS = /["«»ʺ˝ˮ˶״“-‟″‴‶‷⁗❝❞❠⹂〃『』〝-〟﹃﹄＂\u{1F676}-\u{1F678}]+/gu;
 
 /** A file name that is not cut is this long at most, unless the caller says otherwise. */
 const FILE_NAME_LENGTH = 48;

@@ -267,9 +267,15 @@ function areControlTokens(
   });
 }
 
-/** Whether the bytes from `start` up to `end` are exactly `wanted`. */
+/**
+ * Whether the token from `start` up to `end` is exactly `wanted`. The engine reads a token as a C string, so
+ * its text ends at its first NUL byte: a token that is a marker, a NUL and more is that marker to the engine,
+ * and here too.
+ */
 function isAt(bytes: Uint8Array, start: number, end: number, wanted: Uint8Array): boolean {
-  if (end - start !== wanted.length) {
+  const length = end - start;
+  // Longer than the marker, it is the marker when a NUL ends its text right there. No marker holds a NUL.
+  if (length < wanted.length || (length > wanted.length && bytes[start + wanted.length] !== 0)) {
     return false;
   }
   for (let index = 0; index < wanted.length; index += 1) {

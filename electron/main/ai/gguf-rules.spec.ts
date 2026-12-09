@@ -632,6 +632,25 @@ describe('what Oriel makes of a model file', () => {
       );
     });
 
+    it('reads a token as the engine does, up to its first NUL byte, so a twin after it is the marker twice', () => {
+      const markers: Vocabulary = [
+        ['<|im_start|>', TOKEN.control],
+        ['<|im_end|>', TOKEN.control],
+      ];
+      for (const [name, kind] of Object.entries({
+        normal: TOKEN.normal,
+        userDefined: TOKEN.userDefined,
+      })) {
+        expect(spoken(...markers, ['<|im_start|>\0user', kind]), `${name} after`).toBe('unknown');
+        expect(spoken(['<|im_end|>\0', kind], ...markers), `${name} before`).toBe('unknown');
+      }
+      // A NUL anywhere else leaves a token another token.
+      expect(
+        spoken(...markers, ['<|im_start|\0>', TOKEN.normal], ['\0<|im_end|>', TOKEN.normal]),
+      ).toEqual(CHATML_MODEL);
+      expect(spoken(...markers)).toEqual(CHATML_MODEL);
+    });
+
     it('goes by a vocabulary only when it is a list of texts with a type for each', () => {
       /** A ChatML model whose vocabulary is written as these two entries say, or not at all. */
       const listed = (tokens: GgufValue | null, types: GgufValue | null, template = true): Short =>

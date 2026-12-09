@@ -75,8 +75,10 @@ export interface AiHostParts<S, P extends HostProcess> {
 
 /**
  * The longest that whoever deletes a model's file waits for a host to let go of it. The supervisor ends a
- * host sooner than this, whatever it is caught in: so the wait ends by itself, unless something is wrong with
- * the counting here. Then the file is deleted all the same, which fails where an open file cannot be deleted.
+ * host sooner than this when it stops answering while it works for a site, or takes too long to read a model
+ * or to let go of one. A host that works for no site and never says that it began to let go of the model is
+ * neither asked nor timed (`host-supervisor.ts`): that wait ends at this limit alone. The file is then deleted
+ * all the same, which fails where an open file cannot be deleted.
  */
 export const RELEASE_LIMIT_MS = LOAD_LIMIT_MS + 2 * UNLOAD_LIMIT_MS;
 

@@ -546,6 +546,48 @@ test.describe('a model file of the person’s own, from one start to the next', 
       expect(sha256Of(path.join(modelsOf(profile), `${again}.gguf`))).toBe(sha256Of(original));
     });
   });
+
+  test('a copy that the document lists, and whose header Oriel never read, is judged before it is used', async ({
+    profile,
+  }) => {
+    const env = await scripted(profile);
+    // Whoever can write the profile lists a model with the hash of a file of theirs for its pin, and puts that
+    // file in Oriel's folder under the copy's name. It is no model, and nothing of Oriel's ever read it.
+    const id = 'own-0a1b2c3d';
+    const copy = path.join(modelsOf(profile), `${id}.gguf`);
+    const planted = new Uint8Array(4096).fill(0x41);
+    mkdirSync(modelsOf(profile), { recursive: true });
+    writeFileSync(copy, planted);
+    writeFileSync(
+      path.join(profile, 'data', 'oriel', 'ai.json'),
+      JSON.stringify({
+        added: [
+          {
+            id,
+            name: 'planted.gguf',
+            sizeBytes: planted.length,
+            sha256: sha256Of(copy),
+            format: 'plain',
+            contextTokens: 2048,
+          },
+        ],
+      }),
+    );
+
+    // Its header is read before it is hashed: it is no model, so it is deleted, and the model is listed
+    // without a copy.
+    await runApp(profile, env, async (_app, ui) => {
+      expect(await addedModels(ui)).toEqual([id]);
+      await expect.poll(() => statusOf(ui, id)).toEqual({ kind: 'absent' });
+      expect(filesIn(modelsOf(profile))).toEqual([]);
+    });
+    // And it does not come back.
+    await runApp(profile, env, async (_app, ui) => {
+      expect(await addedModels(ui)).toEqual([id]);
+      expect(await statusOf(ui, id)).toEqual({ kind: 'absent' });
+      expect(filesIn(modelsOf(profile))).toEqual([]);
+    });
+  });
 });
 
 /**

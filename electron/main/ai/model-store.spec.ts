@@ -468,6 +468,22 @@ describe('remove', () => {
     expect(store.get()).toEqual({ kind: 'absent' });
   });
 
+  it('deletes what arrived though a download is asked for and stopped while the removal waits', async () => {
+    const store = storeWith(server(() => ({ holdAt: 4096 })).hop);
+    store.download();
+    await until(store, (state) => state.kind === 'downloading' && state.receivedBytes === 4096);
+    // The download that was stopped has not let go of the part yet when the next two requests come.
+    store.remove();
+    store.download();
+    expect(store.get()).toEqual({ kind: 'waiting', receivedBytes: 0 });
+    store.cancel();
+    expect(store.get()).toEqual({ kind: 'absent' });
+    await onDisk(() => expect(existsSync(part())).toBe(false));
+    await pause();
+    expect(store.get()).toEqual({ kind: 'absent' });
+    expect(existsSync(part())).toBe(false);
+  });
+
   it('stops the check of a file found at start, and deletes it', async () => {
     put(file(), BYTES);
     const store = storeWith(server().hop);

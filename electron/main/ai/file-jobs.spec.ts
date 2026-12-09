@@ -60,6 +60,31 @@ describe('createFileJobs', () => {
     expect(await jobs.enqueue(async () => 'next')).toBe('next');
   });
 
+  it('runs a job that must run though everything was stopped while it waited', async () => {
+    const jobs = createFileJobs(() => undefined);
+    const order: string[] = [];
+    const first = held();
+    const running = jobs.enqueue(async (signal) => {
+      await first.promise;
+      order.push(signal.aborted ? 'one was told' : 'one');
+    });
+    const always = jobs.enqueueAlways(async () => {
+      order.push('always');
+      return 'ran';
+    });
+    const waiting = jobs.enqueue(async () => {
+      order.push('waited');
+    });
+    await settled();
+    jobs.stopAll();
+    jobs.stopAll();
+    first.resolve();
+    expect(await always).toBe('ran');
+    await running;
+    expect(await waiting).toBeUndefined();
+    expect(order).toEqual(['one was told', 'always']);
+  });
+
   it('gives nothing for a job that failed, says why, and goes on with the next', async () => {
     const reasons: unknown[] = [];
     const jobs = createFileJobs((error) => reasons.push(error));

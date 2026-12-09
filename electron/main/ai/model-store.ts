@@ -139,7 +139,7 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
   /** Raised by every request that changes what should happen. What an older request finds out is dropped. */
   let epoch = 0;
   /** What runs for this model's file, one thing after another. */
-  const { enqueue, enqueueLong, stopAll } = createFileJobs((error) =>
+  const { enqueue, enqueueLong, enqueueAlways, stopAll } = createFileJobs((error) =>
     console.error("Oriel: the model's file:", codeOf(error)),
   );
   /** The bytes the running download has written, as it last said. */
@@ -336,7 +336,12 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
       stopAll();
       settle(ABSENT);
       removing += 1;
-      void enqueue(async () => {
+      // A download asked for and stopped meanwhile does not stop this: the files go whatever comes after.
+      void enqueueAlways(async () => {
+        // The browser quit while this waited, and the files went then (`close`).
+        if (closed) {
+          return;
+        }
         // The engine may have the file open: it was told to let go when the file said `absent`.
         await whenFree(free);
         if (!(await files.removeAll()) && mine === epoch) {
