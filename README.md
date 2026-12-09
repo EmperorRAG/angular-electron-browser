@@ -32,7 +32,7 @@ npm run build && npm run package   # an unsigned app in release/, for testing
 ## What the browser does
 
 - Tabs: open, close, reorder, pin, mute, duplicate and reopen; several windows; private windows that keep nothing.
-- An address bar that tells an address from a search, with suggestions from history and bookmarks, and a choice of search engines.
+- An address bar that tells an address from a search, with suggestions from history, bookmarks and the window's other open tabs ("Switch to tab"), and a choice of search engines.
 - History, bookmarks (a bar, a page and an editor), downloads, and a new tab page of the sites visited most.
 - Find in page, zoom, print, full screen, developer tools and a page context menu. A page that takes the whole screen is shown with a notice that names its site and says how to leave, until the next key or pointer press.
 - Questions a site may ask: permissions (remembered per site and shown in the site information popup), HTTP sign-in, opening another app, and leaving a page with unsaved changes. A page opened from a file is asked each time and no answer is kept for it: to Chromium every file on the computer is one site.
@@ -99,12 +99,12 @@ BaseWindow                         one per browser window
 | `npm run format:check`, `npm run format` | Prettier on the browser's code: the check, and the rewrite. |
 | `npm run build:lib` | Builds `oriel-ui` into `dist/oriel-ui` (full AOT, strict templates). |
 | `npm run check:contrast` | Checks every colour pair of the four themes against its WCAG target. |
-| `npm run check:a11y` | axe-core on every design-system preview in four themes, again with overlays open, plus keyboard contracts. |
+| `npm run check:a11y` | axe-core on every design-system preview in four themes, again with overlays open, plus keyboard contracts. A text whose contrast axe leaves unjudged is judged again or fails the gate. |
 | `npm run typecheck` | TypeScript on the contract, the main process, the preload, the AI host and the Node-side specs. |
 | `npm run check:rules` | Fails on what the project rules out: constructors, legacy decorators and directives, `any`, zone.js. |
-| `npm test` | Unit tests: the contract, the main process, the AI host, the build's chunk gate and the icon tool with the icon files (Vitest), the window UI and the library (`ng test`). |
+| `npm test` | Unit tests: the contract, the main process, the AI host, the build's chunk gate and licences tool, the icon tool with the icon files, and the accessibility kit, which needs Playwright's Chromium (Vitest), the window UI and the library (`ng test`). |
 | `npm run test:node`, `npm run test:ui`, `npm run test:lib` | The three parts of `npm test`, one at a time: Vitest on what runs in Node, `ng test browser`, and `ng test oriel-ui`. |
-| `npm run check:a11y:browser` | axe-core on the window UI in four themes: the shell, every open state and every Oriel page, plus keyboard contracts. |
+| `npm run check:a11y:browser` | axe-core on the window UI in four themes: the shell, every open state and every Oriel page down to its end, plus keyboard contracts. |
 | `npm run e2e` | End-to-end tests of the real app. Run `npm run build` first. |
 | `npm run gallery` | Builds the preview bundle and serves all previews in four themes. |
 | `npm run theme`, `npm run icons` | Regenerate the colour theme and the icon set. |
@@ -116,7 +116,7 @@ The end-to-end tests need a display. The ones that depend on which window has th
 
 ## Merging
 
-CI runs for pull requests into `main` and for nothing else: a push to a branch starts no run. Test a branch with the scripts above. For CI to gate a merge, `main` needs a ruleset or branch protection that requires the checks "Build, checks and unit tests", "End to end (ubuntu-24.04)", "End to end (macos-26)" and "End to end (windows-2025)". The workflow names each system by its version and never by `-latest`: a check is required by its name, and a version that moved would move the name with it.
+CI runs for pull requests into `main` and for nothing else: a push to a branch starts no run. Test a branch with the scripts above. The ruleset `main` on GitHub makes CI the gate: it requires a pull request and the checks "Build, checks and unit tests", "End to end (ubuntu-24.04)", "End to end (macos-26)" and "End to end (windows-2025)". The workflow names each system by its version and never by `-latest`: a check is required by its name, and a version that moved would move the name with it.
 
 ## Using Oriel's design system in an app
 
