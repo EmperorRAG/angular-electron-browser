@@ -18,7 +18,10 @@ export const LICENCE_GROUPS = [
   'engine',
   /** The language model itself, or the models that came with this Oriel. */
   'model',
-  /** What translates pages: Bergamot, the parts it is built from, and the language files it is given. */
+  /**
+   * What translates pages and the text in pictures: Bergamot, the parts it is built from and the language files
+   * it is given, then ONNX Runtime and the picture readers' files.
+   */
   'translation',
 ] as const;
 export type LicenceGroupId = (typeof LICENCE_GROUPS)[number];
