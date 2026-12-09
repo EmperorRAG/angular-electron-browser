@@ -363,15 +363,11 @@ export function enginePid(app: ElectronApplication): Promise<number | null> {
 
 /** Ends the engine view's process from the main process, as a crash would: at once, with nothing said. */
 export async function endEngine(app: ElectronApplication): Promise<void> {
-  await app.evaluate(({ webContents }, pattern) => {
-    const engine = webContents
-      .getAllWebContents()
-      .find((each) => !each.isDestroyed() && new RegExp(pattern).test(each.getURL()));
-    if (!engine) {
-      throw new Error('No engine view runs.');
-    }
-    engine.forcefullyCrashRenderer();
-  }, ENGINE.source);
+  const pid = await enginePid(app);
+  expect(pid, 'the engine view runs').not.toBeNull();
+  await app.evaluate((_electron, id) => {
+    process.kill(id, 'SIGKILL');
+  }, pid ?? 0);
 }
 
 /**
