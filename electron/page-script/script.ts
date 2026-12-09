@@ -1,13 +1,25 @@
 /**
- * The page script's four functions, for one document. Main calls them in an isolated world of the tab's main
- * frame; the page shares the DOM and may change any node between two calls, so every call checks what it
- * finds, does a bounded amount of work, never throws and answers plain data or `null`.
+ * The page script's functions, for one document: four for its text (`probe`, `collect`, `apply`, `restore`)
+ * and four for its pictures (`pictures`, `pixels`, `overlay`, `clear`, in `pictures.ts`). Main calls them in
+ * an isolated world of the tab's main frame; the page shares the DOM and may change any node between two
+ * calls, so every call checks what it finds, does a bounded amount of work, never throws and answers plain
+ * data or `null`.
  *
- * What it changes: `Text.nodeValue` of the nodes it gave, while they hold what it read or last wrote, and
- * `lang` on `<html>` and on the elements that declared the source language. It creates, moves and removes no
- * node, and sets no other attribute.
+ * What the text's calls change: `Text.nodeValue` of the nodes they gave, while they hold what was read or
+ * last written, and `lang` on `<html>` and on the elements that declared the source language. They create,
+ * move and remove no node, and set no other attribute.
+ *
+ * What the pictures' calls make: a canvas for each `pixels`, which never joins the page; one host element
+ * after each picture that shows translated text, which they keep after it and remove again; and, while a
+ * host is shown, one `ResizeObserver`. They change no node of the page's.
  */
-import type { Layout } from './layout';
+import {
+  browserPictureLayout,
+  browserWatch,
+  type Layout,
+  type MakeWatch,
+  type PictureLayout,
+} from './layout';
 import {
   PAGE_LIMITS,
   type Applied,
@@ -16,6 +28,8 @@ import {
   type Unit,
   type Write,
 } from './page-shapes';
+import type { PictureList, Pixels } from './picture-shapes';
+import { createPictureScript } from './pictures';
 import { collapse, cut, isBlank } from './text';
 import { buildSingle, buildUnit, gather, type Built, type Gathering, type Taken } from './units';
 import { openCursor, save, type Cursor, type Place, type Saved, type Step } from './walk';
@@ -56,6 +70,8 @@ export interface PageScriptDeps {
   /** Milliseconds, for the time a call may walk. */
   readonly now: () => number;
   readonly budget?: Budget;
+  /** What the pictures ask of the layout, and their observer of sizes: the browser's when not given. */
+  readonly pictures?: { readonly layout: PictureLayout; readonly watch: MakeWatch };
 }
 
 export interface PageScript {
@@ -63,6 +79,11 @@ export interface PageScript {
   collect(token: unknown, from: unknown): Collected | null;
   apply(token: unknown, writes: unknown): Applied | null;
   restore(token: unknown): true | null;
+  pictures(token: unknown): PictureList | null;
+  pixels(token: unknown, id: unknown): Pixels | null;
+  /** `true`: shown. `false`: the picture has gone, or the document holds as many overlays as it may. */
+  overlay(token: unknown, shown: unknown): boolean | null;
+  clear(token: unknown): true | null;
 }
 
 /** A unit given and not yet lost: the nodes, and what each of them holds as far as the script knows. */
@@ -141,6 +162,13 @@ export function createPageScript(deps: PageScriptDeps): PageScript {
   let written = new Map<Text, Written>();
   /** The elements whose `lang` the script set, and what they had. */
   let langs = new Map<Element, string | null>();
+  const pictureScript = createPictureScript({
+    document,
+    layout: deps.pictures?.layout ?? browserPictureLayout(),
+    watch: deps.pictures?.watch ?? browserWatch(document.defaultView),
+    now,
+    msACall: budget.msACall,
+  });
 
   const isToken = (value: unknown): value is string =>
     typeof value === 'string' && value.length > 0 && value.length <= TOKEN_LENGTH;
@@ -476,6 +504,14 @@ export function createPageScript(deps: PageScriptDeps): PageScript {
     return true;
   }
 
+  const pictures = (value: unknown): PictureList | null =>
+    owns(value) ? pictureScript.pictures() : null;
+  const pixels = (value: unknown, id: unknown): Pixels | null =>
+    owns(value) ? pictureScript.pixels(id) : null;
+  const overlay = (value: unknown, shown: unknown): boolean | null =>
+    owns(value) ? pictureScript.overlay(shown) : null;
+  const clear = (value: unknown): true | null => (owns(value) ? pictureScript.clear() : null);
+
   /** Every call answers `null` rather than throw. */
   const guarded =
     <A extends unknown[], R>(call: (...args: A) => R) =>
@@ -492,5 +528,9 @@ export function createPageScript(deps: PageScriptDeps): PageScript {
     collect: guarded(collect),
     apply: guarded(apply),
     restore: guarded(restore),
+    pictures: guarded(pictures),
+    pixels: guarded(pixels),
+    overlay: guarded(overlay),
+    clear: guarded(clear),
   });
 }
