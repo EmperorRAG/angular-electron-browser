@@ -8,7 +8,8 @@
  * - The two sentences are one line each, without a control character (`isCheckText` in `protocol.ts`): a
  *   sentence cannot write a label of the turn's.
  * - The whole user turn is read by the model's own tokenizer first (`Engine.ordinary`): one that comes out as
- *   any control token or user-defined token is not sent (`screened`).
+ *   any control token or user-defined token is not sent (`screened`). For the one model main lets check
+ *   (Gemma 4 E4B as pinned), no text comes out as a marker any other way (`ordinaryText`).
  * - The answer is held to a small form (`CHECK_SCHEMA`), with greedy sampling and a few hundred tokens at most,
  *   and read here as a stranger's text (`readVerdict`). Main judges the correction once more by its own rules
  *   before it is written into a page.

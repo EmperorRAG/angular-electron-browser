@@ -180,8 +180,13 @@ export function markersHold(model: MarkerReader, markers: readonly string[]): bo
  * ordinary: it is how a vocabulary writes a character it has no word for.
  *
  * This is the screen before work of Oriel's own (`checks.ts`): the whole user turn is read here, labels and
- * page text together, so that what joins across a line's ends is read too. Whatever type a token has, a text
- * that comes out as a marker's own token comes out as a control or user-defined one and is refused.
+ * page text together, so that what joins across a line's ends is read too. A text that comes out as a
+ * marker's own token comes out as a control or user-defined one, and is refused. What this cannot see is a
+ * longer token of an ordinary type that holds a marker's text and more. Main gives a check only with Gemma 4
+ * E4B as the catalogue pins it, and that vocabulary has none (read on 9 December from the pinned file and
+ * llama.cpp's source: plain text there is joined by the merge rules alone, and no merge makes or holds any
+ * control or user-defined token's text; E2B's vocabulary is the same). Another model's vocabulary, or another
+ * llama.cpp, is to be read again before it checks.
  */
 export function ordinaryText(model: MarkerReader, text: string): boolean {
   const plain = (read: readonly Token[]): boolean =>
