@@ -59,7 +59,7 @@ const TEXT = {
   onDeviceAi:
     'A site asks before it uses the model. What it sends to the model and what the model writes stay on this computer.',
   reset:
-    'Start-up, home, search, appearance, privacy and on-device AI settings go back to their defaults. Site permissions and the AI model’s file are not changed.',
+    'Start-up, home, search, appearance, privacy and on-device AI settings go back to their defaults. Site permissions and the files of AI models are not changed.',
 } as const;
 
 let nextId = 0;

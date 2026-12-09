@@ -1,0 +1,87 @@
+@let model = view().model;
+<div class="entry__text">
+  <div class="entry__head">
+    <!-- The model's name, which the section gives: a radio button or a heading. -->
+    <ng-content />
+    @if (view().use === 'in-use') {
+      <!-- Told apart from the other models in words: the colour of the icon only adds to them. -->
+      <span class="entry__use" [id]="prefix() + '-use'">
+        <mat-icon svgIcon="ori:check_circle" aria-hidden="true" />
+        In use
+      </span>
+    }
+  </div>
+  <div class="entry__details">
+    <dl class="entry__facts" [id]="prefix() + '-facts'">
+      @if (model.origin === 'added') {
+        <!-- What such a file says of itself is nobody's word: it has no publisher and no licence to show. -->
+        <div>
+          <dt class="visually-hidden">Source</dt>
+          <dd>A file you added</dd>
+        </div>
+      } @else {
+        <div>
+          <dt class="visually-hidden">Publisher</dt>
+          <dd>{{ model.publisher }}</dd>
+        </div>
+        <div>
+          <dt class="visually-hidden">Licence</dt>
+          <dd>{{ model.licence }}</dd>
+        </div>
+      }
+      <div>
+        <dt class="visually-hidden">Size</dt>
+        <dd>{{ model.sizeBytes | oriBytes }}</dd>
+      </div>
+    </dl>
+    @if (model.note; as note) {
+      <p class="entry__note" [id]="prefix() + '-note'">{{ note }}</p>
+    }
+    @if (view().progress; as progress) {
+      <!-- Not a live region: how far it has got is read when the person comes to it, not on every change. -->
+      <mat-progress-bar
+        class="entry__progress"
+        [mode]="progress.percent === null ? 'indeterminate' : 'determinate'"
+        [value]="progress.percent ?? 0"
+        [attr.aria-label]="progress.label"
+        [attr.aria-valuetext]="progress.valueText"
+      />
+    }
+    <p
+      class="entry__status"
+      [class.entry__status--problem]="view().problem"
+      [id]="prefix() + '-status'"
+    >
+      @if (view().problem) {
+        <mat-icon svgIcon="ori:error" aria-hidden="true" />
+      }
+      <span>{{ view().line }}</span>
+    </p>
+    @if (view().use === 'not-ready') {
+      <p class="entry__waiting" [id]="prefix() + '-use'">
+        Sites cannot use on-device AI until this model is ready.
+      </p>
+    }
+  </div>
+</div>
+@if (view().actions.length) {
+  <div class="entry__actions">
+    <!--
+      Each button is named by its own words and then by the model, and described by the status line. A button
+      that does something else is another button: focus moves to it, and it is announced.
+    -->
+    @for (action of view().actions; track action) {
+      <button
+        type="button"
+        [matButton]="actions[action].part === 'main' ? 'outlined' : 'text'"
+        [attr.data-ori-part]="actions[action].part"
+        [id]="prefix() + '-' + action"
+        [attr.aria-labelledby]="prefix() + '-' + action + ' ' + prefix() + '-name'"
+        [attr.aria-describedby]="prefix() + '-status'"
+        (click)="act.emit(action)"
+      >
+        {{ actions[action].label }}
+      </button>
+    }
+  </div>
+}
