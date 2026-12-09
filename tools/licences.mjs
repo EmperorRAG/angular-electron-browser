@@ -734,7 +734,9 @@ const pinLines = (files) =>
  */
 function onnxRuntimeParts(root, onnx, ort) {
   const notice = `tools/notices/${onnx.notice}`;
-  const read = `Read its texts again from microsoft/onnxruntime at the new release's tag, and pin them in ONNX_RUNTIME (tools/licences.mjs) once they are right for it.`;
+  const read =
+    "Read its texts again from microsoft/onnxruntime at the new release's tag, and pin them in ONNX_RUNTIME " +
+    '(tools/licences.mjs) once they are right for it.';
   if (ort?.package !== onnx.package || ort.version !== onnx.version) {
     fail(
       `${notice} was written for ${onnx.package} ${onnx.version}, and ORT (tools/ort-files.mjs) copies the files ` +
