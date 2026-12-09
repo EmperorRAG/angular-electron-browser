@@ -39,15 +39,15 @@ function bytesOf(state: FileState, sizeBytes: number): number {
  * one of them, with the bytes of all three that are on the disk; else `failed` when one failed; `ready` when all
  * three are; and `absent` otherwise, also when part of a file is kept for the next download to go on from.
  */
-export function pairFiles(
-  sizes: readonly number[],
-  states: readonly FileState[],
-): LanguageFiles {
+export function pairFiles(sizes: readonly number[], states: readonly FileState[]): LanguageFiles {
   if (states.length === 0) {
     return ABSENT;
   }
   if (states.some(running)) {
-    const receivedBytes = states.reduce((sum, state, at) => sum + bytesOf(state, sizes[at] ?? 0), 0);
+    const receivedBytes = states.reduce(
+      (sum, state, at) => sum + bytesOf(state, sizes[at] ?? 0),
+      0,
+    );
     return { kind: 'downloading', receivedBytes };
   }
   for (const state of states) {

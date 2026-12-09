@@ -44,7 +44,11 @@ describe('unpack', () => {
   });
 
   it('refuses a file that unpacks to more than its pin says, and does not cut it short', async () => {
-    const pin = { ...pinOf(PACKED, RAW), rawBytes: RAW.length - 1, rawSha256: sha(RAW.subarray(0, -1)) };
+    const pin = {
+      ...pinOf(PACKED, RAW),
+      rawBytes: RAW.length - 1,
+      rawSha256: sha(RAW.subarray(0, -1)),
+    };
     expect(await unpack(PACKED, pin)).toEqual({ ok: false, why: 'size' });
   });
 
@@ -52,7 +56,12 @@ describe('unpack', () => {
     // 256 MB of nothing packs into a few kilobytes.
     const bomb = new Uint8Array(zstdCompressSync(Buffer.alloc(256 * 1024 * 1024)));
     expect(bomb.length).toBeLessThan(64 * 1024);
-    const pin = { sizeBytes: bomb.length, sha256: sha(bomb), rawBytes: 1000, rawSha256: 'a'.repeat(64) };
+    const pin = {
+      sizeBytes: bomb.length,
+      sha256: sha(bomb),
+      rawBytes: 1000,
+      rawSha256: 'a'.repeat(64),
+    };
     expect(await unpack(bomb, pin)).toEqual({ ok: false, why: 'size' });
   });
 

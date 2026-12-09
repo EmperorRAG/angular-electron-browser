@@ -37,7 +37,11 @@ describe('pairFiles', () => {
 
   it('is downloading while anything runs, with the bytes of all three on the disk', () => {
     expect(
-      pairFiles(SIZES, [READY, { kind: 'downloading', receivedBytes: 7 }, { kind: 'waiting', receivedBytes: 2 }]),
+      pairFiles(SIZES, [
+        READY,
+        { kind: 'downloading', receivedBytes: 7 },
+        { kind: 'waiting', receivedBytes: 2 },
+      ]),
     ).toEqual({ kind: 'downloading', receivedBytes: 109 });
     expect(pairFiles(SIZES, [{ kind: 'checking' }, READY, READY])).toEqual({
       kind: 'downloading',
@@ -54,22 +58,28 @@ describe('pairFiles', () => {
   });
 
   it('never says more bytes than a file has', () => {
-    expect(pairFiles(SIZES, [{ kind: 'downloading', receivedBytes: 1e9 }, ABSENT, ABSENT])).toEqual({
-      kind: 'downloading',
-      receivedBytes: 100,
-    });
+    expect(pairFiles(SIZES, [{ kind: 'downloading', receivedBytes: 1e9 }, ABSENT, ABSENT])).toEqual(
+      {
+        kind: 'downloading',
+        receivedBytes: 100,
+      },
+    );
   });
 
   it('is failed when a file failed and nothing runs, with the reason a language has', () => {
     expect(
       pairFiles(SIZES, [READY, { kind: 'failed', reason: 'mismatch', receivedBytes: 0 }, ABSENT]),
     ).toEqual({ kind: 'failed', reason: 'mismatch' });
-    expect(pairFiles(SIZES, [{ kind: 'failed', reason: 'gone', receivedBytes: 0 }, ABSENT, ABSENT])).toEqual({
+    expect(
+      pairFiles(SIZES, [{ kind: 'failed', reason: 'gone', receivedBytes: 0 }, ABSENT, ABSENT]),
+    ).toEqual({
       kind: 'failed',
       reason: 'network',
     });
     for (const reason of ['network', 'space', 'disk'] as const) {
-      expect(pairFiles(SIZES, [{ kind: 'failed', reason, receivedBytes: 0 }, ABSENT, ABSENT])).toEqual({
+      expect(
+        pairFiles(SIZES, [{ kind: 'failed', reason, receivedBytes: 0 }, ABSENT, ABSENT]),
+      ).toEqual({
         kind: 'failed',
         reason,
       });
@@ -89,10 +99,23 @@ describe('packState', () => {
 
   it('tells a change from none', () => {
     const one = packState(PAIR, [{ kind: 'downloading', receivedBytes: 1 }, ABSENT, ABSENT]);
-    expect(samePack(one, packState(PAIR, [{ kind: 'downloading', receivedBytes: 1 }, ABSENT, ABSENT]))).toBe(true);
-    expect(samePack(one, packState(PAIR, [{ kind: 'downloading', receivedBytes: 2 }, ABSENT, ABSENT]))).toBe(false);
+    expect(
+      samePack(one, packState(PAIR, [{ kind: 'downloading', receivedBytes: 1 }, ABSENT, ABSENT])),
+    ).toBe(true);
+    expect(
+      samePack(one, packState(PAIR, [{ kind: 'downloading', receivedBytes: 2 }, ABSENT, ABSENT])),
+    ).toBe(false);
     expect(samePack(one, packState(PAIR, [READY, READY, READY]))).toBe(false);
-    const failed = packState(PAIR, [{ kind: 'failed', reason: 'disk', receivedBytes: 0 }, ABSENT, ABSENT]);
-    expect(samePack(failed, packState(PAIR, [{ kind: 'failed', reason: 'space', receivedBytes: 0 }, ABSENT, ABSENT]))).toBe(false);
+    const failed = packState(PAIR, [
+      { kind: 'failed', reason: 'disk', receivedBytes: 0 },
+      ABSENT,
+      ABSENT,
+    ]);
+    expect(
+      samePack(
+        failed,
+        packState(PAIR, [{ kind: 'failed', reason: 'space', receivedBytes: 0 }, ABSENT, ABSENT]),
+      ),
+    ).toBe(false);
   });
 });

@@ -1,5 +1,14 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
@@ -83,7 +92,12 @@ function server(serve: (url: string) => Serve = () => ({})) {
     const file = BY_URL.get(url);
     const { bytes = file?.packed, holdAt, status } = serve(url);
     if (!file || !bytes) {
-      return { status: 404, header: () => null, body: (async function* () {})(), cancel: () => undefined };
+      return {
+        status: 404,
+        header: () => null,
+        body: (async function* () {})(),
+        cancel: () => undefined,
+      };
     }
     const size = bytes.length;
     const range = request.headers['Range'] ?? null;
@@ -161,9 +175,16 @@ const filesOf = (packs: Packs, from: string): LanguageFiles | undefined =>
   packs.get().find((pack) => pack.from === from)?.files;
 
 /** Resolves once the pair's files are as `wanted` says. */
-function until(packs: Packs, from: string, wanted: (files: LanguageFiles) => boolean): Promise<LanguageFiles> {
+function until(
+  packs: Packs,
+  from: string,
+  wanted: (files: LanguageFiles) => boolean,
+): Promise<LanguageFiles> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`still ${JSON.stringify(filesOf(packs, from))}`)), 5000);
+    const timer = setTimeout(
+      () => reject(new Error(`still ${JSON.stringify(filesOf(packs, from))}`)),
+      5000,
+    );
     const look = (): boolean => {
       const files = filesOf(packs, from);
       if (!files || !wanted(files)) {
@@ -202,8 +223,18 @@ describe('the store of language files at start', () => {
     const packs = packsWith(server().hop);
     expect(packs.writable).toBe(true);
     expect(packs.get()).toEqual([
-      { from: 'de', to: 'en', sizeBytes: GERMAN.reduce((sum, each) => sum + each.packed.length, 0), files: { kind: 'absent' } },
-      { from: 'ja', to: 'en', sizeBytes: JAPANESE.reduce((sum, each) => sum + each.packed.length, 0), files: { kind: 'absent' } },
+      {
+        from: 'de',
+        to: 'en',
+        sizeBytes: GERMAN.reduce((sum, each) => sum + each.packed.length, 0),
+        files: { kind: 'absent' },
+      },
+      {
+        from: 'ja',
+        to: 'en',
+        sizeBytes: JAPANESE.reduce((sum, each) => sum + each.packed.length, 0),
+        files: { kind: 'absent' },
+      },
     ]);
     expect(packs.has('de')).toBe(true);
     expect(packs.has('fr')).toBe(false);
@@ -244,7 +275,9 @@ describe('a download', () => {
     await until(packs, 'de', kind('ready'));
     expect(asked).toEqual(GERMAN.map((each) => each.part.url));
     expect(most()).toBe(1);
-    expect(seen.some((files) => files.kind === 'downloading' && files.receivedBytes > 0)).toBe(true);
+    expect(seen.some((files) => files.kind === 'downloading' && files.receivedBytes > 0)).toBe(
+      true,
+    );
     for (const each of GERMAN) {
       expect(existsSync(fileOf(each.part))).toBe(true);
       expect(existsSync(`${fileOf(each.part)}.part`)).toBe(false);
@@ -269,10 +302,15 @@ describe('a download', () => {
 
   it('that brings a file other than its pin fails as a mismatch', async () => {
     const lex = GERMAN[1] as Made;
-    const { hop } = server((url) => (url === lex.part.url ? { bytes: bytesOf(99, lex.packed.length) } : {}));
+    const { hop } = server((url) =>
+      url === lex.part.url ? { bytes: bytesOf(99, lex.packed.length) } : {},
+    );
     const packs = packsWith(hop);
     packs.download('de');
-    expect(await until(packs, 'de', kind('failed'))).toEqual({ kind: 'failed', reason: 'mismatch' });
+    expect(await until(packs, 'de', kind('failed'))).toEqual({
+      kind: 'failed',
+      reason: 'mismatch',
+    });
     await pause();
     // Whatever came of the other files meanwhile, the pair stays failed, and nothing of the wrong file is kept.
     expect(filesOf(packs, 'de')).toEqual({ kind: 'failed', reason: 'mismatch' });
@@ -295,13 +333,21 @@ describe('a download', () => {
   it('that is cancelled keeps what came, fetches no more, and goes on from there', async () => {
     const model = GERMAN[0] as Made;
     let hold = true;
-    const { hop, asked } = server((url) => (hold && url === model.part.url ? { holdAt: 1024 } : {}));
+    const { hop, asked } = server((url) =>
+      hold && url === model.part.url ? { holdAt: 1024 } : {},
+    );
     const packs = packsWith(hop);
     packs.download('de');
-    await vi.waitFor(() => expect(existsSync(`${fileOf(model.part)}.part`) && statSync(`${fileOf(model.part)}.part`).size).toBe(1024), {
-      timeout: 5000,
-      interval: 10,
-    });
+    await vi.waitFor(
+      () =>
+        expect(
+          existsSync(`${fileOf(model.part)}.part`) && statSync(`${fileOf(model.part)}.part`).size,
+        ).toBe(1024),
+      {
+        timeout: 5000,
+        interval: 10,
+      },
+    );
     packs.cancel('de');
     expect(await until(packs, 'de', kind('absent'))).toEqual({ kind: 'absent' });
     await pause();
@@ -358,7 +404,9 @@ describe('files', () => {
       {
         from: 'de',
         to: 'en',
-        parts: GERMAN.map((each) => (each === vocab ? { ...each.part, rawSha256: sha(bytesOf(5, 10)) } : each.part)),
+        parts: GERMAN.map((each) =>
+          each === vocab ? { ...each.part, rawSha256: sha(bytesOf(5, 10)) } : each.part,
+        ),
       },
     ];
     const packs = packsWith(server().hop, { pairs: wrong });
@@ -367,7 +415,10 @@ describe('files', () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     expect(await packs.files('de')).toBeNull();
     expect(errors).toHaveBeenCalledWith('Oriel: a language file is not as it was pinned (hash).');
-    await vi.waitFor(() => expect(existsSync(fileOf(vocab.part))).toBe(false), { timeout: 5000, interval: 10 });
+    await vi.waitFor(() => expect(existsSync(fileOf(vocab.part))).toBe(false), {
+      timeout: 5000,
+      interval: 10,
+    });
     expect(filesOf(packs, 'de')).toEqual({ kind: 'absent' });
   });
 
@@ -377,7 +428,9 @@ describe('files', () => {
       {
         from: 'de',
         to: 'en',
-        parts: GERMAN.map((each) => (each === model ? { ...each.part, rawBytes: each.raw.length - 1 } : each.part)),
+        parts: GERMAN.map((each) =>
+          each === model ? { ...each.part, rawBytes: each.raw.length - 1 } : each.part,
+        ),
       },
     ];
     const packs = packsWith(server().hop, { pairs: wrong });
@@ -394,10 +447,13 @@ describe('remove', () => {
     alwaysTranslate(record).set(['de']);
     packs.remove('de');
     expect(filesOf(packs, 'de')).toEqual({ kind: 'absent' });
-    await vi.waitFor(() => expect(readdirSync(folder).filter((name) => name.startsWith('de-en'))).toEqual([]), {
-      timeout: 5000,
-      interval: 10,
-    });
+    await vi.waitFor(
+      () => expect(readdirSync(folder).filter((name) => name.startsWith('de-en'))).toEqual([]),
+      {
+        timeout: 5000,
+        interval: 10,
+      },
+    );
     expect(readTranslationDocument(record.read())).toEqual({ checked: new Map(), always: ['de'] });
     expect(await packs.files('de')).toBeNull();
   });

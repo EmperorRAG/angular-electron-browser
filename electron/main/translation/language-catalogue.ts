@@ -35,7 +35,8 @@ const MAX_URL_LENGTH = 2048;
 const SHA256 = /^[0-9a-f]{64}$/;
 
 /** Where Mozilla keeps the files of `translations-models-v2`, the collection Firefox's translations use. */
-const MOZILLA = 'https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models-v2/';
+const MOZILLA =
+  'https://firefox-settings-attachments.cdn.mozilla.net/main-workspace/translations-models-v2/';
 
 /**
  * The pins, as Mozilla's records gave them on 9 December 2026, each file fetched and both of its hashes checked
@@ -121,7 +122,10 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** `value` when it is an object with exactly these fields, whatever they hold. */
-function exactly(value: unknown, fields: readonly string[]): Readonly<Record<string, unknown>> | null {
+function exactly(
+  value: unknown,
+  fields: readonly string[],
+): Readonly<Record<string, unknown>> | null {
   if (!isRecord(value)) {
     return null;
   }
@@ -148,7 +152,12 @@ const isAddress = (value: unknown): value is string =>
 const PART_FIELDS = ['kind', 'id', 'url', 'sizeBytes', 'sha256', 'rawBytes', 'rawSha256'];
 const PAIR_FIELDS = ['from', 'to', 'parts'];
 
-function readPart(value: unknown, from: string, to: string, kind: PinnedPart['kind']): PinnedPart | null {
+function readPart(
+  value: unknown,
+  from: string,
+  to: string,
+  kind: PinnedPart['kind'],
+): PinnedPart | null {
   const entry = exactly(value, PART_FIELDS);
   if (!entry) {
     return null;

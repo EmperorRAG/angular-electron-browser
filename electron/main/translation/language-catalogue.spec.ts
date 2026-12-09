@@ -40,13 +40,20 @@ function pair(from = 'de', to = 'en', change: Record<string, unknown> = {}) {
 /** A catalogue of one pair whose part `at` is changed. */
 const withPart = (at: number, change: Record<string, unknown>) => {
   const one = pair();
-  return [{ ...one, parts: one.parts.map((each, index) => (index === at ? { ...each, ...change } : each)) }];
+  return [
+    {
+      ...one,
+      parts: one.parts.map((each, index) => (index === at ? { ...each, ...change } : each)),
+    },
+  ];
 };
 
 describe('LANGUAGE_PAIRS', () => {
   it('pins German and Japanese into English, three files each, as Mozilla gave them on 9 December', () => {
     expect(LANGUAGE_PAIRS.map((each) => `${each.from}-${each.to}`)).toEqual(['de-en', 'ja-en']);
-    const byId = new Map(LANGUAGE_PAIRS.flatMap((each) => each.parts).map((each) => [each.id, each]));
+    const byId = new Map(
+      LANGUAGE_PAIRS.flatMap((each) => each.parts).map((each) => [each.id, each]),
+    );
     expect(byId.get('de-en.model')).toMatchObject({
       sizeBytes: 21_611_407,
       sha256: '1a1d3db174f2e555a2d5d11abc303cc839a84dace2de1dcc46d65e3a217d3a7c',
@@ -63,10 +70,14 @@ describe('LANGUAGE_PAIRS', () => {
   });
 
   it('keeps to its own reader, and fetches from Mozilla over https alone', () => {
-    expect(readLanguageCatalogue(JSON.parse(JSON.stringify(LANGUAGE_PAIRS)))).toEqual(LANGUAGE_PAIRS);
+    expect(readLanguageCatalogue(JSON.parse(JSON.stringify(LANGUAGE_PAIRS)))).toEqual(
+      LANGUAGE_PAIRS,
+    );
     for (const each of LANGUAGE_PAIRS.flatMap((one) => one.parts)) {
       expect(allowedAddress(each.url, { loopbackHttp: false })).toBe(each.url);
-      expect(each.url.startsWith('https://firefox-settings-attachments.cdn.mozilla.net/')).toBe(true);
+      expect(each.url.startsWith('https://firefox-settings-attachments.cdn.mozilla.net/')).toBe(
+        true,
+      );
     }
   });
 
@@ -107,7 +118,11 @@ describe('readLanguageCatalogue', () => {
     for (const value of [undefined, null, 'x', 1, {}, { pairs: [pair()] }, []]) {
       expect(readLanguageCatalogue(value)).toBeNull();
     }
-    expect(readLanguageCatalogue(Array.from({ length: 17 }, (_, at) => pair(`a${String.fromCharCode(97 + at)}`)))).toBeNull();
+    expect(
+      readLanguageCatalogue(
+        Array.from({ length: 17 }, (_, at) => pair(`a${String.fromCharCode(97 + at)}`)),
+      ),
+    ).toBeNull();
   });
 
   it('refuses a pair with a field too many or too few, or two pairs from one language', () => {
@@ -148,17 +163,34 @@ describe('readLanguageCatalogue', () => {
   });
 
   it('refuses sizes out of bounds', () => {
-    for (const sizeBytes of [0, -1, 1.5, '100', MAX_PACKED_BYTES + 1, Number.MAX_SAFE_INTEGER + 2, NaN]) {
+    for (const sizeBytes of [
+      0,
+      -1,
+      1.5,
+      '100',
+      MAX_PACKED_BYTES + 1,
+      Number.MAX_SAFE_INTEGER + 2,
+      NaN,
+    ]) {
       expect(readLanguageCatalogue(withPart(0, { sizeBytes }))).toBeNull();
     }
     for (const rawBytes of [0, 2.5, null, MAX_RAW_BYTES + 1]) {
       expect(readLanguageCatalogue(withPart(2, { rawBytes }))).toBeNull();
     }
-    expect(readLanguageCatalogue(withPart(0, { sizeBytes: MAX_PACKED_BYTES, rawBytes: MAX_RAW_BYTES }))).not.toBeNull();
+    expect(
+      readLanguageCatalogue(withPart(0, { sizeBytes: MAX_PACKED_BYTES, rawBytes: MAX_RAW_BYTES })),
+    ).not.toBeNull();
   });
 
   it('refuses hashes that are not 64 lower-case hex digits', () => {
-    for (const hash of ['a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64), 'g'.repeat(64), ` ${'a'.repeat(63)}`, 1]) {
+    for (const hash of [
+      'a'.repeat(63),
+      'a'.repeat(65),
+      'A'.repeat(64),
+      'g'.repeat(64),
+      ` ${'a'.repeat(63)}`,
+      1,
+    ]) {
       expect(readLanguageCatalogue(withPart(0, { sha256: hash }))).toBeNull();
       expect(readLanguageCatalogue(withPart(1, { rawSha256: hash }))).toBeNull();
     }
@@ -180,8 +212,12 @@ describe('readLanguageCatalogue', () => {
     ]) {
       expect(readLanguageCatalogue(withPart(0, { url }))).toBeNull();
     }
-    expect(readLanguageCatalogue(withPart(0, { url: 'https://files.example/de-en.model.zst' }))).not.toBeNull();
-    expect(readLanguageCatalogue(withPart(0, { url: 'http://localhost:4100/x.zst' }))).not.toBeNull();
+    expect(
+      readLanguageCatalogue(withPart(0, { url: 'https://files.example/de-en.model.zst' })),
+    ).not.toBeNull();
+    expect(
+      readLanguageCatalogue(withPart(0, { url: 'http://localhost:4100/x.zst' })),
+    ).not.toBeNull();
   });
 
   it('reads only its own fields, and keeps no reference to what it read', () => {

@@ -81,7 +81,7 @@ async function readKept(file: string, size: number): Promise<Uint8Array | null> 
       return null;
     }
     const bytes = new Uint8Array(size);
-    for (let at = 0; at < size; ) {
+    for (let at = 0; at < size;) {
       const { bytesRead } = await handle.read(bytes, at, size - at, at);
       if (bytesRead <= 0) {
         return null;

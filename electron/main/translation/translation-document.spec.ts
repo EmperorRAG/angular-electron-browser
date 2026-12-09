@@ -30,7 +30,7 @@ describe('readTranslationDocument', () => {
         'de-en.lex': { ...GOOD, ino: -1 },
         'fieldwork-small': GOOD,
         '../de-en.model': GOOD,
-        '__proto__': GOOD,
+        __proto__: GOOD,
         'ja-en.model': { ...GOOD, extra: 'dropped' },
       },
       extra: 'dropped',
@@ -44,14 +44,19 @@ describe('readTranslationDocument', () => {
       always: ['de', 'ja', 'de', 'DE', 'en-GB', 3, null, '../', 'deu'],
     });
     expect(read.always).toEqual(['de', 'ja', 'deu']);
-    const many = Array.from({ length: 40 }, (_, at) => `a${String.fromCharCode(97 + (at % 26))}${at >= 26 ? 'x' : ''}`);
+    const many = Array.from(
+      { length: 40 },
+      (_, at) => `a${String.fromCharCode(97 + (at % 26))}${at >= 26 ? 'x' : ''}`,
+    );
     expect(readTranslationDocument({ always: many }).always).toHaveLength(MAX_ALWAYS);
     expect(readTranslationDocument({ always: 'de' }).always).toEqual([]);
   });
 
   it('writes no document when both parts are empty', () => {
     expect(savedTranslationDocument({ checked: new Map(), always: [] })).toBeUndefined();
-    expect(savedTranslationDocument({ checked: new Map(), always: ['de'] })).toEqual({ always: ['de'] });
+    expect(savedTranslationDocument({ checked: new Map(), always: ['de'] })).toEqual({
+      always: ['de'],
+    });
   });
 });
 
@@ -110,7 +115,10 @@ describe('alwaysTranslate', () => {
   it('writes nothing when the list is as it was', () => {
     let writes = 0;
     const inner = fresh();
-    const file = { read: () => inner.read(), write: (value: unknown) => (writes++, inner.write(value)) };
+    const file = {
+      read: () => inner.read(),
+      write: (value: unknown) => (writes++, inner.write(value)),
+    };
     const always = alwaysTranslate(file);
     always.set(['de']);
     always.set(['de']);

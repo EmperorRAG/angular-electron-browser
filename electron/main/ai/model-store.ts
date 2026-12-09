@@ -137,9 +137,7 @@ function codeOf(error: unknown): string {
     : 'no code';
 }
 
-export function createModelStore<M extends PinnedFile>(
-  deps: ModelStoreDeps<M>,
-): ModelStore<M> {
+export function createModelStore<M extends PinnedFile>(deps: ModelStoreDeps<M>): ModelStore<M> {
   const files = createModelFiles({
     folder: deps.folder,
     model: deps.model,
