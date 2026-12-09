@@ -12,6 +12,7 @@ import type {
 } from '../projects/oriel-ui/src/lib/models';
 import type { InternalPage } from './internal-pages';
 import type { Settings } from './settings';
+import type { LanguagesState, TabTranslation } from './translation';
 
 // The design system's data types are part of the contract: both sides import them from here.
 export type {
@@ -95,6 +96,8 @@ export interface TabState extends OriTabData {
   readonly find: FindState | null;
   /** Windows this page tried to open without being asked to. `popup:open` opens the newest one. */
   readonly blockedPopups: number;
+  /** Whether Oriel offers to translate the page, and how far a translation has got. */
+  readonly translation: TabTranslation;
 }
 
 export interface TabsState {
@@ -373,6 +376,7 @@ export interface Slices {
   readonly settings: Settings;
   readonly sitePermissions: SitePermissionsState;
   readonly ai: AiState;
+  readonly languages: LanguagesState;
 }
 
 export type SliceName = keyof Slices;
@@ -387,6 +391,7 @@ export const SLICE_NAMES = [
   'settings',
   'sitePermissions',
   'ai',
+  'languages',
 ] as const satisfies readonly SliceName[];
 
 export const SLICE_NAMES_ARE_COMPLETE: Exclude<
