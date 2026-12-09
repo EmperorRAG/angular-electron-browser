@@ -252,7 +252,7 @@ describe('batches', () => {
 });
 
 describe('one tab’s run', () => {
-  it('collects until done, translates and writes each collect’s worth, and counts', async () => {
+  it('collects until done, translates and writes each batch’s worth, and counts', async () => {
     const run = setup({
       collects: [
         collected([unit(1, 'Hallo Welt'), unit(2, 'Das ist ', 1, 'ein Haus', -1, '.')]),
@@ -262,10 +262,8 @@ describe('one tab’s run', () => {
     const ended = await runTabJob(run.deps);
     expect(ended).toEqual({ kind: 'translated', partial: false });
     expect(run.applied).toEqual([
-      [
-        { id: 1, texts: ['hello world'] },
-        { id: 2, texts: ['the is ', 'a house', '.'] },
-      ],
+      [{ id: 1, texts: ['hello world'] }],
+      [{ id: 2, texts: ['the is ', 'a house', '.'] }],
       [{ id: 3, texts: ['cat'] }],
     ]);
     // Plain and markup in calls of their own.
@@ -347,8 +345,7 @@ describe('one tab’s run', () => {
     const run = setup({ collects: [collected(units, true)] });
     await runTabJob(run.deps);
     expect(run.engineCalls.map((call) => call.texts.length)).toEqual([MAX_BATCH_TEXTS, 1]);
-    expect(run.applied).toHaveLength(1);
-    expect(run.applied[0]).toHaveLength(MAX_BATCH_TEXTS + 1);
+    expect(run.applied.map((writes) => writes.length)).toEqual([MAX_BATCH_TEXTS, 1]);
   });
 
   it('says partial when the page does, and only then', async () => {
@@ -365,6 +362,133 @@ describe('one tab’s run', () => {
     expect(await runTabJob(run.deps)).toEqual({ kind: 'translated', partial: false });
     expect(run.engineCalls).toEqual([]);
     expect(run.applied).toEqual([]);
+  });
+});
+
+describe('a collect’s worth in more than one engine call', () => {
+  /** An engine that answers each call when it is told to, in English. */
+  function heldEngine() {
+    const waiting: (() => void)[] = [];
+    return {
+      engine: (call: EngineCall): Promise<EngineAnswer> =>
+        new Promise((resolve) => {
+          waiting.push(() => {
+            resolve({ ok: true, texts: call.texts.map((text) => english(text)) });
+          });
+        }),
+      answer: async () => {
+        waiting.shift()?.();
+        await settle();
+      },
+      waiting: () => waiting.length,
+    };
+  }
+  const many = (count: number, from = 1): Unit[] =>
+    Array.from({ length: count }, (_, at) => unit(from + at, 'Haus'));
+
+  it('writes the units of each batch as it comes back, and counts them then', async () => {
+    const engine = heldEngine();
+    const run = setup({
+      collects: [collected(many(MAX_BATCH_TEXTS + 1), true)],
+      engine: engine.engine,
+    });
+    const ended = runTabJob(run.deps);
+    await settle();
+    expect(run.applied).toEqual([]);
+    await engine.answer();
+    expect(run.applied).toHaveLength(1);
+    expect(run.applied[0]?.map((write) => write.id)).toEqual(
+      many(MAX_BATCH_TEXTS).map((u) => u.id),
+    );
+    // While the next batch is still out, the popup can say how far the run has got.
+    expect(engine.waiting()).toBe(1);
+    expect(run.last()).toMatchObject({ done: MAX_BATCH_TEXTS, total: MAX_BATCH_TEXTS + 1 });
+    await engine.answer();
+    expect(run.applied.map((writes) => writes.map((write) => write.id))).toEqual([
+      many(MAX_BATCH_TEXTS).map((u) => u.id),
+      [MAX_BATCH_TEXTS + 1],
+    ]);
+    expect(await ended).toEqual({ kind: 'translated', partial: false });
+    expect(run.last()).toMatchObject({ done: MAX_BATCH_TEXTS + 1, total: MAX_BATCH_TEXTS + 1 });
+  });
+
+  it('writes a unit whose texts go in two engine calls whole, once its last text is back', async () => {
+    const engine = heldEngine();
+    // Its first text fills the first batch, its last goes in the second.
+    const split = unit(MAX_BATCH_TEXTS, 'Hallo ', ' ', 1, ' Welt', -1);
+    const run = setup({
+      collects: [collected([...many(MAX_BATCH_TEXTS - 1), split], true)],
+      engine: engine.engine,
+    });
+    const ended = runTabJob(run.deps);
+    await settle();
+    await engine.answer();
+    expect(run.applied).toEqual([
+      many(MAX_BATCH_TEXTS - 1).map((u) => ({ id: u.id, texts: ['house'] })),
+    ]);
+    await engine.answer();
+    expect(run.applied.at(-1)).toEqual([{ id: MAX_BATCH_TEXTS, texts: ['hello ', ' ', ' world'] }]);
+    expect(await ended).toEqual({ kind: 'translated', partial: false });
+  });
+
+  it('writes the units a batch finished in the page’s order', async () => {
+    const engine = heldEngine();
+    const run = setup({
+      collects: [
+        collected([unit(1, 'Hallo'), unit(2, 'Das ist ', 1, 'Haus', -1), unit(3, 'Welt')], true),
+      ],
+      engine: engine.engine,
+    });
+    const ended = runTabJob(run.deps);
+    await settle();
+    // The plain batch holds the first and the third unit; the markup batch the second.
+    await engine.answer();
+    expect(run.applied).toEqual([
+      [
+        { id: 1, texts: ['hello'] },
+        { id: 3, texts: ['world'] },
+      ],
+    ]);
+    await engine.answer();
+    expect(run.applied.at(-1)).toEqual([{ id: 2, texts: ['the is ', 'house'] }]);
+    await ended;
+  });
+
+  it('offers the sentences of each write to the check before the next batch is back', async () => {
+    const engine = heldEngine();
+    const asked: string[] = [];
+    const run = setup({
+      collects: [collected(many(MAX_BATCH_TEXTS + 1), true)],
+      engine: engine.engine,
+      check: (request) => {
+        asked.push(request.source);
+        return new Promise<CheckVerdict | null>(() => undefined);
+      },
+      doubtful: () => [0],
+    });
+    const ended = runTabJob(run.deps);
+    await settle();
+    await engine.answer();
+    expect(engine.waiting()).toBe(1);
+    expect(asked).toEqual(['Haus']);
+    await engine.answer();
+    await ended;
+  });
+
+  it('keeps what earlier batches wrote when a later one fails', async () => {
+    let calls = 0;
+    const run = setup({
+      collects: [collected(many(MAX_BATCH_TEXTS + 1), true)],
+      engine: ({ texts }) => {
+        calls += 1;
+        return calls === 1
+          ? { ok: true, texts: texts.map((text) => english(text)) }
+          : { ok: false, why: 'engine' };
+      },
+    });
+    expect(await runTabJob(run.deps)).toEqual({ kind: 'failed', problem: 'engine' });
+    expect(run.applied).toHaveLength(1);
+    expect(run.last()).toMatchObject({ done: MAX_BATCH_TEXTS, total: MAX_BATCH_TEXTS + 1 });
   });
 });
 
