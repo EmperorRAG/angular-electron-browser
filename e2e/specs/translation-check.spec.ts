@@ -1,7 +1,7 @@
 import type { ElectronApplication, Page } from '@playwright/test';
-import { availability, hostPids, load, prompts, replaced, switchOn } from '../support/ai';
+import { availability, hostPids, load, prompts, replaced } from '../support/ai';
 import { expect, invoke, launchApp, SITE, slice, test as base } from '../support/app';
-import { catalogueFor, newRun } from '../support/model';
+import { CHECK_MODEL_ID, checkCatalogueFor, DOWNLOAD, modelStatus, newRun } from '../support/model';
 import {
   closePopup,
   download,
@@ -11,7 +11,6 @@ import {
   openInNewTab,
   OTHER_SITE,
   phaseOf,
-  request,
   showPopup,
   TRANSLATE,
   translateFromPopup,
@@ -37,7 +36,7 @@ const test = base.extend<{ watchEveryMs: number | null }>({
   watchEveryMs: [null, { option: true }],
   app: async ({ profile, watchEveryMs }, use) => {
     const app = await launchApp(profile, {
-      ...(await catalogueFor(profile, newRun(), 'model.gguf')),
+      ...(await checkCatalogueFor(profile, newRun())),
       ORIEL_AI_ENGINE: 'scripted',
       ...(await languageCatalogueFor(profile, newPackRun())),
       ORIEL_TRANSLATION_ENGINE: 'scripted',
@@ -51,6 +50,15 @@ const test = base.extend<{ watchEveryMs: number | null }>({
 const CORRECTED = 'Dieser Satz bleibt leider wrong.';
 const LEFT = 'Dieser Satz bleibt leider falsch.';
 
+/**
+ * Fetches the model that may check translations and switches On-device AI on, as the person does in Settings.
+ */
+async function switchOn(ui: Page): Promise<void> {
+  await invoke(ui, 'ai:download', { id: CHECK_MODEL_ID });
+  await expect.poll(() => modelStatus(ui), DOWNLOAD).toEqual({ kind: 'ready' });
+  await invoke(ui, 'settings:set', { onDeviceAi: true });
+}
+
 /** Waits until the AI host runs: a check is given to a host that is there. */
 async function hostRuns(app: ElectronApplication): Promise<void> {
   await expect.poll(() => hostPids(app), { timeout: 20_000 }).toHaveLength(1);
@@ -60,7 +68,7 @@ async function hostRuns(app: ElectronApplication): Promise<void> {
 async function checkOn(app: ElectronApplication, ui: Page): Promise<void> {
   await switchOn(ui);
   await download(ui, 'de');
-  await request(ui, 'settings:set', { translationCheck: true });
+  await invoke(ui, 'settings:set', { translationCheck: true });
   await hostRuns(app);
 }
 
@@ -111,9 +119,7 @@ test.describe("the model's check of a translation", () => {
       /The model reads sentences that look wrong and may correct them\./,
     );
     await check.click();
-    await expect
-      .poll(async () => (await slice(ui, 'settings')) as unknown as Record<string, unknown>)
-      .toMatchObject({ translationCheck: true });
+    await expect.poll(async () => (await slice(ui, 'settings')).translationCheck).toBe(true);
     await hostRuns(app);
 
     const { page } = await translatedInNewTab(app, ui, TRANSLATE.check);
@@ -147,13 +153,13 @@ test.describe("the model's check of a translation", () => {
     await closePopup(ui);
 
     // The check on, and On-device AI off.
-    await request(ui, 'settings:set', { translationCheck: true, onDeviceAi: false });
+    await invoke(ui, 'settings:set', { translationCheck: true, onDeviceAi: false });
     await expect.poll(() => hostPids(app)).toEqual([]);
     const aiOff = await translatedInNewTab(app, ui, `${TRANSLATE.check}?ai=off`);
     await expect(aiOff.page.locator('#plain')).toHaveText('the house is small.');
 
     // Both on: a page is checked.
-    await request(ui, 'settings:set', { onDeviceAi: true });
+    await invoke(ui, 'settings:set', { onDeviceAi: true });
     await hostRuns(app);
     const bothOn = await translatedInNewTab(app, ui, `${TRANSLATE.check}?both=on`);
     await expect(bothOn.page.locator('#wrong')).toHaveText(CORRECTED, FETCH);

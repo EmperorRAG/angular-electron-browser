@@ -148,10 +148,7 @@ export function packedFilesOf(profile: string): string[] {
 export async function translationOf(ui: Page, tabId?: string): Promise<TabTranslation> {
   const { tabs, activeId } = await slice(ui, 'tabs');
   const tab = tabs.find((each) => each.id === (tabId ?? activeId));
-  return (
-    (tab as unknown as { readonly translation?: TabTranslation } | undefined)?.translation ??
-    NO_TRANSLATION
-  );
+  return tab?.translation ?? NO_TRANSLATION;
 }
 
 /** Where a tab's translation stands: the active tab's when no id is given. */
@@ -168,55 +165,16 @@ export async function untilPhase(
 }
 
 /** The languages and their files, as the main process says them to this window. */
-export async function languagesOf(ui: Page): Promise<LanguagesState> {
-  const state = (await invoke(ui, 'state:get')) as unknown as {
-    readonly languages?: { readonly value: LanguagesState };
-  };
-  return state.languages?.value ?? { pairs: [], canChange: false };
-}
+export const languagesOf = (ui: Page): Promise<LanguagesState> => slice(ui, 'languages');
 
 /** Where a language's files stand. `undefined`: this computer is not offered the language. */
 export async function filesOf(ui: Page, from: string): Promise<LanguageFiles | undefined> {
   return (await languagesOf(ui)).pairs.find((pair) => pair.from === from)?.files;
 }
 
-/** The requests of page translation, and the two settings, as `contract/translation.ts` names them. */
-interface TranslationRequests {
-  readonly 'translation:translate': { readonly id: string; readonly from: string };
-  readonly 'translation:show-original': { readonly id: string };
-  readonly 'languages:download': { readonly from: string };
-  readonly 'languages:cancel': { readonly from: string };
-  readonly 'languages:remove': { readonly from: string };
-  readonly 'languages:always': { readonly from: string; readonly always: boolean };
-  readonly 'settings:set': {
-    readonly translationOffer?: boolean;
-    readonly translationCheck?: boolean;
-    readonly onDeviceAi?: boolean;
-  };
-}
-
-/** Asks the main process over the window UI's own bridge, as `invoke` does, for the requests of translation. */
-export function request<K extends keyof TranslationRequests>(
-  ui: Page,
-  channel: K,
-  arg: TranslationRequests[K],
-): Promise<unknown> {
-  return ui.evaluate(
-    ([name, value]) => {
-      const bridge = (
-        globalThis as unknown as {
-          oriel: { invoke(channel: string, arg: unknown): Promise<unknown> };
-        }
-      ).oriel;
-      return bridge.invoke(name, value);
-    },
-    [channel, arg] as const,
-  );
-}
-
 /** Fetches a language's files, as Download in Settings does, and waits until they are on the computer. */
 export async function download(ui: Page, from: string): Promise<void> {
-  await request(ui, 'languages:download', { from });
+  await invoke(ui, 'languages:download', { from });
   await expect.poll(() => filesOf(ui, from), FETCH).toEqual({ kind: 'ready' });
 }
 

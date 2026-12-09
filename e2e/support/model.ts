@@ -79,6 +79,30 @@ export async function catalogueFor(
 }
 
 /**
+ * The id under which the main process lets a model check translations (`CHECK_MODEL_IDS` in
+ * `electron/main/ai/catalogue.ts`): only a model of the catalogue in use, by this id and its own pin, may.
+ */
+export const CHECK_MODEL_ID = 'gemma-4-e4b';
+
+/**
+ * Writes a catalogue of one small model that may check translations: the fixture's made model, fetched from
+ * model.gguf in run `run`, offered under the id of Gemma 4 E4B and pinned to its own bytes. Returns the
+ * environment that names it.
+ */
+export async function checkCatalogueFor(
+  profile: string,
+  run: string,
+): Promise<Record<string, string>> {
+  return writeCatalogue(profile, [
+    {
+      ...smallModel(await modelInfo(), run, 'model.gguf', 'gemma-4-e4b.gguf'),
+      id: CHECK_MODEL_ID,
+      name: 'Fixture Gemma',
+    },
+  ]);
+}
+
+/**
  * Writes a catalogue of two small models and returns the environment that names it. Both are pinned to the
  * fixture's made model, each under a file name of its own. The second one is listed first, is the person's
  * alone to pick, and has a note: so the one Oriel picks is the other, `MODEL_ID`. `names` says which of the

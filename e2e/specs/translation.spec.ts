@@ -215,7 +215,8 @@ test.describe('page translation', () => {
     expect(await markupOf(page)).not.toBe(original);
     await pressInPopup(ui, 'Show original');
     await untilPhase(ui, 'offered');
-    expect(await markupOf(page)).toBe(original);
+    // The state changes at once, and the page is put back right after.
+    await expect.poll(() => markupOf(page)).toBe(original);
     expect(await langOf(page)).toBe('de');
     await expect(await showPopup(ui)).toContainText('This page is in German.');
     await closePopup(ui);
@@ -225,7 +226,7 @@ test.describe('page translation', () => {
     await closePopup(ui);
     await chooseMenuItem(app, 'page.showOriginal');
     await untilPhase(ui, 'offered');
-    expect(await markupOf(page)).toBe(original);
+    await expect.poll(() => markupOf(page)).toBe(original);
   });
 
   test('a page under the strictest policy is translated all the same', async ({ app, ui }) => {
@@ -388,9 +389,7 @@ test.describe('page translation', () => {
   test('"Offer to translate pages" off: a German page gets no action', async ({ app, ui }) => {
     const section = await translationSettings(ui);
     await section.getByRole('switch', { name: 'Offer to translate pages' }).click();
-    await expect
-      .poll(async () => (await slice(ui, 'settings')) as unknown as Record<string, unknown>)
-      .toMatchObject({ translationOffer: false });
+    await expect.poll(async () => (await slice(ui, 'settings')).translationOffer).toBe(false);
     await openInNewTab(app, ui, TRANSLATE.german);
     await expect.poll(() => phaseOf(ui)).toBe('none');
     await expect(translateAction(ui)).toHaveCount(0);
