@@ -2,12 +2,13 @@ import { type Session, session } from 'electron';
 import { ORIEL_SCHEME } from '@oriel/contract';
 import type { FaviconImage } from '../favicons/favicons';
 import { ENGINES_ROOT, UI_ROOT } from '../paths';
-import { createEngineProtocolHandler } from './engine-files';
+import { createEngineProtocolHandler, createReaderProtocolHandler } from './engine-files';
 import { placeholderResponse } from './placeholder-protocol';
 import { createUiProtocolHandler } from './ui-protocol';
 
 const UI_PARTITION = 'oriel-ui'; // in memory: the UI stores nothing
 const ENGINE_PARTITION = 'oriel-engines'; // in memory: the engine stores nothing
+const READER_PARTITION = 'oriel-reader'; // in memory: the reader stores nothing
 const BROWSING_PARTITION = 'persist:oriel-browsing';
 let privateSessions = 0;
 
@@ -29,6 +30,30 @@ export function createUiSession(favicon: (key: string) => Promise<FaviconImage |
   return ui;
 }
 
+/**
+ * A hidden view's session in memory, under `partition`: it serves `oriel:` by `handler` alone, grants no
+ * permission, starts no download, and every request to the network is cancelled.
+ */
+function createHiddenViewSession(
+  partition: string,
+  handler: (request: Request) => Promise<Response>,
+): Session {
+  const hidden = session.fromPartition(partition);
+  hidden.protocol.handle(ORIEL_SCHEME, handler);
+  hidden.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  hidden.setPermissionCheckHandler(() => false);
+  hidden.setDevicePermissionHandler(() => false);
+  hidden.setDisplayMediaRequestHandler((_request, callback) => callback(null));
+  hidden.setSpellCheckerEnabled(false);
+  hidden.on('will-download', (event) => event.preventDefault());
+  // The engine's content security policy already forbids every connection. This holds if a policy is wrong.
+  hidden.webRequest.onBeforeRequest(
+    { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
+    (_details, callback) => callback({ cancel: true }),
+  );
+  return hidden;
+}
+
 let engineSession: Session | null = null;
 
 /**
@@ -37,24 +62,27 @@ let engineSession: Session | null = null;
  * request to the network is cancelled: the engine works on text of pages, and has nowhere to send it.
  */
 export function createEngineSession(): Session {
-  if (engineSession !== null) {
-    return engineSession;
-  }
-  const engines = session.fromPartition(ENGINE_PARTITION);
-  engines.protocol.handle(ORIEL_SCHEME, createEngineProtocolHandler(ENGINES_ROOT));
-  engines.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  engines.setPermissionCheckHandler(() => false);
-  engines.setDevicePermissionHandler(() => false);
-  engines.setDisplayMediaRequestHandler((_request, callback) => callback(null));
-  engines.setSpellCheckerEnabled(false);
-  engines.on('will-download', (event) => event.preventDefault());
-  // The engine's content security policy already forbids every connection. This holds if a policy is wrong.
-  engines.webRequest.onBeforeRequest(
-    { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
-    (_details, callback) => callback({ cancel: true }),
+  engineSession ??= createHiddenViewSession(
+    ENGINE_PARTITION,
+    createEngineProtocolHandler(ENGINES_ROOT),
   );
-  engineSession = engines;
-  return engines;
+  return engineSession;
+}
+
+let readerSession: Session | null = null;
+
+/**
+ * The picture reader view's session, made once and the same for every view after, and never the engine's: so
+ * the reader, which decodes pictures of pages, shares no process, storage or channel with the engine, which
+ * holds text of every tab. It serves the reader's three files at `oriel://reader/` and nothing else (not the
+ * engine's), grants no permission, starts no download, and every request to the network is cancelled.
+ */
+export function createReaderSession(): Session {
+  readerSession ??= createHiddenViewSession(
+    READER_PARTITION,
+    createReaderProtocolHandler(ENGINES_ROOT),
+  );
+  return readerSession;
 }
 
 /**

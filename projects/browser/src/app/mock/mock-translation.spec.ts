@@ -23,7 +23,11 @@ function mockWith(languages: LanguagesState = MOCK_LANGUAGES): MockBridge {
 
 /** The mock's languages, with German's files and "always" as given. */
 function withGerman(files: LanguageFiles, always = false, canChange = true): LanguagesState {
-  return { pairs: [{ ...GERMAN, files, always }, JAPANESE], canChange };
+  return {
+    pairs: [{ ...GERMAN, files, always }, JAPANESE],
+    readers: MOCK_LANGUAGES.readers,
+    canChange,
+  };
 }
 
 const pair = (mock: MockBridge, from: string): LanguagePair | undefined =>
@@ -57,6 +61,7 @@ describe('the mock bridge and the languages Oriel translates', () => {
         { from: 'de', to: 'en', sizeBytes: 23_917_889, files: { kind: 'absent' }, always: false },
         { from: 'ja', to: 'en', sizeBytes: 45_905_120, files: { kind: 'absent' }, always: false },
       ],
+      readers: [{ from: 'ja', sizeBytes: 160_458_632, files: { kind: 'absent' } }],
       canChange: true,
     });
     for (const tab of mock.slice('tabs').tabs) {

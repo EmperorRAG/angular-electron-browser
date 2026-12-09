@@ -14,6 +14,7 @@ import {
   searchEngineName,
   searchTemplateOf,
   searchUrl,
+  type TabPictures,
   type TranslationPhase,
 } from '@oriel/contract';
 import { navigationVerdict } from '../sessions/url-policy';
@@ -39,6 +40,8 @@ export interface PageMenuFacts {
   readonly webPage: boolean;
   /** How far the tab's translation has got (`TabTranslation.phase`). */
   readonly translation: TranslationPhase;
+  /** How far the translation of the text in the tab's pictures has got, and the lines it shows. */
+  readonly pictures: Pick<TabPictures, 'phase' | 'lines'>;
   /** The address of the link that was clicked, or `''`. */
   readonly linkURL: string;
   /** What kind of element was clicked: `image`, `video`, `canvas`… or `none`. */
@@ -109,6 +112,11 @@ const MAX_SEARCH_TEXT = 1000;
 const SAVABLE_SCHEMES: ReadonlySet<string> = new Set(['http', 'https', 'data', 'blob']);
 /** The page holds text a translation wrote, or is being written: "Show original" has something to put back. */
 const SHOWS_TRANSLATION: ReadonlySet<TranslationPhase> = new Set(['working', 'translated']);
+
+/** The page's pictures are being read, or show translated lines: "Show original" has something to take away. */
+function showsPictures({ phase, lines }: PageMenuFacts['pictures']): boolean {
+  return phase === 'working' || (phase === 'done' && lines > 0);
+}
 
 // Marks that reorder the text around them: a selection could make "Search … for" read as something else.
 const BIDI_CONTROLS = /\p{Bidi_Control}/gu;
@@ -229,7 +237,7 @@ function translationItems(facts: PageMenuFacts): PageMenuItem[] {
   }
   return [
     item('page.translate', commandSpec('page.translate').label),
-    ...(SHOWS_TRANSLATION.has(facts.translation)
+    ...(SHOWS_TRANSLATION.has(facts.translation) || showsPictures(facts.pictures)
       ? [item('page.showOriginal', commandSpec('page.showOriginal').label)]
       : []),
   ];

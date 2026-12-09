@@ -177,6 +177,13 @@ export interface Invokes {
   'translation:translate': [{ readonly id: string; readonly from: string }, void];
   /** Puts back every text of a translated page, exactly as it was. */
   'translation:show-original': [TabRef, void];
+  /**
+   * Reads the text in a tab's pictures in this language and shows it in English over each picture
+   * (`TabState.pictures`). The picture reader's files and the language's must be here, or be fetched first
+   * when this window may fetch them (`LanguagesState.canChange`). `translation:show-original` takes the
+   * pictures' text away too. A page can start none of this.
+   */
+  'pictures:translate': [{ readonly id: string; readonly from: string }, void];
 
   /** Each resolves the new item's id. */
   'bookmarks:add': [NewBookmark, string];
@@ -277,6 +284,15 @@ export interface Invokes {
   'languages:remove': [{ readonly from: string }, void];
   /** "Always translate" this language: its pages are translated without being asked, once its files are here. */
   'languages:always': [{ readonly from: string; readonly always: boolean }, void];
+  /**
+   * Fetches the files of the picture reader for this language (`LanguagesState.readers`), or goes on with a
+   * download that stopped. How it goes is in the `languages` slice. Only while `LanguagesState.canChange`.
+   */
+  'readers:download': [{ readonly from: string }, void];
+  /** Stops the picture reader's download. */
+  'readers:cancel': [{ readonly from: string }, void];
+  /** Deletes the picture reader's files, or what has arrived of them. */
+  'readers:remove': [{ readonly from: string }, void];
 
   /** Everything Oriel is made of and ships with, by group, without the licences' texts. */
   'licences:list': [undefined, LicenceList];
@@ -388,6 +404,7 @@ export const INVOKE_CHANNELS = [
   'popup:open',
   'translation:translate',
   'translation:show-original',
+  'pictures:translate',
   'bookmarks:add',
   'bookmarks:add-folder',
   'bookmarks:update',
@@ -424,6 +441,9 @@ export const INVOKE_CHANNELS = [
   'languages:cancel',
   'languages:remove',
   'languages:always',
+  'readers:download',
+  'readers:cancel',
+  'readers:remove',
   'licences:list',
   'licences:text',
   'licences:credits',
