@@ -62,6 +62,7 @@ function sessionsWith(conversation: Partial<Conversation>): Sessions {
     revoke: () => undefined,
     unload: () => Promise.resolve(),
     warm: () => Promise.resolve(true),
+    check: () => Promise.resolve({ failure: 'unavailable' }),
   };
 }
 

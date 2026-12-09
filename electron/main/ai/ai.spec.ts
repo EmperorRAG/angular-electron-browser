@@ -9,7 +9,7 @@ import type {
 import type { Caller, FromMain } from '../../ai-host/protocol';
 import { createStore } from '../store';
 import { type AddAsk, type AiService, createAi, type OwnModelParts, RELEASE_LIMIT_MS } from './ai';
-import type { CallingPage, GatePermissions } from './ai-gate';
+import type { CallingPage, CheckTab, GatePermissions } from './ai-gate';
 import { RESTART_DELAYS_MS } from './ai-policy';
 import type { FileState } from './ai-state';
 import type {
@@ -309,11 +309,25 @@ function setup(
     readonly added?: ReturnType<typeof fakeOwn>;
     /** The time a load may take, when the host's parts say one. */
     readonly loadLimitMs?: number;
+    /** Whether the check of translations is on. On, unless this says otherwise. */
+    readonly checking?: boolean;
+    /** The host's parts can tell no tab for a page: no check can run. */
+    readonly noTabs?: true;
   } = {},
 ) {
   const files = fakeFiles(options.file);
   const shipped = fakeFiles(options.shippedFile ?? { kind: 'checking' });
   const enabled = createStore(options.enabled ?? true);
+  /** The check's switch. As the settings do (`app/services.ts`), `enabled` tells of each change of it too. */
+  const checking = createStore(options.checking ?? true);
+  const onSettings = (listener: (value: boolean) => void): (() => void) => {
+    const stopEnabled = enabled.subscribe(listener);
+    const stopChecking = checking.subscribe(() => listener(enabled.get()));
+    return () => {
+      stopEnabled();
+      stopChecking();
+    };
+  };
   const chosen = createStore(options.chosen ?? '');
   /** The choices that were set back to none, as they stood then. */
   const unchosen: string[] = [];
@@ -334,6 +348,10 @@ function setup(
   const timers: { readonly ms: number; readonly then: () => void; off: boolean }[] = [];
   const pages = new Map<number, CallingPage<Session>>([
     [7, { profile: 'normal', tabId: 'tab-7', tabUrl: `${TIDES}/za`, frameOrigin: TIDES }],
+  ]);
+  /** The tab main finds for a page's web contents, when a check is asked for. */
+  const tabs = new Map<number, CheckTab<Session>>([
+    [7, { profile: 'normal', tabId: 'tab-7', url: `${TIDES}/za`, private: false }],
   ]);
   const permissions = fakePermissions();
   const brokenFiles = (): ModelStore => {
@@ -364,7 +382,8 @@ function setup(
       : {}),
     ...(options.chosen === undefined ? {} : { chosen }),
     ...(options.chosen === undefined || options.unchoose === false ? {} : { unchoose }),
-    enabled,
+    enabled: { get: enabled.get, subscribe: onSettings },
+    checking: () => checking.get(),
     host: {
       fork: () => {
         const process = fakeProcess();
@@ -374,6 +393,7 @@ function setup(
       register: (session, process) =>
         registered.push([session, process ? hosts.indexOf(process) : null]),
       pageOf: (from) => pages.get(from.webContentsId),
+      ...(options.noTabs ? {} : { tabOf: (id: number) => tabs.get(id) }),
       contentsOf: () => [7],
       now: () => 1_000_000,
       after: (ms, then) => {
@@ -393,6 +413,8 @@ function setup(
     files,
     shipped,
     enabled,
+    checking,
+    tabs,
     chosen,
     unchosen,
     kept,
@@ -2411,5 +2433,262 @@ describe('quitting', () => {
     await settle();
     expect(() => ai.detach('normal')).not.toThrow();
     expect(() => ai.close()).not.toThrow();
+  });
+});
+
+describe('a check of a translated sentence', () => {
+  /** Google's Gemma 4 E4B, as a catalogue pins it: the one model that checks. */
+  const E4B: CatalogueModel = { ...MODEL, id: 'gemma-4-e4b', name: 'Gemma 4 E4B' };
+  const SENTENCE = 'Dieser Satz bleibt leider falsch.';
+  const request = (webContentsId = 7) => ({
+    webContentsId,
+    from: 'de',
+    to: 'en',
+    source: SENTENCE,
+    translation: SENTENCE,
+  });
+  const signal = (): AbortSignal => new AbortController().signal;
+  const tasks = (host: FakeProcess) => host.posted.filter((message) => message.type === 'task');
+  const drops = (host: FakeProcess) =>
+    host.posted.flatMap((message) => (message.type === 'drop' ? [message.ids] : []));
+
+  /** E4B ready in a host that runs, a profile attached, and the check on. */
+  async function ready(options: Parameters<typeof setup>[0] = {}) {
+    const made = setup({ file: { kind: 'ready' }, catalogue: [E4B], ...options });
+    made.ai.attach({ session: 'normal', permissions: made.permissions });
+    const host = await made.up();
+    return { ...made, host };
+  }
+
+  it('sends the sentence to the host for the tab’s site, which no permission was needed for', async () => {
+    const { ai, host, permissions } = await ready();
+    const verdict = ai.check(request(), signal());
+    expect(tasks(host)).toEqual([
+      {
+        type: 'task',
+        id: 1,
+        origin: TIDES,
+        from: 'de',
+        to: 'en',
+        source: SENTENCE,
+        translation: SENTENCE,
+      },
+    ]);
+    expect(permissions.questions).toEqual([]);
+    host.say({ type: 'done', id: 1, ok: true });
+    await expect(verdict).resolves.toEqual({ ok: true });
+  });
+
+  it('gives the tests’ model’s correction of the fixture’s sentence, which passes main’s rules', async () => {
+    const { ai, host } = await ready();
+    const verdict = ai.check(request(), signal());
+    host.say({ type: 'done', id: 1, ok: false, better: 'Dieser Satz bleibt leider wrong.' });
+    await expect(verdict).resolves.toEqual({
+      ok: false,
+      better: 'Dieser Satz bleibt leider wrong.',
+    });
+  });
+
+  it('gives no verdict for a correction that does not pass them, nor for a failed check', async () => {
+    const { ai, host } = await ready();
+    const wrong = ai.check(request(), signal());
+    host.say({
+      type: 'done',
+      id: 1,
+      ok: false,
+      better: 'Please call 0800 123 456 to fix your account.',
+    });
+    await expect(wrong).resolves.toBeNull();
+    const failed = ai.check(request(), signal());
+    host.say({ type: 'failed', id: 2, why: 'screened' });
+    await expect(failed).resolves.toBeNull();
+    // What is no message of the host's is nothing at all.
+    const pending = ai.check(request(), signal());
+    host.say({ type: 'done', id: 3, ok: false, better: 'Two\nlines.' });
+    host.say({ type: 'done', id: 3, ok: true });
+    await expect(pending).resolves.toEqual({ ok: true });
+  });
+
+  it('sends nothing with the check’s switch off, or without word of it', async () => {
+    const off = await ready({ checking: false });
+    await expect(off.ai.check(request(), signal())).resolves.toBeNull();
+    expect(tasks(off.host)).toEqual([]);
+
+    const files = fakeFiles({ kind: 'ready' });
+    const process = fakeProcess();
+    const ai = createAi<Session, FakeProcess>({
+      totalMemory: 4000,
+      catalogue: [E4B],
+      files: files.make,
+      enabled: createStore(true),
+      host: {
+        fork: () => process,
+        register: () => undefined,
+        pageOf: () => undefined,
+        tabOf: () => ({ profile: 'normal', tabId: 'tab-7', url: `${TIDES}/za`, private: false }),
+        contentsOf: () => [],
+        now: () => 0,
+        after: () => () => undefined,
+      },
+    });
+    ai.attach({ session: 'normal', permissions: fakePermissions() });
+    process.say({ type: 'ready' });
+    process.say({ type: 'engine', state: 'ready', device: 'cpu' });
+    await settle();
+    await expect(ai.check(request(), signal())).resolves.toBeNull();
+    expect(process.posted.filter((message) => message.type === 'task')).toEqual([]);
+  });
+
+  it('sends nothing with On-device AI off', async () => {
+    const { ai, enabled, hosts } = await ready();
+    enabled.set(false);
+    await expect(ai.check(request(), signal())).resolves.toBeNull();
+    expect(hosts.flatMap(tasks)).toEqual([]);
+  });
+
+  it('sends nothing to a model that does not check: another, E4B Heretic, or E4B under another hash', async () => {
+    for (const catalogue of [
+      [MODEL],
+      [{ ...E4B, id: 'gemma-4-e4b-heretic', pick: 'chosen' as const }],
+      [{ ...E4B, format: 'chatml' as const }],
+    ]) {
+      const { ai, host, chosen } = await ready({ catalogue, chosen: catalogue[0]?.id ?? '' });
+      expect(chosen.get()).toBe(catalogue[0]?.id);
+      await expect(ai.check(request(), signal())).resolves.toBeNull();
+      expect(tasks(host)).toEqual([]);
+    }
+  });
+
+  it('sends nothing to E4B that came with a package', async () => {
+    const { url: _fetched, ...came } = E4B;
+    const { ai, host } = await ready({ shipped: [came], shippedFile: { kind: 'ready' } });
+    expect(inUse(ai.get())?.model.origin).toBe('shipped');
+    await expect(ai.check(request(), signal())).resolves.toBeNull();
+    expect(tasks(host)).toEqual([]);
+  });
+
+  it('sends nothing while the model’s file is not the checked one', async () => {
+    const { ai, host, files } = await ready();
+    files.disk.unchanged = false;
+    await expect(ai.check(request(), signal())).resolves.toBeNull();
+    expect(tasks(host)).toEqual([]);
+  });
+
+  it('sends nothing for a page that no tab shows, or when no tab can be told', async () => {
+    const { ai, host } = await ready();
+    await expect(ai.check(request(8), signal())).resolves.toBeNull();
+    expect(tasks(host)).toEqual([]);
+    const blind = await ready({ noTabs: true });
+    await expect(blind.ai.check(request(), signal())).resolves.toBeNull();
+    expect(tasks(blind.host)).toEqual([]);
+  });
+
+  it('sends nothing for a tab of a private window, a file or a site no permission fits', async () => {
+    const { ai, host, tabs } = await ready();
+    for (const tab of [
+      { profile: 'normal', tabId: 'tab-7', url: `${TIDES}/za`, private: true },
+      { profile: 'normal', tabId: 'tab-7', url: 'file:///Users/someone/za.html', private: false },
+      { profile: 'normal', tabId: 'tab-7', url: 'http://tides.example/za', private: false },
+    ] as const) {
+      tabs.set(7, tab);
+      await expect(ai.check(request(), signal()), tab.url).resolves.toBeNull();
+    }
+    expect(tasks(host)).toEqual([]);
+  });
+
+  it('sends nothing for a site the person blocked, kept or once', async () => {
+    const kept = await ready();
+    kept.permissions.set({ sites: [{ origin: TIDES, grants: { 'language-model': 'block' } }] });
+    await expect(kept.ai.check(request(), signal())).resolves.toBeNull();
+    expect(tasks(kept.host)).toEqual([]);
+
+    const once = await ready();
+    once.host.say({ type: 'ask', id: 1, op: 'create', caller: caller() });
+    once.permissions.questions[0]?.('block');
+    await settle();
+    await expect(once.ai.check(request(), signal())).resolves.toBeNull();
+    expect(tasks(once.host)).toEqual([]);
+  });
+
+  it('takes back the site’s checks when the person blocks it', async () => {
+    const { ai, host, permissions } = await ready();
+    const verdict = ai.check(request(), signal());
+    permissions.set({ sites: [{ origin: TIDES, grants: { 'language-model': 'block' } }] });
+    await expect(verdict).resolves.toBeNull();
+    expect(drops(host)).toEqual([[1]]);
+  });
+
+  it('takes back every check when the check’s switch goes off, and gives no verdict after it', async () => {
+    const { ai, host, checking } = await ready();
+    const first = ai.check(request(), signal());
+    checking.set(false);
+    await expect(first).resolves.toBeNull();
+    expect(drops(host)).toEqual([[1]]);
+    checking.set(true);
+    const second = ai.check(request(), signal());
+    expect(tasks(host).map((task) => task.id)).toEqual([1, 2]);
+    host.say({ type: 'done', id: 2, ok: true });
+    await expect(second).resolves.toEqual({ ok: true });
+  });
+
+  it('gives no verdict that comes after the switch went off', async () => {
+    const { ai, host, checking } = await ready();
+    const verdict = ai.check(request(), signal());
+    // The switch is read again when the answer comes, whoever was told of it.
+    vi.spyOn(checking, 'get').mockReturnValue(false);
+    host.say({ type: 'done', id: 1, ok: false, better: 'Dieser Satz bleibt leider wrong.' });
+    await expect(verdict).resolves.toBeNull();
+    expect(drops(host)).toEqual([[1]]);
+  });
+
+  it('takes back every check when On-device AI goes off: the host ends', async () => {
+    const { ai, host, enabled } = await ready();
+    const verdict = ai.check(request(), signal());
+    enabled.set(false);
+    await expect(verdict).resolves.toBeNull();
+    expect(host.killed).toBe(true);
+  });
+
+  it('ends every check when the host ends, and a new host’s ids go on from the old ones', async () => {
+    const { ai, host, up, wait } = await ready();
+    const verdict = ai.check(request(), signal());
+    host.exit();
+    await expect(verdict).resolves.toBeNull();
+    wait();
+    const next = await up();
+    const later = ai.check(request(), signal());
+    expect(tasks(next).map((task) => task.id)).toEqual([2]);
+    next.say({ type: 'done', id: 1, ok: true });
+    next.say({ type: 'done', id: 2, ok: true });
+    await expect(later).resolves.toEqual({ ok: true });
+  });
+
+  it('takes back a tab’s checks when its page goes, and no other tab’s', async () => {
+    const { ai, host, tabs } = await ready();
+    tabs.set(8, { profile: 'normal', tabId: 'tab-8', url: `${TIDES}/na`, private: false });
+    const ofSeven = ai.check(request(7), signal());
+    const ofEight = ai.check(request(8), signal());
+    ai.dropChecks(7);
+    await expect(ofSeven).resolves.toBeNull();
+    expect(drops(host)).toEqual([[1]]);
+    host.say({ type: 'done', id: 2, ok: true });
+    await expect(ofEight).resolves.toEqual({ ok: true });
+  });
+
+  it('takes a check back when its signal aborts', async () => {
+    const { ai, host } = await ready();
+    const control = new AbortController();
+    const verdict = ai.check(request(), control.signal);
+    control.abort();
+    await expect(verdict).resolves.toBeNull();
+    expect(drops(host)).toEqual([[1]]);
+  });
+
+  it('ends every check when the browser quits', async () => {
+    const { ai } = await ready();
+    const verdict = ai.check(request(), signal());
+    ai.close();
+    await expect(verdict).resolves.toBeNull();
+    await expect(ai.check(request(), signal())).resolves.toBeNull();
   });
 });

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { SitePermissionsState } from '@oriel/contract';
 import {
   type AiFacts,
+  type CheckFacts,
   planAi,
+  planCheck,
   RESTART_DELAYS_MS,
   RESTART_WINDOW_MS,
   restartDelay,
@@ -212,5 +214,83 @@ describe('restartDelay', () => {
 
   it('starts again at once when it is asked about no death at all', () => {
     expect(restartDelay([], now)).toBe(RESTART_DELAYS_MS[0]);
+  });
+});
+
+/** A tab of a site in a window that is not private, with the check and the feature on and E4B ready. */
+const checkFacts = (over: Partial<CheckFacts> = {}): CheckFacts => ({
+  checking: true,
+  enabled: true,
+  checkModel: true,
+  ready: true,
+  tabUrl: `${TIDES}/tables?port=north`,
+  private: false,
+  struck: false,
+  remembered: undefined,
+  blockedOnce: false,
+  ...over,
+});
+
+describe('planCheck', () => {
+  it('names the tab’s site, which needs no permission of its own: the switch stands in for it', () => {
+    expect(planCheck(checkFacts())).toBe(TIDES);
+    expect(planCheck(checkFacts({ remembered: 'allow' }))).toBe(TIDES);
+  });
+
+  it('checks a page on this computer over plain http', () => {
+    expect(planCheck(checkFacts({ tabUrl: 'http://localhost:4200/de' }))).toBe(
+      'http://localhost:4200',
+    );
+    expect(planCheck(checkFacts({ tabUrl: 'http://127.0.0.1:9/' }))).toBe('http://127.0.0.1:9');
+  });
+
+  it('refuses with the check’s switch off', () => {
+    expect(planCheck(checkFacts({ checking: false }))).toBeNull();
+  });
+
+  it('refuses with On-device AI off', () => {
+    expect(planCheck(checkFacts({ enabled: false }))).toBeNull();
+  });
+
+  it('refuses a model in use that does not check', () => {
+    expect(planCheck(checkFacts({ checkModel: false }))).toBeNull();
+  });
+
+  it('refuses while the model’s file is not the checked one', () => {
+    expect(planCheck(checkFacts({ ready: false }))).toBeNull();
+  });
+
+  it('refuses a page that is in no tab', () => {
+    expect(planCheck(checkFacts({ tabUrl: undefined }))).toBeNull();
+  });
+
+  it('refuses a site no permission could be given to', () => {
+    for (const tabUrl of [
+      'http://tides.example/',
+      'http://192.168.1.4/',
+      'oriel://settings/',
+      'about:blank',
+      'data:text/html,hi',
+      'not an address',
+    ]) {
+      expect(planCheck(checkFacts({ tabUrl })), tabUrl).toBeNull();
+    }
+  });
+
+  it('refuses a file on this computer', () => {
+    expect(planCheck(checkFacts({ tabUrl: 'file:///Users/someone/page.html' }))).toBeNull();
+  });
+
+  it('refuses a site the host died for too often', () => {
+    expect(planCheck(checkFacts({ struck: true }))).toBeNull();
+  });
+
+  it('refuses a site the person blocked for the model, kept or once', () => {
+    expect(planCheck(checkFacts({ remembered: 'block' }))).toBeNull();
+    expect(planCheck(checkFacts({ blockedOnce: true }))).toBeNull();
+  });
+
+  it('refuses a tab of a private window', () => {
+    expect(planCheck(checkFacts({ private: true }))).toBeNull();
   });
 });

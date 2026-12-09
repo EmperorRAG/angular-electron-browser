@@ -9,8 +9,13 @@
  *   write as well as anybody; that gives a page nothing, since it may write every turn of its own
  *   conversation anyway.) Not every marker is a control token: six of Gemma 4's are "user-defined" to
  *   llama.cpp, which reads those in any text (`<|tool_call>`, `<tool_call|>`, `<tool_response|>`, `<|"|>`,
- *   `<|channel>`, `<channel|>`). A page gains nothing by them while the model has no tools and its thinking
- *   is off. Before either changes, that is to be settled.
+ *   `<|channel>`, `<channel|>`). A page gains nothing by them in its own conversation while the model has no
+ *   tools and its thinking is off: it writes every turn of that anyway.
+ * - The model does one thing for Oriel itself: it checks a sentence of a translated page (`checks.ts`), under
+ *   a system text of Oriel's and with a page's text in the user turn. There a page could gain by writing a
+ *   turn, so the user turn is read by the model's own tokenizer first, the way the library will read it, and
+ *   is not sent when any token of it is a control token or a user-defined one (`ordinaryText`). The check
+ *   samples without chance (`greedy`).
  * - One context with one sequence. It holds the turns of one conversation at a time, and is emptied before
  *   another conversation is answered: how long an answer takes says nothing about what another page sent.
  * - The library shortens a conversation by itself when the context runs full, without a word. The host has
@@ -79,6 +84,9 @@ export const CHECKPOINTS = 4;
  */
 const SAMPLING = { temperature: 1, topK: 3 } as const;
 
+/** How the model picks each word for work of Oriel's own: the likeliest, every time, with no chance in it. */
+const GREEDY = { temperature: 0 } as const;
+
 /** A way of writing a conversation: one whose markers are listed (`turn-markers.ts`). Each has its writer. */
 type Format = keyof typeof TURN_MARKERS;
 
@@ -103,7 +111,7 @@ export const LLAMA_FORMATS: readonly string[] = Object.keys(WRITERS);
 /** As much of a model in memory as the look at its markers asks of it. */
 export interface MarkerReader {
   tokenize(text: string, specialTokens?: boolean, options?: 'trimLeadingSpace'): readonly Token[];
-  getTokenAttributes(token: Token): { readonly control: boolean };
+  getTokenAttributes(token: Token): { readonly control: boolean; readonly userDefined: boolean };
 }
 
 /**
@@ -142,9 +150,10 @@ function spellingsOf(markers: readonly string[]): string[] {
  * It is a trial of a few spellings and no proof, and a vocabulary can be made to pass it: one more word in
  * it, which joins the marker's first character to what stands before the marker in each of these spellings,
  * and none for some other character, which a page then writes there. Only the vocabulary and its tokenizer's
- * own rules tell that for certain. It is to be settled with the six markers above, before the model does
- * something for Oriel itself: until then a page that writes a turn has written nothing it could not write
- * anyway.
+ * own rules tell that for certain. In a page's own conversation a page that writes a turn has written nothing
+ * it could not write anyway. In a check it would have, so there the very text the model is to be given is
+ * read first (`ordinaryText`): a spelling that this trial did not try is refused there when it comes out as a
+ * marker's token.
  */
 export function markersHold(model: MarkerReader, markers: readonly string[]): boolean {
   const tokens: Token[] = [];
@@ -161,6 +170,32 @@ export function markersHold(model: MarkerReader, markers: readonly string[]): bo
     (text) =>
       !reached(model.tokenize(text, false)) &&
       !reached(model.tokenize(text, false, 'trimLeadingSpace')),
+  );
+}
+
+/**
+ * Whether a text is plain text to a model, and nothing more: read in either of the two ways the library reads
+ * what a turn says, every token of it is ordinary. A control token is not, nor a user-defined one: llama.cpp
+ * reads a user-defined token in any text, and six of Gemma 4's markers are of that type. A byte token is
+ * ordinary: it is how a vocabulary writes a character it has no word for.
+ *
+ * This is the screen before work of Oriel's own (`checks.ts`): the whole user turn is read here, labels and
+ * page text together, so that what joins across a line's ends is read too. A text that comes out as a
+ * marker's own token comes out as a control or user-defined one, and is refused. What this cannot see is a
+ * longer token of an ordinary type that holds a marker's text and more. Main gives a check only with Gemma 4
+ * E4B as the catalogue pins it, and that vocabulary has none (read on 9 December from the pinned file and
+ * llama.cpp's source: plain text there is joined by the merge rules alone, and no merge makes or holds any
+ * control or user-defined token's text; E2B's vocabulary is the same). Another model's vocabulary, or another
+ * llama.cpp, is to be read again before it checks.
+ */
+export function ordinaryText(model: MarkerReader, text: string): boolean {
+  const plain = (read: readonly Token[]): boolean =>
+    read.every((token) => {
+      const { control, userDefined } = model.getTokenAttributes(token);
+      return !control && !userDefined;
+    });
+  return (
+    plain(model.tokenize(text, false)) && plain(model.tokenize(text, false, 'trimLeadingSpace'))
   );
 }
 
@@ -420,6 +455,10 @@ export function createLlamaEngine(deps: LlamaEngineDeps): Engine {
       ).length;
     },
 
+    async ordinary(text) {
+      return ordinaryText(inMemory().model, text);
+    },
+
     async generate(turns, options): Promise<Generated> {
       const using = inMemory();
       const { llama } = running();
@@ -459,8 +498,8 @@ export function createLlamaEngine(deps: LlamaEngineDeps): Engine {
           ? await llama.createGrammarForJsonSchema<GbnfJsonSchema>(grammarSchemaOf(options.schema))
           : undefined;
         const result = await using.chat.generateResponse(history, {
-          ...SAMPLING,
-          seed: deps.seed(),
+          // Without chance, no number is drawn for it.
+          ...(options.greedy ? GREEDY : { ...SAMPLING, seed: deps.seed() }),
           maxTokens,
           signal: AbortSignal.any([options.signal, giveUp.signal]),
           // Stopped, the answer is what was written until then.

@@ -301,6 +301,28 @@ describe('the host’s supervisor', () => {
     expect(supervisor.get()).toEqual({ kind: 'starting' });
   });
 
+  it('hands on the host’s answers to checks, once it listens, and nothing that is not one', () => {
+    const { supervisor, hosts, heard } = setup();
+    supervisor.want(true);
+    hosts[0]?.say({ type: 'done', id: 1, ok: true });
+    expect(heard).toEqual([]);
+    hosts[0]?.say({ type: 'ready' });
+    hosts[0]?.say({ type: 'done', id: 1, ok: true });
+    hosts[0]?.say({ type: 'done', id: 2, ok: false, better: 'The tide turns at noon.' });
+    hosts[0]?.say({ type: 'failed', id: 3, why: 'screened' });
+    // Not a verdict: a correction with a line break, a code that is none, a text beside the code.
+    hosts[0]?.say({ type: 'done', id: 4, ok: false, better: 'The tide\nturns.' });
+    hosts[0]?.say({ type: 'failed', id: 5, why: 'tired' });
+    hosts[0]?.say({ type: 'failed', id: 6, why: 'failed', text: 'what the page said' });
+    expect(heard).toEqual([
+      { type: 'done', id: 1, ok: true },
+      { type: 'done', id: 2, ok: false, better: 'The tide turns at noon.' },
+      { type: 'failed', id: 3, why: 'screened' },
+    ]);
+    // The answer is not this module's to give.
+    expect(hosts[0]?.posted).toEqual([]);
+  });
+
   it('answers the host that it has heard whose text comes next', () => {
     const { hosts } = running();
     hosts[0]?.say({ type: 'busy', id: 5, origin: TIDES });
