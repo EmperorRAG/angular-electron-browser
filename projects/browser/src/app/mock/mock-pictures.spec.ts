@@ -344,6 +344,26 @@ describe('the mock bridge and a tab’s pictures', () => {
     }
   });
 
+  it('reads nothing on a site where the text’s engine stopped twice, and says so, fetching nothing', async () => {
+    for (const files of [READY, ABSENT] as const) {
+      const mock = mockWith(withJapanese(files, files));
+      mock.patchTab('mock-1', {
+        translation: { ...NO_TRANSLATION, phase: 'failed', from: 'de', problem: 'site' },
+        pictures: { ...mockPicturesRead('ja'), lines: 4 },
+      });
+      await mock.invoke('pictures:translate', { id: 'mock-1', from: 'ja' });
+      await nextTurn();
+      expect(picturesOf(mock, 'mock-1'), files.kind).toEqual(failed('site', 4));
+      expect(readerOf(mock, 'ja')?.files, files.kind).toEqual(files);
+      expect(pairOf(mock, 'ja')?.files, files.kind).toEqual(files);
+      // Another tab on another site reads as before.
+      await mock.invoke('pictures:translate', { id: 'mock-2', from: 'ja' });
+      if (files.kind === 'ready') {
+        expect(picturesOf(mock, 'mock-2')).toEqual(mockPicturesRead('ja'));
+      }
+    }
+  });
+
   it('keeps the lines already shown while it fetches, or fails for want of files', async () => {
     const shown = { ...mockPicturesRead('ja'), lines: 4 };
 

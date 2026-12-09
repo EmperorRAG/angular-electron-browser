@@ -363,7 +363,7 @@ describe('translateView, the part for the pictures', () => {
       });
       expect(failed('site')).toEqual({
         lines: [
-          'Reading pictures stopped twice on this site. It stays off here until Oriel is started again.',
+          'Translating pictures stopped twice on this site. It stays off here until Oriel is started again.',
         ],
         progress: null,
         buttons: [],
@@ -395,6 +395,54 @@ describe('translateView, the part for the pictures', () => {
       expect(
         pictures({ pictures: { phase: 'failed', from: null, problem: 'files' } })?.lines,
       ).toEqual(['The picture reader for Japanese could not be downloaded.']);
+    });
+  });
+
+  describe("on a site where the text's engine stopped twice", () => {
+    const siteOff = { phase: 'failed', problem: 'site' } as const;
+
+    it('offers nothing, and says nothing of what is missing', () => {
+      expect(pictures({ translation: siteOff })).toBeNull();
+      expect(pictures({ translation: siteOff, reader: { files: { kind: 'absent' } } })).toBeNull();
+      expect(
+        pictures({
+          translation: siteOff,
+          reader: { files: { kind: 'absent' } },
+          canChange: false,
+          privateWindow: true,
+        }),
+      ).toBeNull();
+      expect(translateView(facts({ translation: siteOff })).lines).toEqual([
+        'Translation stopped twice on this site. It stays off here until Oriel is started again.',
+      ]);
+    });
+
+    it("says once that the site is off, in the page's part", () => {
+      expect(
+        pictures({
+          translation: siteOff,
+          pictures: { phase: 'failed', from: 'ja', problem: 'site' },
+        }),
+      ).toBeNull();
+    });
+
+    it('still says what a run did, and offers to take its text away, but not to read again', () => {
+      expect(
+        pictures({
+          translation: siteOff,
+          pictures: { phase: 'done', from: 'ja', done: 2, total: 2, lines: 3 },
+        }),
+      ).toEqual({
+        lines: ['2 pictures read, 3 lines translated.'],
+        progress: null,
+        buttons: [{ label: 'Show original', request: showOriginal }],
+      });
+      expect(
+        pictures({
+          translation: siteOff,
+          pictures: { phase: 'failed', from: 'ja', problem: 'reader' },
+        }),
+      ).toEqual({ lines: ['Reading the pictures stopped.'], progress: null, buttons: [] });
     });
   });
 });

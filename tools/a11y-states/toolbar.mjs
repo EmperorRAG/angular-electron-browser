@@ -506,7 +506,7 @@ export const STATES = [
     skip: OVER_WEB_PAGE,
     steps: async (page, mock) =>
       picturesPopup(page, mock, { phase: 'failed', from: 'ja', problem: 'site' }, READER_HERE),
-    proof: `${TRANSLATE_POPUP} >> text=Reading pictures stopped twice on this site.`,
+    proof: `${TRANSLATE_POPUP} >> text=Translating pictures stopped twice on this site.`,
   },
   {
     name: 'bookmark added',

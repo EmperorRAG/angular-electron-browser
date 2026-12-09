@@ -768,6 +768,20 @@ describe('TranslateAction', () => {
       expect(document.activeElement).toBe(dialog()?.querySelector('h2'));
     });
 
+    it("offers nothing on a site where the text's engine stopped twice, and focuses the heading", async () => {
+      const fixture = await renderPictures({}, withReader(), { phase: 'failed', problem: 'site' });
+      await openPopup(fixture);
+      expect(popupContent()).toEqual({
+        lines: [
+          'Translation stopped twice on this site. It stays off here until Oriel is started again.',
+        ],
+        buttons: [],
+        checkbox: null,
+        progress: null,
+      });
+      expect(document.activeElement).toBe(dialog()?.querySelector('h2'));
+    });
+
     it('shows how far the download has got, while it fetches', async () => {
       const fixture = await renderPictures(
         { phase: 'fetching', from: 'ja' },
@@ -844,7 +858,7 @@ describe('TranslateAction', () => {
         pictures: pictures({ phase: 'failed', from: 'ja', problem: 'site' }),
       });
       expect(popupContent().lines.at(-1)).toBe(
-        'Reading pictures stopped twice on this site. It stays off here until Oriel is started again.',
+        'Translating pictures stopped twice on this site. It stays off here until Oriel is started again.',
       );
       expect(document.activeElement).toBe(dialog()?.querySelector('h2'));
     });

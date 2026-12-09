@@ -376,6 +376,8 @@ function picturesView(facts: TranslateFacts, page: PageView): PicturesView | nul
   const { tabId: id, pictures, languages } = facts;
   const offers = offersOf(languages);
   const busy = facts.translation.phase === 'fetching' || facts.translation.phase === 'working';
+  // Where the text's engine stopped twice, the site is off for pictures too, and the page's part says so.
+  const siteOff = facts.translation.phase === 'failed' && facts.translation.problem === 'site';
   // "Show original" takes away the pictures' text and puts back the page's: the popup offers it once.
   const showOriginal: readonly TranslateButton[] = page.buttons.some(
     (button) => button.request.channel === 'translation:show-original',
@@ -388,15 +390,17 @@ function picturesView(facts: TranslateFacts, page: PageView): PicturesView | nul
           look: 'outlined',
         },
       ];
-  const offered = offers
-    .map((offer) => offerPart(offer, facts, busy))
-    .reduce<Part>(
-      (all, part) => ({
-        lines: [...all.lines, ...part.lines],
-        buttons: [...all.buttons, ...part.buttons],
-      }),
-      NOTHING,
-    );
+  const offered = siteOff
+    ? NOTHING
+    : offers
+        .map((offer) => offerPart(offer, facts, busy))
+        .reduce<Part>(
+          (all, part) => ({
+            lines: [...all.lines, ...part.lines],
+            buttons: [...all.buttons, ...part.buttons],
+          }),
+          NOTHING,
+        );
   const from = pictures.from ?? offers[0]?.reader.from ?? null;
 
   switch (pictures.phase) {
@@ -428,7 +432,7 @@ function picturesView(facts: TranslateFacts, page: PageView): PicturesView | nul
         lines: [line],
         progress: null,
         buttons:
-          busy || from === null
+          busy || siteOff || from === null
             ? []
             : [{ label: 'Try pictures again', request: readPictures(id, from), look: 'outlined' }],
       });
@@ -448,9 +452,12 @@ function picturesView(facts: TranslateFacts, page: PageView): PicturesView | nul
         case 'page':
           return only("This page's pictures could not be read.");
         case 'site':
-          return only(
-            'Reading pictures stopped twice on this site. It stays off here until Oriel is started again.',
-          );
+          // The reader, or the text's engine, stopped twice here. Where the page's part says it, it is said once.
+          return siteOff
+            ? null
+            : only(
+                'Translating pictures stopped twice on this site. It stays off here until Oriel is started again.',
+              );
         default:
           return again('Reading the pictures stopped.');
       }

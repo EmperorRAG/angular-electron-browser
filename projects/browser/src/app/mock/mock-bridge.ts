@@ -1192,6 +1192,13 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       }
       // The lines already shown in this document stay counted, as in the main process.
       const { lines } = tab.pictures;
+      // A site where the text's engine stopped twice is off for pictures too, as in the main process.
+      if (tab.translation.phase === 'failed' && tab.translation.problem === 'site') {
+        patchTab(id, {
+          pictures: { ...NO_PICTURES, phase: 'failed', from, lines, problem: 'site' },
+        });
+        return;
+      }
       if (readable(from)) {
         patchTab(id, { pictures: mockPicturesRead(from, lines) });
       } else if (slices.languages.canChange) {
