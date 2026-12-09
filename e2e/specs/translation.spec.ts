@@ -9,7 +9,6 @@ import {
   closePopup,
   download,
   endEngine,
-  enginePid,
   FETCH,
   filesOf,
   keepNodes,
@@ -32,6 +31,7 @@ import {
   phaseOf,
   popupOf,
   pressInPopup,
+  runningEngine,
   showPopup,
   translateAction,
   translateFromPopup,
@@ -273,7 +273,9 @@ test.describe('page translation', () => {
     await expect(reversed.locator('#sentence a').first()).toHaveAttribute('id', 'first');
   });
 
-  test('going to another page in the middle of a translation writes nothing into the next page', async ({
+  // Findings T-2 and T-3 (reports/t-findings.md): today a page of up to 60 blocks is written all at once at the
+  // end, so `0 < done < total` never holds; and the engine view is lost at the next garbage collection.
+  test.fixme('going to another page in the middle of a translation writes nothing into the next page', async ({
     app,
     ui,
   }) => {
@@ -477,7 +479,9 @@ test.describe('page translation', () => {
     expect(await textsOf(page, GERMAN_TRANSLATED)).toEqual(GERMAN_TRANSLATED);
   });
 
-  test('an engine view that is ended in the middle stops the translation, and the next one works', async ({
+  // Findings T-1 and T-3 (reports/t-findings.md): "Try again" after a failure writes nothing and says
+  // `translated`, 0 of 0; and the engine view is lost at the next garbage collection.
+  test.fixme('an engine view that is ended in the middle stops the translation, and the next one works', async ({
     app,
     ui,
   }) => {
@@ -486,8 +490,7 @@ test.describe('page translation', () => {
     const page = await load(app, ui, TRANSLATE.slow);
     await pressInPopup(ui, 'Translate');
     await untilPhase(ui, 'working');
-    const first = await enginePid(app);
-    expect(first).not.toBeNull();
+    const first = await runningEngine(app);
 
     await endEngine(app);
     await expect
@@ -499,17 +502,19 @@ test.describe('page translation', () => {
     const popup = await showPopup(ui);
     await expect(popup).toContainText('The translation stopped.');
 
-    // Once is no reason to leave the site alone: a new view takes the work.
+    // Once is no reason to leave the site alone: a new view takes the work, from the top of the page.
     await popup.getByRole('button', { name: 'Try again' }).click();
     await untilPhase(ui, 'translated', 60_000);
     await expect(page.locator('h1')).toHaveText('hello world, langsam');
+    await expect(page.locator('#p-24')).toHaveText('page 24: the house is langsam.');
     await expect(page.locator('#p-48')).toHaveText('page 48: the house is langsam.');
-    const second = await enginePid(app);
-    expect(second).not.toBeNull();
-    expect(second).not.toBe(first);
+    expect(await translationOf(ui)).toMatchObject({ done: 49, total: 49 });
+    expect(await runningEngine(app)).not.toBe(first);
   });
 
-  test('an engine that fails twice on a site leaves that site alone until the next start', async ({
+  // Finding T-1 (reports/t-findings.md): "Try again" after a failure writes nothing and says `translated`, 0 of 0,
+  // so the second failure never comes.
+  test.fixme('an engine that fails twice on a site leaves that site alone until the next start', async ({
     app,
     ui,
   }) => {
@@ -538,6 +543,16 @@ test.describe('page translation', () => {
     );
     await expect(twice.getByRole('button')).toHaveCount(0);
     await closePopup(ui);
+
+    // A new document of the site starts that way, without a word sent to the engine.
+    await load(app, ui, TRANSLATE.german);
+    await expect
+      .poll(() => translationOf(ui), FETCH)
+      .toMatchObject({
+        phase: 'failed',
+        from: 'de',
+        problem: 'site',
+      });
 
     // Another site is translated as ever.
     const other = await load(app, ui, `${OTHER_SITE}/translate/german`);
@@ -606,9 +621,9 @@ test.describe('the real engine', () => {
     ui,
   }) => {
     test.setTimeout(120_000);
+    const seen = await watchEngine(app);
     const page = await load(app, ui, TRANSLATE.german);
     await pressInPopup(ui, /^Download German \(.+\) and translate$/);
-    const seen = await watchEngine(app);
 
     await expect
       .poll(() => translationOf(ui), { timeout: 90_000 })

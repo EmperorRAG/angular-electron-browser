@@ -302,8 +302,9 @@ export function nodesReplaced(page: Page): Promise<number> {
 // The engine view.
 
 /**
- * The engine view's address. It belongs to no window, and whether Playwright lists such a page is not known: so
- * the tests reach it from the main process, through its web contents, and never as a Playwright page.
+ * The engine view's address. It belongs to no window. Playwright lists it among the app's windows all the same,
+ * but the view lives a moment only when it fails, so the tests reach it from the main process, through its web
+ * contents, and never as a Playwright page.
  */
 export const ENGINE = /^oriel:\/\/engines\/engine\.html/;
 
@@ -319,75 +320,77 @@ export function enginePid(app: ElectronApplication): Promise<number | null> {
   );
 }
 
+/**
+ * The process id of the engine view, once one runs. The service opens the view only after the run has begun:
+ * the tab says `working` a moment before.
+ */
+export async function runningEngine(app: ElectronApplication): Promise<number> {
+  await expect
+    .poll(() => enginePid(app), { ...FETCH, message: 'an engine view runs' })
+    .not.toBeNull();
+  return (await enginePid(app)) ?? 0;
+}
+
 /** Ends the engine view's process from the main process, as a crash would: at once, with nothing said. */
 export async function endEngine(app: ElectronApplication): Promise<void> {
-  const pid = await enginePid(app);
-  expect(pid, 'the engine view runs').not.toBeNull();
+  const pid = await runningEngine(app);
   await app.evaluate((_electron, id) => {
     process.kill(id, 'SIGKILL');
-  }, pid ?? 0);
+  }, pid);
 }
 
+/** What the watcher's script writes before each state, in the engine page's console. */
+const STATE_NOTE = 'oriel-e2e-engine-state:';
+
 /**
- * Run in the engine's page: notes each `data-state` the page takes from now on in a list of the page's own, and
- * answers what the list holds.
+ * Run in the engine's page once its document is there: writes each value the root's `data-state` takes, the
+ * one it has now included, to the page's console. Main hears each line as the page writes it, so a view that
+ * is gone a moment later has said its states all the same.
  */
-const NOTE_STATES = `(() => {
-  const seen = (globalThis.orielSeenStates ??= []);
-  const look = () => {
-    const state = document.querySelector('[data-state]')?.getAttribute('data-state');
-    if (state && !seen.includes(state)) seen.push(state);
+const SAY_STATES = `(() => {
+  const root = document.documentElement;
+  const say = (state) => {
+    if (state) console.log(${JSON.stringify(STATE_NOTE)} + state);
   };
-  if (!globalThis.orielWatching) {
-    globalThis.orielWatching = true;
-    new MutationObserver(look).observe(document.documentElement, {
-      attributes: true, attributeFilter: ['data-state'], subtree: true,
-    });
-  }
-  look();
-  return [...seen];
+  new MutationObserver((records) => {
+    for (const record of records) say(record.oldValue);
+    say(root.getAttribute('data-state'));
+  }).observe(root, { attributes: true, attributeFilter: ['data-state'], attributeOldValue: true });
+  say(root.getAttribute('data-state'));
 })()`;
 
-/** What the engine view's page has said of itself so far, asked from the main process. `null`: no view runs. */
-function engineStates(app: ElectronApplication): Promise<readonly string[] | null> {
-  return app
-    .evaluate(
-      async ({ webContents }, [pattern, code]) => {
-        const engine = webContents
-          .getAllWebContents()
-          .find((each) => !each.isDestroyed() && new RegExp(pattern).test(each.getURL()));
-        return engine ? ((await engine.executeJavaScript(code)) as string[]) : null;
-      },
-      [ENGINE.source, NOTE_STATES] as const,
-    )
-    .catch(() => null);
+interface Watched {
+  orielEngineStates?: string[];
 }
 
 /**
- * Watches the engine view's `data-state` (`starting`, then `ready` or `failed`) from the moment the view runs, and
- * returns a look at every state it has taken. What it said is kept here as well, so it is still there when the
- * view has gone.
+ * Watches the `data-state` (`starting`, then `ready` or `failed`) of every engine view that opens from now on,
+ * and returns a look at every state they have taken. Main keeps the list, so it is there when the views have
+ * gone. Call it before the action that opens the view.
  */
 export async function watchEngine(
   app: ElectronApplication,
 ): Promise<() => Promise<readonly string[]>> {
-  const seen = new Set<string>();
-  const note = (states: readonly string[] | null): boolean => {
-    states?.forEach((state) => seen.add(state));
-    return states !== null;
-  };
-  await expect.poll(async () => note(await engineStates(app)), FETCH).toBe(true);
-  let watching = true;
-  const watch = (async (): Promise<void> => {
-    while (watching) {
-      note(await engineStates(app));
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  })();
-  return async () => {
-    watching = false;
-    await watch;
-    note(await engineStates(app));
-    return [...seen];
-  };
+  await app.evaluate(
+    ({ app: electronApp }, [pattern, note, code]) => {
+      const seen: string[] = [];
+      (globalThis as Watched).orielEngineStates = seen;
+      electronApp.on('web-contents-created', (_event, contents) => {
+        // Only an engine page is given the script, so only an engine page writes such a line.
+        contents.on('console-message', ({ message }) => {
+          const state = message.startsWith(note) ? message.slice(note.length) : '';
+          if (state !== '' && !seen.includes(state)) {
+            seen.push(state);
+          }
+        });
+        contents.on('dom-ready', () => {
+          if (new RegExp(pattern).test(contents.getURL())) {
+            void contents.executeJavaScript(code).catch(() => undefined);
+          }
+        });
+      });
+    },
+    [ENGINE.source, STATE_NOTE, SAY_STATES] as const,
+  );
+  return () => app.evaluate(() => [...((globalThis as Watched).orielEngineStates ?? [])]);
 }
