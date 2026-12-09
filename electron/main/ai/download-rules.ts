@@ -1,14 +1,32 @@
 /**
- * The rules of fetching a model's file, as functions over plain data: which addresses may be asked, what an
- * answer means given what is already on the disk, how many tries a download gets and how long it waits between
- * them, and whether the disk has room. `model-download.ts` follows them.
+ * The rules of fetching a pinned file (a model's, or one of a language's for translation), as functions over
+ * plain data: which addresses may be asked, what an answer means given what is already on the disk, how many
+ * tries a download gets and how long it waits between them, and whether the disk has room. `model-download.ts`
+ * follows them.
  *
- * The server is a third party and the file is read by native code, so nothing an answer says is taken on trust:
- * whatever it says of the file must agree with the catalogue's pin, and the bytes are hashed at the end anyway.
+ * The server is a third party and the file is read by native code or by the translation engine, so nothing an
+ * answer says is taken on trust: whatever it says of the file must agree with the catalogue's pin, and the bytes
+ * are hashed at the end anyway.
  *
  * Pure: no disk, no network and no clock.
  */
 import type { AiDownloadFailure } from '@oriel/contract';
+
+/**
+ * A file Oriel fetches under a pin: from one address, of one size, with one SHA-256, kept under one name. A
+ * model's file (`catalogue.ts`) is one, and so is each file of a language (`translation/language-catalogue.ts`).
+ */
+export interface PinnedFile {
+  /** What names it in the record of what was hashed. */
+  readonly id: string;
+  /** Its name on the disk, in the folder its kind is kept in. */
+  readonly file: string;
+  readonly sizeBytes: number;
+  /** SHA-256 of the whole file, in lower-case hex. */
+  readonly sha256: string;
+  /** Where it is fetched from. */
+  readonly url: string;
+}
 
 /** The longest address asked for. A signed address on a CDN runs to a kilobyte or two. */
 export const MAX_ADDRESS_LENGTH = 8192;
