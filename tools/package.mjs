@@ -6,31 +6,38 @@
 //   node tools/package.mjs --models <folder>   with language models that come with the app, ready without a
 //                                              download (see "Models" below)
 //
-//   1. Stages dist/app/: the three Electron bundles, the window UI and a generated package.json. main.js and
-//      preload.js require only `electron`. The AI host loads one library, `node-llama-cpp` (llama.cpp), so the
-//      packages that library needs to run are staged under node_modules, as package-lock.json names them, with
-//      the native files of this system only. Each must be a folder of its own in node_modules that came from
-//      the npm registry under a hash: a link, or a package from anywhere else, stops the packaging. A list of
-//      the native files, each with its SHA-256, is written beside the host (electron/ai-native.json), and the
-//      licences of llama.cpp go in as licences/llama.cpp.txt. The build's list of licences (tools/licences.mjs)
-//      goes in as licences/licences.json: it must name the engine's packages that are staged, and with --models
-//      it names the models that come with the package as well. Beside it goes the pin of Chromium's credits
-//      (licences/credits.json): the size and the SHA-256 of the build's copy of them.
+//   1. Stages dist/app/: the five Electron bundles, the window UI, the translation engine's view (dist/engines/:
+//      its page, Oriel's script for it and Mozilla's two files of Bergamot, held to the pins of BERGAMOT in
+//      tools/licences.mjs) and a generated package.json. main.js and the two preloads require only `electron`;
+//      page-script.js is a text that main reads and runs in a page. The AI host loads one library,
+//      `node-llama-cpp` (llama.cpp), so the packages that library needs to run are staged under node_modules,
+//      as package-lock.json names them, with the native files of this system only. Each must be a folder of its
+//      own in node_modules that came from the npm registry under a hash: a link, or a package from anywhere
+//      else, stops the packaging. A list of the native files, each with its SHA-256, is written beside the host
+//      (electron/ai-native.json), and the licences of llama.cpp go in as licences/llama.cpp.txt. The build's
+//      list of licences (tools/licences.mjs) goes in as licences/licences.json: it must name the engine's
+//      packages that are staged, and with --models it names the models that come with the package as well.
+//      Beside it goes the pin of Chromium's credits (licences/credits.json): the size and the SHA-256 of the
+//      build's copy of them.
 //   2. Stops if a staged file contains zone.js or the mock bridge, is a source map, or is native code that is
-//      not the engine's, and if one of Oriel's own files links a source map.
+//      not the engine's, if one of Oriel's own files links a source map, if a bundle or a file of the
+//      translation engine's view is missing or the view has one more, and if Mozilla's two files are not the
+//      ones BERGAMOT pins.
 //   3. Packages dist/app/ as an asar archive with @electron/packager, from the Electron zip that
 //      `npx install-electron` cached. The engine's native files are kept beside the archive
 //      (app.asar.unpacked): nothing native can be loaded from inside one. Checks that the archive holds the
 //      staged files and nothing else, that only those native files lie outside it, and that nothing native
-//      lies inside it. Chromium's credits go beside the archive too, in <resources>/licences: a tab loads no
-//      file from inside one.
+//      lies inside it. The translation engine's files all stay inside it: its binary is WebAssembly, which main
+//      reads and the view's sandbox runs, not native code. Chromium's credits go beside the archive, in
+//      <resources>/licences: a tab loads no file from inside one.
 //   4. Flips the Electron fuses (https://www.electronjs.org/docs/latest/tutorial/fuses), signs ad hoc on macOS,
 //      reads the fuses and the signature back, and checks that the native files are still the listed ones and
 //      the credits still the pinned document.
 //   5. Starts the packaged app with ORIEL_SMOKE=1 on a throwaway profile, waits for the UI's first render and
 //      for the AI host to load the engine's native files, hears what the app made of the models it was
 //      given, how many parts its list of licences holds, and that a tab loaded Chromium's credits from beside
-//      the archive.
+//      the archive. It hears too that the translation engine started from the archive (its binary held to its
+//      pin, its view's preload, page and scripts), and how large the page script was that main read there.
 //
 // Models. `--models <folder>` names a folder with the .gguf files and a `models.json` that lists them: for each,
 // `id`, `name`, `publisher`, `licence`, `file`, `minMemoryBytes`, `format` (how its conversations are written:
@@ -66,7 +73,7 @@ import {
 import { packager } from '@electron/packager';
 import { ICO_PNG_SIZE, isPng, PNG_SIZE, readIco } from './app-icon.mjs';
 import { ENGINE, ENGINE_BUILD, ENGINE_BUILDS, enginePackages } from './engine-packages.mjs';
-import { creditsPin, finishList, licenceText, NOTICES, pinText } from './licences.mjs';
+import { BERGAMOT, creditsPin, finishList, licenceText, NOTICES, pinText } from './licences.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -77,7 +84,24 @@ process.chdir(path.resolve(import.meta.dirname, '..'));
 
 const UI_BUILD = 'dist/browser';
 const ELECTRON_BUILD = 'dist/electron';
-const BUNDLES = ['main.js', 'preload.js', 'ai-host.js'];
+/**
+ * Beside main.js: the window UI's preload, the AI host, the engine view's preload (ENGINE_PRELOAD_PATH in
+ * electron/main/paths.ts) and the page script, whose text main reads (PAGE_SCRIPT_PATH).
+ */
+const BUNDLES = ['main.js', 'preload.js', 'ai-host.js', 'engine-preload.js', 'page-script.js'];
+/** The page script, as it lies in the archive: the smoke start says how large main found it. */
+const PAGE_SCRIPT = 'electron/page-script.js';
+/**
+ * The translation engine's view, which the app serves at oriel://engines/ from ENGINES_ROOT
+ * (electron/main/paths.ts), beside the UI build: exactly these four files, inside the archive, where Electron's
+ * check covers them. The page and Oriel's script for it, then Mozilla's script and binary. Mozilla's two are not
+ * Oriel's bundles: they ship as they lie in vendor/bergamot/, and the pins of BERGAMOT, which the build's list
+ * of licences was written by, hold them to that byte for byte. The binary is never served: main reads it
+ * (ENGINE_BINARY_PATH) and sends its bytes to the view.
+ */
+const ENGINES_BUILD = 'dist/engines';
+const ENGINES_STAGED = 'engines';
+const ENGINE_VIEW_FILES = ['engine.html', 'engine.js', ...BERGAMOT.files.map((pin) => pin.file)];
 const STAGE = 'dist/app';
 const OUT = 'release';
 
@@ -259,6 +283,19 @@ const SMOKE_GUARD_MS = 90_000;
 const SMOKE_LICENCES = /^oriel:smoke:licences (\d+)$/;
 /** The app found Chromium's credits beside the archive to be the pinned document, and a tab loaded them. */
 const SMOKE_CREDITS_OK = 'oriel:smoke:credits-ok';
+/**
+ * The real translation engine started from the archive: main read its binary there and found it the pinned one,
+ * a view opened with the engine's preload and loaded its page and both scripts from there, took `start` with the
+ * binary and said `ready` (electron/main/translation/translation-smoke.ts). Otherwise the step that failed, in
+ * Oriel's own words: `oriel:smoke:translation-failed refused`.
+ */
+const SMOKE_TRANSLATION_OK = 'oriel:smoke:translation-ok';
+const SMOKE_TRANSLATION_FAILED = /^oriel:smoke:translation-failed ([a-z]+)$/;
+/**
+ * The page script's text as main read it from the archive, by its size in bytes, which must be the staged file's:
+ * `oriel:smoke:page-script 23900`.
+ */
+const SMOKE_PAGE_SCRIPT = /^oriel:smoke:page-script (\d+)$/;
 
 function fail(message) {
   console.error(`package: ${message}`);
@@ -318,11 +355,26 @@ function checkBuild() {
   const needed = [
     `${UI_BUILD}/index.html`,
     ...BUNDLES.map((name) => `${ELECTRON_BUILD}/${name}`),
+    ...ENGINE_VIEW_FILES.map((name) => `${ENGINES_BUILD}/${name}`),
     ...(LINUX ? [`dist/${WINDOW_ICON}`] : []),
   ];
   const missing = needed.filter((file) => !fs.existsSync(file));
   if (missing.length) {
     fail(`${missing.join(', ')} not found. Run \`npm run build\` first.`);
+  }
+  // The engine's folder must hold its four files and nothing else. A source map there is a development build's,
+  // whose engine.js names it; anything else is a file nobody can say what it is.
+  const strangers = fs
+    .readdirSync(ENGINES_BUILD, { withFileTypes: true })
+    .filter(
+      (entry) => !isClutter(entry) && !(entry.isFile() && ENGINE_VIEW_FILES.includes(entry.name)),
+    )
+    .map((entry) => entry.name);
+  if (strangers.length) {
+    fail(
+      `${ENGINES_BUILD} holds ${strangers.join(', ')}, which is not the engine's (${ENGINE_VIEW_FILES.join(', ')}). ` +
+        `Delete ${ENGINES_BUILD} and run \`npm run build\`.`,
+    );
   }
   if (!fs.existsSync(`${LICENCES.folder}/${LICENCES.list}`)) {
     fail(`${LICENCES.folder}/${LICENCES.list} not found. Run \`npm run build\` first.`);
@@ -597,10 +649,10 @@ function listNativeFiles() {
 }
 
 /**
- * Builds dist/app/ in the shape electron/main/paths.ts expects: electron/main.js finds the UI at ../browser and
- * the preload, the AI host and the list of the models that come with the app (`shipped`, when there are any)
- * beside itself; the host finds its library in node_modules. Returns the staged files, the engine's packages
- * and whether the library was patched.
+ * Builds dist/app/ in the shape electron/main/paths.ts expects: electron/main.js finds the UI at ../browser, the
+ * translation engine's view at ../engines, and the preloads, the AI host, the page script and the list of the
+ * models that come with the app (`shipped`, when there are any) beside itself; the host finds its library in
+ * node_modules. Returns the staged files, the engine's packages and whether the library was patched.
  */
 function stage(manifest, shipped) {
   // Tried again when the folder will not go: Finder may put a file of its own into a folder that is being emptied.
@@ -608,6 +660,10 @@ function stage(manifest, shipped) {
   fs.mkdirSync(`${STAGE}/electron`, { recursive: true });
   for (const name of BUNDLES) {
     fs.copyFileSync(`${ELECTRON_BUILD}/${name}`, `${STAGE}/electron/${name}`);
+  }
+  fs.mkdirSync(`${STAGE}/${ENGINES_STAGED}`);
+  for (const name of ENGINE_VIEW_FILES) {
+    fs.copyFileSync(`${ENGINES_BUILD}/${name}`, `${STAGE}/${ENGINES_STAGED}/${name}`);
   }
   fs.cpSync(UI_BUILD, `${STAGE}/browser`, {
     recursive: true,
@@ -752,6 +808,33 @@ function checkStaged(staged) {
     // Native code runs outside every sandbox. The engine's is listed and checked; there must be no other.
     if (!isNative(file) && looksNative(file, bytes)) {
       problems.push(`${file} is native code that is not the engine's`);
+    }
+  }
+  // Every bundle beside main.js, and the translation engine's view: its four files and nothing else.
+  for (const name of BUNDLES) {
+    if (!staged.has(`electron/${name}`)) {
+      problems.push(`electron/${name} is not staged`);
+    }
+  }
+  const engines = `${ENGINES_STAGED}/`;
+  for (const name of ENGINE_VIEW_FILES) {
+    if (!staged.has(`${engines}${name}`)) {
+      problems.push(`${engines}${name} is not staged`);
+    }
+  }
+  for (const file of staged.keys()) {
+    if (file.startsWith(engines) && !ENGINE_VIEW_FILES.includes(file.slice(engines.length))) {
+      problems.push(`${file} is staged with the engine's view and is not one of its files`);
+    }
+  }
+  // Mozilla's script and binary ship as BERGAMOT pins them: the build's list of licences was written for those
+  // bytes, and the script is no bundle of Oriel's that a build could have changed.
+  for (const pin of BERGAMOT.files) {
+    const bytes = staged.get(`${engines}${pin.file}`);
+    if (bytes && (bytes.length !== pin.bytes || sha256(bytes) !== pin.sha256)) {
+      problems.push(
+        `${engines}${pin.file} is not ${BERGAMOT.folder}/${pin.file} as BERGAMOT (tools/licences.mjs) pins it`,
+      );
     }
   }
   if (problems.length) {
@@ -1136,9 +1219,11 @@ function checkSignature(app) {
  * `oriel:smoke:ai-ok` and what the engine computes on once the engine's native files are loaded, says with
  * `oriel:smoke:models` what it made of the models that came with it (`shipped`, or none), has the engine load
  * the one this computer is offered and says `oriel:smoke:model-ok` for it, and quits. On Linux it also says with
- * `oriel:smoke:icon` that it read the picture it gives its windows.
+ * `oriel:smoke:icon` that it read the picture it gives its windows. Beside all that it starts the translation
+ * engine once from the archive (`oriel:smoke:translation-ok`) and reads the page script there
+ * (`oriel:smoke:page-script <bytes>`, which must be `pageScriptBytes`, the staged file's size).
  */
-function smokeStart(binary, shipped, licences) {
+function smokeStart(binary, shipped, licences, pageScriptBytes) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oriel-package-'));
   const started = Date.now();
   const run = spawnSync(path.resolve(binary), [], {
@@ -1171,14 +1256,16 @@ function smokeStart(binary, shipped, licences) {
   const problem = saidAll
     ? (iconProblem(icon) ??
       modelsProblem(models, loaded, shipped) ??
-      licencesProblem(Number(parts), licences, lines))
+      licencesProblem(Number(parts), licences, lines) ??
+      translationProblem(lines, pageScriptBytes))
     : smokeFailure(run, seconds);
   if (!problem) {
     const model = models[2] ? `, the model ${models[2]} ${models[3]} and loaded by the host` : '';
     const windows = icon ? ", the windows' icon read from the archive" : '';
     return (
       `${SMOKE_OK}${windows}, the engine on ${engine}${model}, ${parts} licences and Chromium's ` +
-      `credits loaded in a tab from beside the archive, after ${seconds} s`
+      'credits loaded in a tab from beside the archive, the translation engine started and the page ' +
+      `script read (${pageScriptBytes} bytes) from inside it, after ${seconds} s`
     );
   }
   const output = [stdout, run.stderr ?? '']
@@ -1277,6 +1364,49 @@ function licencesProblem(parts, staged, lines) {
   return null;
 }
 
+/**
+ * What each step of the translation engine's start means when the app says it failed
+ * (`EngineSmokeFailure` in electron/main/translation/translation-smoke.ts).
+ */
+const TRANSLATION_STEPS = {
+  binary:
+    "main could not read the engine's binary from the archive, or it is not the pinned one " +
+    '(electron/main/translation/engine-pin.ts)',
+  view: `the engine's view did not open: its page did not load from ${ENGINES_STAGED}/ in the archive`,
+  start: "the engine view's port took no message",
+  refused:
+    'the engine view answered its start with something other than `ready`: Bergamot did not start',
+  gone: "the engine view's process ended before it answered",
+  timeout:
+    "the engine view did not answer within the protocol's limit for a start: its preload or one of its " +
+    'scripts did not run',
+};
+
+/**
+ * What is wrong with what the app said of translation, or nothing. The real translation engine must have
+ * started from the archive, and main must have read the page script there whole: as many bytes as were staged.
+ */
+function translationProblem(lines, pageScriptBytes) {
+  if (!lines.includes(SMOKE_TRANSLATION_OK)) {
+    const step = lines.map((line) => SMOKE_TRANSLATION_FAILED.exec(line)?.[1]).find(Boolean);
+    if (!step) {
+      return `the app said nothing of the translation engine (no ${SMOKE_TRANSLATION_OK})`;
+    }
+    const meaning = Object.hasOwn(TRANSLATION_STEPS, step)
+      ? TRANSLATION_STEPS[step]
+      : 'a step this script does not know';
+    return `the translation engine did not start: oriel:smoke:translation-failed ${step}, ${meaning}`;
+  }
+  const read = lines.map((line) => SMOKE_PAGE_SCRIPT.exec(line)?.[1]).find(Boolean);
+  if (read === undefined) {
+    return `the app read no page script from the archive (no oriel:smoke:page-script <bytes>)`;
+  }
+  if (Number(read) !== pageScriptBytes) {
+    return `the app read ${read} bytes of the page script from the archive, and ${pageScriptBytes} were staged`;
+  }
+  return null;
+}
+
 function smokeFailure(run, seconds) {
   if (run.error?.code === 'ETIMEDOUT') {
     return `no answer within ${SMOKE_GUARD_MS / 1000} seconds`;
@@ -1343,7 +1473,7 @@ console.log(
   `Staged ${staged.size} files in ${STAGE}: ${own} of Oriel's own and ${staged.size - own} of the ` +
     `${packages.length} packages the engine needs` +
     `${patched ? ', one of them patched' : ''}, and the list of ${licences.parts} licences. ` +
-    "No zone.js, no mock bridge, no source maps of Oriel's.",
+    "No zone.js, no mock bridge, no source maps of Oriel's, and Bergamot's two files as they are pinned.",
 );
 
 const target = layout(await pack(manifest, electronVersion));
@@ -1384,7 +1514,7 @@ if (shipped) {
 console.log(`Flipped and read back ${fuses.length} fuses${MAC ? ', signed ad hoc' : ''}.`);
 
 const smoke = options.smoke
-  ? smokeStart(target.binary, shipped, licences.parts)
+  ? smokeStart(target.binary, shipped, licences.parts, staged.get(PAGE_SCRIPT).length)
   : 'skipped (--no-smoke)';
 printSummary({
   manifest,

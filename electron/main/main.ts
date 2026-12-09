@@ -11,6 +11,7 @@ import { createQuitHold } from './app/quit-hold';
 import { createServices, shippedModels } from './app/services';
 import { installAppMenu } from './commands/app-menu';
 import { createCommandRunner } from './commands/run-command';
+import { GLOBAL_TIMERS } from './ipc/throttle';
 import { ICONS_FOLDER, isPackaged, UI_ROOT } from './paths';
 import { openStorage } from './persistence/storage';
 import { watchSignIn } from './prompts/sign-in';
@@ -19,6 +20,10 @@ import { guardAllWebContents } from './security/web-contents-guard';
 import type { Services } from './services';
 import { createSessionKeeper, type SessionKeeper } from './session-restore/session-keeper';
 import { browserUserAgent } from './sessions/user-agent';
+import { readEngineBinary } from './translation/engine-pin';
+import { openEngineView } from './translation/engine-view';
+import { createPageSource } from './translation/page-source';
+import { smokeTranslation } from './translation/translation-smoke';
 import { appIcons } from './windows/app-icon';
 import { createWindowManager, type WindowManager } from './windows/window-manager';
 
@@ -31,7 +36,9 @@ const platform: OrielPlatform =
  * proves that the packaged files, the `oriel:` protocol, the preload and the bridge all work together, that an
  * icon file is read from where the package keeps it, that the engine's native files load from where the
  * package put them, and that a model the package was given is found, is the file that was listed, and is one
- * the engine reads from where the package keeps it.
+ * the engine reads from where the package keeps it. Beside that, the translation engine starts once in a view
+ * of its own from the files inside the archive, and main reads the page script there
+ * (`translation/translation-smoke.ts`).
  */
 const smoke = process.env['ORIEL_SMOKE'] === '1';
 /** Long enough for a system that looks native files over the first time they are loaded: a quarter of a minute. */
@@ -225,9 +232,20 @@ async function start(): Promise<void> {
           const { width, height } = icon.image.getSize();
           console.log(`oriel:smoke:icon ${icon.where} ${width}x${height}`);
         }
-        void smokeEngine(services.ai)
-          .then(() => smokeLicences(services, windows))
-          .then(() => app.quit());
+        // Translation's part runs beside the rest: its own limit then ends it well within the smoke start's.
+        void Promise.all([
+          smokeEngine(services.ai).then(() => smokeLicences(services, windows)),
+          smokeTranslation({
+            wasm: () => readEngineBinary({ scripted: false }),
+            open: openEngineView,
+            pageScript: createPageSource(),
+            timers: GLOBAL_TIMERS,
+          }).then((lines) => {
+            for (const line of lines) {
+              console.log(line);
+            }
+          }),
+        ]).then(() => app.quit());
       }
     },
   });
