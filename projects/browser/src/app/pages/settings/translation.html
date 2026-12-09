@@ -6,9 +6,9 @@
 
 <div class="languages">
   <span class="languages__label" [id]="id + '-label'">Languages</span>
-  @if (!canChange()) {
+  @if (note(); as note) {
     <!-- Said once, before the rows, in place of their buttons. -->
-    <p class="languages__note" [id]="id + '-private'">{{ privateNote }}</p>
+    <p class="languages__note" [id]="id + '-locked'">{{ note }}</p>
   }
 </div>
 
@@ -62,11 +62,13 @@
             {{ actions[action].label }}
           </button>
         }
-        <!-- A private window shows what is set, and cannot change it: the note above the list says why. -->
+        <!--
+          A field of the checkboxes' form. Where the window cannot change languages it shows what is set, and is
+          unavailable: the note above the list says why.
+        -->
         <mat-checkbox
           class="language__always"
-          [checked]="alwaysOf(view)"
-          [disabled]="!canChange()"
+          [formField]="alwaysForm[view.from]"
           (change)="setAlways(view, $event.checked)"
         >
           Always translate {{ view.name }}

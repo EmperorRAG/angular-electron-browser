@@ -82,6 +82,8 @@ function setup(
     readonly checkOn?: () => boolean;
     readonly doubtful?: Doubtful;
     readonly checksLeft?: number;
+    readonly restoreFirst?: boolean;
+    readonly restore?: () => boolean | Promise<boolean>;
   } = {},
 ) {
   const clock = fakeTimers();
@@ -91,23 +93,34 @@ function setup(
   const engineCalls: EngineCall[] = [];
   const progress: JobCounts[] = [];
   let collectCalls = 0;
+  /** Every call to the page, in order. */
+  const calls: string[] = [];
   let checksLeft = options.checksLeft ?? 12;
   const deps: TabJobDeps = {
     from: 'de',
     to: 'en',
     webContentsId: 7,
+    url: 'https://tides.example/za',
     page: {
       collect: async () => {
         collectCalls += 1;
+        calls.push('collect');
         await Promise.resolve();
         return collects.length > 0 ? (collects.shift() ?? null) : collected([], true);
       },
       apply: async (writes) => {
         applied.push(writes);
+        calls.push('apply');
         await Promise.resolve();
         return options.apply ? options.apply(writes) : { written: writes.length, lost: 0 };
       },
+      restore: async () => {
+        calls.push('restore');
+        await Promise.resolve();
+        return options.restore ? options.restore() : true;
+      },
     },
+    restoreFirst: options.restoreFirst ?? false,
     engine: {
       translate: async (_from, _to, texts, html, signal) => {
         const call = { texts, html, signal };
@@ -136,6 +149,7 @@ function setup(
     clock,
     controller,
     applied,
+    calls,
     engineCalls,
     progress,
     collectCalls: () => collectCalls,
@@ -251,7 +265,7 @@ describe('batches', () => {
 });
 
 describe('one tab’s run', () => {
-  it('collects until done, translates and writes each collect’s worth, and counts', async () => {
+  it('collects until done, translates and writes each batch’s worth, and counts', async () => {
     const run = setup({
       collects: [
         collected([unit(1, 'Hallo Welt'), unit(2, 'Das ist ', 1, 'ein Haus', -1, '.')]),
@@ -261,10 +275,8 @@ describe('one tab’s run', () => {
     const ended = await runTabJob(run.deps);
     expect(ended).toEqual({ kind: 'translated', partial: false });
     expect(run.applied).toEqual([
-      [
-        { id: 1, texts: ['hello world'] },
-        { id: 2, texts: ['the is ', 'a house', '.'] },
-      ],
+      [{ id: 1, texts: ['hello world'] }],
+      [{ id: 2, texts: ['the is ', 'a house', '.'] }],
       [{ id: 3, texts: ['cat'] }],
     ]);
     // Plain and markup in calls of their own.
@@ -346,8 +358,7 @@ describe('one tab’s run', () => {
     const run = setup({ collects: [collected(units, true)] });
     await runTabJob(run.deps);
     expect(run.engineCalls.map((call) => call.texts.length)).toEqual([MAX_BATCH_TEXTS, 1]);
-    expect(run.applied).toHaveLength(1);
-    expect(run.applied[0]).toHaveLength(MAX_BATCH_TEXTS + 1);
+    expect(run.applied.map((writes) => writes.length)).toEqual([MAX_BATCH_TEXTS, 1]);
   });
 
   it('says partial when the page does, and only then', async () => {
@@ -364,6 +375,182 @@ describe('one tab’s run', () => {
     expect(await runTabJob(run.deps)).toEqual({ kind: 'translated', partial: false });
     expect(run.engineCalls).toEqual([]);
     expect(run.applied).toEqual([]);
+  });
+});
+
+describe('a run after a run that failed', () => {
+  it('begins with a restore, and reads the page only once the page has said it put everything back', async () => {
+    const run = setup({ restoreFirst: true });
+    expect(await runTabJob(run.deps)).toEqual({ kind: 'translated', partial: false });
+    expect(run.calls).toEqual(['restore', 'collect', 'apply']);
+  });
+
+  it('asks the restore again, and goes on once it is answered', async () => {
+    let answers = 0;
+    const run = setup({ restoreFirst: true, restore: () => ++answers === PAGE_TRIES });
+    const ended = runTabJob(run.deps);
+    for (let i = 0; i < PAGE_TRIES; i += 1) {
+      await settle();
+      run.clock.fire();
+    }
+    expect(await ended).toEqual({ kind: 'translated', partial: false });
+    expect(run.calls.slice(0, PAGE_TRIES + 1)).toEqual([
+      ...Array.from({ length: PAGE_TRIES }, () => 'restore'),
+      'collect',
+    ]);
+  });
+
+  it('is failed with page when the page never says it put everything back', async () => {
+    const run = setup({ restoreFirst: true, restore: () => false });
+    const ended = runTabJob(run.deps);
+    for (let i = 0; i < PAGE_TRIES; i += 1) {
+      await settle();
+      run.clock.fire();
+    }
+    expect(await ended).toEqual({ kind: 'failed', problem: 'page' });
+    expect(run.calls).toEqual(Array.from({ length: PAGE_TRIES }, () => 'restore'));
+  });
+
+  it('does not begin with a restore otherwise', async () => {
+    const run = setup();
+    await runTabJob(run.deps);
+    expect(run.calls).toEqual(['collect', 'apply']);
+  });
+
+  it('ends at a stop while the restore is asked', async () => {
+    const run = setup({ restoreFirst: true, restore: () => new Promise<boolean>(() => undefined) });
+    const ended = runTabJob(run.deps);
+    await settle();
+    run.controller.abort();
+    expect(await ended).toEqual({ kind: 'stopped' });
+    expect(run.calls).toEqual(['restore']);
+  });
+});
+
+describe('a collect’s worth in more than one engine call', () => {
+  /** An engine that answers each call when it is told to, in English. */
+  function heldEngine() {
+    const waiting: (() => void)[] = [];
+    return {
+      engine: (call: EngineCall): Promise<EngineAnswer> =>
+        new Promise((resolve) => {
+          waiting.push(() => {
+            resolve({ ok: true, texts: call.texts.map((text) => english(text)) });
+          });
+        }),
+      answer: async () => {
+        waiting.shift()?.();
+        await settle();
+      },
+      waiting: () => waiting.length,
+    };
+  }
+  const many = (count: number, from = 1): Unit[] =>
+    Array.from({ length: count }, (_, at) => unit(from + at, 'Haus'));
+
+  it('writes the units of each batch as it comes back, and counts them then', async () => {
+    const engine = heldEngine();
+    const run = setup({
+      collects: [collected(many(MAX_BATCH_TEXTS + 1), true)],
+      engine: engine.engine,
+    });
+    const ended = runTabJob(run.deps);
+    await settle();
+    expect(run.applied).toEqual([]);
+    await engine.answer();
+    expect(run.applied).toHaveLength(1);
+    expect(run.applied[0]?.map((write) => write.id)).toEqual(
+      many(MAX_BATCH_TEXTS).map((u) => u.id),
+    );
+    // While the next batch is still out, the popup can say how far the run has got.
+    expect(engine.waiting()).toBe(1);
+    expect(run.last()).toMatchObject({ done: MAX_BATCH_TEXTS, total: MAX_BATCH_TEXTS + 1 });
+    await engine.answer();
+    expect(run.applied.map((writes) => writes.map((write) => write.id))).toEqual([
+      many(MAX_BATCH_TEXTS).map((u) => u.id),
+      [MAX_BATCH_TEXTS + 1],
+    ]);
+    expect(await ended).toEqual({ kind: 'translated', partial: false });
+    expect(run.last()).toMatchObject({ done: MAX_BATCH_TEXTS + 1, total: MAX_BATCH_TEXTS + 1 });
+  });
+
+  it('writes a unit whose texts go in two engine calls whole, once its last text is back', async () => {
+    const engine = heldEngine();
+    // Its first text fills the first batch, its last goes in the second.
+    const split = unit(MAX_BATCH_TEXTS, 'Hallo ', ' ', 1, ' Welt', -1);
+    const run = setup({
+      collects: [collected([...many(MAX_BATCH_TEXTS - 1), split], true)],
+      engine: engine.engine,
+    });
+    const ended = runTabJob(run.deps);
+    await settle();
+    await engine.answer();
+    expect(run.applied).toEqual([
+      many(MAX_BATCH_TEXTS - 1).map((u) => ({ id: u.id, texts: ['house'] })),
+    ]);
+    await engine.answer();
+    expect(run.applied.at(-1)).toEqual([{ id: MAX_BATCH_TEXTS, texts: ['hello ', ' ', ' world'] }]);
+    expect(await ended).toEqual({ kind: 'translated', partial: false });
+  });
+
+  it('writes the units a batch finished in the page’s order', async () => {
+    const engine = heldEngine();
+    const run = setup({
+      collects: [
+        collected([unit(1, 'Hallo'), unit(2, 'Das ist ', 1, 'Haus', -1), unit(3, 'Welt')], true),
+      ],
+      engine: engine.engine,
+    });
+    const ended = runTabJob(run.deps);
+    await settle();
+    // The plain batch holds the first and the third unit; the markup batch the second.
+    await engine.answer();
+    expect(run.applied).toEqual([
+      [
+        { id: 1, texts: ['hello'] },
+        { id: 3, texts: ['world'] },
+      ],
+    ]);
+    await engine.answer();
+    expect(run.applied.at(-1)).toEqual([{ id: 2, texts: ['the is ', 'house'] }]);
+    await ended;
+  });
+
+  it('offers the sentences of each write to the check before the next batch is back', async () => {
+    const engine = heldEngine();
+    const asked: string[] = [];
+    const run = setup({
+      collects: [collected(many(MAX_BATCH_TEXTS + 1), true)],
+      engine: engine.engine,
+      check: (request) => {
+        asked.push(request.source);
+        return new Promise<CheckVerdict | null>(() => undefined);
+      },
+      doubtful: () => [0],
+    });
+    const ended = runTabJob(run.deps);
+    await settle();
+    await engine.answer();
+    expect(engine.waiting()).toBe(1);
+    expect(asked).toEqual(['Haus']);
+    await engine.answer();
+    await ended;
+  });
+
+  it('keeps what earlier batches wrote when a later one fails', async () => {
+    let calls = 0;
+    const run = setup({
+      collects: [collected(many(MAX_BATCH_TEXTS + 1), true)],
+      engine: ({ texts }) => {
+        calls += 1;
+        return calls === 1
+          ? { ok: true, texts: texts.map((text) => english(text)) }
+          : { ok: false, why: 'engine' };
+      },
+    });
+    expect(await runTabJob(run.deps)).toEqual({ kind: 'failed', problem: 'engine' });
+    expect(run.applied).toHaveLength(1);
+    expect(run.last()).toMatchObject({ done: MAX_BATCH_TEXTS, total: MAX_BATCH_TEXTS + 1 });
   });
 });
 

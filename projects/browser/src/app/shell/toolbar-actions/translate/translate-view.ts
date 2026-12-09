@@ -45,8 +45,17 @@ export interface TranslateFacts {
   readonly tabId: string;
   readonly translation: TabTranslation;
   readonly languages: LanguagesState;
+  /** The window is a private one. Where `canChange` is false and it is not, Oriel keeps nothing on disk. */
+  readonly privateWindow: boolean;
   /** A size as people read it: `oriBytes`. */
   readonly bytes: (bytes: number) => string;
+}
+
+/** Why nothing is downloaded from this window, where `canChange` is false. */
+function whyNoDownload(privateWindow: boolean): string {
+  return privateWindow
+    ? 'A private window downloads nothing.'
+    : 'Oriel cannot save files now, so it downloads nothing.';
 }
 
 const translate = (id: string, from: string): TranslateRequest => ({
@@ -79,9 +88,18 @@ function progressOf(
 
 /** The popup when Oriel cannot tell the page's language: one button for each language it translates. */
 function unknownLanguage(facts: TranslateFacts): TranslateView {
-  const froms = [...new Set(facts.languages.pairs.map((pair) => pair.from))];
+  const { pairs, canChange } = facts.languages;
+  // Where nothing may be fetched, a language whose files are not here could only fail.
+  const offered = canChange ? pairs : pairs.filter((pair) => pair.files.kind === 'ready');
+  const froms = [...new Set(offered.map((pair) => pair.from))];
+  const lines = ['Oriel cannot tell which language this page is in.'];
+  if (froms.length === 0 && !canChange) {
+    lines.push(
+      `None of the languages Oriel translates is on this computer. ${whyNoDownload(facts.privateWindow)}`,
+    );
+  }
   return {
-    lines: ['Oriel cannot tell which language this page is in.'],
+    lines,
     progress: null,
     buttons: froms.map((from) => ({
       label: `Translate from ${languageName(from)}`,
@@ -104,6 +122,7 @@ export function translateView(facts: TranslateFacts): TranslateView {
   }
   const name = languageName(from);
   const pair = languages.pairs.find((each) => each.from === from);
+  const notHere = `${name} is not on this computer. ${whyNoDownload(facts.privateWindow)}`;
   const always = languages.canChange ? { from, label: `Always translate ${name}` } : null;
   const view = (
     lines: readonly string[],
@@ -132,7 +151,7 @@ export function translateView(facts: TranslateFacts): TranslateView {
         );
       }
       if (!languages.canChange) {
-        return view([`${name} is not on this computer. A private window downloads nothing.`], []);
+        return view([notHere], []);
       }
       return view(
         [`This page is in ${name}.`],
@@ -183,7 +202,10 @@ export function translateView(facts: TranslateFacts): TranslateView {
     case 'failed':
       switch (translation.problem) {
         case 'files':
-          return view([`${name} could not be downloaded.`], [tryAgain]);
+          // Where nothing may be fetched, trying again gets the same answer.
+          return languages.canChange
+            ? view([`${name} could not be downloaded.`], [tryAgain])
+            : view([notHere], []);
         case 'page':
           return view(['This page could not be translated.'], []);
         case 'site':

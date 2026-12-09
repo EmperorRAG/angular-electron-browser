@@ -64,6 +64,12 @@ async function webTab(patch: Partial<TabTranslation>): Promise<string> {
   return id;
 }
 
+/** The window is a private one. */
+function makePrivate(): void {
+  const bridge = mockBridge();
+  bridge.set('window', { ...bridge.slice('window'), private: true });
+}
+
 /** A web page whose translation is `patch`, with the languages `langs`. */
 async function renderPage(
   patch: Partial<TabTranslation>,
@@ -206,6 +212,7 @@ describe('TranslateAction', () => {
     });
 
     it('offers nothing in a private window where the language is not here, and focuses its heading', async () => {
+      makePrivate();
       const fixture = await renderPage(
         { phase: 'offered' },
         languages({ files: { kind: 'absent' } }, false),
@@ -221,6 +228,7 @@ describe('TranslateAction', () => {
     });
 
     it('translates in a private window with the files that are here, without the checkbox', async () => {
+      makePrivate();
       const fixture = await renderPage({ phase: 'offered' }, languages({}, false));
       await openPopup(fixture);
       expect(popupContent()).toEqual({
@@ -229,6 +237,45 @@ describe('TranslateAction', () => {
         checkbox: null,
         progress: null,
       });
+    });
+
+    it('says why it downloads nothing in an ordinary window where Oriel cannot save files', async () => {
+      const fixture = await renderPage(
+        { phase: 'offered' },
+        languages({ files: { kind: 'absent' } }, false),
+      );
+      await openPopup(fixture);
+      expect(popupContent()).toEqual({
+        lines: [
+          'German is not on this computer. Oriel cannot save files now, so it downloads nothing.',
+        ],
+        buttons: [],
+        checkbox: null,
+        progress: null,
+      });
+    });
+
+    it('offers no "Try again" for files that may not be fetched, and says why', async () => {
+      const fixture = await renderPage(
+        { phase: 'failed', problem: 'files' },
+        languages({ files: { kind: 'absent' } }, false),
+      );
+      await openPopup(fixture);
+      expect(popupContent()).toEqual({
+        lines: [
+          'German is not on this computer. Oriel cannot save files now, so it downloads nothing.',
+        ],
+        buttons: [],
+        checkbox: null,
+        progress: null,
+      });
+
+      makePrivate();
+      await settle(fixture);
+      expect(popupContent().lines).toEqual([
+        'German is not on this computer. A private window downloads nothing.',
+      ]);
+      expect(document.activeElement).toBe(dialog()?.querySelector('h2'));
     });
 
     it('shows how far the download has got, while it fetches', async () => {
@@ -520,6 +567,45 @@ describe('TranslateAction', () => {
       expect(dialog()).toBeNull();
       expect(actionNames(fixture)).not.toContain(NAME);
       expect(document.activeElement).toBe(action(fixture, 'Bookmark this tab'));
+    });
+
+    it('offers, where nothing may be fetched, only the languages that are here', async () => {
+      makePrivate();
+      const fixture = await renderPage({ phase: 'none', from: null }, languages({}, false));
+      mockBridge().emit('command', { id: 'page.translate', from: 'ui' });
+      await settle(fixture);
+      expect(popupContent()).toEqual({
+        lines: ['Oriel cannot tell which language this page is in.'],
+        buttons: ['Translate from German'],
+        checkbox: null,
+        progress: null,
+      });
+    });
+
+    it('says why it offers nothing where no language is here and nothing may be fetched', async () => {
+      const fixture = await renderPage(
+        { phase: 'none', from: null },
+        languages({ files: { kind: 'absent' } }, false),
+      );
+      mockBridge().emit('command', { id: 'page.translate', from: 'ui' });
+      await settle(fixture);
+      expect(popupContent()).toEqual({
+        lines: [
+          'Oriel cannot tell which language this page is in.',
+          'None of the languages Oriel translates is on this computer. Oriel cannot save files now, so it downloads nothing.',
+        ],
+        buttons: [],
+        checkbox: null,
+        progress: null,
+      });
+      expect(document.activeElement).toBe(dialog()?.querySelector('h2'));
+
+      makePrivate();
+      await settle(fixture);
+      expect(popupContent().lines).toEqual([
+        'Oriel cannot tell which language this page is in.',
+        'None of the languages Oriel translates is on this computer. A private window downloads nothing.',
+      ]);
     });
 
     it('opens the popup from the button where Oriel offers to translate', async () => {

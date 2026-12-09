@@ -610,6 +610,14 @@ describe('isCheckModel', () => {
   it('is never a file the person added, whatever it says of itself', () => {
     expect(isCheckModel(ADDED, CATALOGUE)).toBe(false);
     expect(isCheckModel({ ...ADDED, id: 'gemma-4-e4b', format: 'gemma4' }, CATALOGUE)).toBe(false);
+    // Not even one whose record held every field of E4B's entry, its address and its pin included.
+    const forged = { ...e4b, origin: 'added' as const };
+    expect(isCheckModel(forged, CATALOGUE)).toBe(false);
+  });
+
+  it('is no model of another id, whatever pins it', () => {
+    const other = model('fixture-small', 1);
+    expect(isCheckModel(other, [other])).toBe(false);
   });
 
   it('is never a model that came with a package, even under E4B’s id and hash', () => {

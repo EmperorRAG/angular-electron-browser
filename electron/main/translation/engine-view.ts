@@ -6,13 +6,35 @@
  * client (`engine-client.ts`), which reads it through `isFromEngine`.
  *
  * The rules (which names are served, the policy, the channel) are in `sessions/engine-files.ts`.
+ *
+ * Nothing of Electron's holds a view that no window holds: unheld, a collection destroys its web contents
+ * under the link. So each view is held here, with its contents and main's end of the port, from the moment it
+ * is made until its link ends or its process is gone (`heldEngineViews`).
  */
-import { MessageChannelMain, WebContentsView } from 'electron';
+import {
+  type MessagePortMain,
+  MessageChannelMain,
+  type WebContents,
+  WebContentsView,
+} from 'electron';
 import type { ToEngine } from '../../engines/engine-protocol';
 import { ENGINE_PRELOAD_PATH } from '../paths';
 import { ENGINE_PAGE_URL, ENGINE_PORT_CHANNEL } from '../sessions/engine-files';
 import { createEngineSession } from '../sessions/sessions';
 import type { EngineLink } from './types';
+
+/** What one engine view needs kept alive. The engine's session is held by `createEngineSession` itself. */
+interface HeldView {
+  readonly view: WebContentsView;
+  readonly contents: WebContents;
+  readonly port: MessagePortMain;
+}
+
+/** The engine views open now. */
+const held = new Set<HeldView>();
+
+/** How many engine views are held now: one for each link that has not ended and whose view is not gone. */
+export const heldEngineViews = (): number => held.size;
 
 /** Opens a new engine view and its port. Rejects when the page does not load; the view is then closed. */
 export async function openEngineView(): Promise<EngineLink> {
@@ -61,6 +83,8 @@ export async function openEngineView(): Promise<EngineLink> {
   };
 
   const { port1: port, port2: theirs } = new MessageChannelMain();
+  const kept: HeldView = { view, contents, port };
+  held.add(kept);
   const gone = new Promise<void>((resolve) => {
     contents.once('render-process-gone', () => {
       resolve();
@@ -72,8 +96,9 @@ export async function openEngineView(): Promise<EngineLink> {
       resolve();
     });
   });
-  // A view whose process has ended is no use to anyone: it is closed with its port.
+  // A view whose process has ended is no use to anyone: it is closed with its port, and let go.
   void gone.then(() => {
+    held.delete(kept);
     port.close();
     close();
   });
@@ -81,6 +106,7 @@ export async function openEngineView(): Promise<EngineLink> {
   try {
     await contents.loadURL(ENGINE_PAGE_URL);
   } catch (error) {
+    held.delete(kept);
     port.close();
     theirs.close();
     close();
@@ -107,6 +133,7 @@ export async function openEngineView(): Promise<EngineLink> {
     },
     gone,
     end() {
+      held.delete(kept);
       port.close();
       close();
     },

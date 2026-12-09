@@ -13,8 +13,13 @@
  * - What the engine is sent is measured as it is sent. A text longer than `MAX_TEXT_LENGTH` is not sent, its
  *   unit stays as it is, and the page counts as read in part. The engine gets batches of at most
  *   `MAX_BATCH_TEXTS` texts and `MAX_BATCH_LENGTH` characters, plain and markup in calls of their own (`html`
- *   is one flag a call), in the order of the page. `apply` after each collect's worth.
+ *   is one flag a call), in the order of the page. As a batch comes back, the units it finished are written, in
+ *   the page's order, and counted: a unit whose texts go in more than one call is written, whole, once its
+ *   last text is back.
  * - A page call that answers `null` is made again after a pause; three in a row and the page has failed.
+ * - A run that starts after a run that failed begins with a `restore`, and goes on only once the page has said
+ *   that it put everything back: the script then reads the page from the top again, and the blocks the failed
+ *   run had read and never written are read again too.
  * - The check runs beside the translation and never holds it up: the run ends when the page is written, and
  *   the checks of its last batch go on after. One check at a time, and a stop ends them.
  *
@@ -46,6 +51,8 @@ export const MAX_COLLECTS = 400;
 export interface JobPage {
   collect(): Promise<Collected | null>;
   apply(writes: readonly Write[]): Promise<Applied | null>;
+  /** Puts back what was written: `true` once the page says that it did. */
+  restore(): Promise<boolean>;
 }
 
 /** What a run has done so far: the counts of `TabTranslation`. */
@@ -68,7 +75,11 @@ export interface TabJobDeps {
   readonly to: string;
   /** The tab's page, for the check: main finds the tab and its site from it. */
   readonly webContentsId: number;
+  /** The address the tab had when the run began: the check is for that site alone. */
+  readonly url: string;
   readonly page: JobPage;
+  /** Begin with a `restore`: a run before this one failed in the same document. */
+  readonly restoreFirst: boolean;
   readonly engine: EngineClient;
   /** `null`: no check in this run. */
   readonly check: Check | null;
@@ -311,100 +322,152 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
   };
 
   // ---------------------------------------------------------------------------------------------------------
-  // The engine.
+  // The engine, and the writes.
 
-  /** The answer for each ask, or why there is none. */
-  const translateAsks = async (
-    asks: readonly Ask[],
+  /** One batch's answers, or why there are none. */
+  const translateBatch = async (
+    texts: readonly string[],
+    html: boolean,
   ): Promise<readonly string[] | EngineFailure> => {
-    const answers = new Array<string>(asks.length).fill('');
-    for (const batch of batchesOf(asks)) {
-      const texts = batch.map((place) => asks[place]?.text ?? '');
-      const html = asks[batch[0] ?? 0]?.html ?? false;
-      const answer = await untilStopped((): Promise<EngineAnswer> =>
-        deps.engine.translate(deps.from, deps.to, texts, html, signal),
-      );
-      if (answer === STOP || signal.aborted) {
-        return 'stopped';
-      }
-      if (answer === null) {
-        // The client never rejects. One that does has stopped working.
-        return 'engine';
-      }
-      if (!answer.ok) {
-        // `stopped` without this run's stop is the engine's own end.
-        return answer.why === 'stopped' ? 'engine' : answer.why;
-      }
-      if (answer.texts.length !== texts.length) {
-        return 'engine';
-      }
-      batch.forEach((place, at) => {
-        answers[place] = answer.texts[at] ?? '';
-      });
+    const answer = await untilStopped((): Promise<EngineAnswer> =>
+      deps.engine.translate(deps.from, deps.to, texts, html, signal),
+    );
+    if (answer === STOP || signal.aborted) {
+      return 'stopped';
     }
-    return answers;
+    if (answer === null) {
+      // The client never rejects. One that does has stopped working.
+      return 'engine';
+    }
+    if (!answer.ok) {
+      // `stopped` without this run's stop is the engine's own end.
+      return answer.why === 'stopped' ? 'engine' : answer.why;
+    }
+    if (answer.texts.length !== texts.length) {
+      return 'engine';
+    }
+    return answer.texts;
   };
 
   /**
-   * The writes for a collect's worth of units, and the sentences that went as plain text, in the page's
-   * order. A unit whose markup is refused goes again, text by text.
+   * Writes units the engine has finished, and counts what the page wrote. Their plain sentences are offered to
+   * the check once the page has written something.
+   */
+  const write = async (
+    writes: readonly Write[],
+    sentences: readonly Sentence[],
+  ): Promise<'written' | 'stopped' | 'page'> => {
+    if (writes.length === 0) {
+      return 'written';
+    }
+    const applied = await fromPage(() => deps.page.apply(writes));
+    if (applied === STOP) {
+      return 'stopped';
+    }
+    // An apply is never held to a number of calls: `OVER` does not come from it.
+    if (applied === FAIL || applied === OVER) {
+      return 'page';
+    }
+    if (applied.written > 0) {
+      done += applied.written;
+      report();
+      offerChecks(sentences);
+    }
+    return 'written';
+  };
+
+  /**
+   * Translates a collect's worth of units batch by batch, and writes the units each batch finished as it comes
+   * back, in the page's order: a unit whose texts go in more than one batch is written, whole, once its last
+   * text is back. A unit whose markup is refused goes again, text by text, after the others. `cut`: a unit was
+   * left as it is because a text of it is too long to send.
    */
   const translateUnits = async (
     units: readonly Unit[],
-  ): Promise<
-    | {
-        readonly writes: readonly Write[];
-        readonly sentences: readonly Sentence[];
-        readonly cut: boolean;
-      }
-    | EngineFailure
-  > => {
-    const written = new Map<number, Write>();
-    const sentences: Sentence[] = [];
+  ): Promise<{ readonly cut: boolean } | EngineFailure | 'page'> => {
     let cut = false;
     const round = async (
       these: readonly Unit[],
       textByText: ReadonlySet<number>,
-    ): Promise<readonly Unit[] | EngineFailure> => {
+    ): Promise<readonly Unit[] | EngineFailure | 'page'> => {
       const plan = planUnits(these, textByText);
       const { plans, asks } = plan;
       cut ||= plan.cut;
-      if (asks.length === 0) {
-        return [];
-      }
-      const answers = await translateAsks(asks);
-      if (typeof answers === 'string') {
-        return answers;
-      }
-      const refused: Unit[] = [];
-      for (const plan of plans) {
-        const { unit } = plan;
-        if (plan.mode === 'plain') {
-          const { text, ask } = plan.piece;
-          const translation = answers[ask] ?? '';
-          written.set(unit.id, { id: unit.id, texts: [around(text, translation)] });
-          sentences.push({
-            id: unit.id,
-            source: text.core,
-            translation,
-            lead: text.lead,
-            trail: text.trail,
-          });
-        } else if (plan.mode === 'markup') {
-          const texts = decode(answers[plan.ask] ?? '', unit.parts);
-          if (texts === null) {
-            refused.push(unit);
-          } else {
-            written.set(unit.id, { id: unit.id, texts });
+      const answers = new Array<string>(asks.length).fill('');
+      /** For each ask, the plan it belongs to; for each plan, how many of its asks are still out. */
+      const owner: number[] = [];
+      const left = plans.map((one, at) => {
+        const places =
+          one.mode === 'plain'
+            ? [one.piece.ask]
+            : one.mode === 'markup'
+              ? [one.ask]
+              : one.pieces.flatMap((piece) => (piece.ask === null ? [] : [piece.ask]));
+        for (const place of places) {
+          owner[place] = at;
+        }
+        return places.length;
+      });
+      const refused = new Set<number>();
+      for (const batch of batchesOf(asks)) {
+        const texts = batch.map((place) => asks[place]?.text ?? '');
+        const html = asks[batch[0] ?? 0]?.html ?? false;
+        const answer = await translateBatch(texts, html);
+        if (typeof answer === 'string') {
+          return answer;
+        }
+        const finished: number[] = [];
+        batch.forEach((place, at) => {
+          answers[place] = answer[at] ?? '';
+          const which = owner[place] ?? -1;
+          left[which] = (left[which] ?? 0) - 1;
+          if (left[which] === 0) {
+            finished.push(which);
           }
-        } else {
-          const texts = plan.pieces.map(({ text, ask }) =>
-            ask === null ? around(text, text.core) : around(text, answers[ask] ?? ''),
-          );
-          written.set(unit.id, { id: unit.id, texts });
+        });
+        const writes: Write[] = [];
+        const sentences: Sentence[] = [];
+        // A batch holds its texts in the page's order, and a unit's texts lie side by side: the units are
+        // finished in the page's order.
+        for (const which of finished) {
+          const one = plans[which];
+          if (!one) {
+            continue;
+          }
+          const { unit } = one;
+          if (one.mode === 'plain') {
+            const { text, ask } = one.piece;
+            const translation = answers[ask] ?? '';
+            writes.push({ id: unit.id, texts: [around(text, translation)] });
+            sentences.push({
+              id: unit.id,
+              source: text.core,
+              translation,
+              lead: text.lead,
+              trail: text.trail,
+            });
+          } else if (one.mode === 'markup') {
+            const decoded = decode(answers[one.ask] ?? '', unit.parts);
+            if (decoded === null) {
+              refused.add(unit.id);
+            } else {
+              writes.push({ id: unit.id, texts: decoded });
+            }
+          } else {
+            writes.push({
+              id: unit.id,
+              texts: one.pieces.map(({ text, ask }) =>
+                ask === null ? around(text, text.core) : around(text, answers[ask] ?? ''),
+              ),
+            });
+          }
+        }
+        const wrote = await write(writes, sentences);
+        if (wrote !== 'written') {
+          return wrote;
         }
       }
-      return refused;
+      return these.filter((unit) => refused.has(unit.id));
     };
 
     const refused = await round(units, new Set());
@@ -417,11 +480,7 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
         return again;
       }
     }
-    const writes = units.flatMap((unit) => {
-      const write = written.get(unit.id);
-      return write ? [write] : [];
-    });
-    return { writes, sentences, cut };
+    return { cut };
   };
 
   // ---------------------------------------------------------------------------------------------------------
@@ -435,6 +494,7 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
       check(
         {
           webContentsId: deps.webContentsId,
+          url: deps.url,
           from: deps.from,
           to: deps.to,
           source: sentence.source,
@@ -518,6 +578,16 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
   // ---------------------------------------------------------------------------------------------------------
   // The run.
 
+  if (deps.restoreFirst) {
+    const restored = await fromPage(async () => ((await deps.page.restore()) ? true : null));
+    if (restored === STOP) {
+      return { kind: 'stopped' };
+    }
+    if (restored !== true) {
+      return { kind: 'failed', problem: 'page' };
+    }
+  }
+
   let collects = 0;
   const collect = (): Promise<Collected | null> => {
     collects += 1;
@@ -550,21 +620,6 @@ export async function runTabJob(deps: TabJobDeps): Promise<JobEnd> {
     if (translated.cut && !partial) {
       partial = true;
       report();
-    }
-    if (translated.writes.length > 0) {
-      const applied = await fromPage(() => deps.page.apply(translated.writes));
-      if (applied === STOP) {
-        return { kind: 'stopped' };
-      }
-      // An apply is never held to a number of calls: `OVER` does not come from it.
-      if (applied === FAIL || applied === OVER) {
-        return { kind: 'failed', problem: 'page' };
-      }
-      if (applied.written > 0) {
-        done += applied.written;
-        report();
-        offerChecks(translated.sentences);
-      }
     }
     if (collected.done) {
       return { kind: 'translated', partial };

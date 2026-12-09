@@ -29,12 +29,23 @@ export function normalize(text: string): string {
  */
 const NUMBER = /[0-9]+(?:[.,' \u{a0}\u{202f}][0-9]+)*/gu;
 
+/** Full-width digits, and the full-width comma and full stop, as a Japanese or Chinese text may write them. */
+const FULL_WIDTH = /[\u{ff0c}\u{ff0e}\u{ff10}-\u{ff19}]/gu;
+/** How far a full-width form lies from its ASCII one. */
+const FULL_WIDTH_OFFSET = 0xfee0;
+
+/** The text with full-width digits, commas and full stops read as their ASCII ones. */
+const fullWidthFolded = (text: string): string =>
+  text.replace(FULL_WIDTH, (each) =>
+    String.fromCodePoint((each.codePointAt(0) ?? FULL_WIDTH_OFFSET) - FULL_WIDTH_OFFSET),
+  );
+
 /**
  * The numbers of a text as a sorted list of their digits alone: `1.000,5` and `1,000.5` are one number, as
  * they are in German and in English.
  */
 export function numbersOf(text: string): readonly string[] {
-  return (text.normalize('NFC').match(NUMBER) ?? [])
+  return (fullWidthFolded(text.normalize('NFC')).match(NUMBER) ?? [])
     .map((number) => number.replace(/\D/gu, ''))
     .sort();
 }
@@ -179,6 +190,28 @@ export function similarity(a: string, b: string): number {
   return total === 0 ? 0 : (2 * shared) / total;
 }
 
+/** A character of Unicode's category Cf: invisible, and some turn the text around (U+202E) or join it. */
+const FORMAT = /\p{Cf}/u;
+/** A letter or a mark: what a word is written with. */
+const WRITTEN = /[\p{L}\p{M}]/u;
+
+/**
+ * Whether a correction brings a character the rules above would not see: one of category Cf that the first
+ * translation does not hold, or a letter or a mark outside ASCII that neither the source nor the first
+ * translation holds, whatever its case (a Cyrillic `о` where a Latin `o` stood). Read in the composed forms of
+ * the texts as they are, since the correction is written into the page as it is.
+ */
+function bringsStrangers(source: string, translation: string, better: string): boolean {
+  const before = [...translation.normalize('NFC')];
+  const formats = new Set(before.filter((each) => FORMAT.test(each)));
+  const known = new Set([...source.normalize('NFC'), ...before].map((each) => each.toLowerCase()));
+  return [...better.normalize('NFC')].some(
+    (each) =>
+      (FORMAT.test(each) && !formats.has(each)) ||
+      ((each.codePointAt(0) ?? 0) > 0x7f && WRITTEN.test(each) && !known.has(each.toLowerCase())),
+  );
+}
+
 /** The least share of its character pairs that a correction keeps of the first translation. */
 const MIN_SIMILARITY = 0.35;
 
@@ -186,8 +219,11 @@ const MIN_SIMILARITY = 0.35;
  * Whether the model's correction may take the first translation's place. It must be a text a check may carry,
  * hold nothing like a marker of the model's (`<|`, `|>`), differ from the first translation, have the source's
  * numbers, be between 0.6 times the first translation's length and 1.6 times it and 12 characters more, share
- * at least 0.35 of its character pairs with it, not be the source, and not bring back two letters or more of a
- * script of the source's other than Latin.
+ * at least 0.35 of its character pairs with it, not be the source, not bring back two letters or more of a
+ * script of the source's other than Latin, and bring no character the rules would not see (`bringsStrangers`).
+ *
+ * Not looked at: whether the correction adds or drops a negation. The model is asked to mend a wrong one, so
+ * the rules cannot tell a mended negation from a broken one.
  */
 export function acceptBetter(
   source: string,
@@ -219,6 +255,7 @@ export function acceptBetter(
     length >= 0.6 * before &&
     length <= 1.6 * before + 12 &&
     similarity(now, was) >= MIN_SIMILARITY &&
-    lettersOf(now, sourceScripts(original)) <= MAX_LEFT_LETTERS
+    lettersOf(now, sourceScripts(original)) <= MAX_LEFT_LETTERS &&
+    !bringsStrangers(source, translation, better)
   );
 }

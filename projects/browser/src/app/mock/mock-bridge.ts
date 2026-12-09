@@ -269,8 +269,34 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     tabs: { tabs: first, activeId: first[0]?.id ?? null, canReopenClosed: false },
   };
 
+  /**
+   * The language each tab's page was offered in, which Show original and a stopped download go back to (main's
+   * `offered`, its `resting`). The main process learns it when it reads a new document. Here a tab learns it
+   * when it is shown `offered`, whoever set it so, and forgets it with `none`, as a new document starts.
+   */
+  const offeredIn = new Map<string, string>();
+
+  function noteOffers(): void {
+    const open = new Set(slices.tabs.tabs.map((tab) => tab.id));
+    for (const id of offeredIn.keys()) {
+      if (!open.has(id)) {
+        offeredIn.delete(id);
+      }
+    }
+    for (const { id, translation } of slices.tabs.tabs) {
+      if (translation.phase === 'offered' && translation.from !== null) {
+        offeredIn.set(id, translation.from);
+      } else if (translation.phase === 'none') {
+        offeredIn.delete(id);
+      }
+    }
+  }
+
   function set<K extends SliceName>(name: K, value: Slices[K]): void {
     slices = { ...slices, [name]: value };
+    if (name === 'tabs') {
+      noteOffers();
+    }
     revisions[name] += 1;
     emit('state', { slice: name, rev: revisions[name], value } as Events['state']);
   }
@@ -411,15 +437,21 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     from,
   });
 
+  /** Where a tab goes back to, as in the main process: offered the language its page is in, or nothing. */
+  const resting = (tab: TabState): TabTranslation => {
+    const from = offeredIn.get(tab.id);
+    return from === undefined ? NO_TRANSLATION : offered(from);
+  };
+
   /** Moves every tab that waits for a language's files, as the main process does once their download ends. */
-  function settleWaiting(from: string, next: TabTranslation): void {
+  function settleWaiting(from: string, next: (tab: TabState) => TabTranslation): void {
     const waits = (tab: TabState): boolean =>
       tab.translation.phase === 'fetching' && tab.translation.from === from;
     const { tabs } = slices;
     if (tabs.tabs.some(waits)) {
       set('tabs', {
         ...tabs,
-        tabs: tabs.tabs.map((tab) => (waits(tab) ? { ...tab, translation: next } : tab)),
+        tabs: tabs.tabs.map((tab) => (waits(tab) ? { ...tab, translation: next(tab) } : tab)),
       });
     }
   }
@@ -437,15 +469,15 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     setTimeout(() => {
       if (pairOf(from)?.files.kind === 'downloading') {
         patchPair(from, { files: { kind: 'ready' } });
-        settleWaiting(from, mockTranslated(from));
+        settleWaiting(from, () => mockTranslated(from));
       }
     });
   }
 
-  /** Takes a language's files away, or stops their download: the tabs that waited for them are offered it again. */
+  /** Takes a language's files away, or stops their download: the tabs that waited for them go back to rest. */
   function dropLanguage(from: string): void {
     patchPair(from, { files: { kind: 'absent' } });
-    settleWaiting(from, offered(from));
+    settleWaiting(from, resting);
   }
 
   function patchTab(id: string, patch: Partial<TabState>): void {
@@ -978,13 +1010,19 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     },
 
     // No page is read and nothing is fetched here: a translated page is twelve blocks of nothing, and a
-    // language's files arrive on the next turn. A request that names no tab, or a language Oriel does not
-    // translate, does nothing, as do the four of `languages:` where the window may not change them (`canChange`).
+    // language's files arrive on the next turn. A request that names no tab showing a web page, or a language
+    // Oriel does not translate, does nothing, as do the four of `languages:` where the window may not change
+    // them (`canChange`).
     'translation:translate': ({ id, from }) => {
       const tab = slices.tabs.tabs.find((each) => each.id === id);
       const files = pairOf(from)?.files;
-      // As in the main process, a site where the engine stopped twice stays off for the rest of the run.
-      if (!tab || !files || tab.translation.problem === 'site') {
+      if (tab?.content.kind !== 'web' || !files) {
+        return;
+      }
+      // As in the main process: only from rest or a failure, never while a translation is under way or done,
+      // and never on a site where the engine stopped twice, which stays off for the rest of the run.
+      const { phase, problem } = tab.translation;
+      if ((phase !== 'none' && phase !== 'offered' && phase !== 'failed') || problem === 'site') {
         return;
       }
       if (files.kind === 'ready') {
@@ -1000,9 +1038,10 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       }
     },
     'translation:show-original': ({ id }) => {
-      const translation = slices.tabs.tabs.find((each) => each.id === id)?.translation;
-      if (translation?.phase === 'working' || translation?.phase === 'translated') {
-        patchTab(id, { translation: offered(translation.from) });
+      const tab = slices.tabs.tabs.find((each) => each.id === id);
+      const phase = tab?.content.kind === 'web' ? tab.translation.phase : undefined;
+      if (tab && (phase === 'working' || phase === 'translated')) {
+        patchTab(id, { translation: resting(tab) });
       }
     },
     'languages:download': ({ from }) => fetchLanguage(from),

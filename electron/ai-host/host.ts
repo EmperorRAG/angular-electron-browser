@@ -226,6 +226,8 @@ export function createHost(deps: HostDeps): Host {
     checks.set(id, stop);
     void sessions
       .check(task, stop.signal)
+      // `check` never rejects: it ends every error in a code itself. Should that ever change, the task is still
+      // answered, and once, and its place given back.
       .catch((): CheckResult => ({ failure: 'failed' }))
       .then((result) => {
         checks.delete(id);

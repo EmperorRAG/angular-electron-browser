@@ -10,7 +10,7 @@ import {
   maxAnswerLength,
   type ToEngine,
 } from '../../engines/engine-protocol';
-import { createEngineClient } from './engine-client';
+import { createEngineClient, exactBytes, MAX_VIEWS_PER_CALL } from './engine-client';
 import type { EngineAnswer, EngineClientDeps, EngineLink, PairFiles } from './types';
 
 const WASM = new Uint8Array([0, 97, 115, 109]);
@@ -493,25 +493,124 @@ describe('createEngineClient', () => {
     });
   });
 
-  it('answers engine to every waiting call when the view is gone, and the next call opens a new link', async () => {
-    const t = setup();
-    t.respond(silentOnBatches);
-    const first = follow(t.client.translate('de', 'en', ['eins'], false, never()));
-    const second = follow(t.client.translate('de', 'en', ['zwei'], false, never()));
-    await settle();
-    t.link().die();
-    await settle();
-    expect(first.value()).toEqual({ ok: false, why: 'engine' });
-    expect(second.value()).toEqual({ ok: false, why: 'engine' });
-    expect(t.links[0]?.ended()).toBe(true);
-    expect(t.deps.open).toHaveBeenCalledTimes(1);
-
-    t.respond(working);
-    expect(await t.client.translate('de', 'en', ['drei'], false, never())).toEqual({
-      ok: true,
-      texts: ['DREI'],
+  describe('a view that fails under several calls', () => {
+    it('answers engine only to the call whose batch was out; the calls that waited go to the next view', async () => {
+      const t = setup();
+      t.respond(silentOnBatches);
+      const first = follow(t.client.translate('de', 'en', ['eins'], false, never()));
+      const second = follow(t.client.translate('de', 'en', ['zwei'], false, never()));
+      await settle();
+      t.respond(working);
+      t.link().die();
+      await settle();
+      expect(first.value()).toEqual({ ok: false, why: 'engine' });
+      expect(second.value()).toEqual({ ok: true, texts: ['ZWEI'] });
+      expect(t.links[0]?.ended()).toBe(true);
+      expect(t.deps.open).toHaveBeenCalledTimes(2);
+      expect(types(t.link().posted)).toEqual(['start', 'load', 'translate']);
+      expect(t.link().posted[2]).toMatchObject({ id: 2, texts: ['zwei'] });
     });
-    expect(t.deps.open).toHaveBeenCalledTimes(2);
+
+    it('fails only the site whose batch breaks the engine, round after round (two tabs, two sites)', async () => {
+      const t = setup();
+      // The tests' engine fails a batch with this word in it, as the scripted engine does.
+      t.respond((message) =>
+        message.type === 'translate' && message.texts.some((text) => text.includes('absturz'))
+          ? { type: 'failed', what: 'translate', id: message.id, pair: message.pair }
+          : working(message),
+      );
+      for (const round of [1, 2]) {
+        const crashing = follow(t.client.translate('de', 'en', ['absturz'], false, never()));
+        const innocent = follow(t.client.translate('de', 'en', ['hallo'], false, never()));
+        await settle();
+        expect(crashing.value(), `round ${round}`).toEqual({ ok: false, why: 'engine' });
+        expect(innocent.value(), `round ${round}`).toEqual({ ok: true, texts: ['HALLO'] });
+      }
+      expect(t.deps.open).toHaveBeenCalledTimes(3);
+    });
+
+    it('answers engine to the call a start failed for; the others wait for the next view', async () => {
+      const t = setup();
+      let starts = 0;
+      // The first view's start fails; the second's waits for the test to answer it.
+      t.respond((message) => {
+        if (message.type !== 'start') {
+          return working(message);
+        }
+        starts += 1;
+        return starts === 1 ? { type: 'failed', what: 'start', id: null, pair: null } : SILENT;
+      });
+      const first = follow(t.client.translate('de', 'en', ['eins'], false, never()));
+      const second = follow(t.client.translate('de', 'en', ['zwei'], false, never()));
+      await settle();
+      expect(first.value()).toEqual({ ok: false, why: 'engine' });
+      expect(second.value()).toBeUndefined();
+      expect(t.links).toHaveLength(2);
+      t.link().say({ type: 'ready' });
+      await settle();
+      expect(second.value()).toEqual({ ok: true, texts: ['ZWEI'] });
+    });
+
+    it('answers engine to the call a load failed for; the others wait for the next view', async () => {
+      const t = setup();
+      let loads = 0;
+      t.respond((message) => {
+        if (message.type !== 'load') {
+          return working(message);
+        }
+        loads += 1;
+        return loads === 1
+          ? { type: 'failed', what: 'load', id: null, pair: message.pair }
+          : SILENT;
+      });
+      const first = follow(t.client.translate('de', 'en', ['eins'], false, never()));
+      const second = follow(t.client.translate('de', 'en', ['zwei'], false, never()));
+      await settle();
+      expect(first.value()).toEqual({ ok: false, why: 'engine' });
+      expect(second.value()).toBeUndefined();
+      expect(t.deps.open).toHaveBeenCalledTimes(2);
+      t.link().say({ type: 'loaded', pair: 'de-en' });
+      await settle();
+      expect(second.value()).toEqual({ ok: true, texts: ['ZWEI'] });
+    });
+
+    it('sends a call that was between steps when the view failed to the next view', async () => {
+      const t = setup();
+      await t.client.translate('de', 'en', ['eins'], false, never());
+      let filesCame = (): void => undefined;
+      t.deps.files.mockImplementationOnce(
+        () =>
+          new Promise<PairFiles | null>((resolve) => {
+            filesCame = () => {
+              resolve(JA);
+            };
+          }),
+      );
+      const call = follow(t.client.translate('ja', 'en', ['猫'], false, never()));
+      await settle();
+      t.links[0]?.die();
+      await settle();
+      filesCame();
+      await settle();
+      expect(call.value()).toEqual({ ok: true, texts: ['猫'] });
+      expect(t.deps.open).toHaveBeenCalledTimes(2);
+    });
+
+    it(`gives a call to ${MAX_VIEWS_PER_CALL} views at most, then answers engine: a view that never starts holds nobody`, async () => {
+      const t = setup();
+      t.respond(() => ({ type: 'failed', what: 'start', id: null, pair: null }));
+      const calls = ['eins', 'zwei', 'drei'].map((text) =>
+        follow(t.client.translate('de', 'en', [text], false, never())),
+      );
+      await settle();
+      for (const call of calls) {
+        expect(call.value()).toEqual({ ok: false, why: 'engine' });
+      }
+      // The first two had a view of their own. The third waited through two that failed, and had none.
+      expect(MAX_VIEWS_PER_CALL).toBe(2);
+      expect(t.deps.wasm).toHaveBeenCalledTimes(2);
+      expect(t.deps.open).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('a signal', () => {
@@ -684,20 +783,16 @@ describe('createEngineClient', () => {
       expect(t.deps.open).not.toHaveBeenCalled();
     });
 
-    it('a binary that fails its check is a failed start: every call waiting then answers engine', async () => {
+    it('a binary that fails its check is a failed start: its call answers engine, the next waits for a view', async () => {
       const t = setup();
       t.deps.wasm.mockRejectedValueOnce(new Error('pin'));
       const first = follow(t.client.translate('de', 'en', ['eins'], false, never()));
       const second = follow(t.client.translate('de', 'en', ['zwei'], false, never()));
       await settle();
       expect(first.value()).toEqual({ ok: false, why: 'engine' });
-      expect(second.value()).toEqual({ ok: false, why: 'engine' });
-      expect(t.deps.wasm).toHaveBeenCalledTimes(1);
-      expect(t.deps.open).not.toHaveBeenCalled();
-      expect(await t.client.translate('de', 'en', ['drei'], false, never())).toEqual({
-        ok: true,
-        texts: ['DREI'],
-      });
+      expect(second.value()).toEqual({ ok: true, texts: ['ZWEI'] });
+      expect(t.deps.wasm).toHaveBeenCalledTimes(2);
+      expect(t.deps.open).toHaveBeenCalledTimes(1);
     });
 
     it("when a pair's files cannot be read", async () => {
@@ -720,5 +815,52 @@ describe('createEngineClient', () => {
       });
       expect(t.link().ended()).toBe(true);
     });
+  });
+});
+
+describe('exactBytes', () => {
+  it('copies a view that does not cover its whole buffer into a buffer of its own size', () => {
+    const whole = new Uint8Array(16).map((_, i) => i);
+    const middle = new Uint8Array(whole.buffer, 6, 4);
+    const exact = exactBytes(middle);
+    expect([...exact]).toEqual([6, 7, 8, 9]);
+    expect(exact.byteOffset).toBe(0);
+    expect(exact.byteLength).toBe(4);
+    expect(exact.buffer.byteLength).toBe(4);
+    expect(exactBytes(new Uint8Array(whole.buffer, 0, 4)).buffer.byteLength).toBe(4);
+  });
+
+  it('copies a small Buffer out of the shared pool', () => {
+    const pooled = Buffer.from([1, 2, 3]);
+    expect(pooled.buffer.byteLength).toBeGreaterThan(3);
+    const exact = exactBytes(pooled);
+    expect([...exact]).toEqual([1, 2, 3]);
+    expect(exact.buffer.byteLength).toBe(3);
+  });
+
+  it('leaves a view that covers its whole buffer as it is', () => {
+    const own = new Uint8Array([1, 2, 3]);
+    expect(exactBytes(own)).toBe(own);
+  });
+});
+
+describe('the bytes that cross the port', () => {
+  it('are the binary and the files alone, never the rest of a buffer they look into', async () => {
+    const t = setup();
+    const pool = new Uint8Array(64).fill(9);
+    const window = (offset: number): Uint8Array => new Uint8Array(pool.buffer, offset, 4);
+    t.deps.wasm.mockResolvedValueOnce(window(0));
+    t.files.set('de', { model: window(8), lex: window(16), vocab: window(32) });
+    await t.client.translate('de', 'en', ['Hallo'], false, never());
+    const [start, load] = t.link().posted;
+    const sent =
+      start?.type === 'start' && load?.type === 'load'
+        ? [start.wasm, load.model, load.lex, load.vocab]
+        : [];
+    expect(sent).toHaveLength(4);
+    for (const bytes of sent) {
+      expect(bytes?.byteLength).toBe(4);
+      expect(bytes?.buffer.byteLength).toBe(4);
+    }
   });
 });

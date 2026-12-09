@@ -434,6 +434,16 @@ describe('decode', () => {
       }
     });
 
+    it('reads a tag where its < is, and never looks further on for one', () => {
+      expect(decode('<i>x</i><span x="1">y</span>', [1, 'y', -1])).toBeNull();
+      // A reader that looked on from a stray `<` would take the `</span>` after it for the stray, read that
+      // `</span>` again as the next tag, and so take the answer.
+      const nested: Part[] = [1, 2, 'Haus', -2, -1];
+      expect(decode('<span x="1"><span x="2">house</span></span>', nested)).toEqual(['house']);
+      expect(decode('<span x="1"><span x="2">house<abcdef </span>', nested)).toBeNull();
+      expect(decode('<span x="1"><span x="2">house<i>bold </span>', nested)).toBeNull();
+    });
+
     it('refuses a tag written any other way than the one it reads', () => {
       for (const tag of [
         '<SPAN x="1">',

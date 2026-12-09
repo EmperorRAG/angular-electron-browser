@@ -1,4 +1,6 @@
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { FormField } from '@angular/forms/signals';
+import { By } from '@angular/platform-browser';
 import type { InvokeChannel, LanguageFiles, LanguagePair, LanguagesState } from '@oriel/contract';
 import { leaveAsChromium } from '../../../testing/leaving-focus';
 import { mockBridge } from '../../../testing/mock';
@@ -54,6 +56,10 @@ async function settled(fixture: Section): Promise<void> {
 
 /** The main process says where the languages stand. */
 const publish = (state: LanguagesState): void => mockBridge().set('languages', state);
+
+/** The window is a private one, or not. */
+const privateWindow = (isPrivate: boolean): void =>
+  mockBridge().set('window', { ...mockBridge().slice('window'), private: isPrivate });
 
 async function render(
   state: LanguagesState,
@@ -285,6 +291,7 @@ describe('TranslationLanguages', () => {
 
   describe('in a private window', () => {
     it('says that languages cannot be changed, offers no button and no checkbox to change', async () => {
+      privateWindow(true);
       const fixture = await render(
         languages(
           { kind: 'ready' },
@@ -311,6 +318,33 @@ describe('TranslationLanguages', () => {
       await settled(fixture);
 
       expect(sent()).toEqual([]);
+      expect(checkboxes(fixture).map((each) => each.checked)).toEqual([true, false]);
+    });
+  });
+
+  describe('in a window that may not change languages for another reason', () => {
+    it('says why, and not that the window is private', async () => {
+      privateWindow(false);
+      const fixture = await render(
+        languages({ kind: 'absent' }, { kind: 'absent' }, { canChange: false, always: ['ja'] }),
+      );
+
+      expect(words(host(fixture).querySelector('.languages__note'))).toBe(
+        'Languages cannot be changed now. Oriel cannot save files on this computer.',
+      );
+      expect(host(fixture).textContent).not.toContain('private window');
+      expect(buttons(fixture)).toEqual([]);
+      expect(checkboxes(fixture).map((each) => [each.checked, each.disabled])).toEqual([
+        [false, true],
+        [true, true],
+      ]);
+    });
+
+    it('says nothing of it in a window that may change languages', async () => {
+      privateWindow(false);
+      const fixture = await render(languages({ kind: 'absent' }));
+
+      expect(host(fixture).querySelector('.languages__note')).toBeNull();
     });
   });
 
@@ -434,6 +468,16 @@ describe('TranslationLanguages', () => {
   });
 
   describe('"Always translate" converges on the main process', () => {
+    it('is a field of a form in every row, as every control of the page is', async () => {
+      const fixture = await render(languages({ kind: 'ready' }));
+
+      const boxes = fixture.debugElement.queryAll(By.css('mat-checkbox'));
+      expect(boxes).toHaveLength(2);
+      for (const box of boxes) {
+        expect(box.injector.get(FormField, null)).not.toBeNull();
+      }
+    });
+
     it('shows the click at once, and keeps it once the main process holds it', async () => {
       const fixture = await render(languages({ kind: 'ready' }));
       const always = checkbox(fixture, 'Always translate German');

@@ -61,6 +61,33 @@ export type LanguageActionId = keyof typeof LANGUAGE_ACTIONS;
 
 /** What a private window says in place of the buttons. */
 export const PRIVATE_NOTE = 'Languages cannot be changed from a private window.';
+/** What another window says in place of the buttons: Oriel keeps nothing on disk in this run. */
+export const UNSAVED_NOTE =
+  'Languages cannot be changed now. Oriel cannot save files on this computer.';
+
+/**
+ * Why the languages cannot be changed from this window, in place of the buttons, or `null` where they can. The
+ * main process says only whether they can (`canChange`); the window says whether it is a private one.
+ */
+export function lockedNote(canChange: boolean, isPrivate: boolean): string | null {
+  if (canChange) {
+    return null;
+  }
+  return isPrivate ? PRIVATE_NOTE : UNSAVED_NOTE;
+}
+
+/** "Always translate" for each language, by its code, as the main process holds it: the model of a form. */
+export type AlwaysChoices = Readonly<Record<string, boolean>>;
+
+export function alwaysChoices({ pairs }: LanguagesState): AlwaysChoices {
+  return Object.fromEntries(pairs.map(({ from, always }) => [from, always]));
+}
+
+/** Two sets of choices that say the same for the same languages. */
+export function sameChoices(a: AlwaysChoices, b: AlwaysChoices): boolean {
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
+}
 
 /** Why a download failed, said after "Download failed", in the words of the on-device AI section. */
 const FAILURES: Readonly<Record<LanguageFailure, string>> = {
