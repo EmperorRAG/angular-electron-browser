@@ -665,7 +665,7 @@ describe('TranslateAction', () => {
       };
     }
 
-    /** A web page whose pictures are `pictures` and whose text is `text`: by default Oriel offers nothing for it. */
+    /** A web page whose pictures are `pictures` and whose text is `text`: by default nothing is offered. */
     async function renderPictures(
       pictures: Partial<TabPictures>,
       langs: LanguagesState = withReader(),
