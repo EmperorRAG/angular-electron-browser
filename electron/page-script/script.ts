@@ -24,8 +24,11 @@ import { openCursor, save, type Cursor, type Place, type Saved, type Step } from
 const TOKEN_LENGTH = 256;
 /** A language main may ask for: a primary subtag. */
 const LANGUAGE = /^[a-z]{2,3}$/;
-/** What a written text may be: as long as the engine may make it out of the longest unit. */
-const TEXT_LENGTH = PAGE_LIMITS.charsAUnit * 8 + 256;
+/**
+ * The longest text `apply` writes: what the engine may answer for the longest text it takes (6,000 characters,
+ * eight times over and 256 more), with room to spare. Main holds answers to their own bounds before this.
+ */
+export const TEXT_LENGTH = 65_536;
 /** The language the page is translated into. */
 const TO = 'en';
 

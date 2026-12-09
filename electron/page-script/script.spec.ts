@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Layout } from './layout';
 import { PAGE_LIMITS, type Collected, type Part, type Unit } from './page-shapes';
-import { BUDGET, createPageScript, type Budget, type PageScript } from './script';
+import { BUDGET, createPageScript, TEXT_LENGTH, type Budget, type PageScript } from './script';
 
 /** jsdom has no layout: blocks by tag, or by an inline `display`; hidden by `hidden` or `display: none`. */
 const BLOCKS = new Set([
@@ -412,7 +412,7 @@ describe('apply and restore', () => {
         { id, texts: ['only one'] },
         { id, texts: ['a', 7] },
         null,
-        { id, texts: ['a', 'x'.repeat(PAGE_LIMITS.charsAUnit * 8 + 257)] },
+        { id, texts: ['a', 'x'.repeat(TEXT_LENGTH + 1)] },
       ]),
     ).toEqual({ written: 0, lost: 5 });
     expect(oriel.apply('t', 'nope')).toBeNull();
