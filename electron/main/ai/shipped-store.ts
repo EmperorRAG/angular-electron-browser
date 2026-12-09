@@ -14,8 +14,9 @@ import path from 'node:path';
 import type { JsonFile } from '../services';
 import { createStore } from '../store';
 import type { FileState } from './ai-state';
+import { checkedRecord } from './ai-document';
 import { isPlainFileName, type ShippedModel } from './catalogue';
-import { checkedRecord, entryAt, hashFile } from './model-files';
+import { entryAt, hashFile } from './model-files';
 import type { ModelStore } from './model-store';
 
 export interface ShippedStoreDeps {

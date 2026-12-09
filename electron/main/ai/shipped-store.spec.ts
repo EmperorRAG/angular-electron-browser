@@ -15,9 +15,9 @@ import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createMemoryStorage } from '../persistence/memory-storage';
 import type { JsonFile } from '../services';
+import { readAiDocument } from './ai-document';
 import type { FileState } from './ai-state';
 import type { ShippedModel } from './catalogue';
-import { readChecked } from './model-files';
 import type { ModelStore } from './model-store';
 import { createShippedStore } from './shipped-store';
 
@@ -105,7 +105,7 @@ describe('the file of a model that came with Oriel', () => {
     expect(store.path()).toBe(file());
     expect(store.unchanged()).toBe(true);
     await expect(store.confirm()).resolves.toBe(true);
-    const kept = readChecked(record.read()).get(MODEL.id);
+    const kept = readAiDocument(record.read()).checked.get(MODEL.id);
     const stats = statSync(file());
     expect(kept).toEqual({
       size: BYTES.length,
@@ -136,7 +136,7 @@ describe('the file of a model that came with Oriel', () => {
     expect(store.path()).toBeNull();
     expect(store.unchanged()).toBe(false);
     await expect(store.confirm()).resolves.toBe(false);
-    expect(readChecked(record.read()).size).toBe(0);
+    expect(readAiDocument(record.read()).checked.size).toBe(0);
     // The file belongs to the installed app: nothing here deletes it.
     expect(sha(readFileSync(file()))).toBe(sha(OTHER));
   });
@@ -207,7 +207,7 @@ describe('the file of a model that came with Oriel', () => {
     expect(told).toEqual([]);
     expect(store.path()).toBe(file());
     expect(sha(readFileSync(file()))).toBe(MODEL.sha256);
-    expect(readChecked(record.read()).has(MODEL.id)).toBe(true);
+    expect(readAiDocument(record.read()).checked.has(MODEL.id)).toBe(true);
   });
 
   it('is hashed again before it is used when it is not as it was, and taken only if it is still the file', async () => {
@@ -225,7 +225,9 @@ describe('the file of a model that came with Oriel', () => {
     await expect(store.confirm()).resolves.toBe(true);
     expect(told).toEqual([{ kind: 'checking' }, { kind: 'ready' }]);
     expect(store.unchanged()).toBe(true);
-    expect(readChecked(record.read()).get(MODEL.id)?.mtimeMs).toBe(statSync(file()).mtimeMs);
+    expect(readAiDocument(record.read()).checked.get(MODEL.id)?.mtimeMs).toBe(
+      statSync(file()).mtimeMs,
+    );
 
     // Other bytes of the same length.
     put(OTHER);
@@ -233,7 +235,7 @@ describe('the file of a model that came with Oriel', () => {
     await expect(store.confirm()).resolves.toBe(false);
     expect(store.get()).toEqual(NOT_THE_FILE);
     expect(store.path()).toBeNull();
-    expect(readChecked(record.read()).has(MODEL.id)).toBe(false);
+    expect(readAiDocument(record.read()).checked.has(MODEL.id)).toBe(false);
     expect(sha(readFileSync(file()))).toBe(sha(OTHER));
   });
 
@@ -266,7 +268,7 @@ describe('the file of a model that came with Oriel', () => {
     await expect(store.confirm()).resolves.toBe(false);
     store.download();
     expect(told).toEqual([]);
-    expect(readChecked(record.read()).size).toBe(0);
+    expect(readAiDocument(record.read()).checked.size).toBe(0);
   });
 
   it('has no place for a folder that is not absolute or a name that is not one file’s', () => {

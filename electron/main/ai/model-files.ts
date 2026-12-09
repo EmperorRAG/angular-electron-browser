@@ -4,8 +4,7 @@
  *
  *   <userData>/oriel/models/<file>        the file, once it has hashed to the pin
  *   <userData>/oriel/models/<file>.part   the download until then; writes go here and nowhere else
- *   <userData>/oriel/ai.json              `checked`: for each model id, what its file was when it was last
- *                                         hashed: its size, its two times, its number on the disk, its SHA-256
+ *   <userData>/oriel/ai.json              what each model's file was when it was last hashed (`ai-document.ts`)
  *
  * Native code reads the file, so it is used only once it has hashed to the pin, and only for as long as it is
  * the file recorded then, unchanged (`Checked`). Anything else under its name is deleted, not trusted.
@@ -25,127 +24,13 @@ import { type FileHandle, lstat, mkdir, open, rename, rm } from 'node:fs/promise
 import path from 'node:path';
 import { FILE_MODE, FOLDER_MODE } from '../persistence/document-file';
 import type { JsonFile } from '../services';
-import { type CatalogueModel, isModelId, isPlainFileName } from './catalogue';
+import { asItWas, type Checked, checkedRecord } from './ai-document';
+import { type CatalogueModel, isPlainFileName } from './catalogue';
 
 /** `O_NOFOLLOW` where the system has it. Windows has none; there the `lstat` before each open has to do. */
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 /** How much of a file is hashed at a time. */
 const READ_BYTES = 4 * 1024 * 1024;
-/** More records than models Oriel will ever list: a document with more was not written by Oriel. */
-const MAX_RECORDS = 64;
-const SHA256 = /^[0-9a-f]{64}$/;
-
-/**
- * What a file was when it was hashed. A file is taken for the hashed one only while all of it still holds.
- * Size and modification time alone would not do: any program can write a file again and set that time back.
- */
-export interface Checked {
-  readonly size: number;
-  readonly mtimeMs: number;
-  /**
-   * When anything of the file last changed: its bytes, its name, its times. The system keeps it; on macOS and
-   * Linux no program can set it, and on Windows few do.
-   */
-  readonly ctimeMs: number;
-  /** The file's number on its disk. Another file moved under the same name has another. */
-  readonly ino: number;
-  readonly sha256: string;
-}
-
-/** A time or a file's number as the disk gives it: a number that is not below nothing. */
-const isMeasure = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isFinite(value) && value >= 0;
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
-function readEntry(value: unknown): Checked | null {
-  if (!isRecord(value)) {
-    return null;
-  }
-  const { size, mtimeMs, ctimeMs, ino, sha256 } = value;
-  if (
-    typeof size !== 'number' ||
-    !Number.isSafeInteger(size) ||
-    size <= 0 ||
-    !isMeasure(mtimeMs) ||
-    !isMeasure(ctimeMs) ||
-    !isMeasure(ino) ||
-    typeof sha256 !== 'string' ||
-    !SHA256.test(sha256)
-  ) {
-    return null;
-  }
-  return { size, mtimeMs, ctimeMs, ino, sha256 };
-}
-
-/** Whether `stats` are of the very file `checked` was taken from, with nothing of it changed since. */
-function asItWas(checked: Checked, stats: Stats): boolean {
-  return (
-    checked.size === stats.size &&
-    checked.mtimeMs === stats.mtimeMs &&
-    checked.ctimeMs === stats.ctimeMs &&
-    checked.ino === stats.ino
-  );
-}
-
-/**
- * What the document `ai` says was checked, by model id. It is read as if a stranger wrote it: only entries this
- * module could have written survive, and only their own fields.
- */
-export function readChecked(saved: unknown): Map<string, Checked> {
-  const checked = new Map<string, Checked>();
-  const entries = isRecord(saved) ? saved['checked'] : undefined;
-  if (!isRecord(entries)) {
-    return checked;
-  }
-  for (const [id, value] of Object.entries(entries)) {
-    const entry = readEntry(value);
-    if (entry && isModelId(id) && checked.size < MAX_RECORDS) {
-      checked.set(id, entry);
-    }
-  }
-  return checked;
-}
-
-/** The document `ai` as it is written, or `undefined` for no document when nothing is checked. */
-function savedChecked(checked: ReadonlyMap<string, Checked>): unknown {
-  return checked.size ? { checked: Object.fromEntries(checked) } : undefined;
-}
-
-/** What the document `ai` holds of one model's file: what it was when it last hashed to the model's pin. */
-export interface CheckedRecord {
-  /** Whether `stats` are those of the file when it hashed to the pin. */
-  holds(stats: Stats): boolean;
-  keep(checked: Checked): void;
-  forget(): void;
-}
-
-/** The record of `model`'s file in `document`. It is read anew each time: the document may have other writers. */
-export function checkedRecord(
-  document: JsonFile,
-  model: Pick<CatalogueModel, 'id' | 'sha256'>,
-): CheckedRecord {
-  const records = (): Map<string, Checked> => readChecked(document.read());
-  return {
-    holds(stats) {
-      const record = records().get(model.id);
-      return record !== undefined && record.sha256 === model.sha256 && asItWas(record, stats);
-    },
-    keep(checked) {
-      const all = records();
-      all.set(model.id, checked);
-      document.write(savedChecked(all));
-    },
-    forget() {
-      const all = records();
-      if (all.delete(model.id)) {
-        document.write(savedChecked(all));
-      }
-    },
-  };
-}
-
 /** What is on the disk of a model, found without hashing anything. */
 export type Found =
   | { readonly kind: 'none' }

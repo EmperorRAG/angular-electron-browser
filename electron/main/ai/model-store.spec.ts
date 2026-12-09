@@ -16,11 +16,11 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Timers } from '../ipc/throttle';
 import { createMemoryStorage } from '../persistence/memory-storage';
 import type { JsonFile } from '../services';
+import { readAiDocument } from './ai-document';
 import type { FileState } from './ai-state';
 import type { CatalogueModel } from './catalogue';
 import { FIRST_WAIT_MS } from './download-rules';
 import type { Hop, HopAnswer } from './model-download';
-import { readChecked } from './model-files';
 import { createModelStore, type ModelStore, type ModelStoreDeps } from './model-store';
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'oriel-model-store-'));
@@ -199,7 +199,7 @@ describe('the model store at start', () => {
     expect(store.get()).toEqual({ kind: 'checking' });
     expect(store.path()).toBeNull();
     await until(store, kind('ready'));
-    expect(readChecked(record.read()).get(MODEL.id)?.sha256).toBe(SHA);
+    expect(readAiDocument(record.read()).checked.get(MODEL.id)?.sha256).toBe(SHA);
   });
 
   it('deletes a whole file that hashes wrong', async () => {
@@ -233,7 +233,7 @@ describe('download', () => {
     expect(readFileSync(file())).toEqual(Buffer.from(BYTES));
     expect(existsSync(part())).toBe(false);
     const placed = statSync(file());
-    expect(readChecked(record.read()).get(MODEL.id)).toEqual({
+    expect(readAiDocument(record.read()).checked.get(MODEL.id)).toEqual({
       size: SIZE,
       mtimeMs: placed.mtimeMs,
       ctimeMs: placed.ctimeMs,
@@ -471,7 +471,7 @@ describe('remove', () => {
         expect(store.get()).toEqual({ kind: 'absent' });
         expect(await until(store, kind('ready'))).toEqual({ kind: 'ready' });
         expect(existsSync(file())).toBe(true);
-        expect(readChecked(record.read()).get(MODEL.id)?.sha256).toBe(SHA);
+        expect(readAiDocument(record.read()).checked.get(MODEL.id)?.sha256).toBe(SHA);
       } finally {
         chmodSync(folder, 0o700);
       }
@@ -508,7 +508,9 @@ describe('confirm', () => {
     store.subscribe((state) => seen.push(state.kind));
     expect(await store.confirm()).toBe(true);
     expect(seen).toEqual(['checking', 'ready']);
-    expect(readChecked(record.read()).get(MODEL.id)?.mtimeMs).toBe(statSync(file()).mtimeMs);
+    expect(readAiDocument(record.read()).checked.get(MODEL.id)?.mtimeMs).toBe(
+      statSync(file()).mtimeMs,
+    );
   });
 
   it('deletes a file that was changed into another, and says no', async () => {

@@ -138,6 +138,7 @@ describe('module boundaries', () => {
       'electron/main/permissions/site-permissions.ts',
       'electron/main/sessions/cookie-policy.ts',
       'electron/main/ai/catalogue.ts',
+      'electron/main/ai/ai-document.ts',
       'electron/main/ai/ai-state.ts',
       'electron/main/ai/ai.ts',
       'electron/main/ai/ai-policy.ts',
