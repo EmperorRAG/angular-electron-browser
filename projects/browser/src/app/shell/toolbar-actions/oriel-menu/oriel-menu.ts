@@ -124,12 +124,19 @@ export class OrielMenu {
 
   protected readonly groups = computed<readonly (readonly MenuItem[] | 'zoom')[]>(() => {
     const tab = this.state.activeTab();
-    const phase = tab?.content.kind === 'web' ? tab.translation.phase : 'none';
+    const web = tab?.content.kind === 'web' ? tab : undefined;
+    const phase = web?.translation.phase ?? 'none';
+    const pictures = web?.pictures;
     const has = {
       closedTab: this.state.canReopenClosed(),
-      webPage: tab?.content.kind === 'web',
-      // Written or being written: "Show original" has something to put back.
-      translation: phase === 'working' || phase === 'translated',
+      webPage: web !== undefined,
+      // Written or being written, or pictures read or being read with lines over them: "Show original" has
+      // something to put back or to take away, as in the page's menu.
+      translation:
+        phase === 'working' ||
+        phase === 'translated' ||
+        pictures?.phase === 'working' ||
+        (pictures?.phase === 'done' && pictures.lines > 0),
     };
     return GROUPS.map((group) =>
       group === 'zoom'

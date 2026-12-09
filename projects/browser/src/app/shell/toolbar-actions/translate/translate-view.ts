@@ -343,11 +343,16 @@ function doneLines(pictures: TabPictures): string[] {
  * What a download before reading pictures shows. The bar follows the picture reader's files, and the
  * language's once the reader's are here; "Cancel download" stops the one that the bar follows.
  */
-function fetchingView(from: string, languages: LanguagesState, bytes: TranslateFacts['bytes']): PicturesView {
+function fetchingView(
+  from: string,
+  languages: LanguagesState,
+  bytes: TranslateFacts['bytes'],
+): PicturesView {
   const name = languageName(from);
   const reader = languages.readers.find((each) => each.from === from);
   const pair = languages.pairs.find((each) => each.from === from);
-  const languageOnly = reader?.files.kind === 'ready' && pair !== undefined && pair.files.kind !== 'ready';
+  const languageOnly =
+    reader?.files.kind === 'ready' && pair !== undefined && pair.files.kind !== 'ready';
   const cancel: TranslateRequest = languageOnly
     ? { channel: 'languages:cancel', arg: { from } }
     : { channel: 'readers:cancel', arg: { from } };
