@@ -1,0 +1,1047 @@
+import { type LanguageFiles, NO_TRANSLATION, type TabTranslation } from '@oriel/contract';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { type Check, type CheckVerdict, type Doubtful, MAX_PAGE_CHECKS } from '../ai/check-types';
+import type { Timers } from '../ipc/throttle';
+import { createStore } from '../store';
+import { PAGE_TRIES } from './tab-job';
+import { createTranslation } from './translation';
+import type {
+  Collected,
+  EngineAnswer,
+  PackState,
+  Packs,
+  PageDoor,
+  PageScript,
+  Part,
+  TabFacts,
+  Unit,
+  Write,
+} from './types';
+
+// ---------------------------------------------------------------------------------------------------------
+// Fakes for every part the service is given.
+
+/** Timers that run when they are told to. */
+function fakeTimers() {
+  let handles = 0;
+  const waiting = new Map<number, () => void>();
+  const timers: Timers = {
+    now: () => 0,
+    setTimeout: (run) => {
+      handles += 1;
+      waiting.set(handles, run);
+      return handles;
+    },
+    clearTimeout: (handle) => {
+      waiting.delete(handle as number);
+    },
+  };
+  return {
+    timers,
+    fire(): void {
+      for (const [handle, run] of [...waiting]) {
+        waiting.delete(handle);
+        run();
+      }
+    },
+  };
+}
+
+/** Lets every waiting promise settle. */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/** A promise and its resolve, for a call that is held until a test lets it go. */
+function held<T>() {
+  let release: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+const pack = (from: string, files: LanguageFiles): PackState => ({
+  from,
+  to: 'en',
+  sizeBytes: from === 'de' ? 24_000_000 : 46_000_000,
+  files,
+});
+const READY: LanguageFiles = { kind: 'ready' };
+const ABSENT: LanguageFiles = { kind: 'absent' };
+const DOWNLOADING: LanguageFiles = { kind: 'downloading', receivedBytes: 0 };
+
+function fakePacks(initial: readonly PackState[], writable: boolean) {
+  const store = createStore<readonly PackState[]>(initial);
+  const calls: string[] = [];
+  let closed = false;
+  const set = (from: string, files: LanguageFiles): void => {
+    store.set(store.get().map((one) => (one.from === from ? { ...one, files } : one)));
+  };
+  const packs: Packs = {
+    get: store.get,
+    subscribe: store.subscribe,
+    writable,
+    has: (from) => store.get().some((one) => one.from === from),
+    download: (from) => {
+      calls.push(`download ${from}`);
+      // As the store of packs does: the download starts in this very step.
+      set(from, DOWNLOADING);
+    },
+    cancel: (from) => {
+      calls.push(`cancel ${from}`);
+    },
+    remove: (from) => {
+      calls.push(`remove ${from}`);
+    },
+    files: () => Promise.resolve(null),
+    close: () => {
+      closed = true;
+    },
+  };
+  return { packs, calls, set, closed: () => closed };
+}
+
+/** A document in a tab, as the fake script sees it. */
+interface FakeDocument {
+  token: string | null;
+  readonly lang: string;
+  readonly sample: string;
+  readonly collects: (Collected | null)[];
+}
+
+const unit = (id: number, ...parts: Part[]): Unit => ({ id, parts });
+const collected = (units: readonly Unit[], done = false, partial = false): Collected => ({
+  units,
+  done,
+  partial,
+});
+
+/**
+ * The page script over documents that keep the first token they are given, as the real one does. Each call is
+ * written down, with its token, and may be held.
+ */
+function fakeScript() {
+  const documents = new Map<PageDoor, FakeDocument>();
+  const log: string[] = [];
+  const writes: { readonly token: string; readonly writes: readonly Write[] }[] = [];
+  const holds: Partial<Record<'probe' | 'collect' | 'apply' | 'restore', Promise<unknown>>> = {};
+  /** Probes that answer null whatever the document holds. */
+  let probesFail = 0;
+
+  const pass = async (name: keyof typeof holds): Promise<void> => {
+    await Promise.resolve();
+    await holds[name];
+  };
+  const owner = (door: PageDoor, token: string): FakeDocument | null => {
+    const document = documents.get(door);
+    return document?.token === token ? document : null;
+  };
+
+  const script: PageScript = {
+    async probe(door, token) {
+      log.push(`probe ${token}`);
+      await pass('probe');
+      const document = documents.get(door);
+      if (!document || probesFail > 0) {
+        probesFail = Math.max(0, probesFail - 1);
+        return null;
+      }
+      const { lang, sample } = document;
+      if (document.token === null) {
+        document.token = token;
+        return { fresh: true, lang, sample };
+      }
+      return document.token === token ? { fresh: false, lang, sample } : null;
+    },
+    async collect(door, token) {
+      log.push(`collect ${token}`);
+      await pass('collect');
+      const document = owner(door, token);
+      if (!document) return null;
+      return document.collects.length > 0
+        ? (document.collects.shift() ?? null)
+        : collected([], true);
+    },
+    async apply(door, token, these) {
+      log.push(`apply ${token}`);
+      writes.push({ token, writes: these });
+      await pass('apply');
+      return owner(door, token) ? { written: these.length, lost: 0 } : null;
+    },
+    async restore(door, token) {
+      log.push(`restore ${token}`);
+      await pass('restore');
+      return owner(door, token) !== null;
+    },
+  };
+  return {
+    script,
+    log,
+    writes,
+    holds,
+    failProbes: (count: number) => {
+      probesFail = count;
+    },
+    /** The tab's frame shows a new document. */
+    show(door: PageDoor, document: Partial<FakeDocument> = {}): FakeDocument {
+      const made: FakeDocument = {
+        token: null,
+        lang: 'de',
+        sample: 'Hallo Welt',
+        collects: [collected([unit(1, 'Hallo Welt'), unit(2, 'Das ist ein Haus')], true)],
+        ...document,
+      };
+      documents.set(door, made);
+      return made;
+    },
+  };
+}
+
+const WORDS: Readonly<Record<string, string>> = {
+  hallo: 'hello',
+  welt: 'world',
+  das: 'the',
+  ist: 'is',
+  ein: 'a',
+  haus: 'house',
+  katze: 'cat',
+};
+const english = (text: string): string =>
+  text.replace(/\p{L}+/gu, (word) => WORDS[word.toLowerCase()] ?? word);
+
+function fakeEngine() {
+  const calls: { readonly from: string; readonly texts: readonly string[] }[] = [];
+  let answer: (texts: readonly string[]) => EngineAnswer | Promise<EngineAnswer> = (texts) => ({
+    ok: true,
+    texts: texts.map((text) => english(text)),
+  });
+  let closed = false;
+  return {
+    client: {
+      translate: async (from: string, _to: string, texts: readonly string[]) => {
+        calls.push({ from, texts });
+        await Promise.resolve();
+        return answer(texts);
+      },
+      close: () => {
+        closed = true;
+      },
+    },
+    calls,
+    answerWith(next: typeof answer): void {
+      answer = next;
+    },
+    closed: () => closed,
+  };
+}
+
+/** A check that answers when it is told to. */
+function fakeCheck() {
+  const asked: string[] = [];
+  const answers: ((verdict: CheckVerdict | null) => void)[] = [];
+  let open = 0;
+  let most = 0;
+  const check: Check = (request) => {
+    asked.push(request.source);
+    open += 1;
+    most = Math.max(most, open);
+    return new Promise((resolve) => {
+      answers.push((verdict) => {
+        open -= 1;
+        resolve(verdict);
+      });
+    });
+  };
+  return {
+    check,
+    asked,
+    most: () => most,
+    answer: (verdict: CheckVerdict | null) => answers.shift()?.(verdict),
+  };
+}
+
+interface Options {
+  readonly packs?: readonly PackState[];
+  readonly writable?: boolean;
+  readonly always?: readonly string[];
+  readonly offer?: boolean;
+  readonly checkOn?: boolean;
+  readonly check?: Check | null;
+  readonly doubtful?: Doubtful;
+}
+
+function setup(options: Options = {}) {
+  const clock = fakeTimers();
+  const packs = fakePacks(
+    options.packs ?? [pack('de', READY), pack('ja', ABSENT)],
+    options.writable ?? true,
+  );
+  const script = fakeScript();
+  const engine = fakeEngine();
+  const settings = { offer: options.offer ?? true, check: options.checkOn ?? false };
+  let always: readonly string[] = options.always ?? [];
+  let tokens = 0;
+  const translation = createTranslation({
+    settings: { offer: () => settings.offer, check: () => settings.check },
+    packs: packs.packs,
+    engine: engine.client,
+    script: script.script,
+    check: options.check ?? null,
+    doubtful: options.doubtful ?? ((pairs) => pairs.map((_pair, at) => at)),
+    always: {
+      get: () => always,
+      set: (list) => {
+        always = list;
+      },
+    },
+    timers: clock.timers,
+    token: () => `t${++tokens}`,
+  });
+  const changes: string[] = [];
+  translation.onChange((tabId) => changes.push(tabId));
+
+  let tabs = 0;
+  /** A tab whose frame shows `document`, made ready. */
+  const open = async (
+    document: Partial<FakeDocument> = {},
+    facts: Partial<TabFacts> = {},
+  ): Promise<{ readonly id: string; readonly door: PageDoor; readonly facts: TabFacts }> => {
+    tabs += 1;
+    const door: PageDoor = { run: () => Promise.resolve(null) };
+    const tab: TabFacts = {
+      id: `tab${tabs}`,
+      url: 'https://example.de/seite',
+      private: false,
+      webContentsId: 100 + tabs,
+      ...facts,
+    };
+    script.show(door, document);
+    translation.pageReady(tab, door);
+    await settle();
+    return { id: tab.id, door, facts: tab };
+  };
+  const state = (tabId: string): TabTranslation => translation.stateOf(tabId);
+  /** Runs every pause of the page's retries, until nothing waits. */
+  const drain = async (): Promise<void> => {
+    for (let i = 0; i < 10; i += 1) {
+      await settle();
+      clock.fire();
+    }
+    await settle();
+  };
+  return {
+    translation,
+    packs,
+    script,
+    engine,
+    settings,
+    clock,
+    changes,
+    always: () => always,
+    open,
+    state,
+    drain,
+  };
+}
+
+const offered = (from: string): TabTranslation => ({ ...NO_TRANSLATION, phase: 'offered', from });
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+// ---------------------------------------------------------------------------------------------------------
+
+describe('the languages', () => {
+  it('are the packs’ states, each with its "always"', () => {
+    const t = setup({ always: ['ja'] });
+    expect(t.translation.languages.get()).toEqual([
+      { from: 'de', to: 'en', sizeBytes: 24_000_000, files: READY, always: false },
+      { from: 'ja', to: 'en', sizeBytes: 46_000_000, files: ABSENT, always: true },
+    ]);
+  });
+
+  it('change when the packs change and when "always" is set', () => {
+    const t = setup();
+    const seen: unknown[] = [];
+    t.translation.languages.subscribe((pairs) => seen.push(pairs));
+    t.packs.set('ja', DOWNLOADING);
+    expect(t.translation.languages.get()[1]?.files).toEqual(DOWNLOADING);
+    t.translation.setAlways('de', true);
+    expect(t.always()).toEqual(['de']);
+    expect(t.translation.languages.get()[0]?.always).toBe(true);
+    t.translation.setAlways('de', false);
+    expect(t.always()).toEqual([]);
+    expect(seen).toHaveLength(3);
+  });
+
+  it('pass download, cancel and remove to the packs; remove leaves "always" as it is', () => {
+    const t = setup({ always: ['ja'] });
+    t.translation.download('ja');
+    t.translation.cancel('ja');
+    t.translation.remove('ja');
+    expect(t.packs.calls).toEqual(['download ja', 'cancel ja', 'remove ja']);
+    expect(t.always()).toEqual(['ja']);
+    expect(t.translation.writable).toBe(true);
+  });
+
+  it('change nothing where nothing is kept on disk', () => {
+    const t = setup({ writable: false });
+    t.translation.download('ja');
+    t.translation.cancel('ja');
+    t.translation.remove('de');
+    t.translation.setAlways('de', true);
+    expect(t.translation.writable).toBe(false);
+    expect(t.packs.calls).toEqual([]);
+    expect(t.always()).toEqual([]);
+  });
+
+  it('take nothing for a language without a pair', () => {
+    const t = setup();
+    t.translation.download('fr');
+    t.translation.setAlways('fr', true);
+    expect(t.packs.calls).toEqual([]);
+    expect(t.always()).toEqual([]);
+  });
+});
+
+describe('a document’s token', () => {
+  it('is new for every probe: a new document takes it', async () => {
+    const t = setup();
+    const tab = await t.open();
+    expect(t.script.log).toEqual(['probe t1']);
+    expect(t.state(tab.id)).toEqual(offered('de'));
+  });
+
+  it('is asked again of the same document, which keeps its run and its token', async () => {
+    const t = setup();
+    const tab = await t.open({
+      collects: [collected([unit(1, 'Hallo')]), collected([unit(2, 'Welt')], true)],
+    });
+    const gate = held<undefined>();
+    t.script.holds.collect = gate.promise;
+    t.translation.translate(tab.id, 'de');
+    await settle();
+    // The page stops loading again (a late frame, say) while the run waits for the page.
+    t.translation.pageReady(tab.facts, tab.door);
+    gate.release(undefined);
+    t.script.holds.collect = undefined;
+    await t.drain();
+    expect(t.script.log).toEqual([
+      'probe t1',
+      'collect t1',
+      'probe t2',
+      'probe t1',
+      'apply t1',
+      'collect t1',
+      'apply t1',
+    ]);
+    expect(t.state(tab.id)).toMatchObject({ phase: 'translated', done: 2, total: 2 });
+  });
+
+  it('of a new document stops the run and forgets what the tab had', async () => {
+    const t = setup();
+    const tab = await t.open({ collects: [collected([unit(1, 'Hallo')])] });
+    const gate = held<EngineAnswer>();
+    t.engine.answerWith(() => gate.promise);
+    t.translation.translate(tab.id, 'de');
+    await settle();
+    expect(t.state(tab.id).phase).toBe('working');
+    // The frame shows another document, and the tab controller missed the navigation.
+    t.script.show(tab.door, { lang: 'en', sample: 'Hello world' });
+    t.translation.pageReady(tab.facts, tab.door);
+    await settle();
+    gate.release({ ok: true, texts: ['hello'] });
+    await t.drain();
+    expect(t.script.log).toEqual(['probe t1', 'collect t1', 'probe t2']);
+    expect(t.script.writes).toEqual([]);
+    expect(t.state(tab.id)).toEqual(NO_TRANSLATION);
+  });
+
+  it('is not asked a second time while the tab has none', async () => {
+    const t = setup();
+    t.script.failProbes(1);
+    const tab = await t.open();
+    expect(t.script.log).toEqual(['probe t1']);
+    expect(t.state(tab.id)).toEqual(NO_TRANSLATION);
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.script.log).toEqual(['probe t1']);
+  });
+
+  it('leaves everything as it is when neither token is answered', async () => {
+    const t = setup();
+    const tab = await t.open();
+    t.script.failProbes(2);
+    t.translation.pageReady(tab.facts, tab.door);
+    await settle();
+    expect(t.script.log).toEqual(['probe t1', 'probe t2', 'probe t1']);
+    expect(t.state(tab.id)).toEqual(offered('de'));
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.state(tab.id).phase).toBe('translated');
+    expect(t.script.writes.every((write) => write.token === 't1')).toBe(true);
+  });
+
+  it('taken by a document without a script when asked again makes that a new document', async () => {
+    const t = setup();
+    const tab = await t.open();
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.state(tab.id).phase).toBe('translated');
+    // The new token's probe is lost; the next document then takes the tab's own.
+    t.script.show(tab.door, { lang: 'en' });
+    t.script.failProbes(1);
+    t.translation.pageReady(tab.facts, tab.door);
+    await settle();
+    expect(t.script.log.slice(-2)).toEqual(['probe t2', 'probe t1']);
+    expect(t.state(tab.id)).toEqual(NO_TRANSLATION);
+  });
+
+  it('of a probe that came too late for its document is asked of the next one', async () => {
+    const t = setup();
+    const door: PageDoor = { run: () => Promise.resolve(null) };
+    const facts: TabFacts = {
+      id: 'tab',
+      url: 'https://example.de/',
+      private: false,
+      webContentsId: 1,
+    };
+    t.script.show(door);
+    const gate = held<undefined>();
+    t.script.holds.probe = gate.promise;
+    t.translation.pageReady(facts, door);
+    await settle();
+    // The tab navigates before the probe has run, and the probe runs in the next document.
+    t.translation.pageGone('tab');
+    t.script.show(door, { lang: 'de' });
+    gate.release(undefined);
+    t.script.holds.probe = undefined;
+    await settle();
+    t.translation.pageReady(facts, door);
+    await settle();
+    expect(t.script.log).toEqual(['probe t1', 'probe t2', 'probe t1']);
+    expect(t.state('tab')).toEqual(offered('de'));
+  });
+});
+
+describe('a new document', () => {
+  it('in a language without a pair, or in English, offers nothing', async () => {
+    const t = setup();
+    expect(t.state((await t.open({ lang: 'fr' })).id)).toEqual(NO_TRANSLATION);
+    expect(t.state((await t.open({ lang: 'en' })).id)).toEqual(NO_TRANSLATION);
+  });
+
+  it('is offered when the switch says so, and only then', async () => {
+    const t = setup();
+    const tab = await t.open({ lang: 'de-AT' });
+    expect(t.state(tab.id)).toEqual(offered('de'));
+    t.settings.offer = false;
+    expect(t.state((await t.open()).id)).toEqual(NO_TRANSLATION);
+  });
+
+  it('in Japanese is told by its kana', async () => {
+    const t = setup();
+    const tab = await t.open({
+      lang: '',
+      sample: 'こんにちは、ねこがすきです。きょうはいいてんきですね。',
+    });
+    expect(t.state(tab.id)).toEqual(offered('ja'));
+  });
+
+  it('in a language marked "always" whose files are here is translated at once, whatever the switch', async () => {
+    const t = setup({ always: ['de'], offer: false });
+    const tab = await t.open();
+    await t.drain();
+    expect(t.state(tab.id)).toMatchObject({ phase: 'translated', from: 'de', done: 2, total: 2 });
+    // Show original goes back to the offer.
+    t.translation.showOriginal(tab.id);
+    expect(t.state(tab.id)).toEqual(offered('de'));
+  });
+
+  it('in a language marked "always" whose files are not here is offered, and nothing is fetched', async () => {
+    const t = setup({ always: ['ja'] });
+    const tab = await t.open({ lang: 'ja' });
+    await t.drain();
+    expect(t.state(tab.id)).toEqual(offered('ja'));
+    expect(t.packs.calls).toEqual([]);
+  });
+});
+
+describe('translate', () => {
+  it('runs from an offer: working, then translated, each change told', async () => {
+    const t = setup();
+    const tab = await t.open();
+    t.changes.length = 0;
+    const seen: TabTranslation[] = [];
+    t.translation.onChange(() => seen.push(t.state(tab.id)));
+    t.translation.translate(tab.id, 'de');
+    expect(t.state(tab.id)).toEqual({ ...NO_TRANSLATION, phase: 'working', from: 'de' });
+    await t.drain();
+    expect(seen.map((one) => [one.phase, one.done, one.total])).toEqual([
+      ['working', 0, 0],
+      ['working', 0, 2],
+      ['working', 2, 2],
+      ['translated', 2, 2],
+    ]);
+    expect(t.changes.every((id) => id === tab.id)).toBe(true);
+    expect(t.script.writes).toEqual([
+      {
+        token: 't1',
+        writes: [
+          { id: 1, texts: ['hello world'] },
+          { id: 2, texts: ['the is a house'] },
+        ],
+      },
+    ]);
+  });
+
+  it('runs from nothing, for "Translate page…" on a page whose language is not known', async () => {
+    const t = setup();
+    const tab = await t.open({ lang: '' });
+    expect(t.state(tab.id)).toEqual(NO_TRANSLATION);
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.state(tab.id)).toMatchObject({ phase: 'translated', from: 'de' });
+    t.translation.showOriginal(tab.id);
+    expect(t.state(tab.id)).toEqual(NO_TRANSLATION);
+  });
+
+  it('says partial when the page does', async () => {
+    const t = setup();
+    const tab = await t.open({ collects: [collected([unit(1, 'Haus')], true, true)] });
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.state(tab.id)).toMatchObject({ phase: 'translated', partial: true });
+  });
+
+  it('does nothing while working, translated or fetching, for a language without a pair, or before the page is ready', async () => {
+    const t = setup();
+    t.translation.translate('nobody', 'de');
+    expect(t.state('nobody')).toEqual(NO_TRANSLATION);
+    const tab = await t.open();
+    t.translation.translate(tab.id, 'fr');
+    expect(t.state(tab.id)).toEqual(offered('de'));
+    t.translation.translate(tab.id, 'de');
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.script.log.filter((line) => line.startsWith('collect'))).toHaveLength(1);
+    const fetching = await t.open({ lang: 'ja' });
+    t.translation.translate(fetching.id, 'ja');
+    t.translation.translate(fetching.id, 'ja');
+    expect(t.packs.calls).toEqual(['download ja']);
+    expect(t.state(fetching.id).phase).toBe('fetching');
+  });
+});
+
+describe('a language whose files are not here', () => {
+  it('is fetched, and the page translated once they are ready', async () => {
+    const t = setup();
+    const tab = await t.open({ lang: 'ja', sample: '' });
+    t.translation.translate(tab.id, 'ja');
+    expect(t.packs.calls).toEqual(['download ja']);
+    expect(t.state(tab.id)).toEqual({ ...NO_TRANSLATION, phase: 'fetching', from: 'ja' });
+    t.packs.set('ja', { kind: 'downloading', receivedBytes: 10 });
+    expect(t.state(tab.id).phase).toBe('fetching');
+    t.packs.set('ja', READY);
+    expect(t.state(tab.id).phase).toBe('working');
+    await t.drain();
+    expect(t.state(tab.id)).toMatchObject({ phase: 'translated', from: 'ja' });
+    expect(t.engine.calls.every((call) => call.from === 'ja')).toBe(true);
+  });
+
+  it('that is already being fetched is waited for, not fetched twice; every tab that waits goes on', async () => {
+    const t = setup({ packs: [pack('de', DOWNLOADING), pack('ja', ABSENT)] });
+    const one = await t.open();
+    const two = await t.open();
+    t.translation.translate(one.id, 'de');
+    t.translation.translate(two.id, 'de');
+    expect(t.packs.calls).toEqual([]);
+    t.packs.set('de', READY);
+    await t.drain();
+    expect(t.state(one.id).phase).toBe('translated');
+    expect(t.state(two.id).phase).toBe('translated');
+  });
+
+  it('is fetched in no private tab, and nowhere that keeps nothing', async () => {
+    const t = setup();
+    const tab = await t.open({ lang: 'ja' }, { private: true });
+    t.translation.translate(tab.id, 'ja');
+    expect(t.state(tab.id)).toEqual({
+      ...NO_TRANSLATION,
+      phase: 'failed',
+      from: 'ja',
+      problem: 'files',
+    });
+    const kept = setup({ writable: false });
+    const other = await kept.open({ lang: 'ja' });
+    kept.translation.translate(other.id, 'ja');
+    expect(kept.state(other.id)).toMatchObject({ phase: 'failed', problem: 'files' });
+    expect([...t.packs.calls, ...kept.packs.calls]).toEqual([]);
+  });
+
+  it('in a private tab is used when it is here', async () => {
+    const t = setup();
+    const tab = await t.open({}, { private: true });
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.state(tab.id).phase).toBe('translated');
+  });
+
+  it('cancelled sends the tabs back to the offer, or to nothing', async () => {
+    const t = setup();
+    const one = await t.open({ lang: 'ja' });
+    const two = await t.open({ lang: '' });
+    t.translation.translate(one.id, 'ja');
+    t.translation.translate(two.id, 'ja');
+    t.packs.set('ja', ABSENT);
+    expect(t.state(one.id)).toEqual(offered('ja'));
+    expect(t.state(two.id)).toEqual(NO_TRANSLATION);
+  });
+
+  it('failed sends the tabs to failed with files, and Try again fetches anew', async () => {
+    const t = setup();
+    const tab = await t.open({ lang: 'ja' });
+    t.translation.translate(tab.id, 'ja');
+    t.packs.set('ja', { kind: 'failed', reason: 'network' });
+    expect(t.state(tab.id)).toEqual({
+      ...NO_TRANSLATION,
+      phase: 'failed',
+      from: 'ja',
+      problem: 'files',
+    });
+    t.translation.translate(tab.id, 'ja');
+    expect(t.packs.calls).toEqual(['download ja', 'download ja']);
+    expect(t.state(tab.id).phase).toBe('fetching');
+  });
+
+  it('whose download does not start is failed with files', async () => {
+    const t = setup();
+    t.packs.packs.download = () => undefined;
+    const tab = await t.open({ lang: 'ja' });
+    t.translation.translate(tab.id, 'ja');
+    expect(t.state(tab.id)).toMatchObject({ phase: 'failed', problem: 'files' });
+  });
+});
+
+describe('failures', () => {
+  it('of the engine are failed with engine, and with site the second time for one site', async () => {
+    const t = setup();
+    t.engine.answerWith(() => ({ ok: false, why: 'engine' }));
+    const again = collected([unit(1, 'Hallo')], true);
+    const one = await t.open({ collects: [again, again, again] });
+    t.translation.translate(one.id, 'de');
+    await t.drain();
+    expect(t.state(one.id)).toMatchObject({ phase: 'failed', from: 'de', problem: 'engine' });
+    // Try again: the second time for this site.
+    t.translation.translate(one.id, 'de');
+    await t.drain();
+    expect(t.state(one.id)).toMatchObject({ phase: 'failed', problem: 'site' });
+    // Nothing more for this site: neither Try again, nor another tab, nor a new page there.
+    const collects = t.script.log.filter((line) => line.startsWith('collect')).length;
+    t.translation.translate(one.id, 'de');
+    const two = await t.open({}, { url: 'https://example.de/andere' });
+    expect(t.state(two.id)).toMatchObject({ phase: 'failed', from: 'de', problem: 'site' });
+    t.translation.translate(two.id, 'de');
+    await t.drain();
+    expect(t.script.log.filter((line) => line.startsWith('collect'))).toHaveLength(collects);
+    // Another site is translated as before.
+    t.engine.answerWith((texts) => ({ ok: true, texts: texts.map((text) => english(text)) }));
+    const three = await t.open({}, { url: 'https://example.at/' });
+    t.translation.translate(three.id, 'de');
+    await t.drain();
+    expect(t.state(three.id).phase).toBe('translated');
+  });
+
+  it('of the engine count for the site in every tab', async () => {
+    const t = setup();
+    t.engine.answerWith(() => ({ ok: false, why: 'engine' }));
+    const one = await t.open();
+    const two = await t.open({}, { url: 'https://example.de/zwei' });
+    t.translation.translate(one.id, 'de');
+    await t.drain();
+    t.translation.translate(two.id, 'de');
+    await t.drain();
+    expect(t.state(one.id).problem).toBe('engine');
+    expect(t.state(two.id).problem).toBe('site');
+  });
+
+  it('of the files during a run are failed with files', async () => {
+    const t = setup();
+    t.engine.answerWith(() => ({ ok: false, why: 'files' }));
+    const tab = await t.open();
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.state(tab.id)).toMatchObject({ phase: 'failed', problem: 'files' });
+  });
+
+  it('of the page, three times running, are failed with page', async () => {
+    const t = setup();
+    const tab = await t.open({ collects: [null, null, null] });
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.script.log.filter((line) => line.startsWith('collect'))).toHaveLength(PAGE_TRIES);
+    expect(t.state(tab.id)).toMatchObject({ phase: 'failed', problem: 'page' });
+  });
+});
+
+describe('show original', () => {
+  it('stops the run before a call of it that waits its turn is sent', async () => {
+    const t = setup();
+    const tab = await t.open();
+    const engine = held<EngineAnswer>();
+    t.engine.answerWith(() => engine.promise);
+    t.translation.translate(tab.id, 'de');
+    await settle();
+    // The page stops loading again, and the probe is slow: the run's apply waits behind it.
+    const probe = held<undefined>();
+    t.script.holds.probe = probe.promise;
+    t.translation.pageReady(tab.facts, tab.door);
+    await settle();
+    engine.release({ ok: true, texts: ['hello world', 'the is a house'] });
+    await settle();
+    t.translation.showOriginal(tab.id);
+    probe.release(undefined);
+    t.script.holds.probe = undefined;
+    await t.drain();
+    expect(t.script.log).toEqual(['probe t1', 'collect t1', 'probe t2', 'probe t1', 'restore t1']);
+    expect(t.script.writes).toEqual([]);
+  });
+
+  it('stops the run, restores after the call under way, and offers again; nothing is written after', async () => {
+    const t = setup();
+    const tab = await t.open({
+      collects: [collected([unit(1, 'Hallo')]), collected([unit(2, 'Welt')], true)],
+    });
+    const gate = held<undefined>();
+    t.script.holds.apply = gate.promise;
+    t.translation.translate(tab.id, 'de');
+    await settle();
+    expect(t.script.log.at(-1)).toBe('apply t1');
+    t.translation.showOriginal(tab.id);
+    expect(t.state(tab.id)).toEqual(offered('de'));
+    await settle();
+    expect(t.script.log.at(-1)).toBe('apply t1');
+    gate.release(undefined);
+    t.script.holds.apply = undefined;
+    await t.drain();
+    expect(t.script.log).toEqual(['probe t1', 'collect t1', 'apply t1', 'restore t1']);
+    expect(t.engine.calls).toHaveLength(1);
+    // And the page can be translated again.
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.state(tab.id).phase).toBe('translated');
+  });
+
+  it('does nothing on a page that is not working or translated', async () => {
+    const t = setup();
+    const tab = await t.open();
+    t.translation.showOriginal(tab.id);
+    t.translation.showOriginal('nobody');
+    await t.drain();
+    expect(t.script.log).toEqual(['probe t1']);
+    // The menu's item is always enabled: a failed page stays as it is.
+    t.engine.answerWith(() => ({ ok: false, why: 'engine' }));
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    const failed = t.state(tab.id);
+    expect(failed).toMatchObject({ phase: 'failed', problem: 'engine' });
+    t.translation.showOriginal(tab.id);
+    await t.drain();
+    expect(t.state(tab.id)).toEqual(failed);
+    expect(t.script.log.filter((line) => line.startsWith('restore'))).toEqual([]);
+  });
+});
+
+describe('a page that is gone', () => {
+  it('in mid-run stops it: no further engine call and no apply', async () => {
+    const t = setup();
+    const tab = await t.open({
+      collects: [collected([unit(1, 'Hallo')]), collected([unit(2, 'Welt')], true)],
+    });
+    const gate = held<EngineAnswer>();
+    t.engine.answerWith(() => gate.promise);
+    t.translation.translate(tab.id, 'de');
+    await settle();
+    expect(t.engine.calls).toHaveLength(1);
+    t.changes.length = 0;
+    t.translation.pageGone(tab.id);
+    expect(t.state(tab.id)).toEqual(NO_TRANSLATION);
+    expect(t.changes).toEqual([tab.id]);
+    gate.release({ ok: true, texts: ['hello'] });
+    await t.drain();
+    expect(t.engine.calls).toHaveLength(1);
+    expect(t.script.writes).toEqual([]);
+    // Nothing is known of the tab any more.
+    t.translation.translate(tab.id, 'de');
+    t.translation.showOriginal(tab.id);
+    expect(t.script.log).toEqual(['probe t1', 'collect t1']);
+  });
+
+  it('whose state was nothing tells nobody', async () => {
+    const t = setup();
+    const tab = await t.open({ lang: 'en' });
+    t.changes.length = 0;
+    t.translation.pageGone(tab.id);
+    t.translation.pageGone('nobody');
+    expect(t.changes).toEqual([]);
+  });
+});
+
+describe('the check', () => {
+  const sentences = (count: number, from = 1): Unit[] =>
+    Array.from({ length: count }, (_, at) => unit(from + at, 'Hallo'));
+
+  it('asks nothing without a model, or with its switch off', async () => {
+    const doubtful = vi.fn<Doubtful>(() => [0]);
+    const none = setup({ checkOn: true, doubtful });
+    const one = await none.open();
+    none.translation.translate(one.id, 'de');
+    await none.drain();
+    const model = fakeCheck();
+    const off = setup({ check: model.check, checkOn: false, doubtful });
+    const two = await off.open();
+    off.translation.translate(two.id, 'de');
+    await off.drain();
+    expect(doubtful).not.toHaveBeenCalled();
+    expect(model.asked).toEqual([]);
+  });
+
+  it('does not hold the translation up, one sentence at a time, and counts what it read and changed', async () => {
+    const model = fakeCheck();
+    const t = setup({ check: model.check, checkOn: true });
+    const tab = await t.open();
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.state(tab.id)).toMatchObject({ phase: 'translated', checked: 0, changed: 0 });
+    expect(model.asked).toEqual(['Hallo Welt']);
+    model.answer({ ok: false, better: 'Hello, world' });
+    await t.drain();
+    expect(model.asked).toEqual(['Hallo Welt', 'Das ist ein Haus']);
+    expect(t.script.writes.at(-1)).toEqual({
+      token: 't1',
+      writes: [{ id: 1, texts: ['Hello, world'] }],
+    });
+    model.answer({ ok: true });
+    await t.drain();
+    expect(model.most()).toBe(1);
+    expect(t.state(tab.id)).toMatchObject({ phase: 'translated', checked: 2, changed: 1 });
+  });
+
+  it(`sends at most ${MAX_PAGE_CHECKS} for a document, across its batches and its runs`, async () => {
+    const model = fakeCheck();
+    const t = setup({ check: model.check, checkOn: true });
+    const tab = await t.open({
+      collects: [
+        collected(sentences(8)),
+        collected(sentences(8, 9), true),
+        collected(sentences(8, 17), true),
+      ],
+    });
+    t.translation.translate(tab.id, 'de');
+    for (let i = 0; i < 16; i += 1) {
+      await t.drain();
+      model.answer({ ok: true });
+    }
+    await t.drain();
+    expect(model.asked).toHaveLength(MAX_PAGE_CHECKS);
+    // Show original and translate again: the document has no checks left.
+    t.translation.showOriginal(tab.id);
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(model.asked).toHaveLength(MAX_PAGE_CHECKS);
+    // A new document has its own.
+    t.script.show(tab.door, { collects: [collected(sentences(1), true)] });
+    t.translation.pageReady(tab.facts, tab.door);
+    await settle();
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(model.asked).toHaveLength(MAX_PAGE_CHECKS + 1);
+  });
+
+  it('ends with Show original: no sentence more is asked about or written', async () => {
+    const model = fakeCheck();
+    const t = setup({ check: model.check, checkOn: true });
+    const tab = await t.open();
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    t.translation.showOriginal(tab.id);
+    model.answer({ ok: false, better: 'Hi' });
+    await t.drain();
+    expect(model.asked).toHaveLength(1);
+    expect(t.script.writes).toHaveLength(1);
+    expect(t.state(tab.id)).toEqual(offered('de'));
+  });
+});
+
+describe('a page whose calls reject', () => {
+  it('throws nothing and leaves no rejection unhandled', async () => {
+    const t = setup();
+    const tab = await t.open();
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    // The document is gone: every call through its door rejects from now on.
+    const gone = (): Promise<never> => Promise.reject(new Error('WebFrame was removed'));
+    Object.assign(t.script.script, { probe: gone, collect: gone, apply: gone, restore: gone });
+    t.translation.showOriginal(tab.id);
+    t.translation.pageReady(tab.facts, tab.door);
+    await t.drain();
+    expect(t.state(tab.id)).toEqual(offered('de'));
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.state(tab.id)).toMatchObject({ phase: 'failed', problem: 'page' });
+  });
+});
+
+describe('the service', () => {
+  it('knows nothing of a tab it was not told of', () => {
+    expect(setup().translation.stateOf('nobody')).toEqual(NO_TRANSLATION);
+  });
+
+  it('closed stops every run and closes the packs and the engine', async () => {
+    const t = setup();
+    const tab = await t.open({
+      collects: [collected([unit(1, 'Hallo')]), collected([unit(2, 'Welt')], true)],
+    });
+    const gate = held<EngineAnswer>();
+    t.engine.answerWith(() => gate.promise);
+    t.translation.translate(tab.id, 'de');
+    await settle();
+    t.translation.close();
+    gate.release({ ok: true, texts: ['hello'] });
+    await t.drain();
+    expect(t.packs.closed()).toBe(true);
+    expect(t.engine.closed()).toBe(true);
+    expect(t.script.writes).toEqual([]);
+    t.translation.pageReady(tab.facts, tab.door);
+    t.translation.download('ja');
+    await t.drain();
+    expect(t.script.log).toEqual(['probe t1', 'collect t1']);
+    expect(t.packs.calls).toEqual([]);
+  });
+
+  it('logs nothing of a page, of a translation or of a failure', async () => {
+    const logged = [
+      vi.spyOn(console, 'log'),
+      vi.spyOn(console, 'info'),
+      vi.spyOn(console, 'warn'),
+      vi.spyOn(console, 'error'),
+      vi.spyOn(console, 'debug'),
+    ];
+    const model = fakeCheck();
+    const t = setup({ check: model.check, checkOn: true });
+    const tab = await t.open();
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    model.answer({ ok: false, better: 'Hi' });
+    t.engine.answerWith(() => ({ ok: false, why: 'engine' }));
+    const other = await t.open({ collects: [null, null, null] });
+    t.translation.translate(other.id, 'de');
+    await t.drain();
+    for (const spy of logged) {
+      expect(spy).not.toHaveBeenCalled();
+    }
+  });
+});
