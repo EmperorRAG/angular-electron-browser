@@ -1,6 +1,6 @@
 # Oriel: what is left for you
 
-Written by Claude Code, last on 9 December 2026, with pull request #4. "I" is Claude and "you" are the owner. This file is your checklist. No build or gate reads it.
+Written by Claude Code, last on 10 December 2026, with pull request #5. "I" is Claude and "you" are the owner. This file is your checklist. No build or gate reads it.
 
 ## Where things stand
 
@@ -18,20 +18,28 @@ Written by Claude Code, last on 9 December 2026, with pull request #4. "I" is Cl
   - E4B Heretic: igorls's changed copy of Gemma 4 E4B, an entry that nobody gets unasked.
   - The engine asks each model's own tokenizer about its turn markers before it answers with the model.
   - A start, a load and an unload of the model each have a time to be done in, and Remove waits until the engine has let go of the file.
-- **Pull request #4** (`feat/translation`) is a draft: page translation, a first version, as you asked for it on 9 December ("in a non-perfect manner which can be refined at a latter stage"), with the model's check in it ("Both, check off by default"). You approved its plan at 19:14.
+- **Pull request #4** is merged (9 December, `fdd2128`): page translation, a first version, as you asked for it on 9 December ("in a non-perfect manner which can be refined at a latter stage"), with the model's check in it ("Both, check off by default"). You approved its plan at 19:14.
   - German and Japanese pages translated into English on the computer, by Bergamot, the engine Firefox translates with, in a view of its own that no window shows. The text is replaced where it stands, and "Show original" puts it back.
   - The language files come from Mozilla's server, only when you ask for one, each pinned twice. "Always translate" uses files that are there and fetches nothing.
   - **Downloads of the language files from Mozilla's server fail in the real app**: the server answers HTTP 406 to Oriel's requests. Nothing works round it, and where the files come from is yours to decide (section 6, the first decision). Translation itself was shown working in the real app with Mozilla's files put in place by hand.
   - "Translate page…" and "Show original" in the View menu, in the Oriel menu and in a web page's own right-click menu.
   - Settings, Translation: "Offer to translate pages", the two languages, and "Check translations with the model on this computer", off at first: with it on, Gemma 4 E4B or E2B reads sentences that look wrong and may correct them.
   - Five changes to the browser's architecture, each with its sentences in `CLAUDE.md`. The pull request's description says what stands against each one's risk.
-- **Nothing else is started.** Picture translation (E) waits with everything in section 5 until you ask.
+- **Pull request #5** (`feat/picture-translation`) is a draft: text in pictures, a first version, as the plan you approved on 10 December at 01:09 describes it.
+  - In the translate popup, "Translate pictures from Japanese" reads the pictures of the page on the computer and lays the English text over each region of text, as text in the page. "Show original" takes it away. Japanese only, into English, only at your press, 24 pictures a press.
+  - A detector finds the text and manga-ocr reads it, run by ONNX Runtime Web in a second hidden view, the reader view; Bergamot translates the lines. ONNX Runtime Web's two files are copied by the build from its npm package, under pins.
+  - The picture reader's four files (160.5 MB) come from Hugging Face, only when you ask, in the popup or in Settings, Translation, "Text in pictures", each pinned by the commit of its repository, its size and its SHA-256.
+  - A picture that its page may not read itself is fetched once more by the main process, outside Chromium's network stack, without cookies or a referrer, from public addresses only.
+  - **Japanese's language files must still be put in place by hand** (section 2): the 406 of pull request #4 stands.
+  - Five changes to the browser's architecture, each with its sentences in `CLAUDE.md`. The pull request's description says what stands against each one's risk.
+- **Nothing else is started.** Everything in section 5 waits until you ask.
 
 ## 1. Merge
 
 - [x] **Pull request #2** is merged (9 December, with a merge commit).
 - [x] **Pull request #3** is merged (9 December, with a merge commit).
-- [ ] **Pull request #4**, page translation, with "Create a merge commit" as well. It is a draft: press "Ready for review" first. Before you merge it, look that the four required checks are green on it. `feat/translation` starts from `main` as it is (`f17eb54`), so there is nothing to take in.
+- [x] **Pull request #4** is merged (9 December, with a merge commit).
+- [ ] **Pull request #5**, text in pictures, with "Create a merge commit" as well. It is a draft: press "Ready for review" first. Before you merge it, look that the four required checks are green on it. `feat/picture-translation` starts from `main` as it is (`fdd2128`), so there is nothing to take in.
 
 ## 2. Try it
 
@@ -67,7 +75,7 @@ Written by Claude Code, last on 9 December 2026, with pull request #4. "I" is Cl
     ```
 
     In Settings, "E4B Heretic" then reads "Download stopped." Press **Continue**, and choose it once it is ready. I ran this on 9 December in a profile of its own: the last 2 MiB came from igorls's repository, the whole file hashed to its pin, the model answered, and Remove deleted the file.
-- [ ] **New with pull request #4**, page translation. Until it is merged, run it from `feat/translation`.
+- [ ] **New with pull request #4**, page translation.
   - **The download fails today** (section 6, the first decision). Until that is settled, put Mozilla's files from the hand-over folder in place, with Oriel closed:
 
     ```bash
@@ -81,6 +89,13 @@ Written by Claude Code, last on 9 December 2026, with pull request #4. "I" is Cl
   - While it works, the popup counts the blocks it has written ("Translating…" and so many of so many) and offers "Show original". Once it is done it says "Translated from German."
   - On a page whose language Oriel cannot tell, "Translate page…" in the View menu, in the Oriel menu or in the page's right-click menu opens the same popup with "Translate from German" and "Translate from Japanese". While a page is translated, its right-click menu also has "Show original".
   - Settings, Translation: "Offer to translate pages", the two languages with their size, their state, Download, Cancel or Remove, and "Always translate" for each; and "Check translations with the model on this computer", off. With it on, and Gemma 4 E4B or E2B in use under On-device AI, the popup also says how many sentences the model read and how many it changed.
+- [ ] **New with pull request #5**, text in pictures. Until it is merged, run it from `feat/picture-translation`.
+  - Put Japanese's language files in place first, with the commands above for pull request #4 (they copy both languages'): the download from Mozilla's server still fails, and the lines in pictures are translated by the same engine.
+  - Settings, Translation, "Text in pictures": the picture reader for Japanese, 160.5 MB, with Download, Cancel or Remove. Its download comes from Hugging Face, not from Mozilla's server, and each file is checked against its pin. The popup's button downloads it too.
+  - Open a page with Japanese text in its pictures, such as a page of manga, open the translate popup (the Translate action, or "Translate page…" where Oriel cannot tell the page's language) and press "Translate pictures from Japanese". While it reads, the popup counts ("Reading pictures… 3 of 12"); then it says how many pictures were read, how many lines were translated and how many pictures could not be read. Each region of text gets a box with its English text, and a pointer goes through the boxes to the page. "Show original" takes them away.
+  - A page of more than 24 pictures: the popup says that the page has more, and the next press reads the next ones.
+  - A picture from another site than the page's is fetched once more by Oriel, without cookies: one that its site gives only to a signed-in visitor, or only to its own pages, is counted among those that could not be read.
+  - In a private window, the files that are there are used and nothing is fetched or removed.
 
 ## 3. With you at the Mac
 
@@ -92,19 +107,19 @@ Each needs about ten minutes with the screen unlocked. I ask in the chat when I 
 
 ## 4. Before a release
 
-- [ ] **A screen-reader pass**, with VoiceOver on macOS and NVDA on Windows: the shell, Oriel's six pages, the questions (permission, sign-in, another app's link), the menus and the three error states. New since the last list: the full-screen notice (is its line said while the page has the keyboard?), the Licences page, the find bar's count, and the notice with "Dismiss". New with page translation: the Translate action and its popup; the words said once when a translation ends, fails or is put back ("Translated from German", "Translation stopped", "Showing the original"); whether speech takes up the `lang="en"` that a translated page carries; and Settings, Translation, with what it says when a language's files change. `design-system/accessibility.md` asks for one pass per release, and the automated gates cannot stand in for it.
+- [ ] **A screen-reader pass**, with VoiceOver on macOS and NVDA on Windows: the shell, Oriel's six pages, the questions (permission, sign-in, another app's link), the menus and the three error states. New since the last list: the full-screen notice (is its line said while the page has the keyboard?), the Licences page, the find bar's count, and the notice with "Dismiss". New with page translation: the Translate action and its popup; the words said once when a translation ends, fails or is put back ("Translated from German", "Translation stopped", "Showing the original"); whether speech takes up the `lang="en"` that a translated page carries; and Settings, Translation, with what it says when a language's files change. New with text in pictures: the boxes over a picture, each picture's lines in a group named "Translated text of this picture" and marked English, right after the picture (are they read there, and once?), the popup's part for pictures with its count, and "Text in pictures" in Settings. `design-system/accessibility.md` asks for one pass per release, and the automated gates cannot stand in for it.
 - [ ] **What only a person can check.** No test of mine covers these:
   - Windows by hand. CI builds, tests and packages there, and nobody has used it.
   - A downloaded program opened on macOS shows the Gatekeeper question, and on Windows the "from the internet" warning. Oriel's mark for macOS has a test, and CI's Windows job now reads Windows's mark back from a downloaded file. I saw neither question.
   - Forced colours (a Windows contrast theme). The gates do not emulate them yet (section 5).
   - A real keyboard that is not a US one: new tab, close tab, Quit and Settings.
-- [ ] **For a signed release:** a signing identity and notarisation. Ask me for the rest once you have the identity: the engine's native files signed before the list of their hashes is written, the cookie-encryption fuse switched on, and someone who knows licences reading the notices. The Licences page shows every text that ships. Whether they are complete for a release (FFmpeg's LGPL in Electron, the NOTICE files of Apache packages, Gemma's terms) is not mine to say. New with page translation, what the helper who wrote Bergamot's notices could not establish: whether sse_mathfun and compiler-rt end up in the linked binary, whether any of Eigen's files under BSD or LGPL are compiled in, whether Emscripten's dlmalloc is linked (it is public domain, and there is no text for it), whether Emscripten's tag 3.1.8 is exactly what built the binary, and the language files' licence, MPL 2.0, which rests on the word of the README of `mozilla/translations`.
+- [ ] **For a signed release:** a signing identity and notarisation. Ask me for the rest once you have the identity: the engine's native files signed before the list of their hashes is written, the cookie-encryption fuse switched on, and someone who knows licences reading the notices. The Licences page shows every text that ships. Whether they are complete for a release (FFmpeg's LGPL in Electron, the NOTICE files of Apache packages, Gemma's terms) is not mine to say. New with page translation, what the helper who wrote Bergamot's notices could not establish: whether sse_mathfun and compiler-rt end up in the linked binary, whether any of Eigen's files under BSD or LGPL are compiled in, whether Emscripten's dlmalloc is linked (it is public domain, and there is no text for it), whether Emscripten's tag 3.1.8 is exactly what built the binary, and the language files' licence, MPL 2.0, which rests on the word of the README of `mozilla/translations`. New with text in pictures: the picture reader's weights (section 6), and ONNX Runtime's `ThirdPartyNotices.txt`, which covers all of ONNX Runtime, more than the WebAssembly build that ships.
 
 ## 5. What I do next, and what waits
 
 In this order. Nothing of it is dropped.
 
-1. **When you ask for it:** page translation refined, from what its first version leaves (section 7), the plan's extra that did not fit first: `alt`, `title`, `placeholder` and `aria-label` translated, and put back by "Show original". (The other extra, "Translate page…" and "Show original" in the page's right-click menu, is in pull request #4.) Then E (text in pictures, Japanese first). Neither is started.
+1. **When you ask for it:** page translation refined, from what its first version leaves (section 7), the plan's extra that did not fit first: `alt`, `title`, `placeholder` and `aria-label` translated, and put back by "Show original". (The other extra, "Translate page…" and "Show original" in the page's right-click menu, is in pull request #4.) E, text in pictures, is pull request #5; what its first version leaves is in section 7 too. Neither refinement is started.
 2. **Forced colours and a virtual screen reader in the gates:** the same labels on every system, emulated forced colours with checks on focus rings and edges, and transcripts of what a screen reader would say, committed and compared. A pull request of its own.
 3. **The design-system page republished** from what `main` then holds. What changed in the library since the page was made: the permission prompt's sixth kind (`language-model`) and its icon, the icon `translate`, the find bar and the omnibox as Signal Forms controls, the suggestion kind `tab`, `OriNotice`, `OriOpensToChoose`, the bookmark bar's own overflow, and the fixes to the download item, the clear-data dialog, auto-select, the tab's menu and `oriBytes`.
 4. **Pull request B, five known limits:** the first five rows of the table in section 7.
@@ -125,7 +140,7 @@ In this order. Nothing of it is dropped.
   - **A user agent of Oriel's own for these fetches.** Mozilla may refuse Chrome-like clients on purpose, and I found no terms of Mozilla's for other programs fetching from it.
   - **Leave it**, and translation works only with files put in place by hand.
 
-  Whichever way, a 406 should get words of its own (section 7).
+  Whichever way, a 406 should get words of its own (section 7). Text in pictures (pull request #5) needs Japanese's files as well, so until this is settled it too works only with them put in place by hand; the picture reader's own files come from Hugging Face, which this does not touch.
 - **7, `disclaim` for the AI host on a Mac.** In, on trial, until the check of section 3.
 - **11, Greek and Hebrew keyboards.** A spike ended this one. Nothing tells Greek's key at Q from Programmer Dvorak's semicolon, and Chromium's layout map describes the first installed layout that types a to z, not the one in use. So the key matching stays as it is. What a person meets: on macOS nothing, since its Greek and Hebrew layouts type the Latin letter with Command. On Linux, Hebrew's Q and W reach their commands through the menu, and Greek's key at Q runs none. Windows is untried. Leave it, or tell me to look for another way.
 - **12, six of Gemma 4's markers.** Settled in pull request #4 for the model's check of a translation, and for nothing else. Before the model sees a check, the host reads its turn with the model's own tokenizer and refuses it when any token is a control token or a user-defined one: that takes the six markers and every marker's own token. What that cannot see, a longer token of an ordinary kind that holds a marker's text, Gemma 4 E4B's vocabulary does not have: read on 9 December from the pinned file and from the source of the llama.cpp that `node-llama-cpp` 3.22.4 bundles, and tried on 40,022 texts. E2B's tokenizer is E4B's byte for byte, so the check takes both. That proof is of these two files under this one version of the library: after an upgrade of `node-llama-cpp` it is to be run again (its note and scripts: `spikes/d-translation/` in the hand-over folder, section 8), and any other model's vocabulary read before it may check. Still open, and to be settled for each before it is built: a tool for the model, its thinking, and any other work for Oriel (`CLAUDE.md`). What #3 did stands as well: the engine asks a model's own tokenizer before it answers with it, and the longer token that holds a marker and the text after it (`<|im_start|>user` and a line break) is read in the library's source, not tried.
@@ -143,8 +158,20 @@ In this order. Nothing of it is dropped.
   | Oriel's windows on this Mac's screen | Short runs here, the long ones in containers | Everything in containers |
   | Leaving draft | The pull request stays a draft, and you mark it ready | I mark it ready after the last green run |
 
+- **New, from pull request #5:**
+  - **The licence of the picture reader's weights.** The cards of the three repositories that Oriel fetches the reader from all declare the Apache License 2.0. But manga-ocr-base, as its configuration says, started from two other models: its picture encoder from DeiT (`facebook/deit-base-patch16-224`, whose card declares Apache 2.0), and its text decoder, with the vocabulary that Oriel fetches, from a Japanese BERT (`cl-tohoku/bert-base-japanese-char-v2`, now `tohoku-nlp/bert-base-japanese-char-v2`), whose card declares CC BY-SA 4.0. Its card names Manga109-s as the data it was trained on, whose terms nobody looked at, and the repositories' own `LICENSE` or `NOTICE` files, if they have any, were not fetched. Oriel ships none of these files: it fetches them when the person asks. Its notice (`tools/notices/picture-reader-ja.txt`, on the Licences page) names each file and where it comes from, says what manga-ocr-base started from and was trained on, and gives the licence the cards declare; it says nothing of its own about which terms bind the weights. Whether that is enough is yours to decide, or a lawyer's: leave it, add CC BY-SA's words to the notice, or offer another reader.
+  - **The plan of text in pictures went ahead on my defaults**, as it said it would unless you changed them when you approved:
+
+    | Choice | My default, built | The other way |
+    | --- | --- | --- |
+    | Pictures the page may not read itself | Fetched again by the main process, outside Chromium's stack, without cookies, from public addresses only, after your press; the one leak in `CLAUDE.md` stays | Never fetched: only pictures of the page's own site are read |
+    | A referrer on that fetch | None: a picture whose host answers only to a referrer is skipped | The page's origin, where the page is `https:` on a public host |
+    | Which reader | manga-ocr as onnx-community converted it, 117 MB of its 160.5 MB; it read 17 of 17 drawn lines right, so the 2025 reader was not fetched | Both measured: 140 MB more to download |
+    | Working copies | Eighteen at once, outside the workspace | Two at a time |
+    | Leaving draft | The pull request stays a draft, and you mark it ready | I mark it ready after the last green run |
+
 - **New, from pull request #4:**
-  - One engine view for every tab, a private window's too. The security review found that a fault inside Bergamot's WebAssembly, or an engine that was taken over, could answer one tab's batch with another tab's text. A view for each profile (ordinary and private), or for each site, closes that, at the cost of one more engine, with its languages loaded, for each. Tell me which, or leave it.
+  - One engine view for every tab, a private window's too. The security review found that a fault inside Bergamot's WebAssembly, or an engine that was taken over, could answer one tab's batch with another tab's text. A view for each profile (ordinary and private), or for each site, closes that, at the cost of one more engine, with its languages loaded, for each. Tell me which, or leave it. Since pull request #5 the reader view is made the same way, one for every tab, and the same choice covers it: there a fault could put one tab's lines over another tab's picture, and each more view holds the reader's models in memory again.
   - A correction that turns a negation round. The model is asked to mend a wrong negation, so today a correction may say the opposite of the first translation. A rule that refuses every correction that adds or drops a negation word would keep the model from such mistakes and from mending them. Tell me if you want it.
   - Japanese into English 3.1. Mozilla's records list it beside 3.0, and Oriel pins 3.0, whose files were fetched and hashed on 9 December. A newer version is a new pin, written after its files are fetched and hashed. Tell me if you want it.
 - **New, from pull request #3:**
@@ -206,16 +233,31 @@ In this order. Nothing of it is dropped.
 | A sentence that would be checked while the AI host is still starting is not checked: a check is asked only of a host that is ready, and is not asked again | Later |
 | Whether the check helps is not shown. On a trial with the real E4B, the doubtful rules missed Bergamot's four real errors in 27 German sentences and sent correct ones, and the check changed nothing | Measuring it is a refinement |
 | Tests with real language files ran on this Mac only; CI runs the real engine on files that are no model | By design: no test fetches from outside |
+| CI's first run of pull request #4 was red on macOS at the package's smoke start, `oriel:smoke:translation-failed view` after 39 s, not in its tests. The cause is not proven: it did not fail again here, also with every core busy. The smoke start then ran translation last, with longer limits and the view's error and every step's time on stderr, and the second run was green (the view opened in 216 ms) | Pull request #5 puts each step's time into the failure's line itself, for the engine and the reader, and gives the start three minutes: a next failure says where it stopped |
+| Text in pictures: Japanese only, into English; only at your press, never by "Always translate"; 24 pictures a press, and the next press reads the next ones | Later: other languages' readers, and pictures read by themselves |
+| Not read: CSS backgrounds, SVG, video, pictures in frames and shadow trees, pictures shown smaller than 120 pixels or with fewer than 160 of their own, strips more than three times as long as wide, a lazy picture not loaded yet, a canvas the page may not read, a picture from another site that is not PNG, JPEG, WebP or GIF (AVIF among them), and one that only a sign-in or a referrer unlocks | Some by design; a lazy picture is read at a press after scrolling to it |
+| Another site's pictures are skipped where the system sends their address through a proxy: the fetch goes round none. It asks the ordinary profile's session about the proxy, also for a private window's tab | Later |
+| Speed: one thread, and a text decoder that keeps no cache, so a long line costs more. A drawn picture of three to five lines took 5.8 to 8.4 s in the reader view on this Mac; a line of 96 tokens is estimated at about 5 s, and a picture of 32 such lines at about 200 s, under the four minutes a picture has. No real page of manga was timed by a test | Threads and a decoder with a cache are the first refinement; threads need a wider policy for the reader's page |
+| The reader's threshold (0.5) and its reading order (bands from the top, right to left) were set on drawn pictures, where it read 17 of 17 lines right; real pages were not measured by a test, and each line is translated alone, without the lines round it | Later, with real pages |
+| The boxes: plain, in the system's colours, one for each region. A box is placed by the picture's offset parent, so it lands beside the picture where the page lays it out by another box (an unpositioned table cell, a transformed ancestor), and a picture with a `z-index` of its own covers it. A page that swaps a picture for another of the same size, as a reader turns a page, keeps the old boxes until the next press | Later: a watch on the picture's address |
+| A picture that a `srcset` gives at twice its size is read at half its pixels; a JPEG that Oriel fetched and that its EXIF data turns on its side is read squashed; a GIF's size is taken as `max(screen, left + width)` by a reading of Chromium's decoder from memory | Later |
+| "Show original" forgets which pictures were gone through, so the next press reads them all again | By design in this version |
+| A run that fails takes every box of the page away, also those of pictures already read; "N pictures read" counts a picture without text as read | By design in this version |
+| The reader's files stay loaded in the reader view until it has been idle for five minutes: the client sends no `drop` | Later, as for the engine's languages |
+| One reader view serves every tab, a private window's too; a failure of the reader counts against the site of the page whose run it ended, whatever caused it | Yours to decide (section 6); later |
+| The picture reader's real models were tried on this Mac only; CI starts ONNX Runtime with its self-test model and stops it at files that are no model | By design: no test fetches from outside |
+| Settings: the private window's note is drawn under each list's label, so it shows twice there | Words of their own, later |
 
 ## 8. Clean-up (all optional)
 
 - [ ] `docker rmi mcr.microsoft.com/playwright:v1.65.2-noble` frees 3.63 GB. I keep the image while this work goes on: a local Linux run of the tests needs it, and fetching it again takes hours on your line. Its containers (`oriel-linux-e2e`, and `oriel-linux-e2e-2` if one was made) are mine, and I remove them at the end. I keep its volume (`oriel-linux-cache`) with the image: it holds the downloads a run needs.
 - [ ] The hand-over folder, `~/.claude/projects/-Users-mjb-Projects-angular-electron-browser/handover/`:
-  - `pr1-description.md`, `pr1-notes.md` and `pictures/` are on GitHub now and can go.
+  - `pr-d-description.md` is pull request #4's description as it is on GitHub, and can go.
+  - `pictures/` (164 MB) is pull request #5's: the picture reader's files as they were fetched, each as pinned (`models/`, with the small detector that was measured beside the large one), the cards and configurations of their repositories (`cards/`), ONNX Runtime's two licence texts at `v1.31.1` (`notices/`), the build's ledger (`ledger.md`) and the pull request's description (`description.md`; `description-first.md` was the first push's). Nothing in the repository needs them: they can go once #5 is merged.
   - `helper-branches.bundle` (1.1 MB) holds the 25 helper branches of the first build. Ten of them carry unfinished commits that exist nowhere else. Nothing in `main` needs it.
   - `models/gemma-4-E4B_q4_0-it.gguf` (5.2 GB): section 2. `models/heretic-igorls/` holds the Heretic build for pull request C (5.15 GB).
   - `translation/` (169 MB): the German and the Japanese language files as they were fetched from Mozilla's server on 9 December, with `fetch.log`. Keep them while Mozilla's server refuses Oriel's downloads (section 6): they are how to try translation now (section 2).
-  - `spikes/`: the notes and scripts of the spikes of pull request C (`c-model-choice.md`, `scripts/`), and of #4 in `spikes/d-translation/` (56 files, 692 KB): C0's reading of the vocabulary (`c0-vocabulary.md`) and its run with the real Gemma (`c0-real-gemma.md`), the spikes' notes (`e1-spikes.md`, `e2-spikes.md`, `p2-spikes.md`), the run with the real language files (`e1-real-run.md`), the broken-once table (`broken-once-table.md`), the end-to-end findings (`t-end-to-end-findings.md`), the three reviews (`reviews/`) and the scripts (`scripts/`, with a folder each for C0, E1, E2, P1 and P2). Keep `c0-vocabulary.md` and `scripts/c0/`: an upgrade of `node-llama-cpp` needs them (`tools/README.md`).
+  - `spikes/`: the notes and scripts of the spikes of pull request C (`c-model-choice.md`, `scripts/`), and of #4 in `spikes/d-translation/` (87 files, 1.5 MB): C0's reading of the vocabulary (`c0-vocabulary.md`) and its run with the real Gemma (`c0-real-gemma.md`), the spikes' notes (`e1-spikes.md`, `e2-spikes.md`, `p2-spikes.md`), the run with the real language files (`e1-real-run.md`), the broken-once table (`broken-once-table.md`), the end-to-end findings (`t-end-to-end-findings.md`), the three reviews (`reviews/`), the scripts (`scripts/`, with a folder each for C0, E1, E2, P1 and P2), the ledger of that evening (`orchestrator-findings.md`, `orchestrator-numbers.md`), and CI's logs of the package's smoke start with the scripts and logs of the attempt to make it fail here (`ci-smoke-start/`). Keep `c0-vocabulary.md` and `scripts/c0/`: an upgrade of `node-llama-cpp` needs them (`tools/README.md`).
 - [ ] `release/` and `dist/` are build output that git ignores. `npm run build` and `npm run package` make them again.
 
 ## 9. When you want more from me
