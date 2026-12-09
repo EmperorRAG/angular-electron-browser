@@ -31,15 +31,23 @@ export const PICTURE_HOPS = MAX_HOPS;
 
 /**
  * `url` as it is asked for, or `null` when it may not be: `https:` to a host named as one out on the internet
- * (or loopback `http:` under the tests' rule), no user name or password, not too long, without its fragment.
+ * (or loopback `http:` under the tests' rule), no user name or password, not too long, without its fragment,
+ * and at the scheme's own port. A server could name any other port in a redirect, one Chromium refuses its tabs
+ * among them (25, 22, 6379), and send main alone there: so `https:` asks 443 and nothing else. The tests'
+ * loopback keeps its ports, which the fixture site's server picks.
  */
 export function allowedPicture(url: string, rule: AddressRule): string | null {
-  return allowedAddress(url, rule);
+  const allowed = allowedAddress(url, rule);
+  if (allowed === null) return null;
+  // The parser writes no port that is the scheme's own: any port it keeps is another.
+  const { protocol, port } = new URL(allowed);
+  return protocol === 'https:' && port !== '' ? null : allowed;
 }
 
 /**
  * Where a redirect from `from` leads, or `null` when it may not be followed: no `location`, one that names no
- * address or one the address rule refuses, or one hop too many. `followed` is how many redirects led to `from`.
+ * address or one the address rule refuses (`allowedPicture`'s, its port too), or one hop too many. `followed` is
+ * how many redirects led to `from`.
  */
 export function nextHop(
   from: string,
@@ -47,7 +55,8 @@ export function nextHop(
   followed: number,
   rule: AddressRule,
 ): string | null {
-  return redirectTarget(from, location, followed, rule);
+  const next = redirectTarget(from, location, followed, rule);
+  return next === null ? null : allowedPicture(next, rule);
 }
 
 // ---------------------------------------------------------------------------------------------------------

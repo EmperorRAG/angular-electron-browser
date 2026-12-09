@@ -284,6 +284,17 @@ describe('allowedPicture', () => {
     }
   });
 
+  it('asks https: at its own port alone, under either rule', () => {
+    expect(allowedPicture('https://pictures.example.org:443/b.png', REAL)).toBe(
+      'https://pictures.example.org/b.png',
+    );
+    for (const port of [22, 25, 80, 444, 6379, 8080, 8443]) {
+      const url = `https://pictures.example.org:${port}/b.png`;
+      expect(allowedPicture(url, REAL), url).toBeNull();
+      expect(allowedPicture(url, TESTS), url).toBeNull();
+    }
+  });
+
   it('asks loopback http: under the tests rule alone', () => {
     expect(allowedPicture('http://127.0.0.1:8080/b.png', TESTS)).toBe(
       'http://127.0.0.1:8080/b.png',
@@ -321,9 +332,18 @@ describe('nextHop', () => {
       'https://router.lan/c.png',
       'file:///etc/hosts',
       'https://user:pw@cdn.example.net/c.png',
+      'https://cdn.example.net:25/c.png',
+      'https://pictures.example.org:8443/c.png',
+      '//pictures.example.org:22/c.png',
     ]) {
       expect(nextHop(from, location, 0, REAL), String(location)).toBeNull();
     }
+  });
+
+  it('keeps the port of the tests loopback', () => {
+    expect(nextHop('http://127.0.0.1:4100/a', 'http://localhost:4100/b.png', 0, TESTS)).toBe(
+      'http://localhost:4100/b.png',
+    );
   });
 });
 

@@ -237,6 +237,7 @@ describe('createPictureFetch', () => {
         'https://[::1]/a.png',
         'https://nas.local/a.png',
         'https://user:pw@pictures.example.org/a.png',
+        'https://pictures.example.org:8443/a.png',
         'file:///etc/hosts',
         'http://127.0.0.1:1/a.png',
         'not an address',
@@ -307,7 +308,8 @@ describe('createPictureFetch', () => {
         agent: false,
         minVersion: 'TLSv1.2',
       });
-      expect(options?.rejectUnauthorized).toBeUndefined();
+      // Said, so that `NODE_TLS_REJECT_UNAUTHORIZED=0` in the environment cannot turn the check off.
+      expect(options?.rejectUnauthorized).toBe(true);
       expect(options?.servername).toBeUndefined();
       expect(options?.auth).toBeUndefined();
       expect(options?.ca).toBeUndefined();
@@ -439,6 +441,27 @@ describe('createPictureFetch', () => {
       expect(lookup).not.toHaveBeenCalled();
     });
 
+    it("is not followed to another port than the scheme's own", async () => {
+      const site = await serve((_request, response) => {
+        response.writeHead(302, { location: 'https://pictures.example.org:25/a.png' });
+        response.end();
+      });
+      const ports: unknown[] = [];
+      const request = (options: RequestOptions): ClientRequest => {
+        ports.push(options.port);
+        return httpRequest(options);
+      };
+      const lookup = addresses('8.8.8.8');
+      const got = await createPictureFetch(deps({ lookup, request }))(
+        `${site.origin}/a`,
+        null,
+        live(),
+      );
+      expect(got).toEqual(refused('address'));
+      expect(ports).toEqual([site.port]);
+      expect(lookup).not.toHaveBeenCalled();
+    });
+
     it('is not followed without a location, or to an address Oriel does not fetch', async () => {
       for (const location of [
         null,
@@ -554,6 +577,104 @@ describe('createPictureFetch', () => {
       const got = await createPictureFetch(deps())(`${site.origin}/a.png`, null, live());
       expect(got).toEqual(refused('type'));
       await site.closed[0];
+    });
+  });
+
+  describe('the look-up', () => {
+    /** A look-up that answers only when the spec says, and counts how often it was asked. */
+    const heldLookup = () => {
+      const answers: ((found: LookupAddress[]) => void)[] = [];
+      const lookup = vi.fn(() => new Promise<LookupAddress[]>((resolve) => answers.push(resolve)));
+      const answer = (index: number, ...list: string[]): void =>
+        answers[index]?.(list.map((address) => ({ address, family: 4 })));
+      return { lookup, answer };
+    };
+
+    it('that outlived its fetch keeps the next fetch from starting another, which answers at once', async () => {
+      const held = heldLookup();
+      const clock = manualTimers();
+      const fetch = createPictureFetch(
+        deps({ rule: REAL, lookup: held.lookup, timers: clock.timers }),
+      );
+      const first = fetch(AWAY, null, live());
+      await until(() => held.lookup.mock.calls.length === 1);
+      clock.fire();
+      expect(await first).toEqual(refused('network'));
+      // Its look-up is still out: the next fetch that needs one answers without a timer firing, and asks none.
+      expect(await fetch('https://other.example.org/b.png', null, live())).toEqual(
+        refused('network'),
+      );
+      expect(held.lookup).toHaveBeenCalledTimes(1);
+      // Once it has answered, the next fetch looks up again.
+      held.answer(0, '8.8.8.8');
+      await new Promise((wait) => setTimeout(wait, 0));
+      const next = fetch('https://other.example.org/b.png', null, live());
+      await until(() => held.lookup.mock.calls.length === 2);
+      held.answer(1, '10.0.0.1');
+      expect(await next).toEqual(refused('private'));
+    });
+
+    it('that outlived a stopped fetch holds the next ones back in the same way', async () => {
+      const held = heldLookup();
+      const fetch = createPictureFetch(deps({ rule: REAL, lookup: held.lookup }));
+      const controller = new AbortController();
+      const first = fetch(AWAY, null, controller.signal);
+      await until(() => held.lookup.mock.calls.length === 1);
+      controller.abort();
+      expect(await first).toEqual(refused('stopped'));
+      expect(await fetch(AWAY, null, live())).toEqual(refused('network'));
+      expect(held.lookup).toHaveBeenCalledTimes(1);
+      held.answer(0, '8.8.8.8');
+    });
+
+    it('holds back no host given as an address, which needs none', async () => {
+      const held = heldLookup();
+      const clock = manualTimers();
+      const site = await serve(picture());
+      const fetch = createPictureFetch(deps({ lookup: held.lookup, timers: clock.timers }));
+      const first = fetch(AWAY, null, live());
+      await until(() => held.lookup.mock.calls.length === 1);
+      clock.fire();
+      expect(await first).toEqual(refused('network'));
+      expect((await fetch(`${site.origin}/a.png`, null, live())).ok).toBe(true);
+      held.answer(0, '8.8.8.8');
+    });
+
+    it("is out one at a time: a fetch waits for another fetch's look-up to settle before its own", async () => {
+      const held = heldLookup();
+      const fetch = createPictureFetch(deps({ rule: REAL, lookup: held.lookup }));
+      const first = fetch(AWAY, null, live());
+      const second = fetch('https://other.example.org/b.png', null, live());
+      await until(() => held.lookup.mock.calls.length === 1);
+      // Some turns of the loop: the second has not started a look-up of its own.
+      await new Promise((wait) => setTimeout(wait, 30));
+      expect(held.lookup).toHaveBeenCalledTimes(1);
+      held.answer(0, '10.0.0.1');
+      expect(await first).toEqual(refused('private'));
+      await until(() => held.lookup.mock.calls.length === 2);
+      expect(held.lookup.mock.calls[1]).toEqual(['other.example.org']);
+      held.answer(1, '10.0.0.2');
+      expect(await second).toEqual(refused('private'));
+    });
+
+    it("is waited for within the waiting fetch's own deadline", async () => {
+      const held = heldLookup();
+      const clocks = [manualTimers(), manualTimers()];
+      let made = 0;
+      const timers: Timers = {
+        now: () => 0,
+        setTimeout: (run, ms) => clocks[made++]?.timers.setTimeout(run, ms),
+        clearTimeout: () => undefined,
+      };
+      const fetch = createPictureFetch(deps({ rule: REAL, lookup: held.lookup, timers }));
+      const first = fetch(AWAY, null, live());
+      const second = fetch('https://other.example.org/b.png', null, live());
+      await until(() => held.lookup.mock.calls.length === 1 && made === 2);
+      clocks[1]?.fire();
+      expect(await second).toEqual(refused('network'));
+      expect(held.lookup).toHaveBeenCalledTimes(1);
+      held.answer(0, '10.0.0.1');
+      expect(await first).toEqual(refused('private'));
     });
   });
 
