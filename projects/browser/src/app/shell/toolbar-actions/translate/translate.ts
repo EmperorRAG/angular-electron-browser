@@ -91,11 +91,12 @@ export class TranslateAction {
    */
   readonly showing = model(false);
 
+  private readonly tabId = computed(() => this.tab().id);
   /** Another tab closes the popup: what it says is the active tab's. */
-  protected readonly open = linkedSignal({ source: () => this.tab().id, computation: () => false });
+  protected readonly open = linkedSignal({ source: this.tabId, computation: () => false });
 
-  private readonly button = viewChild<ElementRef<HTMLButtonElement>>('button');
-  private readonly title = viewChild<ElementRef<HTMLElement>>('title');
+  private readonly button = viewChild('button', { read: ElementRef<HTMLButtonElement> });
+  private readonly title = viewChild('title', { read: ElementRef<HTMLElement> });
 
   private readonly pair = computed(() => {
     const from = this.tab().translation.from;
@@ -110,8 +111,10 @@ export class TranslateAction {
       bytes: (bytes) => this.bytes.transform(bytes),
     }),
   );
+  /** Main's choice for the page's language: "Always translate" it. */
+  private readonly alwaysOfMain = computed(() => this.pair()?.always ?? false);
   /** The checkbox shows main's choice, and the person's while it is on its way there. */
-  private readonly always = linkedSignal(() => ({ always: this.pair()?.always ?? false }));
+  private readonly always = linkedSignal(() => ({ always: this.alwaysOfMain() }));
   protected readonly alwaysForm = form(this.always);
 
   private readonly onCommand = this.commands.handle('page.translate', () => this.openFromCommand());
@@ -138,7 +141,8 @@ export class TranslateAction {
    */
   private readonly keepFocus = afterRenderEffect(() => {
     this.view();
-    const panel = this.title()?.nativeElement.parentElement;
+    const title: HTMLElement | undefined = this.title()?.nativeElement;
+    const panel = title?.parentElement;
     if (!panel || panel.contains(this.document.activeElement)) {
       return;
     }
@@ -193,7 +197,7 @@ export class TranslateAction {
     if (this.destroyRef.destroyed) {
       return;
     }
-    afterNextRender(() => this.always.set({ always: this.pair()?.always ?? false }), {
+    afterNextRender(() => this.always.set({ always: this.alwaysOfMain() }), {
       injector: this.injector,
     });
   }
@@ -206,7 +210,7 @@ export class TranslateAction {
     if (this.open()) {
       return;
     }
-    const button = this.button()?.nativeElement;
+    const button: HTMLButtonElement | undefined = this.button()?.nativeElement;
     if (button) {
       button.focus();
       this.show();

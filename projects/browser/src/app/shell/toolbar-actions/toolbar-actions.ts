@@ -94,10 +94,10 @@ export class ToolbarActions {
    * web page takes the popup away, and with it the claim.
    */
   protected readonly translateShowing = linkedSignal({
-    source: () => {
+    source: computed(() => {
       const tab = this.tab();
       return tab?.content.kind === 'web' ? tab.id : null;
-    },
+    }),
     computation: () => false,
   });
   /** Kept where the notices can see it: while the popup lists the downloads, its rows tell their own news. */

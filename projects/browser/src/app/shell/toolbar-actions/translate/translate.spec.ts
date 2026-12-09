@@ -28,6 +28,9 @@ import {
 
 const NAME = 'Translate this page';
 
+/** What the live announcer was asked to say, oldest first. */
+const said: string[] = [];
+
 const GERMAN: LanguagePair = {
   from: 'de',
   to: 'en',
@@ -53,6 +56,14 @@ function translation(patch: Partial<TabTranslation>): TabTranslation {
   return { ...NO_TRANSLATION, from: 'de', ...patch };
 }
 
+/** Opens a web page in a new tab, which becomes the active one, with the translation `patch`. */
+async function webTab(patch: Partial<TabTranslation>): Promise<string> {
+  const bridge = mockBridge();
+  const id = await bridge.invoke('tab:new', { url: 'https://example.org/' });
+  bridge.patchTab(id, { translation: translation(patch) });
+  return id;
+}
+
 /** A web page whose translation is `patch`, with the languages `langs`. */
 async function renderPage(
   patch: Partial<TabTranslation>,
@@ -62,6 +73,8 @@ async function renderPage(
   mockBridge().set('languages', langs);
   await showWebPage(fixture);
   await patchTab(fixture, { translation: translation(patch) });
+  // The page was put in the tab, and its translation then: what a screen reader heard of that is no test's.
+  said.length = 0;
   return fixture;
 }
 
@@ -101,10 +114,8 @@ function checkbox(): HTMLInputElement {
 }
 
 describe('TranslateAction', () => {
-  let said: string[];
-
   beforeEach(() => {
-    said = [];
+    said.length = 0;
     TestBed.configureTestingModule({
       providers: [
         NO_ANIMATIONS,
@@ -325,11 +336,15 @@ describe('TranslateAction', () => {
 
     it('closes when another tab becomes the active one', async () => {
       const fixture = await renderPage({ phase: 'offered' });
+      const other = await webTab({ phase: 'offered' });
+      await mockBridge().invoke('tab:activate', { id: TAB });
+      await settle(fixture);
       await openPopup(fixture);
-      mockBridge().patchTab('mock-2', { translation: translation({ phase: 'offered' }) });
-      await mockBridge().invoke('tab:activate', { id: 'mock-2' });
+
+      await mockBridge().invoke('tab:activate', { id: other });
       await settle(fixture);
       expect(dialog()).toBeNull();
+      expect(action(fixture, NAME).getAttribute('aria-expanded')).toBe('false');
     });
   });
 
@@ -337,7 +352,6 @@ describe('TranslateAction', () => {
     async function press(patch: Partial<TabTranslation>, name: string, langs = languages()) {
       const fixture = await renderPage(patch, langs);
       await openPopup(fixture);
-      mockBridge().calls.length = 0;
       overlayButton(name).click();
       await settle(fixture);
       return fixture;
@@ -377,7 +391,6 @@ describe('TranslateAction', () => {
       const fixture = await renderPage({ phase: 'none', from: null });
       mockBridge().emit('command', { id: 'page.translate', from: 'ui' });
       await settle(fixture);
-      mockBridge().calls.length = 0;
       overlayButton('Translate from Japanese').click();
       overlayButton('Translate from German').click();
       await settle(fixture);
@@ -394,7 +407,6 @@ describe('TranslateAction', () => {
       await openPopup(fixture);
       expect(checkbox().checked).toBe(true);
 
-      mockBridge().calls.length = 0;
       checkbox().click();
       await settle(fixture);
       expect(callsTo('languages:always')).toEqual([{ from: 'de', always: false }]);
@@ -468,11 +480,11 @@ describe('TranslateAction', () => {
 
     it('says nothing when the person goes to another tab', async () => {
       const fixture = await renderPage({ phase: 'offered' });
-      mockBridge().patchTab('mock-2', { translation: translation({ phase: 'translated' }) });
-      mockBridge().patchTab('mock-3', {
-        translation: translation({ phase: 'failed', problem: 'engine' }),
-      });
-      for (const id of ['mock-2', 'mock-3', TAB]) {
+      const translated = await webTab({ phase: 'translated' });
+      const failed = await webTab({ phase: 'failed', problem: 'engine' });
+      await settle(fixture);
+      said.length = 0;
+      for (const id of [translated, TAB, failed, translated, TAB]) {
         await mockBridge().invoke('tab:activate', { id });
         await settle(fixture);
       }
