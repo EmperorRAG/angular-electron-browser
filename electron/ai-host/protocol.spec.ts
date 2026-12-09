@@ -2,12 +2,20 @@ import { describe, expect, it } from 'vitest';
 import {
   type FromHost,
   type FromMain,
+  isCheckLanguage,
+  isCheckText,
   isFromHost,
   isFromMain,
+  MAX_CHECK_LENGTH,
+  MAX_CHECKS,
   MAX_ORIGIN_LENGTH,
   MAX_PATH_LENGTH,
   MAX_REVOKED,
 } from './protocol';
+
+/** The line and the paragraph separator, made from their numbers so that no editor writes them raw. */
+const LINE_SEPARATOR = String.fromCodePoint(0x2028);
+const PARAGRAPH_SEPARATOR = String.fromCodePoint(0x2029);
 
 const CALLER = {
   webContentsId: 7,
@@ -35,7 +43,24 @@ const FROM_HOST: readonly FromHost[] = [
   { type: 'phase', phase: 'load', done: true },
   { type: 'phase', phase: 'unload', done: false },
   { type: 'phase', phase: 'unload', done: true },
+  { type: 'done', id: 0, ok: true },
+  { type: 'done', id: 3, ok: false, better: 'The house is small.' },
+  { type: 'failed', id: 4, why: 'screened' },
+  { type: 'failed', id: 5, why: 'unavailable' },
+  { type: 'failed', id: 6, why: 'busy' },
+  { type: 'failed', id: 7, why: 'stopped' },
+  { type: 'failed', id: 8, why: 'failed' },
+  { type: 'failed', id: 9, why: 'answer' },
 ];
+
+const TASK = {
+  id: 3,
+  origin: 'https://notes.example',
+  from: 'de',
+  to: 'en',
+  source: 'Das Haus ist klein.',
+  translation: 'The house is small.',
+} as const;
 
 const MODEL = { path: '/data/oriel/models/small.gguf', format: 'gemma4', contextTokens: 8192 };
 
@@ -49,6 +74,10 @@ const FROM_MAIN: readonly FromMain[] = [
   { type: 'unload' },
   { type: 'ping' },
   { type: 'warm' },
+  { type: 'task', ...TASK },
+  { type: 'task', ...TASK, id: 0, from: 'zh-Hant', to: 'en-GB', source: 'x', translation: 'y' },
+  { type: 'drop', ids: [] },
+  { type: 'drop', ids: [0, 3, 9] },
 ];
 
 /** Things that are no message at all, whoever sends them. */
@@ -154,6 +183,29 @@ describe('isFromHost', () => {
       { type: 'phase', phase: 'unload', done: 1 },
       { type: 'phase', phase: 'unload', done: 'false' },
       { type: 'phase', phase: 'unload', done: null },
+      // A verdict says yes, or no with the better sentence, and nothing between.
+      { type: 'done', ok: true },
+      { type: 'done', id: -1, ok: true },
+      { type: 'done', id: 1 },
+      { type: 'done', id: 1, ok: 'true' },
+      { type: 'done', id: 1, ok: 1 },
+      { type: 'done', id: 1, ok: true, better: 'The house is small.' },
+      { type: 'done', id: 1, ok: false },
+      { type: 'done', id: 1, ok: false, better: '' },
+      { type: 'done', id: 1, ok: false, better: '   ' },
+      { type: 'done', id: 1, ok: false, better: 7 },
+      { type: 'done', id: 1, ok: false, better: 'x'.repeat(MAX_CHECK_LENGTH + 1) },
+      { type: 'done', id: 1, ok: false, better: 'The house\nis small.' },
+      { type: 'done', id: 1, ok: false, better: `The house${LINE_SEPARATOR}is small.` },
+      // A failure is told by a code alone, never by a text.
+      { type: 'failed', id: 1 },
+      { type: 'failed', why: 'busy' },
+      { type: 'failed', id: 1.5, why: 'busy' },
+      { type: 'failed', id: 1, why: 'The engine said: out of memory' },
+      { type: 'failed', id: 1, why: '' },
+      { type: 'failed', id: 1, why: ['busy'] },
+      { type: 'failed', id: 1, why: 'toString' },
+      { type: 'failed', id: 1, why: 'busy', text: 'x' },
     ];
     for (const value of refused) {
       expect(isFromHost(value), JSON.stringify(value)).toBe(false);
@@ -215,9 +267,115 @@ describe('isFromMain', () => {
         origin: 'https://notes.example',
         webContentsIds: Array.from({ length: MAX_REVOKED + 1 }, (_, at) => at),
       },
+      { type: 'task' },
+      { type: 'task', ...TASK, id: -1 },
+      { type: 'task', ...TASK, id: '3' },
+      { type: 'task', ...TASK, id: Number.MAX_SAFE_INTEGER + 1 },
+      { type: 'task', ...TASK, origin: '' },
+      { type: 'task', ...TASK, origin: 7 },
+      { type: 'task', ...TASK, origin: `https://${'a'.repeat(MAX_ORIGIN_LENGTH)}` },
+      { type: 'task', ...TASK, from: 'German' },
+      { type: 'task', ...TASK, from: 'DE' },
+      { type: 'task', ...TASK, from: 'd' },
+      { type: 'task', ...TASK, to: 'en_GB' },
+      { type: 'task', ...TASK, to: 'en-' },
+      { type: 'task', ...TASK, to: 'zh-Hant-TW-x1' },
+      { type: 'task', ...TASK, to: 'de\n' },
+      { type: 'task', ...TASK, source: '' },
+      { type: 'task', ...TASK, source: ' \t ' },
+      { type: 'task', ...TASK, source: 7 },
+      { type: 'task', ...TASK, translation: 'x'.repeat(MAX_CHECK_LENGTH + 1) },
+      { type: 'task', ...TASK, translation: null },
+      { type: 'task', id: 3, origin: TASK.origin, from: 'de', to: 'en', source: TASK.source },
+      { type: 'drop' },
+      { type: 'drop', ids: 3 },
+      { type: 'drop', ids: ['3'] },
+      { type: 'drop', ids: [3, -1] },
+      { type: 'drop', ids: [1.5] },
+      { type: 'drop', ids: Array.from({ length: MAX_CHECKS + 1 }, (_, at) => at) },
+      // A hole is no id.
+      { type: 'drop', ids: [1, , 3] },
     ];
     for (const value of refused) {
       expect(isFromMain(value), JSON.stringify(value)).toBe(false);
+    }
+  });
+});
+
+describe('isCheckText', () => {
+  it('takes a sentence of one line, within the limit', () => {
+    for (const text of [
+      'x',
+      'Das Haus ist klein.',
+      '  Spaces around are text too.  ',
+      'こんにちは、世界。',
+      'Tab\u{A0}no-break space is no control.',
+      'x'.repeat(MAX_CHECK_LENGTH),
+      '<|turn> is text here: the screen is the model’s, not the guard’s.',
+    ]) {
+      expect(isCheckText(text), JSON.stringify(text)).toBe(true);
+    }
+  });
+
+  it('refuses a text that is empty, blank, too long or not on one line', () => {
+    const refused: readonly unknown[] = [
+      undefined,
+      null,
+      7,
+      ['x'],
+      '',
+      ' ',
+      '\u{3000}',
+      'x'.repeat(MAX_CHECK_LENGTH + 1),
+      'one\ntwo',
+      'one\rtwo',
+      'one\ttwo',
+      'nul\u{0}',
+      'escape\u{1B}[31m',
+      'unit separator\u{1F}',
+      'delete\u{7F}',
+      'next line\u{85}',
+      'last C1\u{9F}',
+      `line${LINE_SEPARATOR}separator`,
+      `paragraph${PARAGRAPH_SEPARATOR}separator`,
+    ];
+    for (const value of refused) {
+      expect(isCheckText(value), JSON.stringify(value)).toBe(false);
+    }
+  });
+
+  it('takes the first character past each range', () => {
+    expect(isCheckText('space\u{20}')).toBe(true);
+    expect(isCheckText('no-break\u{A0}')).toBe(true);
+    expect(isCheckText('before\u{2027}')).toBe(true);
+    expect(isCheckText('after\u{202A}')).toBe(true);
+  });
+});
+
+describe('isCheckLanguage', () => {
+  it('takes a primary subtag with up to two more', () => {
+    for (const code of ['de', 'en', 'ast', 'zh-Hant', 'en-GB', 'zh-Hant-TW', 'sr-Latn-RS']) {
+      expect(isCheckLanguage(code), code).toBe(true);
+    }
+  });
+
+  it('refuses what is not written so', () => {
+    for (const code of [
+      undefined,
+      7,
+      '',
+      'd',
+      'deut',
+      'DE',
+      'en_GB',
+      'en-',
+      'en-G',
+      'zh-Hant-TW-x1',
+      ' de',
+      'de\n',
+      'en-abcdefghi',
+    ]) {
+      expect(isCheckLanguage(code), JSON.stringify(code)).toBe(false);
     }
   });
 });

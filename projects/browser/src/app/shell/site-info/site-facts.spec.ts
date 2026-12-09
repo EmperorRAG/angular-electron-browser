@@ -1,4 +1,4 @@
-import type { TabState } from '@oriel/contract';
+import { NO_TRANSLATION, type TabState } from '@oriel/contract';
 import { choicesOf, siteFacts, siteOrigin } from './site-facts';
 
 function tab(patch: Partial<TabState> = {}): TabState {
@@ -14,6 +14,7 @@ function tab(patch: Partial<TabState> = {}): TabState {
     zoomPercent: 100,
     find: null,
     blockedPopups: 0,
+    translation: NO_TRANSLATION,
     ...patch,
   };
 }

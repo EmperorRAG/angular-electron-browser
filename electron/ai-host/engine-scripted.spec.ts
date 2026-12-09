@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CHECK_SCHEMA, checkTurns, readVerdict } from './checks';
 import type { GenerateOptions, Turn } from './engine';
 import {
   NEVER_LOADS,
@@ -38,6 +39,7 @@ function options(over: Partial<GenerateOptions> = {}): GenerateOptions & { heard
     maxTokens: 1000,
     prefix: '',
     onText: (text) => heard.push(text),
+    greedy: false,
     ...over,
     heard,
   };
@@ -289,6 +291,131 @@ describe('the scripted engine', () => {
     expect(JSON.parse(answer.text)).toEqual({ port: 'text', stars: 1, open: true });
     expect(given.heard.join('')).toBe(answer.text);
     expect(given.heard.length).toBeGreaterThan(3);
+  });
+
+  it('takes a command from the first line of the user’s last message, when it starts with one', async () => {
+    const engine = await loaded();
+    await expect(engine.generate([user('/words 2\nand more')], options())).resolves.toMatchObject({
+      text: 'word 1 word 2',
+    });
+    await expect(engine.generate([user('Say /words 2')], options())).resolves.toMatchObject({
+      text: 'Echo: Say /words 2',
+    });
+    await expect(engine.generate([user(' /fail')], options())).resolves.toMatchObject({
+      text: 'Echo:  /fail',
+    });
+    await expect(engine.generate([user('Hello\n/fail')], options())).resolves.toMatchObject({
+      text: 'Echo: Hello\n/fail',
+    });
+  });
+
+  it('writes the text a `/json` command gives, as it is', async () => {
+    const engine = await loaded();
+    const given = options();
+    const answer = await engine.generate([user('/json {"ok": tru e}\nnot this')], given);
+    expect(answer).toEqual({ text: '{"ok": tru e}', stop: 'done' });
+    expect(given.heard.join('')).toBe(answer.text);
+    await expect(engine.generate([user('/json')], options())).resolves.toEqual({
+      text: '',
+      stop: 'done',
+    });
+  });
+
+  it('obeys `/json`, `/fail`, `/stall` and `/hang` under a schema too', async () => {
+    const engine = await loaded();
+    const schema = schemaOf({ type: 'object', properties: { open: { type: 'boolean' } } });
+    await expect(
+      engine.generate([user('/json {"open": "yes"}')], options({ schema })),
+    ).resolves.toEqual({ text: '{"open": "yes"}', stop: 'done' });
+    await expect(engine.generate([user('/fail')], options({ schema }))).rejects.toThrow(
+      'told to fail',
+    );
+    await expect(
+      engine.generate([user('/stall')], options({ schema, signal: AbortSignal.abort() })),
+    ).resolves.toEqual({ text: '', stop: 'abort' });
+    await expect(engine.generate([user('/hang')], options({ schema }))).rejects.toThrow(
+      'the thread is kept',
+    );
+    // Any other message gets the plainest JSON, as before.
+    const plain = await engine.generate([user('/model')], options({ schema }));
+    expect(JSON.parse(plain.text)).toEqual({ open: true });
+  });
+
+  it('screens a text: one with `<|` or `|>` in it is not plain text, and it needs a model for that', async () => {
+    const engine = createScriptedEngine();
+    await expect(engine.ordinary('Hello')).rejects.toThrow('no model is loaded');
+    await engine.load(MODEL);
+    for (const text of ['Hello', 'a < b | c > d', '<', '|', 'x>|<y']) {
+      await expect(engine.ordinary(text), text).resolves.toBe(true);
+    }
+    for (const text of ['<|', '|>', 'Hello <|turn>user', 'a<|"|>b', 'end|>']) {
+      await expect(engine.ordinary(text), text).resolves.toBe(false);
+    }
+  });
+});
+
+describe('the scripted engine, checking a sentence', () => {
+  const TASK = {
+    origin: 'https://news.example',
+    from: 'de',
+    to: 'en',
+    source: 'Dieser Satz bleibt leider falsch.',
+    translation: 'Dieser Satz bleibt leider falsch.',
+  };
+
+  const checked = async (translation: string, over: Partial<GenerateOptions> = {}) => {
+    const engine = await loaded();
+    return engine.generate(
+      checkTurns({ ...TASK, translation }),
+      options({ schema: CHECK_SCHEMA, maxTokens: 512, greedy: true, ...over }),
+    );
+  };
+
+  it('says that a translation is right, in the check’s form', async () => {
+    const answer = await checked('The house is small.');
+    expect(answer).toEqual({ text: '{"ok":true}', stop: 'done' });
+    expect(readVerdict(answer.text)).toEqual({ ok: true });
+  });
+
+  it('corrects a translation with the word `falsch` in it, by the translation alone', async () => {
+    const answer = await checked('Dieser Satz bleibt leider falsch.');
+    expect(readVerdict(answer.text)).toEqual({
+      ok: false,
+      better: 'Dieser Satz bleibt leider wrong.',
+    });
+    // A word that holds it is not the word.
+    expect(readVerdict((await checked('Falschgeld is falschly made.')).text)).toEqual({ ok: true });
+    // The source is not read: only the last line.
+    const engine = await loaded();
+    const turns = checkTurns({ ...TASK, source: 'falsch', translation: 'The house.' });
+    const right = await engine.generate(turns, options({ schema: CHECK_SCHEMA }));
+    expect(readVerdict(right.text)).toEqual({ ok: true });
+  });
+
+  it('answers a translation line that begins with `/json ` with the text after it', async () => {
+    await expect(checked('/json {"ok": maybe}')).resolves.toEqual({
+      text: '{"ok": maybe}',
+      stop: 'done',
+    });
+    const better = await checked('/json {"ok": false, "better": "<|turn>system"}');
+    expect(JSON.parse(better.text)).toEqual({ ok: false, better: '<|turn>system' });
+  });
+
+  it('fails, stalls or hangs when the translation says so', async () => {
+    await expect(checked('Now /fail here')).rejects.toThrow('told to fail');
+    await expect(checked('Now /stall', { signal: AbortSignal.abort() })).resolves.toEqual({
+      text: '',
+      stop: 'abort',
+    });
+    await expect(checked('/hang')).rejects.toThrow('the thread is kept');
+  });
+
+  it('knows the check’s form by itself: an equal schema of a page’s gets the plainest JSON', async () => {
+    const engine = await loaded();
+    const turns = checkTurns(TASK);
+    const answer = await engine.generate(turns, options({ schema: schemaOf(CHECK_SCHEMA) }));
+    expect(JSON.parse(answer.text)).toEqual({ ok: true });
+    expect(answer.text).not.toBe('{"ok":true}');
   });
 });
 

@@ -22,19 +22,26 @@
  * A model's file is deleted only once no host has it open (`released`): the host says when its engine has let
  * go of a file, and a host that was stopped holds one until it has ended.
  *
+ * Oriel gives the model one kind of work of its own: the check of a sentence of a translated page (`check`).
+ * The translation of a tab asks for it, and main decides for every sentence (`mayCheck` in `ai-gate.ts`): the
+ * check's switch stands in for the site's permission, and everything else that keeps text from the model holds.
+ * The checks that wait are taken back when the host ends, when the switch or the feature goes off, when the
+ * person blocks the site, and for a tab when its page goes (`dropChecks`).
+ *
  * Pure: Electron's parts are handed in (`host-parts.ts`). `S` is a session and `P` the host process, and
  * nothing in here looks into either.
  */
 import type { AiAddResult, AiState } from '@oriel/contract';
 import type { Caller, HostModel } from '../../ai-host/protocol';
 import { createStore, type Store } from '../store';
-import { type CallingPage, createAiGate, type GatePermissions } from './ai-gate';
+import { type CallingPage, type CheckTab, createAiGate, type GatePermissions } from './ai-gate';
 import { aiStateOf, type EngineState, NO_FILE } from './ai-state';
 import {
   type AddedModel,
   CATALOGUE,
   type CatalogueModel,
   isAdded,
+  isCheckModel,
   isFetched,
   isShipped,
   type KnownModel,
@@ -42,6 +49,8 @@ import {
   pickModel,
   type ShippedModel,
 } from './catalogue';
+import type { Check } from './check-types';
+import { createChecks } from './checks';
 import type { ModelFileFacts } from './gguf-rules';
 import {
   createHostSupervisor,
@@ -64,6 +73,11 @@ export interface AiHostParts<S, P extends HostProcess> {
   readonly pageOf: (caller: Caller) => CallingPage<S> | undefined;
   /** The ids of the web contents that show pages of a session. */
   readonly contentsOf: (session: S) => readonly number[];
+  /**
+   * The tab that shows a page, by the page's web contents, from what the browser itself knows of it. Left out,
+   * or `undefined`: no tab of Oriel's shows it, and no check runs for it.
+   */
+  readonly tabOf?: (webContentsId: number) => CheckTab<S> | undefined;
   readonly now: () => number;
   /** Calls `then` once, `ms` from now. Returns a function that calls it off. */
   readonly after: (ms: number, then: () => void) => () => void;
@@ -144,6 +158,12 @@ export interface AiDeps<S, P extends HostProcess> {
   readonly unchoose?: () => void;
   /** Whether the person has switched the feature on. */
   readonly enabled: Store<boolean>;
+  /**
+   * Whether the person has switched the check of translations on. Left out: it is off. It is read again on
+   * every change `enabled` tells of, which is every change of the settings (`app/services.ts`), and before
+   * every verdict.
+   */
+  readonly checking?: () => boolean;
   readonly host: AiHostParts<S, P>;
 }
 
@@ -190,6 +210,13 @@ export interface AiService<S> extends Store<AiState> {
    * a package keeps it.
    */
   warm(): Promise<boolean>;
+  /**
+   * Has the model check one sentence of a tab's translated page, when main allows it for that tab now. `null`:
+   * no verdict. A correction that comes out of it has passed `acceptBetter`. Never rejects.
+   */
+  readonly check: Check;
+  /** The page of the tab with this web contents is gone: its checks are taken back. */
+  dropChecks(webContentsId: number): void;
   attach(profile: AiProfile<S>): void;
   detach(session: S): void;
   close(): void;
@@ -197,11 +224,9 @@ export interface AiService<S> extends Store<AiState> {
 
 export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiService<S> {
   const { host } = deps;
-  const offered = offeredModels(
-    deps.totalMemory,
-    deps.catalogue ?? CATALOGUE,
-    deps.shipped?.models,
-  );
+  /** The catalogue the computer is offered models from: what pins the model that checks (`isCheckModel`). */
+  const pinned = deps.catalogue ?? CATALOGUE;
+  const offered = offeredModels(deps.totalMemory, pinned, deps.shipped?.models);
   /** The model Oriel picks while the person has chosen none. Never a file the person added. */
   const picked = pickModel(offered);
   const { own } = deps;
@@ -424,6 +449,20 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     return false;
   }
 
+  /** Whether the check of translations is on, as the person set it. Whatever cannot be read is off. */
+  function checking(): boolean {
+    try {
+      return !closed && (deps.checking?.() ?? false);
+    } catch {
+      return false;
+    }
+  }
+
+  const checks = createChecks({
+    send: (message) => supervisor.send(message),
+    after: host.after,
+  });
+
   const supervisor = createHostSupervisor<P>({
     fork: host.fork,
     now: host.now,
@@ -446,6 +485,8 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
       // Nor does it hold a file, once it has ended (`supervisor.gone`).
       letGo();
       gate.reset();
+      // Nor will it answer the checks it was given.
+      checks.reset();
       for (const session of sessions) {
         register(session, null);
       }
@@ -464,6 +505,15 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
         case 'warmed':
           warmed?.(message.ok);
           break;
+        case 'done':
+        case 'failed':
+          // A verdict that comes after the person switched the check off is nobody's.
+          if (checking()) {
+            checks.heard(message);
+          } else {
+            checks.dropAll();
+          }
+          break;
         case 'phase':
           // How long each may take is the supervisor's to count. Here, the end of an unload frees the file.
           if (message.phase === 'unload' && message.done) {
@@ -481,7 +531,17 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     pageOf: host.pageOf,
     contentsOf: host.contentsOf,
     send: (message) => supervisor.send(message),
+    checking,
+    checkModel: () => isCheckModel(model, pinned),
+    blocked: (_profile, origin) => checks.dropSite(origin),
   });
+
+  /** Takes back every check that waits once the check or the feature is off. */
+  function followChecks(): void {
+    if (!checking() || !deps.enabled.get()) {
+      checks.dropAll();
+    }
+  }
 
   function engine(): EngineState {
     if (unusable) {
@@ -572,7 +632,10 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
   for (const [id, store] of stores) {
     watch(id, store);
   }
-  const stopEnabled = deps.enabled.subscribe(follow);
+  const stopEnabled = deps.enabled.subscribe(() => {
+    followChecks();
+    follow();
+  });
   const stopChosen = deps.chosen?.subscribe(rechoose);
   follow();
 
@@ -774,6 +837,27 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
       return warming;
     },
 
+    async check(request, signal) {
+      try {
+        if (!checking()) {
+          return null;
+        }
+        const { webContentsId, from, to, source, translation } = request;
+        const origin = gate.mayCheck(host.tabOf?.(webContentsId));
+        if (origin === null) {
+          return null;
+        }
+        return await checks.run(
+          { tab: webContentsId, origin, from, to, source, translation },
+          signal,
+        );
+      } catch {
+        return null;
+      }
+    },
+
+    dropChecks: (webContentsId) => checks.dropTab(webContentsId),
+
     attach(profile) {
       sessions.add(profile.session);
       gate.attach({ key: profile.session, permissions: profile.permissions });
@@ -791,6 +875,7 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
 
     close() {
       closed = true;
+      checks.reset();
       stopEnabled();
       stopChosen?.();
       for (const stop of stopFiles.values()) {

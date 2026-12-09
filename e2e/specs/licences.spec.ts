@@ -103,6 +103,7 @@ test.describe('the Licences page', () => {
       'Fonts and icons',
       'The language model’s engine',
       'The language model',
+      'Translation',
     ]);
     // Every part the build wrote, and the ones a person knows by name where they belong.
     const parts = written().groups.reduce((sum, each) => sum + each.entries.length, 0);
@@ -124,6 +125,10 @@ test.describe('the Licences page', () => {
       ['E4B Heretic', 'Apache-2.0'],
       ['Gemma 4 E2B', 'Apache-2.0'],
     ]);
+    // The translation engine first, the language files last: they are not in the package.
+    const translation = await partsOf(ui, 'Translation');
+    expect(translation[0]).toEqual(['Bergamot', 'v0.6.0, MPL-2.0']);
+    expect(translation.at(-1)).toEqual(['Language files', 'MPL-2.0']);
   });
 
   test('says of the copy that somebody changed what was changed and by whom, before its licence', async ({

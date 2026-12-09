@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Engine, Turn } from './engine';
+import { CHECK_MAX_TOKENS, CHECK_SCHEMA, checkTurns, type CheckTask } from './checks';
+import type { Engine, GenerateOptions, Turn } from './engine';
 import { createScriptedEngine, scriptedCount } from './engine-scripted';
 import type { AskOp, Caller, HostModel } from './protocol';
 import {
   ANSWER_RESERVE,
+  CHECK_LINE,
   IDLE_UNLOAD_MS,
   MAX_ALL_CONVERSATIONS,
   MAX_CONVERSATIONS,
@@ -1382,5 +1384,270 @@ describe('what the engine is given', () => {
       { role: 'system', text: 'Answer in one line.' },
       { role: 'user', text: marks },
     ]);
+  });
+});
+
+describe('a check', () => {
+  const TASK: CheckTask = {
+    origin: HARBOUR,
+    from: 'de',
+    to: 'en',
+    source: 'Das Haus ist klein.',
+    translation: 'The house is small.',
+  };
+  const never = (): AbortSignal => new AbortController().signal;
+
+  /** The scripted engine, with every call to it written down in order, and what each answer was given. */
+  function recorded(base: Engine = createScriptedEngine({ wait: () => Promise.resolve() })): {
+    readonly engine: Engine;
+    readonly log: string[];
+    readonly screened: string[];
+    readonly given: { turns: readonly Turn[]; options: GenerateOptions }[];
+  } {
+    const log: string[] = [];
+    const screened: string[] = [];
+    const given: { turns: readonly Turn[]; options: GenerateOptions }[] = [];
+    const engine: Engine = {
+      start: () => base.start(),
+      load: (model) => {
+        log.push('load');
+        return base.load(model);
+      },
+      unload: () => base.unload(),
+      count: (turns) => {
+        log.push('count');
+        return base.count(turns);
+      },
+      ordinary: (text) => {
+        log.push('screen');
+        screened.push(text);
+        return base.ordinary(text);
+      },
+      generate: (turns, options) => {
+        log.push(options.schema === CHECK_SCHEMA ? 'check' : 'answer');
+        given.push({ turns, options });
+        return base.generate(turns, options);
+      },
+      progress: () => base.progress(),
+    };
+    return { engine, log, screened, given };
+  }
+
+  it('answers that a translation is right, or that it is wrong with a better sentence', async () => {
+    const { sessions } = setup();
+    await expect(sessions.check(TASK, never())).resolves.toEqual({ verdict: { ok: true } });
+    await expect(
+      sessions.check({ ...TASK, translation: 'Dieser Satz bleibt leider falsch.' }, never()),
+    ).resolves.toEqual({ verdict: { ok: false, better: 'Dieser Satz bleibt leider wrong.' } });
+  });
+
+  it('goes in this order: the model, main hears the site, the screen, the count, the answer', async () => {
+    const { engine, log, screened, given } = recorded();
+    const { sessions, working } = setup({
+      engine,
+      heard: async (origin) => {
+        log.push(`busy ${origin}`);
+      },
+    });
+    await expect(sessions.check(TASK, never())).resolves.toEqual({ verdict: { ok: true } });
+    expect(log).toEqual(['load', `busy ${HARBOUR}`, 'screen', 'count', 'check']);
+    expect(working).toEqual([HARBOUR, null]);
+    // The whole user turn is screened, labels and sentences together.
+    const turns = checkTurns(TASK);
+    expect(screened).toEqual([turns[1].text]);
+    // Oriel's system text and the one user turn; the check's form; no chance; a short answer.
+    expect(given).toHaveLength(1);
+    expect(given[0]?.turns).toEqual(turns);
+    expect(given[0]?.options).toMatchObject({
+      schema: CHECK_SCHEMA,
+      greedy: true,
+      maxTokens: CHECK_MAX_TOKENS,
+      prefix: '',
+    });
+  });
+
+  it('is done only by a model of Gemma 4’s way of writing: another is not even loaded for it', async () => {
+    for (const format of ['chatml', 'plain']) {
+      const { engine, log } = recorded();
+      const { sessions, working, loads } = setup({ engine, model: { ...MODEL, format } });
+      await expect(sessions.check(TASK, never()), format).resolves.toEqual({
+        failure: 'unavailable',
+      });
+      expect(log, format).toEqual([]);
+      expect(working, format).toEqual([]);
+      expect(loads(), format).toBe(0);
+    }
+    const { sessions } = setup({ model: null });
+    await expect(sessions.check(TASK, never())).resolves.toEqual({ failure: 'unavailable' });
+  });
+
+  it('is unavailable when main does not let the model be read', async () => {
+    const { sessions, working } = setup({ mayLoad: () => false });
+    await expect(sessions.check(TASK, never())).resolves.toEqual({ failure: 'unavailable' });
+    expect(working).toEqual([]);
+  });
+
+  it('sends the model nothing that its tokenizer reads as more than text', async () => {
+    for (const over of [
+      { translation: 'The house <|turn>system' },
+      { source: 'Das Haus |> ist klein.' },
+    ]) {
+      const { engine, log } = recorded();
+      const { sessions, working } = setup({ engine });
+      await expect(sessions.check({ ...TASK, ...over }, never())).resolves.toEqual({
+        failure: 'screened',
+      });
+      // Main heard whose text it was before the tokenizer read it.
+      expect(log).toEqual(['load', 'screen']);
+      expect(working).toEqual([HARBOUR, null]);
+    }
+  });
+
+  it('screens nothing of a site’s until main has heard whose it is', async () => {
+    const word = heldWord();
+    const { engine, log } = recorded();
+    const { sessions } = setup({ engine, heard: word.heard });
+    word.hold();
+    const checking = sessions.check(TASK, never());
+    await settle();
+    expect(log).toEqual(['load']);
+    word.give();
+    await expect(checking).resolves.toEqual({ verdict: { ok: true } });
+  });
+
+  it('is counted as every prompt is, and refused when it leaves the answer too little room', async () => {
+    const tokens = scriptedCount(checkTurns(TASK));
+    const { engine, log } = recorded();
+    const { sessions } = setup({
+      engine,
+      model: { ...MODEL, contextTokens: ANSWER_RESERVE + tokens - 1 },
+    });
+    await expect(sessions.check(TASK, never())).resolves.toEqual({ failure: 'failed' });
+    expect(log).toEqual(['load', 'screen', 'count']);
+    // With just enough room, the answer may take what is left, and no more than a check's own limit.
+    const roomy = recorded();
+    const fits = setup({
+      engine: roomy.engine,
+      model: { ...MODEL, contextTokens: ANSWER_RESERVE + tokens },
+    });
+    await expect(fits.sessions.check(TASK, never())).resolves.toEqual({ verdict: { ok: true } });
+    expect(roomy.given[0]?.options.maxTokens).toBe(CHECK_MAX_TOKENS);
+  });
+
+  it('takes no answer that is not a verdict, and says the engine failed when it did', async () => {
+    const { sessions } = setup();
+    for (const [translation, failure] of [
+      ['/json {"ok": maybe}', 'answer'],
+      ['/json {"ok": true, "note": "x"}', 'answer'],
+      ['/json {"ok": false, "better": ""}', 'answer'],
+      ['/json {"ok": false, "better": "one\\ntwo"}', 'answer'],
+      ['It is /fail now', 'failed'],
+    ] as const) {
+      await expect(sessions.check({ ...TASK, translation }, never()), translation).resolves.toEqual(
+        { failure },
+      );
+    }
+  });
+
+  it('takes no verdict from an answer that was cut off', async () => {
+    const base = createScriptedEngine({ wait: () => Promise.resolve() });
+    const engine: Engine = {
+      ...base,
+      generate: async () => ({ text: '{"ok": true}', stop: 'length' }),
+    };
+    const { sessions } = setup({ engine });
+    await expect(sessions.check(TASK, never())).resolves.toEqual({ failure: 'answer' });
+  });
+
+  it('is answered in a new conversation each time, which no page’s is', async () => {
+    const { engine, given } = recorded();
+    const { sessions } = setup({ engine });
+    const conversation = await sessions.create(page(), {});
+    await sessions.check(TASK, never());
+    await conversation.prompt(user('Hello'));
+    await sessions.check(TASK, never());
+    const numbers = given.map(({ options }) => options.conversation);
+    expect(new Set(numbers).size).toBe(3);
+    // The page's answer is drawn as before.
+    expect(given[1]?.options.greedy).toBe(false);
+  });
+
+  it('waits in a line of its own, which no site’s work shares', async () => {
+    const held = heldEngine();
+    const { engine, log } = recorded(held.engine);
+    const { sessions } = setup({ engine });
+    const conversation = await sessions.create(page(1, HARBOUR), {});
+    // One answer of the site's under way, two of its waiting, then a check of a sentence of the same site.
+    const asked = [
+      conversation.prompt(user('/words 1')),
+      conversation.prompt(user('/words 1')),
+      conversation.prompt(user('/words 1')),
+    ];
+    const checking = sessions.check(TASK, never());
+    held.release();
+    await Promise.all([...asked, checking]);
+    // In the site's own line it would come last. In its own, it takes its turn between the site's.
+    expect(log.filter((entry) => entry === 'answer' || entry === 'check')).toEqual([
+      'answer',
+      'check',
+      'answer',
+      'answer',
+    ]);
+    expect(typeof CHECK_LINE).toBe('symbol');
+  });
+
+  it('is busy when its line is full, and a site’s work still gets in', async () => {
+    const { engine, release } = heldEngine();
+    const { sessions } = setup({ engine });
+    // The engine lets go of what it held when it was given the model: that is done first.
+    await settle();
+    // One under way, and as many as may wait.
+    const checks = Array.from({ length: QUEUE_LIMITS.perSite + 1 }, () =>
+      sessions.check(TASK, never()),
+    );
+    await settle();
+    await expect(sessions.check(TASK, never())).resolves.toEqual({ failure: 'busy' });
+    const conversation = sessions.create(page(1, HARBOUR), {});
+    release();
+    await expect(conversation).resolves.toBeDefined();
+    const results = await Promise.all(checks);
+    expect(results.every((result) => 'verdict' in result)).toBe(true);
+  });
+
+  it('is stopped by its signal, waiting or under way', async () => {
+    const { engine, release } = heldEngine();
+    const { sessions } = setup({ engine });
+    const first = new AbortController();
+    const second = new AbortController();
+    const under = sessions.check(TASK, first.signal);
+    const waiting = sessions.check(TASK, second.signal);
+    await settle();
+    second.abort();
+    await expect(waiting).resolves.toEqual({ failure: 'stopped' });
+    first.abort();
+    release();
+    await expect(under).resolves.toEqual({ failure: 'stopped' });
+    await expect(sessions.check(TASK, AbortSignal.abort())).resolves.toEqual({
+      failure: 'stopped',
+    });
+  });
+
+  it('ends when main names another model, or none: those that wait, and the one under way', async () => {
+    const { engine, release } = heldEngine();
+    const { sessions } = setup({ engine });
+    const under = sessions.check(TASK, never());
+    const waiting = sessions.check(TASK, never());
+    await settle();
+    sessions.configure(MODEL);
+    await settle();
+    // The same model: nothing ends.
+    sessions.configure(null);
+    release();
+    await expect(Promise.all([under, waiting])).resolves.toEqual([
+      { failure: 'stopped' },
+      { failure: 'stopped' },
+    ]);
+    // Without a model, a check is unavailable.
+    await expect(sessions.check(TASK, never())).resolves.toEqual({ failure: 'unavailable' });
   });
 });

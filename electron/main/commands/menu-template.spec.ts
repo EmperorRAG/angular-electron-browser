@@ -122,6 +122,33 @@ describe('menuGroups', () => {
     expect(roles).not.toContain('quit');
   });
 
+  it.each(PLATFORMS)(
+    'puts translation in View, between the zoom and full screen, on %s',
+    (platform) => {
+      const view = menuGroups(platform, STATE).find((group) => group.label === 'View');
+      const shown = (view?.entries ?? []).flatMap((entry) =>
+        entry.kind === 'separator'
+          ? ['-']
+          : entry.kind === 'command' && !entry.hidden
+            ? [entry.id]
+            : [],
+      );
+      const at = shown.indexOf('page.translate');
+      expect(shown.slice(at - 2, at + 4)).toEqual([
+        'zoom.reset',
+        '-',
+        'page.translate',
+        'page.showOriginal',
+        '-',
+        'view.fullscreen',
+      ]);
+      const labels = (view?.entries ?? []).flatMap((entry) =>
+        entry.kind === 'command' && entry.id.startsWith('page.') ? [entry.label] : [],
+      );
+      expect(labels).toEqual(['Translate page…', 'Show original']);
+    },
+  );
+
   it('ticks the bookmarks bar item while the bar is shown', () => {
     const item = (shown: boolean): CommandEntry | undefined =>
       menuGroups('mac', { appName: 'Oriel', bookmarksBarShown: shown })
