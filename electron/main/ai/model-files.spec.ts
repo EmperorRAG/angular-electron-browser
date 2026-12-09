@@ -104,6 +104,51 @@ describe('createModelFiles', () => {
     ).toThrow();
     expect(() => createModelFiles({ folder: 'models', model: MODEL, record })).toThrow();
   });
+
+  it('takes a .gguf name alone, unless it is given a rule of another kind of file', () => {
+    const pinned = {
+      id: 'de-en.model',
+      file: 'de-en.model.zst',
+      sizeBytes: 1,
+      sha256: MODEL.sha256,
+    };
+    expect(() => createModelFiles({ folder, model: pinned, record })).toThrow();
+    const isZst = (name: string): boolean => name.endsWith('.zst');
+    expect(createModelFiles({ folder, model: pinned, record, isFileName: isZst }).file).toBe(
+      path.join(folder, 'de-en.model.zst'),
+    );
+    // Whatever the rule takes, a name never leads out of the folder.
+    expect(() =>
+      createModelFiles({
+        folder,
+        model: { ...pinned, file: '../x.zst' },
+        record,
+        isFileName: isZst,
+      }),
+    ).toThrow();
+    expect(() =>
+      createModelFiles({
+        folder,
+        model: { ...pinned, file: 'a/x.zst' },
+        record,
+        isFileName: isZst,
+      }),
+    ).toThrow();
+  });
+
+  it('records what was hashed in the record it is given, and leaves the document ai alone', async () => {
+    const kept: unknown[] = [];
+    const own = {
+      holds: () => false,
+      keep: (checked: unknown) => void kept.push(checked),
+      forget: () => undefined,
+    };
+    const elsewhere = createModelFiles({ folder, model: MODEL, record: own });
+    put(part(), BYTES);
+    expect(await elsewhere.finish(live())).toBe(true);
+    expect(kept).toEqual([expect.objectContaining({ sha256: MODEL.sha256, size: BYTES.length })]);
+    expect(record.read()).toBeUndefined();
+  });
 });
 
 describe('look', () => {

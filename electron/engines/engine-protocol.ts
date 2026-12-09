@@ -20,6 +20,13 @@ export const ENGINE_BATCH_MS = 60_000;
 /** An engine view that has had nothing to do for this long is ended. */
 export const ENGINE_IDLE_MS = 5 * 60_000;
 
+/**
+ * How the port reaches the page. Main posts it to the view on this channel. The preload passes it on to
+ * the page as a window message whose data is this same text, and the page takes that message's first
+ * port. A preload may import nothing of Oriel's but the contract, so it holds this text a second time.
+ */
+export const ENGINE_PORT_CHANNEL = 'engine:port';
+
 /** A pair's name in the messages: `de-en`. */
 export const pairOf = (from: string, to: string): string => `${from}-${to}`;
 
