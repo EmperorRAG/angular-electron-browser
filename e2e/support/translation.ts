@@ -6,7 +6,7 @@ import {
   type TabTranslation,
   type TranslationPhase,
 } from '@oriel/contract';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { PairSpec, PinnedPart } from '../../electron/main/translation/types';
 import { expect, invoke, pageByUrl, SITE, slice, UI } from './app';
@@ -80,11 +80,13 @@ const KINDS = ['model', 'lex', 'vocab'] as const;
 
 /**
  * Writes the tests' catalogue of languages into the profile, German and Japanese into English, each file pinned
- * to the fixture's bytes, packed and unpacked, and fetched from run `run`. Returns the environment that names it.
+ * to the fixture's bytes, packed and unpacked, and fetched from run `run`, or from the run `runs` names for its
+ * language. Returns the environment that names it.
  */
 export async function languageCatalogueFor(
   profile: string,
   run: string,
+  runs: Readonly<Record<string, string>> = {},
 ): Promise<Record<string, string>> {
   const info = await packInfo();
   const pair = (from: string): PairSpec => ({
@@ -99,7 +101,7 @@ export async function languageCatalogueFor(
       return {
         kind,
         id,
-        url: `${SITE}/packs/${run}/${id}.zst`,
+        url: `${SITE}/packs/${runs[from] ?? run}/${id}.zst`,
         sizeBytes: pin.sizeBytes,
         sha256: pin.sha256,
         rawBytes: pin.rawBytes,
@@ -130,6 +132,12 @@ export const packsAskedFor = async (run: string): Promise<string[]> =>
 /** Where the browser keeps language files in a test's profile (`ORIEL_USER_DATA_DIR` is `<profile>/data`). */
 export const languagesFolder = (profile: string): string =>
   path.join(profile, 'data', 'oriel', 'translation');
+
+/** The document `translation.json` of a test's profile as it is on disk, or `null` while there is none. */
+export function translationDocumentOf(profile: string): string | null {
+  const file = path.join(profile, 'data', 'oriel', 'translation.json');
+  return existsSync(file) ? readFileSync(file, 'utf8') : null;
+}
 
 /** The packed language files on the disk, in order of name. */
 export function packedFilesOf(profile: string): string[] {
@@ -238,18 +246,31 @@ export async function openInNewTab(app: ElectronApplication, ui: Page, url: stri
 export const languageRow = (section: Locator, name: string): Locator =>
   section.getByRole('list', { name: 'Languages' }).getByRole('listitem').filter({ hasText: name });
 
-/** Opens a private window and returns its window UI, once it has rendered. */
-export async function openPrivateWindow(app: ElectronApplication, ui: Page): Promise<Page> {
-  await invoke(ui, 'command:run', { id: 'window.newPrivate' });
+/** Opens a window of the kind `command` opens, from the window of `ui`, and returns its UI once its tabs show. */
+async function openWindow(
+  app: ElectronApplication,
+  ui: Page,
+  command: 'window.new' | 'window.newPrivate',
+): Promise<Page> {
   const windowUis = (): Page[] => app.windows().filter((each) => UI.test(each.url()));
-  await expect.poll(() => windowUis().length).toBe(2);
-  const privateUi = windowUis().find((each) => each !== ui);
-  if (!privateUi) {
-    throw new Error('The private window did not open.');
+  const before = windowUis();
+  await invoke(ui, 'command:run', { id: command });
+  await expect.poll(() => windowUis().length).toBe(before.length + 1);
+  const opened = windowUis().find((each) => !before.includes(each));
+  if (!opened) {
+    throw new Error('The window did not open.');
   }
-  await privateUi.waitForSelector('ori-root [role="tab"]');
-  return privateUi;
+  await opened.waitForSelector('ori-root [role="tab"]');
+  return opened;
 }
+
+/** Opens a private window from the window of `ui`, and returns its UI once its tabs show. */
+export const openPrivateWindow = (app: ElectronApplication, ui: Page): Promise<Page> =>
+  openWindow(app, ui, 'window.newPrivate');
+
+/** Opens another ordinary window from the window of `ui`, and returns its UI once its tabs show. */
+export const openOtherWindow = (app: ElectronApplication, ui: Page): Promise<Page> =>
+  openWindow(app, ui, 'window.new');
 
 // -------------------------------------------------------------------------------------------------------------
 // The page.
@@ -393,4 +414,82 @@ export async function watchEngine(
     [ENGINE.source, STATE_NOTE, SAY_STATES] as const,
   );
   return () => app.evaluate(() => [...((globalThis as Watched).orielEngineStates ?? [])]);
+}
+
+/** The id of the engine view's web contents, or `null` while none runs. */
+export function engineContentsId(app: ElectronApplication): Promise<number | null> {
+  return app.evaluate(
+    ({ webContents }, pattern) =>
+      webContents
+        .getAllWebContents()
+        .find((each) => !each.isDestroyed() && new RegExp(pattern).test(each.getURL()))?.id ?? null,
+    ENGINE.source,
+  );
+}
+
+/** Runs `code` in the engine view's page, from main, and answers what it gives. */
+export function inEngine(app: ElectronApplication, code: string): Promise<unknown> {
+  return app.evaluate(
+    async ({ webContents }, [pattern, script]) => {
+      const engine = webContents
+        .getAllWebContents()
+        .find((each) => !each.isDestroyed() && new RegExp(pattern).test(each.getURL()));
+      if (!engine) {
+        throw new Error('No engine view runs.');
+      }
+      return (await engine.executeJavaScript(script)) as unknown;
+    },
+    [ENGINE.source, code] as const,
+  );
+}
+
+/** The engine view's web preferences, as main reports them. */
+export interface EnginePreferences {
+  readonly sandbox: unknown;
+  readonly contextIsolation: unknown;
+  readonly nodeIntegration: unknown;
+}
+
+/**
+ * The web preferences main holds for the engine view's web contents (Electron's `getLastWebPreferences`, which
+ * its types leave out), or `null` while no view runs.
+ */
+export function enginePreferences(app: ElectronApplication): Promise<EnginePreferences | null> {
+  return app.evaluate(({ webContents }, pattern) => {
+    const engine = webContents
+      .getAllWebContents()
+      .find((each) => !each.isDestroyed() && new RegExp(pattern).test(each.getURL()));
+    if (!engine) {
+      return null;
+    }
+    const read = (engine as unknown as { getLastWebPreferences?: () => Record<string, unknown> })
+      .getLastWebPreferences;
+    if (typeof read !== 'function') {
+      throw new Error('This Electron reports no web preferences.');
+    }
+    const all = read.call(engine);
+    return {
+      sandbox: all['sandbox'],
+      contextIsolation: all['contextIsolation'],
+      nodeIntegration: all['nodeIntegration'],
+    };
+  }, ENGINE.source);
+}
+
+/**
+ * Has V8 in the main process collect all its garbage at once, as it does by itself after a large allocation.
+ * An unpackaged Oriel's main process is a CommonJS module, so its `require` is there; the flag that exposes
+ * `gc` is set at run time, and the app needs no switch of its own.
+ */
+export async function collectGarbage(app: ElectronApplication): Promise<void> {
+  await app.evaluate(() => {
+    const main = process.mainModule;
+    if (!main) {
+      throw new Error('The main process has no CommonJS module to require from.');
+    }
+    const v8 = main.require('v8') as typeof import('node:v8');
+    const vm = main.require('vm') as typeof import('node:vm');
+    v8.setFlagsFromString('--expose-gc');
+    (vm.runInNewContext('gc') as () => void)();
+  });
 }

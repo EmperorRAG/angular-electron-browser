@@ -139,7 +139,9 @@ test.describe("the model's check of a translation", () => {
     const page = await translated(app, ui, TRANSLATE.checkMarker);
     // The other doubtful sentence of the page is corrected: the check ran.
     await expect(page.locator('#wrong')).toHaveText(CORRECTED, FETCH);
-    await expect(page.locator('#marker')).toHaveText('Dieser Satz <|turn> bleibt leider falsch.');
+    await expect(page.locator('#marker')).toHaveText(
+      'Dieser Satz <|channel> bleibt leider falsch.',
+    );
   });
 
   test('with either switch off, no sentence goes to the model', async ({ app, ui }) => {
