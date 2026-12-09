@@ -46,6 +46,8 @@ describe('commandKeys', () => {
     for (const platform of PLATFORMS) {
       expect(commandKeys('tab.duplicate', platform)).toBe('');
       expect(commandKeys('nav.stop', platform)).toBe('');
+      expect(commandKeys('page.translate', platform)).toBe('');
+      expect(commandKeys('page.showOriginal', platform)).toBe('');
     }
   });
 
@@ -88,6 +90,17 @@ describe('the command table', () => {
       expect(spec.label.trim(), id).not.toBe('');
       expect(['main', 'ui'], id).toContain(spec.handler);
     }
+  });
+
+  it('has the window UI open the translation popup, and main put the original back', () => {
+    const translate: CommandSpec = commandSpec('page.translate');
+    expect(translate.label).toBe('Translate page…');
+    expect(translate.handler).toBe('ui');
+    expect(translate.reserved).toBeUndefined();
+    const original: CommandSpec = commandSpec('page.showOriginal');
+    expect(original.label).toBe('Show original');
+    expect(original.handler).toBe('main');
+    expect(original.reserved).toBeUndefined();
   });
 
   it('lists the commands that go to a tab by its place, first to eighth', () => {
