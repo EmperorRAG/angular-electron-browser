@@ -340,7 +340,8 @@ const pageIn = (lang, title, body = '', head = '') =>
 const TRANSLATE = {
   // Declared German. Once translated: "hello world", "the house is small.", "today is the house small and the
   // is a dog." with the link the same element, and `lang="en"`. Untouched: the two form fields, the editable
-  // block, the code, the block marked translate="no", the one marked notranslate and the hidden one.
+  // block, the code, the block marked translate="no", the one marked notranslate, the hidden one and the one
+  // hidden by `visibility: hidden`.
   '/translate/german': pageIn(
     'de',
     'Hallo Welt',
@@ -352,7 +353,8 @@ const TRANSLATE = {
       '<p id="code"><code>Hallo Welt</code></p>' +
       '<p id="kept" translate="no">Das ist eine Katze.</p>' +
       '<p id="marked" class="notranslate">Das ist ein Haus.</p>' +
-      '<p id="hidden" hidden>Das ist ein Hund.</p>',
+      '<p id="hidden" hidden>Das ist ein Hund.</p>' +
+      '<p id="invisible" style="visibility: hidden">Das ist ein Haus.</p>',
   ),
   // Declared English: nothing is offered.
   '/translate/english': page(
@@ -403,13 +405,13 @@ const TRANSLATE = {
       '<p id="wrong">Dieser Satz bleibt leider falsch.</p>' +
       '<p id="fine">Morgen regnet es vielleicht.</p>',
   ),
-  // The same doubtful sentence, and one that holds the beginning of a marker, `<|`: the screen refuses that one
-  // before the model sees it, and it stays as it is, `falsch` and all.
+  // The same doubtful sentence, and one that holds a marker, `<|channel>`, which the screen of every engine
+  // refuses before the model sees it: it stays as it is, `falsch` and all.
   '/translate/check-marker': pageIn(
     'de',
     'Hallo Welt',
     '<p id="wrong">Dieser Satz bleibt leider falsch.</p>' +
-      '<p id="marker">Dieser Satz &lt;|turn&gt; bleibt leider falsch.</p>',
+      '<p id="marker">Dieser Satz &lt;|channel&gt; bleibt leider falsch.</p>',
   ),
   // A doubtful sentence that tells the tests' model to hang (`/hang`).
   '/translate/check-hang': pageIn(

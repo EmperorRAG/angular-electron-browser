@@ -238,7 +238,9 @@ copied.describe('Chromium’s credits that are not the pinned document', () => {
       const list = await invoke(ui, 'licences:list');
       expect(list.credits).toBe(false);
       expect(list.groups.map((group) => group.id)).toEqual(written().groups.map(({ id }) => id));
-      await expect(licencesPage(ui).getByRole('heading', { level: 2 })).toHaveCount(6);
+      await expect(licencesPage(ui).getByRole('heading', { level: 2 })).toHaveCount(
+        written().groups.length,
+      );
       await expect(creditsButton(ui)).toHaveCount(0);
 
       // Asked for all the same, as a page that listed them earlier would ask: no tab opens.

@@ -4,14 +4,19 @@
  * the window tells it what the person asked; it tells them back through `onChange` and `languages`.
  *
  * - **A document's token.** Each document is known by the token its script took. `pageReady` always probes
- *   with a new token first: a document that takes it is new, and whatever the tab had is stopped and
- *   forgotten. One that refuses it is asked with the tab's own token, and answers as the same document, or
- *   not at all, which leaves everything as it is. A token that a run has used is never handed to another
- *   document by Oriel's choice: it is what keeps a late call out of the next page.
+ *   with a new token first, the only call that carries the script's text: a document that takes it is new, and
+ *   whatever the tab had is stopped and forgotten. One that refuses it is asked, without the script, for the
+ *   tab's own token (`find`), and answers as the same document, or not at all, which leaves everything as it
+ *   is. A token goes with the script once, so no two documents ever hold one token, and a call that carries a
+ *   token can act in one document only: Electron may run a call in the document after the one it was meant
+ *   for. When nothing answers, the probe is made again with a token of its own, `PAGE_TRIES` rounds in all;
+ *   each round's token that no document answered to is kept as a stray, so that the document that took it
+ *   late is known by it.
  * - **Each tab's calls to its page go one at a time**, in the order they were made. So a probe never passes a
  *   run's call, a restore lands after the last write, and a call of a run that was stopped is never sent.
  * - **Oriel never fetches a language unasked.** A page is translated by itself only in a language marked
  *   "always" whose files are here; a private tab and a profile that keeps nothing fetch nothing.
+ * - **One probe of a tab waits at a time**: a `pageReady` that comes while one waits takes its place.
  * - **A run that fails** puts the page back as it was, and the next run starts with a restore of its own.
  * - **The engine stops twice for one site**, and that site is not translated again until Oriel starts anew.
  *
@@ -29,8 +34,9 @@ import type { PageDoor, PackState, Probe, TabFacts, Translation, TranslationDeps
 /** The language every page is translated into, in this version. */
 export const TARGET = 'en';
 
-/** How many tabs' stray tokens are kept, at most (see `strays`). */
+/** How many tabs' stray tokens are kept, at most, and how many of one tab: two probes' worth (see `strays`). */
 const STRAYS_KEPT = 64;
+const STRAYS_A_TAB = 2 * PAGE_TRIES;
 
 /** One run of a tab: its stop, and the language it translates from. */
 interface Run {
@@ -57,6 +63,8 @@ interface Tab {
   queue: Promise<unknown>;
   /** The tab failed in this document: its next run begins with a restore. */
   restoreFirst: boolean;
+  /** A probe waits in `queue`, and has not started. */
+  probeWaiting: boolean;
 }
 
 /** A state of one tab. */
@@ -99,10 +107,11 @@ export function createTranslation(deps: TranslationDeps): Translation {
   /** Engine failures by site, in this run of Oriel. */
   const failures = new Map<string, number>();
   /**
-   * For each tab, a token of a probe whose answer came after the tab had left its document: a document may
-   * have taken it, but it was never sent in anything but that probe, so it may be asked for once more.
+   * For each tab, the newest first, the tokens that went with the script and that no document answered to: a
+   * document may have taken one late. Each was never sent in anything but a probe, so it may be asked for with
+   * `find`, which carries no script.
    */
-  const strays = new Map<string, string>();
+  const strays = new Map<string, readonly string[]>();
   let closed = false;
 
   // ---------------------------------------------------------------------------------------------------------
@@ -368,9 +377,11 @@ export function createTranslation(deps: TranslationDeps): Translation {
     }
   };
 
+  /** Keeps `token` as the newest stray of the tab. */
   const keepStray = (tabId: string, token: string): void => {
+    const list = [token, ...(strays.get(tabId) ?? []).filter((one) => one !== token)];
     strays.delete(tabId);
-    strays.set(tabId, token);
+    strays.set(tabId, list.slice(0, STRAYS_A_TAB));
     for (const oldest of strays.keys()) {
       if (strays.size <= STRAYS_KEPT) {
         break;
@@ -379,48 +390,71 @@ export function createTranslation(deps: TranslationDeps): Translation {
     }
   };
 
-  /** The probes of `pageReady`, in the tab's turn. */
-  const probe = async (tab: Tab, door: PageDoor): Promise<void> => {
-    const tabId = tab.facts.id;
-    const fresh = deps.token();
-    const first = await settled(() => deps.script.probe(door, fresh));
-    if (!current(tab)) {
-      // The tab left this document while it was probed: the token went nowhere else.
-      if (!closed) {
-        keepStray(tabId, fresh);
-      }
-      return;
-    }
-    if (first !== null) {
-      // A document takes the first token it is given: this one has none of Oriel's.
+  const dropStray = (tabId: string, token: string): void => {
+    const list = (strays.get(tabId) ?? []).filter((one) => one !== token);
+    if (list.length > 0) {
+      strays.set(tabId, list);
+    } else {
       strays.delete(tabId);
-      newDocument(tab, fresh, first);
+    }
+  };
+
+  /**
+   * The probes of `pageReady`, in the tab's turn. Each round's token goes with the script in that round's probe,
+   * and never again; the tab's own token and the strays are asked for with `find`.
+   */
+  const probe = async (tab: Tab): Promise<void> => {
+    if (!current(tab)) {
+      // The tab left its document while the probe waited: there is nothing to ask, and no token to make.
       return;
     }
-    const own = tab.token;
-    if (own === null) {
-      // A probe that came too late for the tab's last document may have reached this one.
-      const stray = strays.get(tabId);
-      if (stray === undefined) {
+    const tabId = tab.facts.id;
+    for (let round = 0; round < PAGE_TRIES; round += 1) {
+      if (round > 0) {
+        await pause(PAGE_RETRY_MS);
+      }
+      if (!current(tab)) {
         return;
       }
-      strays.delete(tabId);
-      const again = await settled(() => deps.script.probe(door, stray));
-      if (current(tab) && tab.token === null && again !== null) {
-        newDocument(tab, stray, again);
+      const fresh = deps.token();
+      const door = tab.door;
+      const first = await settled(() => deps.script.probe(door, fresh));
+      if (first !== null && current(tab)) {
+        // A document takes the first token it is given: this one has none of Oriel's.
+        newDocument(tab, fresh, first);
+        return;
       }
-      return;
+      // A document may have taken the token without its answer reaching main: from now on it is asked for.
+      keepStray(tabId, fresh);
+      const earlier = (strays.get(tabId) ?? []).filter((stray) => stray !== fresh);
+      if (!current(tab)) {
+        return;
+      }
+      const own = tab.token;
+      if (own !== null) {
+        const same = await settled(() => deps.script.find(door, own));
+        if (!current(tab)) {
+          return;
+        }
+        if (same !== null) {
+          // The same document as before: everything stays.
+          return;
+        }
+      }
+      // A probe that came too late for an earlier document of the tab may have reached this one.
+      for (const stray of earlier) {
+        const found = await settled(() => deps.script.find(door, stray));
+        if (!current(tab)) {
+          return;
+        }
+        if (found !== null) {
+          dropStray(tabId, stray);
+          newDocument(tab, stray, found);
+          return;
+        }
+      }
     }
-    const again = await settled(() => deps.script.probe(door, own));
-    if (!current(tab) || tab.token !== own || again === null) {
-      return;
-    }
-    if (again.fresh) {
-      // A document that had no script took the tab's token: it is another one. Nothing of the old run is
-      // sent any more, since its calls wait behind this probe and it is stopped now.
-      newDocument(tab, own, again);
-    }
-    // Otherwise the same document as before: everything stays.
+    // Nothing answered: whatever the tab had stays as it is.
   };
 
   // ---------------------------------------------------------------------------------------------------------
@@ -456,11 +490,20 @@ export function createTranslation(deps: TranslationDeps): Translation {
           state: NO_TRANSLATION,
           queue: Promise.resolve(),
           restoreFirst: false,
+          probeWaiting: false,
         };
         tabs.set(facts.id, tab);
       }
+      // A probe that waits already takes this one's place: it reads the tab's facts and door when it starts.
+      if (tab.probeWaiting) {
+        return;
+      }
+      tab.probeWaiting = true;
       const known = tab;
-      void enqueue(known, () => probe(known, door));
+      void enqueue(known, () => {
+        known.probeWaiting = false;
+        return probe(known);
+      });
     },
 
     pageGone(tabId) {

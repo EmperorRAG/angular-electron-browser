@@ -127,73 +127,137 @@ const collected = (units: readonly Unit[], done = false, partial = false): Colle
   partial,
 });
 
+/** How long main waits for a page call in the fake: the fake clock runs it when it is told to. */
+const CALL_MS = 5_000;
+
+type CallName = 'probe' | 'find' | 'collect' | 'apply' | 'restore';
+
 /**
- * The page script over documents that keep the first token they are given, as the real one does. Each call is
- * written down, with its token, and may be held.
+ * The page script over documents that keep the first token they are given, as the real one does: `probe`
+ * carries the script, and gives a document without one the token; `find` carries none, and answers only a
+ * document that holds the token. Each call is written down, with its token, and may be held. While `hold` is
+ * on, a call does what Electron does with a call while the main frame loads: main hears nothing back, and
+ * `null` after the call's time, and the call runs later, at `release`, in whatever document the frame shows
+ * then.
  */
-function fakeScript() {
+function fakeScript(timers: Timers) {
   const documents = new Map<PageDoor, FakeDocument>();
   const log: string[] = [];
   const writes: { readonly token: string; readonly writes: readonly Write[] }[] = [];
-  const holds: Partial<Record<'probe' | 'collect' | 'apply' | 'restore', Promise<unknown>>> = {};
-  /** Probes that answer null whatever the document holds. */
+  const holds: Partial<Record<CallName, Promise<unknown>>> = {};
+  const held: (() => void)[] = [];
+  /** The calls that are held: none, or those named. */
+  let holding: ReadonlySet<CallName> = new Set();
+  /** Probes and finds that answer null whatever the document holds. */
   let probesFail = 0;
+  /** Probes that give the document the token and still answer null, as one whose answer came too late. */
+  let probesLate = 0;
+  /** Told of each call that was answered, after it was. */
+  let answered: (line: string) => void = () => undefined;
 
-  const pass = async (name: keyof typeof holds): Promise<void> => {
+  const call = async <T>(name: CallName, line: string, work: () => T, late: T): Promise<T> => {
+    log.push(line);
+    if (holding.has(name)) {
+      return new Promise<T>((resolve) => {
+        timers.setTimeout(() => {
+          resolve(late);
+        }, CALL_MS);
+        held.push(() => {
+          resolve(work());
+        });
+      });
+    }
     await Promise.resolve();
     await holds[name];
+    const value = work();
+    answered(line);
+    return value;
   };
   const owner = (door: PageDoor, token: string): FakeDocument | null => {
     const document = documents.get(door);
     return document?.token === token ? document : null;
   };
+  const failing = (): boolean => {
+    if (probesFail <= 0) return false;
+    probesFail -= 1;
+    return true;
+  };
 
   const script: PageScript = {
-    async probe(door, token) {
-      log.push(`probe ${token}`);
-      await pass('probe');
-      const document = documents.get(door);
-      if (!document || probesFail > 0) {
-        probesFail = Math.max(0, probesFail - 1);
-        return null;
-      }
-      const { lang, sample } = document;
-      if (document.token === null) {
-        document.token = token;
-        return { fresh: true, lang, sample };
-      }
-      return document.token === token ? { fresh: false, lang, sample } : null;
-    },
-    async collect(door, token) {
-      log.push(`collect ${token}`);
-      await pass('collect');
-      const document = owner(door, token);
-      if (!document) return null;
-      if (document.at >= document.collects.length) return collected([], true);
-      document.at += 1;
-      return document.collects[document.at - 1] ?? null;
-    },
-    async apply(door, token, these) {
-      log.push(`apply ${token}`);
+    probe: (door, token) =>
+      call(
+        'probe',
+        `probe ${token}`,
+        () => {
+          const document = documents.get(door);
+          if (!document || failing()) return null;
+          const { lang, sample } = document;
+          if (document.token === null) {
+            document.token = token;
+            if (probesLate > 0) {
+              probesLate -= 1;
+              return null;
+            }
+            return { fresh: true, lang, sample };
+          }
+          return document.token === token ? { fresh: false, lang, sample } : null;
+        },
+        null,
+      ),
+    find: (door, token) =>
+      call(
+        'find',
+        `find ${token}`,
+        () => {
+          const document = owner(door, token);
+          if (!document || failing()) return null;
+          return { fresh: false, lang: document.lang, sample: document.sample };
+        },
+        null,
+      ),
+    collect: (door, token) =>
+      call(
+        'collect',
+        `collect ${token}`,
+        () => {
+          const document = owner(door, token);
+          if (!document) return null;
+          if (document.at >= document.collects.length) return collected([], true);
+          document.at += 1;
+          return document.collects[document.at - 1] ?? null;
+        },
+        null,
+      ),
+    apply: (door, token, these) => {
       writes.push({ token, writes: these });
-      await pass('apply');
-      const document = owner(door, token);
-      if (!document) return null;
-      document.written.push(...these);
-      return { written: these.length, lost: 0 };
+      return call(
+        'apply',
+        `apply ${token}`,
+        () => {
+          const document = owner(door, token);
+          if (!document) return null;
+          document.written.push(...these);
+          return { written: these.length, lost: 0 };
+        },
+        null,
+      );
     },
-    async restore(door, token) {
-      log.push(`restore ${token}`);
-      await pass('restore');
-      const document = owner(door, token);
-      if (!document) return false;
-      if (document.restoresFail > 0) {
-        document.restoresFail -= 1;
-        return false;
-      }
-      document.at = 0;
-      return true;
-    },
+    restore: (door, token) =>
+      call(
+        'restore',
+        `restore ${token}`,
+        () => {
+          const document = owner(door, token);
+          if (!document) return false;
+          if (document.restoresFail > 0) {
+            document.restoresFail -= 1;
+            return false;
+          }
+          document.at = 0;
+          return true;
+        },
+        false,
+      ),
   };
   return {
     script,
@@ -202,6 +266,26 @@ function fakeScript() {
     holds,
     failProbes: (count: number) => {
       probesFail = count;
+    },
+    lateProbes: (count: number) => {
+      probesLate = count;
+    },
+    onAnswered: (listener: (line: string) => void) => {
+      answered = listener;
+    },
+    hold: (
+      on: boolean,
+      only: readonly CallName[] = ['probe', 'find', 'collect', 'apply', 'restore'],
+    ) => {
+      holding = new Set(on ? only : []);
+    },
+    /** The frame has stopped loading: what was held runs now, in order, in the document the frame shows. */
+    release: () => {
+      for (const run of held.splice(0)) run();
+    },
+    /** The tab's frame shows a document it showed before, as it was left (the back-forward cache, say). */
+    put: (door: PageDoor, document: FakeDocument) => {
+      documents.set(door, document);
     },
     /** The tab's frame shows a new document. */
     show(door: PageDoor, document: FakeShown = {}): FakeDocument {
@@ -300,7 +384,7 @@ function setup(options: Options = {}) {
     options.packs ?? [pack('de', READY), pack('ja', ABSENT)],
     options.writable ?? true,
   );
-  const script = fakeScript();
+  const script = fakeScript(clock.timers);
   const engine = fakeEngine();
   const settings = { offer: options.offer ?? true, check: options.checkOn ?? false };
   let always: readonly string[] = options.always ?? [];
@@ -361,6 +445,7 @@ function setup(options: Options = {}) {
     settings,
     clock,
     changes,
+    tokensMade: () => tokens,
     always: () => always,
     open,
     state,
@@ -455,7 +540,7 @@ describe('a document’s token', () => {
       'probe t1',
       'collect t1',
       'probe t2',
-      'probe t1',
+      'find t1',
       'apply t1',
       'collect t1',
       'apply t1',
@@ -482,24 +567,277 @@ describe('a document’s token', () => {
     expect(t.state(tab.id)).toEqual(NO_TRANSLATION);
   });
 
-  it('is not asked a second time while the tab has none', async () => {
+  it('is made again, each round with a token of its own, while no document answers: three rounds, a pause apart', async () => {
     const t = setup();
     t.script.failProbes(1);
     const tab = await t.open();
+    // The pause before the next round.
     expect(t.script.log).toEqual(['probe t1']);
     expect(t.state(tab.id)).toEqual(NO_TRANSLATION);
-    t.translation.translate(tab.id, 'de');
     await t.drain();
-    expect(t.script.log).toEqual(['probe t1']);
+    expect(t.script.log).toEqual(['probe t1', 'probe t2']);
+    expect(t.state(tab.id)).toEqual(offered('de'));
+
+    const never = setup();
+    never.script.failProbes(1_000);
+    const other = await never.open();
+    await never.drain();
+    // Each round's token is asked for, without the script, in the rounds after it.
+    expect(never.script.log).toEqual([
+      ...['probe t1'],
+      ...['probe t2', 'find t1'],
+      ...['probe t3', 'find t2', 'find t1'],
+    ]);
+    expect(never.state(other.id)).toEqual(NO_TRANSLATION);
   });
 
-  it('leaves everything as it is when neither token is answered', async () => {
+  it('goes with the script once: two documents never hold one token', async () => {
+    const t = setup();
+    const door: PageDoor = { run: () => Promise.resolve(null) };
+    const facts: TabFacts = {
+      id: 'tab',
+      url: 'https://example.de/',
+      private: false,
+      webContentsId: 1,
+    };
+    const first = t.script.show(door);
+    // Round 1's probe runs in the first document, and its answer is lost. Then the next document loads, and
+    // Electron holds every call of round 2 and after, and runs them in that document.
+    t.script.lateProbes(1);
+    t.script.onAnswered((line) => {
+      if (line === 'probe t1') t.script.hold(true);
+    });
+    t.translation.pageReady(facts, door);
+    await t.drain();
+    t.script.onAnswered(() => undefined);
+    const second = t.script.show(door);
+    t.script.hold(false);
+    t.script.release();
+    expect(first.token).toBe('t1');
+    expect(second.token).toBe('t2');
+    // Main knows the second document by round 2's token.
+    t.translation.pageGone('tab');
+    t.translation.pageReady(facts, door);
+    await t.drain();
+    expect(t.state('tab')).toEqual(offered('de'));
+    const gate = held<undefined>();
+    t.script.holds.apply = gate.promise;
+    t.translation.translate('tab', 'de');
+    await settle();
+    expect(t.script.log.at(-1)).toBe('apply t2');
+    // The tab is in the first document again, and the second one's write arrives there: it does nothing.
+    t.script.put(door, first);
+    gate.release(undefined);
+    t.script.holds.apply = undefined;
+    await t.drain();
+    expect(first.written).toEqual([]);
+    // The first document is known by round 1's token, as a stray.
+    t.translation.pageGone('tab');
+    const before = t.script.log.length;
+    t.translation.pageReady(facts, door);
+    await t.drain();
+    expect(t.script.log.slice(before)).toContain('find t1');
+    expect(t.state('tab')).toEqual(offered('de'));
+    t.translation.translate('tab', 'de');
+    await t.drain();
+    expect(t.script.log.slice(-2)).toEqual(['collect t1', 'apply t1']);
+    expect(first.written).not.toEqual([]);
+  });
+
+  it('taken by a document whose answer comes too late is known by the next round', async () => {
+    const t = setup();
+    t.script.lateProbes(1);
+    const tab = await t.open();
+    await t.drain();
+    expect(t.script.log).toEqual(['probe t1', 'probe t2', 'find t1']);
+    expect(t.state(tab.id)).toEqual(offered('de'));
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.state(tab.id).phase).toBe('translated');
+    expect(t.script.log).toContain('collect t1');
+  });
+
+  it('that no document answered is asked for, without the script, by the next probe', async () => {
+    const t = setup();
+    t.script.failProbes(10);
+    const tab = await t.open();
+    await t.drain();
+    // The document took the last round's token, and its answer was lost.
+    t.script.failProbes(0);
+    t.script.show(tab.door, { token: 't3' });
+    let before = t.script.log.length;
+    t.translation.pageReady(tab.facts, tab.door);
+    await t.drain();
+    expect(t.script.log.slice(before)).toEqual(['probe t4', 'find t3']);
+    expect(t.state(tab.id)).toEqual(offered('de'));
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.script.log.slice(-2)).toEqual(['collect t3', 'apply t3']);
+    // The token it is known by is no stray any more; the probe's own, which it refused, is one.
+    t.script.show(tab.door, { lang: 'en' });
+    t.script.failProbes(1);
+    before = t.script.log.length;
+    t.translation.pageReady(tab.facts, tab.door);
+    await t.drain();
+    expect(t.script.log.slice(before)).toEqual([
+      ...['probe t5', 'find t3', 'find t4', 'find t2', 'find t1'],
+      ...['probe t6'],
+    ]);
+    expect(t.state(tab.id)).toEqual(NO_TRANSLATION);
+  });
+
+  it('that went to the same document and timed out is kept: the next document may have taken it', async () => {
     const t = setup();
     const tab = await t.open();
-    t.script.failProbes(2);
+    // The new token's probe is held, and main stops waiting for it; the tab's own is found.
+    t.script.hold(true, ['probe']);
     t.translation.pageReady(tab.facts, tab.door);
+    await t.drain();
+    expect(t.script.log).toEqual(['probe t1', 'probe t2', 'find t1']);
+    expect(t.state(tab.id)).toEqual(offered('de'));
+    // The probe runs in the next document.
+    const next = t.script.show(tab.door);
+    t.script.hold(false);
+    t.script.release();
+    expect(next.token).toBe('t2');
+    t.translation.pageGone(tab.id);
+    t.translation.pageReady(tab.facts, tab.door);
+    await t.drain();
+    expect(t.script.log.slice(-2)).toEqual(['probe t3', 'find t2']);
+    expect(t.state(tab.id)).toEqual(offered('de'));
+  });
+
+  it(`that went nowhere is kept, the ${2 * PAGE_TRIES} newest of a tab: two probes’ worth`, async () => {
+    const t = setup();
+    t.script.failProbes(1_000);
+    const tab = await t.open();
+    t.translation.pageReady(tab.facts, tab.door);
+    await t.drain();
+    t.script.failProbes(0);
+    // Six strays: t1 to t6. A document that took t1 is not asked for it once the next round's token is kept.
+    const oldest = t.script.show(tab.door, { token: 't1' });
+    const before = t.script.log.length;
+    t.translation.pageReady(tab.facts, tab.door);
+    await t.drain();
+    expect(t.script.log.slice(before).filter((line) => line.startsWith('find'))).toEqual([
+      ...['find t6', 'find t5', 'find t4', 'find t3', 'find t2'],
+      ...['find t7', 'find t6', 'find t5', 'find t4', 'find t3'],
+      ...['find t8', 'find t7', 'find t6', 'find t5', 'find t4'],
+    ]);
+    expect(oldest.token).toBe('t1');
+    expect(t.state(tab.id)).toEqual(NO_TRANSLATION);
+    // One that took the sixth newest is found: t5, once the next probe's token is kept.
+    t.script.show(tab.door, { token: 't5' });
+    t.translation.pageReady(tab.facts, tab.door);
+    await t.drain();
+    expect(t.state(tab.id)).toEqual(offered('de'));
+  });
+
+  it('that went nowhere is kept for the 64 tabs that had one last', async () => {
+    const t = setup();
+    t.script.failProbes(1_000);
+    const tabs = [];
+    for (let i = 0; i < 64; i += 1) {
+      tabs.push(await t.open());
+      await t.drain();
+    }
+    const [first, second, third] = tabs;
+    if (!first || !second || !third) throw new Error('no tabs');
+    // Each tab kept its probe's three tokens. The first tab has strays again (t193 to t195), and a 65th tab its
+    // own (t196 to t198): the second tab's go.
+    t.translation.pageReady(first.facts, first.door);
+    await t.drain();
+    await t.open();
+    await t.drain();
+    t.script.failProbes(0);
+    // The second tab last: its new stray makes a tab's go again.
+    t.script.show(first.door, { token: 't3' });
+    t.translation.pageReady(first.facts, first.door);
+    t.script.show(third.door, { token: 't9' });
+    t.translation.pageReady(third.facts, third.door);
+    t.script.show(second.door, { token: 't6' });
+    t.translation.pageReady(second.facts, second.door);
+    await t.drain();
+    expect(t.state(first.id)).toEqual(offered('de'));
+    expect(t.state(second.id)).toEqual(NO_TRANSLATION);
+    expect(t.state(third.id)).toEqual(offered('de'));
+  });
+
+  it('is asked for no more once the tab has left the document', async () => {
+    // While the tab's own token is asked for.
+    const own = setup();
+    const tab = await own.open();
+    own.script.failProbes(2 * PAGE_TRIES);
+    own.translation.pageReady(tab.facts, tab.door);
+    await own.drain();
+    // The tab has a stray now (t2); the next probe's first answer is lost, and the find waits.
+    own.script.failProbes(1);
+    const gate = held<undefined>();
+    own.script.holds.find = gate.promise;
+    own.translation.pageReady(tab.facts, tab.door);
     await settle();
-    expect(t.script.log).toEqual(['probe t1', 'probe t2', 'probe t1']);
+    expect(own.script.log.at(-1)).toBe('find t1');
+    own.translation.pageGone(tab.id);
+    own.script.show(tab.door);
+    let before = own.script.log.length;
+    gate.release(undefined);
+    own.script.holds.find = undefined;
+    await own.drain();
+    expect(own.script.log.slice(before)).toEqual([]);
+
+    // While a stray is asked for.
+    const stray = setup();
+    stray.script.failProbes(1_000);
+    const other = await stray.open();
+    await stray.drain();
+    stray.translation.pageReady(other.facts, other.door);
+    await stray.drain();
+    const next = held<undefined>();
+    stray.script.holds.find = next.promise;
+    stray.translation.pageReady(other.facts, other.door);
+    await settle();
+    expect(stray.script.log.at(-1)).toBe('find t6');
+    stray.translation.pageGone(other.id);
+    before = stray.script.log.length;
+    next.release(undefined);
+    stray.script.holds.find = undefined;
+    await stray.drain();
+    expect(stray.script.log.slice(before)).toEqual([]);
+
+    // Between two rounds.
+    const round = setup();
+    round.script.failProbes(1_000);
+    const third = await round.open();
+    expect(round.script.log).toEqual(['probe t1']);
+    round.translation.pageGone(third.id);
+    await round.drain();
+    expect(round.script.log).toEqual(['probe t1']);
+  });
+
+  it('is sent, in each round, through the door the tab has then', async () => {
+    const t = setup();
+    t.script.failProbes(1);
+    const tab = await t.open();
+    const door: PageDoor = { run: () => Promise.resolve(null) };
+    const moved = t.script.show(door);
+    t.translation.pageReady(tab.facts, door);
+    await t.drain();
+    expect(moved.token).toBe('t2');
+    expect(t.state(tab.id)).toEqual(offered('de'));
+  });
+
+  it('leaves everything as it is when no token is answered', async () => {
+    const t = setup();
+    const tab = await t.open();
+    t.script.failProbes(9);
+    t.translation.pageReady(tab.facts, tab.door);
+    await t.drain();
+    expect(t.script.log).toEqual([
+      ...['probe t1'],
+      ...['probe t2', 'find t1'],
+      ...['probe t3', 'find t1', 'find t2'],
+      ...['probe t4', 'find t1', 'find t3', 'find t2'],
+    ]);
     expect(t.state(tab.id)).toEqual(offered('de'));
     t.translation.translate(tab.id, 'de');
     await t.drain();
@@ -507,19 +845,70 @@ describe('a document’s token', () => {
     expect(t.script.writes.every((write) => write.token === 't1')).toBe(true);
   });
 
-  it('taken by a document without a script when asked again makes that a new document', async () => {
+  it('that a run may have used never goes with the script: a document without one is not given it', async () => {
     const t = setup();
     const tab = await t.open();
     t.translation.translate(tab.id, 'de');
     await t.drain();
     expect(t.state(tab.id).phase).toBe('translated');
-    // The new token's probe is lost; the next document then takes the tab's own.
-    t.script.show(tab.door, { lang: 'en' });
+    // The new token's first probe is lost; the next document is then asked for the tab's own, and keeps none.
+    const next = t.script.show(tab.door, { lang: 'en' });
     t.script.failProbes(1);
     t.translation.pageReady(tab.facts, tab.door);
-    await settle();
-    expect(t.script.log.slice(-2)).toEqual(['probe t2', 'probe t1']);
+    await t.drain();
+    expect(t.script.log.slice(-3)).toEqual(['probe t2', 'find t1', 'probe t3']);
+    expect(next.token).toBe('t3');
     expect(t.state(tab.id)).toEqual(NO_TRANSLATION);
+  });
+
+  it('of a run is never taken by the next document from a call Electron held while the page loaded', async () => {
+    // The reviewer's scenario: a probe of the tab's own token is held while the tab goes to the next page,
+    // and the run's late calls run there after it.
+    const model = fakeCheck();
+    const t = setup({ always: ['de'], checkOn: true, check: model.check });
+    const gate = held<undefined>();
+    t.script.holds.apply = gate.promise;
+    const tab = await t.open({
+      collects: [
+        collected([unit(1, 'Geheimnis eins')]),
+        collected([unit(2, 'Geheimnis zwei')], true),
+      ],
+    });
+    expect(t.state(tab.id).phase).toBe('working');
+    // Something of the page stops loading again; the page answers the new token's probe, and then loads the
+    // next page: from there on Electron holds every call.
+    t.translation.pageReady(tab.facts, tab.door);
+    t.script.onAnswered((line) => {
+      if (line === 'probe t2') t.script.hold(true);
+    });
+    gate.release(undefined);
+    t.script.holds.apply = undefined;
+    await settle();
+    await settle();
+    // The check corrects a sentence of the old page; each held call times out in main, and the run goes on.
+    expect(model.asked).toEqual(['Geheimnis eins']);
+    model.answer({ ok: false, better: 'Geheimnis korrigiert' });
+    await t.drain();
+    // The next page commits and stops loading: Electron runs what it held, in that page.
+    const next = t.script.show(tab.door, {
+      sample: 'Angreifer',
+      collects: [collected([unit(1, 'Angreifer')], true)],
+    });
+    t.translation.pageGone(tab.id);
+    t.script.hold(false);
+    t.script.release();
+    await t.drain();
+    expect(next.written).toEqual([]);
+    expect(t.script.log).toContain('find t1');
+    expect(t.script.log.filter((line) => line === 'probe t1')).toEqual(['probe t1']);
+    // Round 2's token, the first held probe's.
+    expect(next.token).toBe('t3');
+    // The next page is known by the token it took late, and translated with it.
+    t.translation.pageReady(tab.facts, tab.door);
+    await t.drain();
+    expect(t.script.log).toContain('find t3');
+    expect(t.state(tab.id).phase).toBe('translated');
+    expect(next.written.flatMap((write) => write.texts).join(' ')).not.toContain('Geheimnis');
   });
 
   it('of a probe that came too late for its document is asked of the next one', async () => {
@@ -544,8 +933,55 @@ describe('a document’s token', () => {
     await settle();
     t.translation.pageReady(facts, door);
     await settle();
-    expect(t.script.log).toEqual(['probe t1', 'probe t2', 'probe t1']);
+    expect(t.script.log).toEqual(['probe t1', 'probe t2', 'find t1']);
     expect(t.state('tab')).toEqual(offered('de'));
+  });
+});
+
+describe('probes', () => {
+  it('wait one at a time for a tab: a page that stops loading again takes the waiting one’s place', async () => {
+    const t = setup();
+    const gate = held<undefined>();
+    t.script.holds.probe = gate.promise;
+    const tab = await t.open();
+    expect(t.script.log).toEqual(['probe t1']);
+    // A frame that stops loading over and over while the page does not answer.
+    const door: PageDoor = { run: () => Promise.resolve(null) };
+    const moved = t.script.show(door);
+    for (let i = 0; i < 1_000; i += 1) {
+      t.translation.pageReady(
+        { ...tab.facts, url: `https://example.de/${i}` },
+        i === 999 ? door : tab.door,
+      );
+    }
+    await settle();
+    expect(t.tokensMade()).toBe(1);
+    gate.release(undefined);
+    t.script.holds.probe = undefined;
+    await t.drain();
+    // The waiting probe reads the tab's facts and door as they are when it starts.
+    expect(t.tokensMade()).toBe(2);
+    expect(t.script.log).toEqual(['probe t1', 'probe t2']);
+    expect(moved.token).toBe('t2');
+    expect(t.state(tab.id)).toEqual(offered('de'));
+    // And one may wait again once it has started.
+    t.translation.pageReady(tab.facts, door);
+    await t.drain();
+    expect(t.tokensMade()).toBe(3);
+  });
+
+  it('that waited for a tab that is gone send nothing and make no token', async () => {
+    const t = setup();
+    const gate = held<undefined>();
+    t.script.holds.probe = gate.promise;
+    const tab = await t.open();
+    t.translation.pageReady(tab.facts, tab.door);
+    t.translation.pageGone(tab.id);
+    gate.release(undefined);
+    t.script.holds.probe = undefined;
+    await t.drain();
+    expect(t.script.log).toEqual(['probe t1']);
+    expect(t.tokensMade()).toBe(1);
   });
 });
 
@@ -1002,7 +1438,7 @@ describe('show original', () => {
     probe.release(undefined);
     t.script.holds.probe = undefined;
     await t.drain();
-    expect(t.script.log).toEqual(['probe t1', 'collect t1', 'probe t2', 'probe t1', 'restore t1']);
+    expect(t.script.log).toEqual(['probe t1', 'collect t1', 'probe t2', 'find t1', 'restore t1']);
     expect(t.script.writes).toEqual([]);
   });
 
