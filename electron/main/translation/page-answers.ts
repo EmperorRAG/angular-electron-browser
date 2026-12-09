@@ -5,6 +5,11 @@
  * nothing in it is ever read as markup: each guard takes `unknown` and answers the shape, rebuilt from its own
  * reads, or `null`.
  *
+ * Pictures (Appendix A2): every count, id, side and length is held to `PICTURE_LIMITS`; a picture's address must
+ * parse and be `http:` or `https:`; a `pixels` answer must be a PNG data URL whose bytes begin as a PNG and whose
+ * header says the answer's width and height. Its bytes are decoded here, strictly, and handed on as bytes: the
+ * picture is never decoded in main.
+ *
  * Pure: it imports no Electron and no Node.
  */
 import {
@@ -15,6 +20,12 @@ import {
   type Probe,
   type Unit,
 } from '../../page-script/page-shapes';
+import {
+  type Picture,
+  PICTURE_LIMITS,
+  type PictureList,
+} from '../../page-script/picture-shapes';
+import type { PixelsRead } from './pictures/types';
 
 /** The most parts a unit can have: each of its texts, and each inline element opened and closed. */
 const PARTS_A_UNIT = PAGE_LIMITS.textsAUnit + 2 * PAGE_LIMITS.elementsAUnit;
@@ -167,5 +178,189 @@ export function readApplied(value: unknown, sent: number): Applied | null {
 
 /** What `restore` says: whether it put back what it had changed. */
 export function readRestored(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Pictures.
+
+/** A number of pixels a picture has one way: a safe integer, at least 1. */
+const isPixels = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
+
+/** A side of what `pixels` hands over: at least 1, at most `PICTURE_LIMITS.side`. */
+const isSide = (value: unknown): value is number =>
+  isPixels(value) && value <= PICTURE_LIMITS.side;
+
+/**
+ * A picture's address as the script gives it: a string of at most `PICTURE_LIMITS.urlLength` characters that
+ * parses as an `http:` or `https:` address. Answered as the parser writes it, or `null`.
+ */
+export function readPictureUrl(value: unknown): string | null {
+  if (!isText(value, PICTURE_LIMITS.urlLength) || !URL.canParse(value)) {
+    return null;
+  }
+  const url = new URL(value);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return null;
+  }
+  return url.href.length <= PICTURE_LIMITS.urlLength ? url.href : null;
+}
+
+/** One listed picture, or `null`. A `<canvas>` has no address; an `<img>` has one or `null`. */
+function readPicture(value: unknown): Picture | null {
+  const read = fields(value, ['id', 'kind', 'url', 'width', 'height']);
+  if (!read) {
+    return null;
+  }
+  const [id, kind, rawUrl, width, height] = read;
+  if (!isCount(id) || (kind !== 'img' && kind !== 'canvas') || !isPixels(width) || !isPixels(height)) {
+    return null;
+  }
+  if (rawUrl === null) {
+    return { id, kind, url: null, width, height };
+  }
+  const url = kind === 'img' ? readPictureUrl(rawUrl) : null;
+  return url === null ? null : { id, kind, url, width, height };
+}
+
+/** What `pictures` lists: at most `PICTURE_LIMITS.aCall` pictures, no id twice, and whether there are more. */
+export function readPictureList(value: unknown): PictureList | null {
+  const read = fields(value, ['pictures', 'more']);
+  if (!read) {
+    return null;
+  }
+  const [rawPictures, more] = read;
+  const list = items(rawPictures, PICTURE_LIMITS.aCall);
+  if (!list || typeof more !== 'boolean') {
+    return null;
+  }
+  const pictures: Picture[] = [];
+  const ids = new Set<number>();
+  for (const raw of list) {
+    const picture = readPicture(raw);
+    if (!picture || ids.has(picture.id)) {
+      return null;
+    }
+    ids.add(picture.id);
+    pictures.push(picture);
+  }
+  return { pictures, more };
+}
+
+/** What a `pixels` data URL must begin with. */
+export const PNG_DATA_URL = 'data:image/png;base64,';
+
+/** A PNG's signature, then its first chunk: thirteen bytes of `IHDR`. */
+const PNG_START = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52];
+/** The signature and the whole `IHDR` chunk: its length, type, thirteen bytes and check. */
+const PNG_HEAD_BYTES = 8 + 4 + 4 + 13 + 4;
+
+const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+/** Each character's six bits, by its code; -1 for a character that is not of the alphabet. */
+const SEXTETS: Int8Array = (() => {
+  const table = new Int8Array(128).fill(-1);
+  for (let index = 0; index < BASE64_ALPHABET.length; index += 1) {
+    table[BASE64_ALPHABET.charCodeAt(index)] = index;
+  }
+  return table;
+})();
+
+/**
+ * The bytes of `text` from `start` on, read as base64 strictly: the standard alphabet, no white space, a length
+ * that is a multiple of four, and `=` only as the last one or two characters. `null` for anything else.
+ */
+export function decodeBase64(text: string, start = 0): Uint8Array | null {
+  const length = text.length - start;
+  if (length < 0 || length % 4 !== 0) {
+    return null;
+  }
+  let padding = 0;
+  if (length > 0 && text.endsWith('=')) {
+    padding = text.endsWith('==') ? 2 : 1;
+  }
+  // Six bits a character, eight a byte: the bits of padding's place are not a byte.
+  const bytes = new Uint8Array((length / 4) * 3 - padding);
+  let bits = 0;
+  let held = 0;
+  let out = 0;
+  for (let at = start; at < text.length - padding; at += 1) {
+    const code = text.charCodeAt(at);
+    const sextet = code < 128 ? (SEXTETS[code] ?? -1) : -1;
+    if (sextet < 0) {
+      return null;
+    }
+    // At most twelve bits are held before these six, so twenty-four are enough.
+    bits = ((bits << 6) | sextet) & 0xffffff;
+    held += 6;
+    if (held >= 8) {
+      held -= 8;
+      bytes[out] = (bits >> held) & 0xff;
+      out += 1;
+    }
+  }
+  return bytes;
+}
+
+/** A big-endian 32-bit number of `bytes` at `at`. */
+const uint32 = (bytes: Uint8Array, at: number): number =>
+  (((bytes[at] ?? 0) << 24) |
+    ((bytes[at + 1] ?? 0) << 16) |
+    ((bytes[at + 2] ?? 0) << 8) |
+    (bytes[at + 3] ?? 0)) >>>
+  0;
+
+/** Whether `bytes` begin as a PNG whose header says `width` by `height`. */
+export function isPngOf(bytes: Uint8Array, width: number, height: number): boolean {
+  return (
+    bytes.length >= PNG_HEAD_BYTES &&
+    PNG_START.every((byte, index) => bytes[index] === byte) &&
+    uint32(bytes, 16) === width &&
+    uint32(bytes, 20) === height
+  );
+}
+
+const PIXELS_REFUSALS: ReadonlySet<unknown> = new Set(['tainted', 'gone', 'empty']);
+const isPixelsRefusal = (value: unknown): value is 'tainted' | 'gone' | 'empty' =>
+  PIXELS_REFUSALS.has(value);
+
+/**
+ * What `pixels` gives: the picture's PNG bytes, checked against the PNG's own header, or why there are none.
+ * The data URL is `PICTURE_LIMITS.dataLength` characters at most, and each side `PICTURE_LIMITS.side` at most.
+ */
+export function readPixels(value: unknown): PixelsRead | null {
+  const refused = fields(value, ['ok', 'why']);
+  if (refused) {
+    const [ok, why] = refused;
+    return ok === false && isPixelsRefusal(why) ? { ok: false, why } : null;
+  }
+  const read = fields(value, ['ok', 'width', 'height', 'data']);
+  if (!read) {
+    return null;
+  }
+  const [ok, width, height, data] = read;
+  if (
+    ok !== true ||
+    !isSide(width) ||
+    !isSide(height) ||
+    !isText(data, PICTURE_LIMITS.dataLength) ||
+    !data.startsWith(PNG_DATA_URL)
+  ) {
+    return null;
+  }
+  const bytes = decodeBase64(data, PNG_DATA_URL.length);
+  if (!bytes || !isPngOf(bytes, width, height)) {
+    return null;
+  }
+  return { ok: true, width, height, bytes };
+}
+
+/** What `overlay` says: `true` shown, `false` the picture has gone. */
+export function readOverlaid(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+/** What `clear` says: `true` when it has taken every box away. */
+export function readCleared(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null;
 }
