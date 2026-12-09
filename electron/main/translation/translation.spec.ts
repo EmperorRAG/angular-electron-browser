@@ -1,6 +1,7 @@
 import { type LanguageFiles, NO_TRANSLATION, type TabTranslation } from '@oriel/contract';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { MAX_BATCH_TEXTS } from '../../engines/engine-protocol';
 import { type Check, type CheckVerdict, type Doubtful, MAX_PAGE_CHECKS } from '../ai/check-types';
 import type { Timers } from '../ipc/throttle';
 import { createStore } from '../store';
@@ -106,8 +107,18 @@ interface FakeDocument {
   token: string | null;
   readonly lang: string;
   readonly sample: string;
-  readonly collects: (Collected | null)[];
+  /** What each `collect` answers, in order; past the end, that the walk is done. */
+  readonly collects: readonly (Collected | null)[];
+  /** Where the walk is: a restore starts it again from the top. */
+  at: number;
+  /** The writes the document took. */
+  readonly written: Write[];
+  /** Restores that answer false before one answers true. */
+  restoresFail: number;
 }
+
+/** What a test says of a document it shows. */
+type FakeShown = Partial<Omit<FakeDocument, 'at' | 'written'>>;
 
 const unit = (id: number, ...parts: Part[]): Unit => ({ id, parts });
 const collected = (units: readonly Unit[], done = false, partial = false): Collected => ({
@@ -158,20 +169,30 @@ function fakeScript() {
       await pass('collect');
       const document = owner(door, token);
       if (!document) return null;
-      return document.collects.length > 0
-        ? (document.collects.shift() ?? null)
-        : collected([], true);
+      if (document.at >= document.collects.length) return collected([], true);
+      document.at += 1;
+      return document.collects[document.at - 1] ?? null;
     },
     async apply(door, token, these) {
       log.push(`apply ${token}`);
       writes.push({ token, writes: these });
       await pass('apply');
-      return owner(door, token) ? { written: these.length, lost: 0 } : null;
+      const document = owner(door, token);
+      if (!document) return null;
+      document.written.push(...these);
+      return { written: these.length, lost: 0 };
     },
     async restore(door, token) {
       log.push(`restore ${token}`);
       await pass('restore');
-      return owner(door, token) !== null;
+      const document = owner(door, token);
+      if (!document) return false;
+      if (document.restoresFail > 0) {
+        document.restoresFail -= 1;
+        return false;
+      }
+      document.at = 0;
+      return true;
     },
   };
   return {
@@ -183,13 +204,16 @@ function fakeScript() {
       probesFail = count;
     },
     /** The tab's frame shows a new document. */
-    show(door: PageDoor, document: Partial<FakeDocument> = {}): FakeDocument {
+    show(door: PageDoor, document: FakeShown = {}): FakeDocument {
       const made: FakeDocument = {
         token: null,
         lang: 'de',
         sample: 'Hallo Welt',
         collects: [collected([unit(1, 'Hallo Welt'), unit(2, 'Das ist ein Haus')], true)],
+        restoresFail: 0,
         ...document,
+        at: 0,
+        written: [],
       };
       documents.set(door, made);
       return made;
@@ -303,7 +327,7 @@ function setup(options: Options = {}) {
   let tabs = 0;
   /** A tab whose frame shows `document`, made ready. */
   const open = async (
-    document: Partial<FakeDocument> = {},
+    document: FakeShown = {},
     facts: Partial<TabFacts> = {},
   ): Promise<{ readonly id: string; readonly door: PageDoor; readonly facts: TabFacts }> => {
     tabs += 1;
@@ -787,6 +811,178 @@ describe('failures', () => {
   });
 });
 
+describe('a run that fails', () => {
+  /** A page of one collect's worth that takes two engine calls. */
+  const twoBatches = (more: FakeShown = {}): FakeShown => ({
+    collects: [
+      collected(
+        Array.from({ length: MAX_BATCH_TEXTS + 1 }, (_, at) => unit(at + 1, 'Haus')),
+        true,
+      ),
+    ],
+    ...more,
+  });
+  /** The engine translates the first call and fails at the second. */
+  const failSecond = (t: ReturnType<typeof setup>, why: 'engine' | 'files'): void => {
+    let calls = 0;
+    t.engine.answerWith((texts) =>
+      ++calls === 2 ? { ok: false, why } : { ok: true, texts: texts.map((text) => english(text)) },
+    );
+  };
+  const translating = (t: ReturnType<typeof setup>): void => {
+    t.engine.answerWith((texts) => ({ ok: true, texts: texts.map((text) => english(text)) }));
+  };
+
+  it.each(['engine', 'files'] as const)(
+    'with %s puts the page back at once, and its counts go to zero',
+    async (why) => {
+      const t = setup();
+      const tab = await t.open(twoBatches());
+      failSecond(t, why);
+      t.translation.translate(tab.id, 'de');
+      // No pause of a retry passes.
+      for (let i = 0; i < 10; i += 1) await settle();
+      expect(t.state(tab.id)).toEqual({
+        ...NO_TRANSLATION,
+        phase: 'failed',
+        from: 'de',
+        problem: why,
+      });
+      expect(t.script.log).toEqual(['probe t1', 'collect t1', 'apply t1', 'restore t1']);
+    },
+  );
+
+  it('with page, and with site, puts the page back too', async () => {
+    const t = setup();
+    const page = await t.open({ collects: [null, null, null] });
+    t.translation.translate(page.id, 'de');
+    await t.drain();
+    expect(t.state(page.id)).toEqual({
+      ...NO_TRANSLATION,
+      phase: 'failed',
+      from: 'de',
+      problem: 'page',
+    });
+    expect(t.script.log.at(-1)).toBe('restore t1');
+
+    const site = await t.open(twoBatches(), { url: 'https://example.ch/' });
+    failSecond(t, 'engine');
+    t.translation.translate(site.id, 'de');
+    await t.drain();
+    failSecond(t, 'engine');
+    t.translation.translate(site.id, 'de');
+    await t.drain();
+    expect(t.state(site.id)).toEqual({
+      ...NO_TRANSLATION,
+      phase: 'failed',
+      from: 'de',
+      problem: 'site',
+    });
+    expect(t.script.log.at(-1)).toBe('restore t2');
+  });
+
+  it('asks the page to put everything back again, and no more once the tab has left the document', async () => {
+    const t = setup();
+    const tab = await t.open(twoBatches({ restoresFail: 10 }));
+    failSecond(t, 'engine');
+    t.translation.translate(tab.id, 'de');
+    for (let i = 0; i < 10; i += 1) await settle();
+    // The next try waits for its pause.
+    expect(t.script.log.filter((line) => line.startsWith('restore'))).toHaveLength(1);
+    await t.drain();
+    expect(t.script.log.filter((line) => line.startsWith('restore'))).toHaveLength(PAGE_TRIES);
+
+    const gone = await t.open(twoBatches({ restoresFail: 10 }));
+    failSecond(t, 'engine');
+    t.translation.translate(gone.id, 'de');
+    for (let i = 0; i < 10; i += 1) await settle();
+    t.translation.pageGone(gone.id);
+    await t.drain();
+    expect(t.script.log.filter((line) => line === 'restore t2')).toHaveLength(1);
+  });
+
+  it('is tried again from a restore of its own: the page is read from its top once it has answered', async () => {
+    const t = setup();
+    const tab = await t.open(twoBatches());
+    failSecond(t, 'engine');
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    translating(t);
+    const before = t.script.log.length;
+    t.translation.translate(tab.id, 'de');
+    expect(t.state(tab.id)).toEqual({ ...NO_TRANSLATION, phase: 'working', from: 'de' });
+    await t.drain();
+    expect(t.script.log.slice(before)).toEqual([
+      'restore t1',
+      'collect t1',
+      'apply t1',
+      'apply t1',
+    ]);
+    expect(t.state(tab.id)).toMatchObject({
+      phase: 'translated',
+      done: MAX_BATCH_TEXTS + 1,
+      total: MAX_BATCH_TEXTS + 1,
+    });
+    // A run after that one begins as any other.
+    t.translation.showOriginal(tab.id);
+    await t.drain();
+    const shown = t.script.log.length;
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.script.log.slice(shown)).toEqual(['collect t1', 'apply t1', 'apply t1']);
+  });
+
+  it('is forgotten with its document: the next document’s run begins as any other', async () => {
+    const t = setup();
+    const tab = await t.open(twoBatches());
+    failSecond(t, 'engine');
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    // Try again in a language whose files are not here: the tab waits for them, and its page moves on.
+    t.translation.translate(tab.id, 'ja');
+    expect(t.state(tab.id).phase).toBe('fetching');
+    t.script.show(tab.door);
+    t.translation.pageReady(tab.facts, tab.door);
+    await t.drain();
+    translating(t);
+    const before = t.script.log.length;
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    expect(t.script.log.slice(before)).toEqual(['collect t2', 'apply t2']);
+  });
+
+  it('is tried again only once the page says it put everything back: otherwise failed with page', async () => {
+    const t = setup();
+    const tab = await t.open(twoBatches({ restoresFail: 100 }));
+    failSecond(t, 'engine');
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    translating(t);
+    const before = t.script.log.length;
+    t.translation.translate(tab.id, 'de');
+    await t.drain();
+    // The run's own restore, and then the failure's: the page is never read.
+    expect(t.script.log.slice(before)).toEqual(
+      Array.from({ length: 2 * PAGE_TRIES }, () => 'restore t1'),
+    );
+    expect(t.state(tab.id)).toMatchObject({ phase: 'failed', problem: 'page' });
+  });
+
+  it('of the files before any run begins the next one with a restore too', async () => {
+    const t = setup();
+    const tab = await t.open({ lang: 'ja' });
+    t.translation.translate(tab.id, 'ja');
+    t.packs.set('ja', { kind: 'failed', reason: 'network' });
+    t.packs.packs.download = (from) => {
+      t.packs.calls.push(`download ${from}`);
+      t.packs.set(from, READY);
+    };
+    t.translation.translate(tab.id, 'ja');
+    await t.drain();
+    expect(t.script.log).toEqual(['probe t1', 'restore t1', 'collect t1', 'apply t1']);
+  });
+});
+
 describe('show original', () => {
   it('stops the run before a call of it that waits its turn is sent', async () => {
     const t = setup();
@@ -835,23 +1031,29 @@ describe('show original', () => {
     expect(t.state(tab.id).phase).toBe('translated');
   });
 
-  it('does nothing on a page that is not working or translated', async () => {
+  it('does nothing on a page that is offered, or not known', async () => {
     const t = setup();
     const tab = await t.open();
     t.translation.showOriginal(tab.id);
     t.translation.showOriginal('nobody');
     await t.drain();
     expect(t.script.log).toEqual(['probe t1']);
-    // The menu's item is always enabled: a failed page stays as it is.
+    expect(t.state(tab.id)).toEqual(offered('de'));
+  });
+
+  it('on a failed page asks the page once more to put everything back; the phase stays', async () => {
+    const t = setup();
+    const tab = await t.open();
     t.engine.answerWith(() => ({ ok: false, why: 'engine' }));
     t.translation.translate(tab.id, 'de');
     await t.drain();
     const failed = t.state(tab.id);
     expect(failed).toMatchObject({ phase: 'failed', problem: 'engine' });
+    const before = t.script.log.length;
     t.translation.showOriginal(tab.id);
     await t.drain();
+    expect(t.script.log.slice(before)).toEqual(['restore t1']);
     expect(t.state(tab.id)).toEqual(failed);
-    expect(t.script.log.filter((line) => line.startsWith('restore'))).toEqual([]);
   });
 });
 

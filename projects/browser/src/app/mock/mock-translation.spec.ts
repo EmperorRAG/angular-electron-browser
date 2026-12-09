@@ -32,6 +32,20 @@ const pair = (mock: MockBridge, from: string): LanguagePair | undefined =>
 const translationOf = (mock: MockBridge, id: string): TabTranslation | undefined =>
   mock.slice('tabs').tabs.find((tab) => tab.id === id)?.translation;
 
+/**
+ * Two tabs that wait for German's files: mock-1 was offered German, and Oriel could not tell mock-2's language,
+ * so the person chose "Translate from German" there.
+ */
+async function waitingForGerman(): Promise<MockBridge> {
+  const mock = mockWith();
+  mock.patchTab('mock-1', { translation: offered('de') });
+  await mock.invoke('translation:translate', { id: 'mock-1', from: 'de' });
+  await mock.invoke('translation:translate', { id: 'mock-2', from: 'de' });
+  expect(translationOf(mock, 'mock-1')).toEqual(fetching('de'));
+  expect(translationOf(mock, 'mock-2')).toEqual(fetching('de'));
+  return mock;
+}
+
 /** Lets the mock take its next turn, as an answer over IPC does: a download under way arrives then. */
 const nextTurn = (): Promise<void> => new Promise((resolve) => setTimeout(resolve));
 
@@ -93,19 +107,20 @@ describe('the mock bridge and the languages Oriel translates', () => {
     }
   });
 
-  it('cancels a download: nothing of it stays, and the tabs that waited for it are offered the language again', async () => {
-    const mock = mockWith();
-    mock.patchTab('mock-1', { translation: fetching('de') });
-    await mock.invoke('languages:download', { from: 'de' });
+  it('cancels a download: nothing of it stays, and the tabs that waited for it go back to what they rested in', async () => {
+    const mock = await waitingForGerman();
 
     await mock.invoke('languages:cancel', { from: 'de' });
     expect(pair(mock, 'de')?.files).toEqual({ kind: 'absent' });
+    // mock-1 was offered German, and is again. Oriel could not tell mock-2's language, and still cannot.
     expect(translationOf(mock, 'mock-1')).toEqual(offered('de'));
+    expect(translationOf(mock, 'mock-2')).toEqual(NO_TRANSLATION);
 
     // The download that was stopped never arrives.
     await nextTurn();
     expect(pair(mock, 'de')?.files).toEqual({ kind: 'absent' });
     expect(translationOf(mock, 'mock-1')).toEqual(offered('de'));
+    expect(translationOf(mock, 'mock-2')).toEqual(NO_TRANSLATION);
   });
 
   it('cancels only a download that is under way', async () => {
@@ -144,13 +159,12 @@ describe('the mock bridge and the languages Oriel translates', () => {
     expect(absent.slice('languages')).toBe(before);
   });
 
-  it('stops a download it removes: the tabs that waited for it are offered the language again', async () => {
-    const mock = mockWith();
-    mock.patchTab('mock-2', { translation: fetching('de') });
-    await mock.invoke('languages:download', { from: 'de' });
+  it('stops a download it removes: the tabs that waited for it go back to what they rested in', async () => {
+    const mock = await waitingForGerman();
 
     await mock.invoke('languages:remove', { from: 'de' });
-    expect(translationOf(mock, 'mock-2')).toEqual(offered('de'));
+    expect(translationOf(mock, 'mock-1')).toEqual(offered('de'));
+    expect(translationOf(mock, 'mock-2')).toEqual(NO_TRANSLATION);
     await nextTurn();
     expect(pair(mock, 'de')?.files).toEqual({ kind: 'absent' });
   });
@@ -299,15 +313,87 @@ describe('the mock bridge and a tab’s translation', () => {
     expect(translationOf(mock, 'mock-2')).toEqual(mockTranslated('de'));
   });
 
-  it('shows the original of a page that is being translated or was, with its language kept', async () => {
+  it('translates only a page that is offered, not, or failed: never one under way or done', async () => {
+    const busy: readonly TabTranslation[] = [
+      fetching('ja'),
+      { ...NO_TRANSLATION, phase: 'working', from: 'ja', done: 4, total: 9 },
+      mockTranslated('ja'),
+    ];
+    for (const translation of busy) {
+      const mock = mockWith(withGerman({ kind: 'ready' }));
+      mock.patchTab('mock-1', { translation });
+      const tabs = mock.slice('tabs');
+      const languages = mock.slice('languages');
+      await mock.invoke('translation:translate', { id: 'mock-1', from: 'de' });
+      await mock.invoke('translation:translate', { id: 'mock-1', from: 'ja' });
+      await nextTurn();
+      expect(mock.slice('tabs'), translation.phase).toBe(tabs);
+      expect(mock.slice('languages'), translation.phase).toBe(languages);
+    }
+
+    // From "Translate from German" on a page whose language Oriel could not tell.
+    const unknown = mockWith(withGerman({ kind: 'ready' }));
+    await unknown.invoke('translation:translate', { id: 'mock-1', from: 'de' });
+    expect(translationOf(unknown, 'mock-1')).toEqual(mockTranslated('de'));
+  });
+
+  it('translates only a tab that shows a web page', async () => {
+    const mock = createMockBridge({
+      urls: ['oriel://newtab/', TIDES],
+      slices: { languages: withGerman({ kind: 'ready' }) },
+    });
+    mock.patchTab('mock-1', { translation: offered('de') });
+    const tabs = mock.slice('tabs');
+    await mock.invoke('translation:translate', { id: 'mock-1', from: 'de' });
+    mock.patchTab('mock-1', { translation: mockTranslated('de') });
+    const translated = mock.slice('tabs');
+    await mock.invoke('translation:show-original', { id: 'mock-1' });
+
+    expect(tabs.tabs[0]?.translation).toEqual(offered('de'));
+    expect(mock.slice('tabs')).toBe(translated);
+  });
+
+  it('shows the original of a page that is being translated or was, and offers its language again', async () => {
     for (const phase of ['working', 'translated'] as const) {
       const mock = mockWith();
+      mock.patchTab('mock-1', { translation: offered('ja') });
       mock.patchTab('mock-1', {
         translation: { ...NO_TRANSLATION, phase, from: 'ja', done: 4, total: 9 },
       });
       await mock.invoke('translation:show-original', { id: 'mock-1' });
       expect(translationOf(mock, 'mock-1'), phase).toEqual(offered('ja'));
     }
+  });
+
+  it('goes back to the language the page was offered in, not the one it was translated from', async () => {
+    const mock = mockWith({
+      ...MOCK_LANGUAGES,
+      pairs: MOCK_LANGUAGES.pairs.map((each) => ({ ...each, files: { kind: 'ready' } })),
+    });
+    mock.patchTab('mock-1', { translation: offered('de') });
+    await mock.invoke('translation:translate', { id: 'mock-1', from: 'ja' });
+    expect(translationOf(mock, 'mock-1')).toEqual(mockTranslated('ja'));
+
+    await mock.invoke('translation:show-original', { id: 'mock-1' });
+    expect(translationOf(mock, 'mock-1')).toEqual(offered('de'));
+  });
+
+  it('shows the original of a page whose language Oriel could not tell, and offers nothing', async () => {
+    const mock = mockWith(withGerman({ kind: 'ready' }));
+    await mock.invoke('translation:translate', { id: 'mock-1', from: 'de' });
+    expect(translationOf(mock, 'mock-1')).toEqual(mockTranslated('de'));
+
+    await mock.invoke('translation:show-original', { id: 'mock-1' });
+    expect(translationOf(mock, 'mock-1')).toEqual(NO_TRANSLATION);
+
+    // A page that failed and was tried again rests where it did before.
+    mock.patchTab('mock-2', { translation: offered('de') });
+    mock.patchTab('mock-2', {
+      translation: { ...NO_TRANSLATION, phase: 'failed', from: 'de', problem: 'engine' },
+    });
+    await mock.invoke('translation:translate', { id: 'mock-2', from: 'de' });
+    await mock.invoke('translation:show-original', { id: 'mock-2' });
+    expect(translationOf(mock, 'mock-2')).toEqual(offered('de'));
   });
 
   it('shows no original where nothing was written', async () => {
@@ -329,8 +415,10 @@ describe('the mock bridge and a tab’s translation', () => {
 
   it('shows the original of the active tab for the command "Show original"', async () => {
     const mock = mockWith();
-    mock.patchTab('mock-1', { translation: mockTranslated('de') });
-    mock.patchTab('mock-2', { translation: mockTranslated('de') });
+    for (const id of ['mock-1', 'mock-2']) {
+      mock.patchTab(id, { translation: offered('de') });
+      mock.patchTab(id, { translation: mockTranslated('de') });
+    }
     await mock.invoke('tab:activate', { id: 'mock-2' });
 
     await mock.invoke('command:run', { id: 'page.showOriginal' });
@@ -348,6 +436,11 @@ describe('the mock bridge and a tab’s translation', () => {
 
     mock.patchTab('mock-1', { translation: offered('de') });
     await mock.invoke('nav:back', { id: 'mock-1' });
+    expect(translationOf(mock, 'mock-1')).toEqual(NO_TRANSLATION);
+
+    // What the last document was offered in is forgotten with it.
+    mock.patchTab('mock-1', { translation: mockTranslated('de') });
+    await mock.invoke('translation:show-original', { id: 'mock-1' });
     expect(translationOf(mock, 'mock-1')).toEqual(NO_TRANSLATION);
   });
 });

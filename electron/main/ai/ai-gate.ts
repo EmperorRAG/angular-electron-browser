@@ -43,6 +43,11 @@ export const MAX_ONCE = 1024;
  * ask and stop waiting; the ones past this number ask again.
  */
 export const MAX_ASKING_DOCUMENTS = 64;
+/**
+ * How many sites a profile keeps as blocked once in this run, for the checks. A profile that would block more
+ * has every check refused from then on, until it is over: a block is never let go to make room.
+ */
+export const MAX_ONCE_BLOCKS = 1024;
 
 export type HostAsk = Extract<FromHost, { readonly type: 'ask' }>;
 
@@ -142,6 +147,17 @@ interface Once<K> {
   readonly setting: PermissionSetting;
 }
 
+/**
+ * The sites the person blocked in a profile without asking to keep the answer. A check asks nobody, so such a
+ * block must hold for as long as the answer does, which the documents' answers given once (that make room for
+ * newer ones) do not.
+ */
+interface OnceBlocks {
+  readonly origins: Set<string>;
+  /** A block could not be kept for want of room: every check of the profile is refused. */
+  full: boolean;
+}
+
 /** A question that only the person can answer. */
 interface Question<K> {
   readonly origin: string;
@@ -169,6 +185,8 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
   const profiles = new Map<K, { readonly profile: GateProfile<K>; readonly stop: () => void }>();
   /** The answers given once, by document, oldest first. */
   const once = new Map<string, Once<K>>();
+  /** The sites blocked once, by profile. */
+  const onceBlocks = new Map<K, OnceBlocks>();
   /** The questions that are with the person: for each profile, by tab and site. */
   const open = new Map<GateProfile<K>, Map<string, Open>>();
   /** The question each of the host's waiting questions waits in, by the host's id for it. */
@@ -240,12 +258,21 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
   }
 
   function blockedOnce(profile: K, origin: string): boolean {
-    for (const answer of once.values()) {
-      if (answer.profile === profile && answer.origin === origin && answer.setting === 'block') {
-        return true;
-      }
+    const blocks = onceBlocks.get(profile);
+    return blocks !== undefined && (blocks.full || blocks.origins.has(origin));
+  }
+
+  /** The person's latest answer given once for a site: a block is kept, and any other takes one back. */
+  function answeredOnce(profile: K, origin: string, setting: PermissionSetting): void {
+    const blocks = onceBlocks.get(profile) ?? { origins: new Set<string>(), full: false };
+    onceBlocks.set(profile, blocks);
+    if (setting !== 'block') {
+      blocks.origins.delete(origin);
+    } else if (blocks.origins.has(origin) || blocks.origins.size < MAX_ONCE_BLOCKS) {
+      blocks.origins.add(origin);
+    } else {
+      blocks.full = true;
     }
-    return false;
   }
 
   /** `planCheck` over what main knows of the tab and its site. */
@@ -284,6 +311,7 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
     profiles.get(key)?.stop();
     profiles.delete(key);
     forget((answer) => answer.profile === key);
+    onceBlocks.delete(key);
   }
 
   /** The host's question waits no longer. The question to the person it waited in stays with the person. */
@@ -314,6 +342,7 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
         for (const { document } of question.asks.values()) {
           keep(document, answer);
         }
+        answeredOnce(profile.key, origin, setting);
       }
       if (setting === 'block') {
         block(profile.key, origin);
@@ -378,6 +407,9 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
         }
         // A yes that was given once is over with the kept answer: the site asks again.
         forget((answer) => answer.profile === profile.key && origins.includes(answer.origin));
+        for (const origin of origins) {
+          onceBlocks.get(profile.key)?.origins.delete(origin);
+        }
         for (const origin of origins) {
           if (settingOf(next, origin, AI_PERMISSION) === 'block') {
             block(profile.key, origin);

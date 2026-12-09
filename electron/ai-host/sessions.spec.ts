@@ -1549,6 +1549,30 @@ describe('a check', () => {
     }
   });
 
+  it('takes no verdict that was written as the check was stopped, by its signal or by another model', async () => {
+    const base = createScriptedEngine({ wait: () => Promise.resolve() });
+    let stopNow = (): void => undefined;
+    // An engine that writes the whole answer and says it is done, though the check was stopped meanwhile: the
+    // last token may come as the signal fires.
+    const engine: Engine = {
+      ...base,
+      generate: async (turns, options) => {
+        const answer = await base.generate(turns, options);
+        stopNow();
+        return answer;
+      },
+    };
+    const { sessions } = setup({ engine });
+    const taken = new AbortController();
+    stopNow = () => taken.abort();
+    await expect(sessions.check(TASK, taken.signal)).resolves.toEqual({ failure: 'stopped' });
+    stopNow = () => sessions.configure({ ...MODEL, contextTokens: 4096 });
+    await expect(sessions.check(TASK, never())).resolves.toEqual({ failure: 'stopped' });
+    // Not stopped, the same answer is the verdict.
+    stopNow = () => undefined;
+    await expect(sessions.check(TASK, never())).resolves.toEqual({ verdict: { ok: true } });
+  });
+
   it('takes no verdict from an answer that was cut off', async () => {
     const base = createScriptedEngine({ wait: () => Promise.resolve() });
     const engine: Engine = {

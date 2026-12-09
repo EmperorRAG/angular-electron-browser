@@ -855,6 +855,22 @@ describe('the host’s checks', () => {
     expect(answers(made).at(-1)).toEqual({ type: 'done', id: 100, ok: true });
   });
 
+  it('answers a task whose id is with it already busy, and leaves the first one to be dropped and answered', async () => {
+    const made = await holding();
+    made.host.receive(task(1));
+    made.host.receive(task(1, 'Dieser Satz bleibt leider falsch.'));
+    await settle();
+    expect(answers(made)).toEqual([{ type: 'failed', id: 1, why: 'busy' }]);
+    // The first is still the one under that id: dropping it stops it, and it is answered once.
+    made.host.receive({ type: 'drop', ids: [1] });
+    made.release();
+    await settle();
+    expect(answers(made)).toEqual([
+      { type: 'failed', id: 1, why: 'busy' },
+      { type: 'failed', id: 1, why: 'stopped' },
+    ]);
+  });
+
   it('answers a dropped check stopped, once, whether it waited or was under way', async () => {
     const made = await holding();
     made.host.receive(task(1));

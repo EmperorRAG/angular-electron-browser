@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type {
   ChatWrapper,
+  GbnfJsonSchema,
   Llama,
   LlamaChat,
   LlamaContextSequence,
@@ -12,6 +13,7 @@ import type {
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CHAT_FORMATS } from '../main/ai/catalogue';
 import { TOKEN, withMarkers } from '../testing/gguf';
+import { CHECK_SCHEMA } from './checks';
 import type { Engine, GenerateOptions, Turn } from './engine';
 import {
   CHECKPOINTS,
@@ -24,7 +26,7 @@ import {
   type LlamaLibrary,
   type MarkerReader,
 } from './engine-llama';
-import type { HostModel } from './protocol';
+import { MAX_CHECK_LENGTH, type HostModel } from './protocol';
 import { readSchema, type Schema } from './schema';
 import { TURN_MARKERS } from './turn-markers';
 
@@ -788,6 +790,29 @@ describe('the llama engine, with a small model', { timeout: 120_000 }, () => {
     await expect(engine.count([user('Hello')])).resolves.toBeGreaterThan(0);
     await engine.load(taught('gemma4'));
     await expect(engine.count([user('Hello')])).resolves.toBeGreaterThan(0);
+  });
+
+  it('holds a check’s answer to its form in the grammar: one of the two, with a better sentence of 600 characters at most', async () => {
+    await created().start();
+    const llama = await library.getLlama();
+    // The grammar the engine hands the library for the check's form, as the library reads it.
+    const grammar = await llama.createGrammarForJsonSchema<GbnfJsonSchema>(
+      grammarSchemaOf(CHECK_SCHEMA),
+    );
+    const longest = 'x'.repeat(MAX_CHECK_LENGTH);
+    expect(grammar.parse('{"ok": true}')).toEqual({ ok: true });
+    expect(grammar.parse(JSON.stringify({ ok: false, better: longest }))).toEqual({
+      ok: false,
+      better: longest,
+    });
+    for (const wrong of [
+      { ok: false, better: `${longest}x` },
+      { ok: true, better: 'The house is big.' },
+      { ok: false },
+      { ok: 'yes' },
+    ]) {
+      expect(() => grammar.parse(JSON.stringify(wrong)), JSON.stringify(wrong)).toThrow();
+    }
   });
 
   it('asks the tokenizer that reads a page’s text: it reads a user-defined token in any text, and a control token in a text that the vocabulary’s words lead to it', async () => {
