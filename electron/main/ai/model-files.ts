@@ -1,6 +1,8 @@
 /**
  * The model's file on the disk: where it goes, what is there, and whether it is the file the catalogue pins.
- * Node's `fs` and nothing of Electron's; the rules of the download are in `download-rules.ts`.
+ * Node's `fs` and nothing of Electron's; the rules of the download are in `download-rules.ts`. A language's files
+ * for translation are kept the same way (`translation/pack-store.ts`), each in its own folder and record: what is
+ * said below of the model's file holds for them.
  *
  *   <userData>/oriel/models/<file>        the file, once it has hashed to the pin
  *   <userData>/oriel/models/<file>.part   the download until then; writes go here and nowhere else
@@ -24,8 +26,9 @@ import { type FileHandle, lstat, mkdir, open, rename, rm } from 'node:fs/promise
 import path from 'node:path';
 import { FILE_MODE, FOLDER_MODE } from '../persistence/document-file';
 import type { JsonFile } from '../services';
-import { asItWas, type Checked, checkedRecord } from './ai-document';
-import { type CatalogueModel, isPlainFileName } from './catalogue';
+import { asItWas, type Checked, type CheckedRecord, checkedRecord } from './ai-document';
+import { isPlainFileName } from './catalogue';
+import type { PinnedFile } from './download-rules';
 
 /** `O_NOFOLLOW` where the system has it. Windows has none; there the `lstat` before each open has to do. */
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
@@ -93,10 +96,23 @@ export interface ModelFiles {
 export interface ModelFilesDeps {
   /** The folder models are kept in, as an absolute path: `<userData>/oriel/models`. */
   readonly folder: string;
-  readonly model: CatalogueModel;
-  /** The document `ai`, where what was hashed is recorded. */
-  readonly record: JsonFile;
+  /** The file: a catalogue's model, or any other pinned file. Its address is not needed here. */
+  readonly model: Omit<PinnedFile, 'url'>;
+  /**
+   * Where what was hashed is recorded: the document `ai`, which keeps it by `model.id`, or the record of this one
+   * file in a document of another kind (`translation/translation-document.ts`).
+   */
+  readonly record: JsonFile | CheckedRecord;
+  /**
+   * Whether a name is one this file may have: one part of a path and nothing more, of the kind kept in `folder`.
+   * Without it, a model's: `isPlainFileName`, which takes a `.gguf` name alone.
+   */
+  readonly isFileName?: (name: string) => boolean;
 }
+
+/** The record a file's deps name: the one given, or the model's in the document `ai`. */
+const recordOf = (deps: ModelFilesDeps): CheckedRecord =>
+  'holds' in deps.record ? deps.record : checkedRecord(deps.record, deps.model);
 
 function codeOf(error: unknown): unknown {
   return typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
@@ -216,17 +232,22 @@ function partFile(handle: FileHandle, start: number): PartFile {
 
 /**
  * The files of one model in `deps.folder`. Throws when the folder is not an absolute path or the catalogue's
- * name for the file is not a plain file name: either would put the file somewhere else.
+ * name for the file is not a plain file name (`deps.isFileName`): either would put the file somewhere else.
  */
 export function createModelFiles(deps: ModelFilesDeps): ModelFiles {
   const { model } = deps;
-  if (!path.isAbsolute(deps.folder) || !isPlainFileName(model.file)) {
+  const isFileName = deps.isFileName ?? isPlainFileName;
+  if (!path.isAbsolute(deps.folder) || !isFileName(model.file)) {
     throw new Error('The model has no place on the disk.');
   }
   const folder = path.resolve(deps.folder);
   const file = path.join(folder, model.file);
+  // The name may only ever be one part, whatever the rule says.
+  if (path.dirname(file) !== folder) {
+    throw new Error('The model has no place on the disk.');
+  }
   const part = `${file}.part`;
-  const record = checkedRecord(deps.record, model);
+  const record = recordOf(deps);
   const { keep, forget } = record;
   const asRecorded = (stats: Stats): boolean => record.holds(stats);
   /** Whether the models folder is a folder of its own. In a link to one, the names below are somebody else's. */
