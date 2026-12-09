@@ -58,8 +58,8 @@ export function copyIcons() {
 }
 
 /**
- * Copies the views' files into `out`. ONNX Runtime's two are read from the package in `ort` and held to their pins
- * first: it throws, saying what is wrong, before anything is copied, and writes the bytes it checked.
+ * Copies the views' files into `out`. ONNX Runtime's two are read from the package in `ort` and held to their
+ * pins first: it throws, saying what is wrong, before anything is copied, and writes the bytes it checked.
  */
 export function copyEngines({ ort = ORT_FOLDER, out = ENGINES_OUT } = {}) {
   const checked = readOrtFiles(ort);

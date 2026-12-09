@@ -6,9 +6,10 @@
 //   node tools/package.mjs --models <folder>   with language models that come with the app, ready without a
 //                                              download (see "Models" below)
 //
-//   1. Stages dist/app/: the five Electron bundles, the window UI, the translation engine's view (dist/engines/:
-//      its page, Oriel's script for it and Mozilla's two files of Bergamot, held to the pins of BERGAMOT in
-//      tools/licences.mjs) and a generated package.json. main.js and the two preloads require only `electron`;
+//   1. Stages dist/app/: the five Electron bundles, the window UI, the translation engine's view and the picture
+//      reader's (dist/engines/: each view's page and Oriel's script for it, Mozilla's two files of Bergamot, held
+//      to the pins of BERGAMOT in tools/licences.mjs, and ONNX Runtime's two, held to the pins of ORT in
+//      tools/ort-files.mjs) and a generated package.json. main.js and the two preloads require only `electron`;
 //      page-script.js is a text that main reads and runs in a page. The AI host loads one library,
 //      `node-llama-cpp` (llama.cpp), so the packages that library needs to run are staged under node_modules,
 //      as package-lock.json names them, with the native files of this system only. Each must be a folder of its
@@ -20,15 +21,16 @@
 //      Beside it goes the pin of Chromium's credits (licences/credits.json): the size and the SHA-256 of the
 //      build's copy of them.
 //   2. Stops if a staged file contains zone.js or the mock bridge, is a source map, or is native code that is
-//      not the engine's, if one of Oriel's own files links a source map, if a bundle or a file of the
-//      translation engine's view is missing or the view has one more, and if Mozilla's two files are not the
-//      ones BERGAMOT pins.
+//      not the engine's, if one of Oriel's own files links a source map, if a bundle or a file of the two
+//      views is missing or their folder has one more, and if Mozilla's two files or ONNX Runtime's two are not
+//      the ones BERGAMOT and ORT pin. ONNX Runtime's script names a source map on its last line, which is not
+//      shipped: it is a vendor's file, held to its pin, not one of Oriel's own.
 //   3. Packages dist/app/ as an asar archive with @electron/packager, from the Electron zip that
 //      `npx install-electron` cached. The engine's native files are kept beside the archive
 //      (app.asar.unpacked): nothing native can be loaded from inside one. Checks that the archive holds the
 //      staged files and nothing else, that only those native files lie outside it, and that nothing native
-//      lies inside it. The translation engine's files all stay inside it: its binary is WebAssembly, which main
-//      reads and the view's sandbox runs, not native code. Chromium's credits go beside the archive, in
+//      lies inside it. The views' files all stay inside it: the two binaries are WebAssembly, which main reads
+//      and each view's sandbox runs, not native code. Chromium's credits go beside the archive, in
 //      <resources>/licences: a tab loads no file from inside one.
 //   4. Flips the Electron fuses (https://www.electronjs.org/docs/latest/tutorial/fuses), signs ad hoc on macOS,
 //      reads the fuses and the signature back, and checks that the native files are still the listed ones and
@@ -75,6 +77,7 @@ import { packager } from '@electron/packager';
 import { ICO_PNG_SIZE, isPng, PNG_SIZE, readIco } from './app-icon.mjs';
 import { ENGINE, ENGINE_BUILD, ENGINE_BUILDS, enginePackages } from './engine-packages.mjs';
 import { BERGAMOT, creditsPin, finishList, licenceText, NOTICES, pinText } from './licences.mjs';
+import { isPinned, ORT } from './ort-files.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -93,16 +96,30 @@ const BUNDLES = ['main.js', 'preload.js', 'ai-host.js', 'engine-preload.js', 'pa
 /** The page script, as it lies in the archive: the smoke start says how large main found it. */
 const PAGE_SCRIPT = 'electron/page-script.js';
 /**
- * The translation engine's view, which the app serves at oriel://engines/ from ENGINES_ROOT
- * (electron/main/paths.ts), beside the UI build: exactly these four files, inside the archive, where Electron's
- * check covers them. The page and Oriel's script for it, then Mozilla's script and binary. Mozilla's two are not
- * Oriel's bundles: they ship as they lie in vendor/bergamot/, and the pins of BERGAMOT, which the build's list
- * of licences was written by, hold them to that byte for byte. The binary is never served: main reads it
- * (ENGINE_BINARY_PATH) and sends its bytes to the view.
+ * The translation engine's view and the picture reader's, which the app serves at oriel://engines/ and
+ * oriel://reader/ from ENGINES_ROOT (electron/main/paths.ts), beside the UI build: exactly these eight files,
+ * inside the archive, where Electron's check covers them. The engine's page and Oriel's script for it, then
+ * Mozilla's script and binary; the reader's page and Oriel's script for it, then ONNX Runtime's script and
+ * binary. Mozilla's two and ONNX Runtime's two are not Oriel's bundles: they ship as they lie in
+ * vendor/bergamot/ and in the package onnxruntime-web, and the pins of BERGAMOT and ORT hold them to that byte
+ * for byte. Neither binary is served: main reads each (ENGINE_BINARY_PATH, READER_BINARY_PATH) and sends its
+ * bytes to its view.
  */
 const ENGINES_BUILD = 'dist/engines';
 const ENGINES_STAGED = 'engines';
-const ENGINE_VIEW_FILES = ['engine.html', 'engine.js', ...BERGAMOT.files.map((pin) => pin.file)];
+const ENGINE_VIEW_FILES = [
+  'engine.html',
+  'engine.js',
+  ...BERGAMOT.files.map((pin) => pin.file),
+  'reader.html',
+  'reader.js',
+  ...ORT.files.map((pin) => pin.as),
+];
+/**
+ * The views' files that are a vendor's, as staged: they ship untouched, held to their pins, and the rules for
+ * Oriel's own bundles do not read them. ONNX Runtime's script ends by naming a source map that is not shipped.
+ */
+const VENDOR_FILES = new Set(ORT.files.map((pin) => `${ENGINES_STAGED}/${pin.as}`));
 const STAGE = 'dist/app';
 const OUT = 'release';
 
@@ -375,8 +392,8 @@ function checkBuild() {
   if (missing.length) {
     fail(`${missing.join(', ')} not found. Run \`npm run build\` first.`);
   }
-  // The engine's folder must hold its four files and nothing else. A source map there is a development build's,
-  // whose engine.js names it; anything else is a file nobody can say what it is.
+  // The views' folder must hold their eight files and nothing else. A source map there is a development build's,
+  // whose engine.js or reader.js names it; anything else is a file nobody can say what it is.
   const strangers = fs
     .readdirSync(ENGINES_BUILD, { withFileTypes: true })
     .filter(
@@ -385,7 +402,7 @@ function checkBuild() {
     .map((entry) => entry.name);
   if (strangers.length) {
     fail(
-      `${ENGINES_BUILD} holds ${strangers.join(', ')}, which is not the engine's (${ENGINE_VIEW_FILES.join(', ')}). ` +
+      `${ENGINES_BUILD} holds ${strangers.join(', ')}, which is not the views' (${ENGINE_VIEW_FILES.join(', ')}). ` +
         `Delete ${ENGINES_BUILD} and run \`npm run build\`.`,
     );
   }
@@ -663,9 +680,10 @@ function listNativeFiles() {
 
 /**
  * Builds dist/app/ in the shape electron/main/paths.ts expects: electron/main.js finds the UI at ../browser, the
- * translation engine's view at ../engines, and the preloads, the AI host, the page script and the list of the
- * models that come with the app (`shipped`, when there are any) beside itself; the host finds its library in
- * node_modules. Returns the staged files, the engine's packages and whether the library was patched.
+ * translation engine's view and the picture reader's at ../engines, and the preloads, the AI host, the page
+ * script and the list of the models that come with the app (`shipped`, when there are any) beside itself; the
+ * host finds its library in node_modules. Returns the staged files, the engine's packages and whether the
+ * library was patched.
  */
 function stage(manifest, shipped) {
   // Tried again when the folder will not go: Finder may put a file of its own into a folder that is being emptied.
@@ -803,7 +821,7 @@ function checkStaged(staged) {
   for (const [file, bytes] of staged) {
     const text = bytes.toString('latin1');
     const lastLine = text.slice(text.trimEnd().lastIndexOf('\n') + 1);
-    const own = !file.startsWith('node_modules/');
+    const own = !file.startsWith('node_modules/') && !VENDOR_FILES.has(file);
     if (ZONE_JS.test(text)) {
       problems.push(`${file} contains zone.js: zoneless is enforced`);
     }
@@ -812,7 +830,8 @@ function checkStaged(staged) {
         `${file} contains the mock bridge (${MOCK_BRIDGE}), which stands in for Electron`,
       );
     }
-    // The library's files name maps that are not staged. Oriel's own must not name one at all.
+    // The library's files name maps that are not staged, and so does ONNX Runtime's script, which is held to its
+    // pin below. Oriel's own must not name one at all.
     if (file.endsWith('.map')) {
       problems.push(`${file} is a source map: run \`npm run build\` for a production build`);
     } else if (own && SOURCE_MAP_LINK.test(lastLine)) {
@@ -830,10 +849,10 @@ function checkStaged(staged) {
 }
 
 /**
- * What is wrong with the bundles and the translation engine's view as staged, in words. Every bundle must be
- * beside main.js, and the view's four files in their folder with nothing else. Mozilla's script and binary must
- * be as BERGAMOT pins them: the build's list of licences was written for those bytes, and the script is no
- * bundle of Oriel's that a build may change.
+ * What is wrong with the bundles and the two views as staged, in words. Every bundle must be beside main.js, and
+ * the views' eight files in their folder with nothing else. Mozilla's script and binary must be as BERGAMOT pins
+ * them, and ONNX Runtime's as ORT pins them: the build's list of licences was written for those bytes, and
+ * neither script is a bundle of Oriel's that a build may change.
  */
 function bundleProblems(staged) {
   const problems = [];
@@ -849,7 +868,7 @@ function bundleProblems(staged) {
   }
   for (const file of staged.keys()) {
     if (file.startsWith(engines) && !expected.includes(file)) {
-      problems.push(`${file} is staged with the engine's view and is not one of its files`);
+      problems.push(`${file} is staged with the views and is not one of their files`);
     }
   }
   for (const pin of BERGAMOT.files) {
@@ -857,6 +876,15 @@ function bundleProblems(staged) {
     if (bytes && (bytes.length !== pin.bytes || sha256(bytes) !== pin.sha256)) {
       problems.push(
         `${engines}${pin.file} is not ${BERGAMOT.folder}/${pin.file} as BERGAMOT (tools/licences.mjs) pins it`,
+      );
+    }
+  }
+  for (const pin of ORT.files) {
+    const bytes = staged.get(`${engines}${pin.as}`);
+    if (bytes && !isPinned(pin, bytes)) {
+      problems.push(
+        `${engines}${pin.as} is not ${ORT.package} ${ORT.version}'s ${pin.from} as ORT ` +
+          '(tools/ort-files.mjs) pins it',
       );
     }
   }
