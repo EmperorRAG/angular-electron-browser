@@ -4,14 +4,18 @@
  * (`./ort.js`, served beside it) only when main starts the real reader.
  *
  * The preload hands the page one message port from main, as it does the engine's. Every message on it is read
- * through `isToReader` (`reader-core.ts`), and answered with the `FromReader` messages. A picture is decoded
- * here, in Chromium's sandbox: straight to its reading size, drawn on a canvas that never joins the document,
- * its pixels read, the bitmap closed. The page marks its document with `data-state` (`starting`, `ready` or
- * `failed`), which the tests read. It logs nothing.
+ * through `isToReader` (`reader-core.ts`), and answered with the `FromReader` messages. A `start` with the
+ * binary imports ONNX Runtime, hands it the binary's bytes (so it fetches none), keeps it on this one thread
+ * without a worker of its own (the policy allows none) and silent, and makes the backend that runs the real
+ * models (`reader-ort.ts`), whose start runs the self-test. A picture is decoded here, in Chromium's sandbox:
+ * straight to its reading size, drawn on a canvas that never joins the document, its pixels read, the bitmap
+ * closed. The page marks its document with `data-state` (`starting`, `ready` or `failed`), which the tests
+ * read. It logs nothing.
  */
 import { ENGINE_PORT_CHANNEL } from './engine-protocol';
 import type { ReaderBackend, ReaderImage } from './reader-backend';
 import { createReaderCore } from './reader-core';
+import { createOrtBackend } from './reader-ort';
 import type { PictureMime } from './reader-protocol';
 import { createScriptedReader } from './reader-scripted';
 
@@ -58,9 +62,17 @@ async function decode(
   }
 }
 
-/** ONNX Runtime with the real models: not in this page yet, so a start with a binary fails. */
-function startOrt(): Promise<ReaderBackend> {
-  return Promise.reject(new Error('unavailable'));
+/**
+ * ONNX Runtime on `wasm`, the pinned binary main sent: imported from beside this page only now, set up before
+ * anything of it runs, and the backend made with it. Rejects when the file does not load.
+ */
+async function startOrt(wasm: Uint8Array): Promise<ReaderBackend> {
+  const ort = await import('./ort.js');
+  ort.env.wasm.wasmBinary = wasm;
+  ort.env.wasm.numThreads = 1;
+  ort.env.wasm.proxy = false;
+  ort.env.logLevel = 'fatal';
+  return createOrtBackend(ort);
 }
 
 const core = createReaderCore({
