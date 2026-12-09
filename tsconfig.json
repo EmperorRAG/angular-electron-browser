@@ -53,6 +53,9 @@
       "path": "./electron/tsconfig.preload.json"
     },
     {
+      "path": "./electron/tsconfig.ai-host.json"
+    },
+    {
       "path": "./tsconfig.node.json"
     }
   ]
