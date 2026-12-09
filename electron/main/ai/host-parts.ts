@@ -29,6 +29,8 @@ export interface HostPartsDeps {
   readonly scripted: boolean;
   /** The time between two questions to a host at work (`pingEveryOf` in `host-supervisor.ts`). */
   readonly pingEveryMs: number;
+  /** The time the engine may take to read a model's file (`loadLimitOf` in `host-supervisor.ts`). */
+  readonly loadLimitMs: number;
 }
 
 /**
@@ -94,6 +96,8 @@ export function createHostParts(deps: HostPartsDeps): AiHostParts<Session, Utili
     now: () => Date.now(),
 
     pingEveryMs: deps.pingEveryMs,
+
+    loadLimitMs: deps.loadLimitMs,
 
     after(ms, then) {
       const timer = setTimeout(then, ms);

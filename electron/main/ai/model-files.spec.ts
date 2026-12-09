@@ -537,3 +537,36 @@ describe('removeAll', () => {
     expect(await files.removeAll()).toBe(false);
   });
 });
+
+describe('removeNow', () => {
+  it('deletes the file and the part in the very step, and leaves the record', async () => {
+    await finished();
+    put(part(), BYTES.subarray(0, 10));
+    files.removeNow();
+    expect(existsSync(file())).toBe(false);
+    expect(existsSync(part())).toBe(false);
+    // The next run goes by the disk: nothing is there.
+    expect(readAiDocument(record.read()).checked.has(MODEL.id)).toBe(true);
+    expect(files.look()).toEqual({ kind: 'none' });
+  });
+
+  it('is content with nothing to delete, and says nothing of what cannot be deleted', () => {
+    expect(() => files.removeNow()).not.toThrow();
+    mkdirSync(path.join(file(), 'inside'), { recursive: true });
+    put(part(), BYTES.subarray(0, 10));
+    expect(() => files.removeNow()).not.toThrow();
+    expect(existsSync(path.join(file(), 'inside'))).toBe(true);
+    expect(existsSync(part())).toBe(false);
+  });
+
+  it('deletes nothing in a models folder that is a link', () => {
+    const elsewhere = linkedFolder();
+    const whole = path.join(elsewhere, MODEL.file);
+    const partial = path.join(elsewhere, `${MODEL.file}.part`);
+    writeFileSync(whole, BYTES);
+    writeFileSync(partial, BYTES.subarray(0, 10));
+    files.removeNow();
+    expect(existsSync(whole)).toBe(true);
+    expect(existsSync(partial)).toBe(true);
+  });
+});

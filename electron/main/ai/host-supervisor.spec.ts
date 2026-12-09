@@ -3,11 +3,16 @@ import type { FromMain } from '../../ai-host/protocol';
 import { MAX_STRIKES, RESTART_DELAYS_MS, RESTART_WINDOW_MS } from './ai-policy';
 import {
   createHostSupervisor,
+  LOAD_LIMIT_MS,
+  loadLimitOf,
   MAX_SILENT_PINGS,
   MAX_STALLED_PINGS,
+  MIN_LOAD_LIMIT_MS,
   MIN_PING_EVERY_MS,
   PING_EVERY_MS,
   pingEveryOf,
+  START_LIMIT_MS,
+  UNLOAD_LIMIT_MS,
   type HostProcess,
   type HostRequest,
   type HostState,
@@ -60,8 +65,14 @@ interface Timer {
   off: boolean;
 }
 
-/** `every`: the time between two questions to a host at work, when the supervisor is given one. */
-function setup(every?: number): {
+/**
+ * `every`: the time between two questions to a host at work, when the supervisor is given one. `load`: the
+ * time a load may take, when it is given one.
+ */
+function setup(
+  every?: number,
+  load?: number,
+): {
   readonly supervisor: HostSupervisor;
   /** Every host that was started, oldest first. */
   readonly hosts: FakeProcess[];
@@ -75,6 +86,8 @@ function setup(every?: number): {
   readonly wait: () => number | undefined;
   /** The time between two questions to a host at work passes. `false`: no such question was due. */
   readonly tick: () => boolean;
+  /** The time of a limit of so many milliseconds is up. `false`: nothing was counted against such a limit. */
+  readonly limit: (ms: number) => boolean;
   readonly failFork: { on: boolean };
 } {
   const hosts: FakeProcess[] = [];
@@ -102,6 +115,7 @@ function setup(every?: number): {
       };
     },
     ...(every === undefined ? {} : { pingEveryMs: every }),
+    ...(load === undefined ? {} : { loadLimitMs: load }),
     up: (process) => calls.push(`up ${hosts.findIndex((host) => host === process)}`),
     down: () => calls.push('down'),
     heard: (message) => heard.push(message),
@@ -135,12 +149,35 @@ function setup(every?: number): {
       }
       return due.length > 0;
     },
+    limit: (ms) => {
+      const due = timers.filter((each) => !each.off && each.ms === ms);
+      // One thing is counted against a limit at a time.
+      expect(due.length).toBeLessThanOrEqual(1);
+      for (const timer of due) {
+        timer.off = true;
+        timer.then();
+      }
+      return due.length > 0;
+    },
   };
 }
 
+/** Lets everything run that waits for a promise which has resolved. */
+const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+/** Whether a promise has resolved by now. */
+async function isOver(promise: Promise<void>): Promise<boolean> {
+  let over = false;
+  void promise.then(() => {
+    over = true;
+  });
+  await turn();
+  return over;
+}
+
 /** A supervisor whose host runs and has said that its engine does. */
-function running(every?: number): ReturnType<typeof setup> {
-  const made = setup(every);
+function running(every?: number, load?: number): ReturnType<typeof setup> {
+  const made = setup(every, load);
   made.supervisor.want(true);
   made.hosts[0]?.say({ type: 'ready' });
   made.hosts[0]?.say({ type: 'engine', state: 'ready', device: 'metal' });
@@ -716,5 +753,266 @@ describe('the host’s supervisor', () => {
       };
     }
     expect(made.supervisor.send({ type: 'unload' })).toBe(false);
+  });
+});
+
+describe('loadLimitOf', () => {
+  it('is the usual time unless a shorter one is asked for', () => {
+    expect(loadLimitOf(undefined)).toBe(LOAD_LIMIT_MS);
+    expect(loadLimitOf('500')).toBe(500);
+    expect(loadLimitOf('000500')).toBe(500);
+    expect(loadLimitOf(String(MIN_LOAD_LIMIT_MS))).toBe(MIN_LOAD_LIMIT_MS);
+    expect(loadLimitOf(String(LOAD_LIMIT_MS))).toBe(LOAD_LIMIT_MS);
+  });
+
+  it('takes nothing that would let a load go on for longer, or that is no plain number', () => {
+    for (const asked of [
+      String(MIN_LOAD_LIMIT_MS - 1),
+      String(LOAD_LIMIT_MS + 1),
+      '0',
+      '999999',
+      '1000000',
+      '',
+      ' 500',
+      '500 ',
+      '500ms',
+      '5e2',
+      '500.0',
+      '0x1f4',
+      '-500',
+      '+500',
+      'Infinity',
+      'NaN',
+    ]) {
+      expect(loadLimitOf(asked), JSON.stringify(asked)).toBe(LOAD_LIMIT_MS);
+    }
+  });
+});
+
+describe('the time a host may take for what it does for no site', () => {
+  it('ends a host that does not say in time whether its engine runs, and counts it as one that died', () => {
+    const made = setup();
+    made.supervisor.want(true);
+    const [host] = made.hosts;
+    host?.say({ type: 'ready' });
+    expect(made.limit(START_LIMIT_MS)).toBe(true);
+    expect(host?.killed).toBe(true);
+    expect(made.calls).toEqual(['up 0', 'down']);
+    expect(made.supervisor.get()).toEqual({ kind: 'starting' });
+    // One death, for no site: the next host is started as after any.
+    host?.exit();
+    expect(made.wait()).toBe(RESTART_DELAYS_MS[0]);
+    expect(made.hosts).toHaveLength(2);
+    expect(made.supervisor.struck(TIDES)).toBe(false);
+    // The host that takes its place has its own time.
+    expect(made.limit(START_LIMIT_MS)).toBe(true);
+    expect(made.hosts[1]?.killed).toBe(true);
+  });
+
+  it('ends a host that never says a word, as it ends one that only says that it listens', () => {
+    const made = setup();
+    made.supervisor.want(true);
+    expect(made.limit(START_LIMIT_MS)).toBe(true);
+    expect(made.hosts[0]?.killed).toBe(true);
+    // Nobody was told that it listened, so nobody is told that it is down.
+    expect(made.calls).toEqual([]);
+  });
+
+  it('counts the start no longer once the host has said how its engine fares, or is gone', () => {
+    const made = running();
+    expect(made.limit(START_LIMIT_MS)).toBe(false);
+    expect(made.hosts[0]?.killed).toBe(false);
+
+    const failed = setup();
+    failed.supervisor.want(true);
+    failed.hosts[0]?.say({ type: 'engine', state: 'failed', problem: 'native' });
+    expect(failed.limit(START_LIMIT_MS)).toBe(false);
+
+    const died = setup();
+    died.supervisor.want(true);
+    died.hosts[0]?.exit();
+    expect(died.limit(START_LIMIT_MS)).toBe(false);
+
+    const unwanted = setup();
+    unwanted.supervisor.want(true);
+    unwanted.supervisor.want(false);
+    expect(unwanted.limit(START_LIMIT_MS)).toBe(false);
+  });
+
+  it('takes a load that does not end in time for a load that failed: the host is stopped until the person asks', () => {
+    const made = running();
+    const [host] = made.hosts;
+    host?.say({ type: 'phase', phase: 'load', done: false });
+    expect(host?.killed).toBe(false);
+    expect(made.limit(LOAD_LIMIT_MS)).toBe(true);
+    expect(host?.killed).toBe(true);
+    expect(made.calls).toEqual(['up 0', 'down']);
+    expect(made.supervisor.get()).toEqual({ kind: 'stopped' });
+    // No host is started for it by itself: it would set about the same file.
+    host?.exit();
+    expect(made.wait()).toBeUndefined();
+    expect(made.hosts).toHaveLength(1);
+    expect(made.supervisor.struck(TIDES)).toBe(false);
+    made.supervisor.restart();
+    expect(made.hosts).toHaveLength(2);
+  });
+
+  it('gives a load the time it is told to give', () => {
+    const made = running(undefined, 400);
+    made.hosts[0]?.say({ type: 'phase', phase: 'load', done: false });
+    expect(made.limit(LOAD_LIMIT_MS)).toBe(false);
+    expect(made.limit(400)).toBe(true);
+    expect(made.supervisor.get()).toEqual({ kind: 'stopped' });
+  });
+
+  it('takes a host for hung that does not let go of a model in time, and starts another', () => {
+    const made = running();
+    const [host] = made.hosts;
+    host?.say({ type: 'phase', phase: 'unload', done: false });
+    expect(made.limit(UNLOAD_LIMIT_MS)).toBe(true);
+    expect(host?.killed).toBe(true);
+    expect(made.calls).toEqual(['up 0', 'down']);
+    expect(made.supervisor.get()).toEqual({ kind: 'starting' });
+    host?.exit();
+    expect(made.wait()).toBe(RESTART_DELAYS_MS[0]);
+    expect(made.hosts).toHaveLength(2);
+    expect(made.supervisor.struck(TIDES)).toBe(false);
+  });
+
+  it('counts no longer once the host says that the engine is done', () => {
+    const made = running();
+    const [host] = made.hosts;
+    for (const [phase, limit] of [
+      ['load', LOAD_LIMIT_MS],
+      ['unload', UNLOAD_LIMIT_MS],
+    ] as const) {
+      host?.say({ type: 'phase', phase, done: false });
+      host?.say({ type: 'phase', phase, done: true });
+      expect(made.limit(limit), phase).toBe(false);
+    }
+    expect(host?.killed).toBe(false);
+    expect(made.supervisor.get()).toEqual({ kind: 'ready', device: 'metal' });
+  });
+
+  it('counts one thing at a time, whatever the host says meanwhile', () => {
+    const made = running();
+    const [host] = made.hosts;
+    host?.say({ type: 'phase', phase: 'load', done: false });
+    // Neither begins a count of its own, and the end of an unload is not the end of the load.
+    host?.say({ type: 'phase', phase: 'load', done: false });
+    host?.say({ type: 'phase', phase: 'unload', done: false });
+    host?.say({ type: 'phase', phase: 'unload', done: true });
+    expect(made.limit(UNLOAD_LIMIT_MS)).toBe(false);
+    expect(made.limit(LOAD_LIMIT_MS)).toBe(true);
+    expect(made.supervisor.get()).toEqual({ kind: 'stopped' });
+  });
+
+  it('counts nothing of a host that it has let go of', () => {
+    const made = running();
+    const [host] = made.hosts;
+    host?.say({ type: 'phase', phase: 'load', done: false });
+    made.supervisor.want(false);
+    expect(made.limit(LOAD_LIMIT_MS)).toBe(false);
+    // What it says afterwards begins no count either.
+    host?.say({ type: 'phase', phase: 'unload', done: false });
+    expect(made.limit(UNLOAD_LIMIT_MS)).toBe(false);
+    expect(made.supervisor.get()).toEqual({ kind: 'off' });
+  });
+
+  it('hands on what the engine sets about and is done with, once the host listens', () => {
+    const made = setup();
+    made.supervisor.want(true);
+    const [host] = made.hosts;
+    host?.say({ type: 'phase', phase: 'unload', done: true });
+    expect(made.heard).toEqual([]);
+    host?.say({ type: 'ready' });
+    host?.say({ type: 'phase', phase: 'unload', done: false });
+    host?.say({ type: 'phase', phase: 'unload', done: true });
+    expect(made.heard).toEqual([
+      { type: 'phase', phase: 'unload', done: false },
+      { type: 'phase', phase: 'unload', done: true },
+    ]);
+  });
+});
+
+describe('the hosts that were stopped and have not ended', () => {
+  it('are none while no host was stopped, also when one died by itself', async () => {
+    const made = running();
+    expect(await isOver(made.supervisor.gone())).toBe(true);
+    made.hosts[0]?.exit();
+    expect(await isOver(made.supervisor.gone())).toBe(true);
+  });
+
+  it('are waited for until the last of them has ended', async () => {
+    const made = running();
+    made.supervisor.restart();
+    made.hosts[1]?.say({ type: 'ready' });
+    made.supervisor.restart();
+    const gone = made.supervisor.gone();
+    expect(await isOver(gone)).toBe(false);
+    made.hosts[0]?.exit(0);
+    expect(await isOver(gone)).toBe(false);
+    // The host that runs is nobody's to wait for.
+    made.hosts[1]?.exit(0);
+    expect(await isOver(gone)).toBe(true);
+    expect(made.hosts[2]?.killed).toBe(false);
+    expect(await isOver(made.supervisor.gone())).toBe(true);
+  });
+
+  it('count a host from before anybody hears that it is down, stopped on purpose or taken for hung', async () => {
+    for (const how of ['stopped', 'hung'] as const) {
+      const hosts: FakeProcess[] = [];
+      const timers: Timer[] = [];
+      let atDown: Promise<void> | null = null;
+      const supervisor: HostSupervisor = createHostSupervisor({
+        fork: () => {
+          const process = fakeProcess();
+          hosts.push(process);
+          return process;
+        },
+        now: () => 0,
+        after: (ms, then) => {
+          const timer: Timer = { ms, then, off: false };
+          timers.push(timer);
+          return () => {
+            timer.off = true;
+          };
+        },
+        up: () => undefined,
+        down: () => {
+          atDown = supervisor.gone();
+        },
+        heard: () => undefined,
+      });
+      supervisor.want(true);
+      hosts[0]?.say({ type: 'ready' });
+      if (how === 'stopped') {
+        supervisor.want(false);
+      } else {
+        timers.find((each) => each.ms === START_LIMIT_MS)?.then();
+      }
+      expect(hosts[0]?.killed, how).toBe(true);
+      const gone: Promise<void> = atDown ?? Promise.reject(new Error('nobody was told'));
+      expect(await isOver(gone), how).toBe(false);
+      hosts[0]?.exit(0);
+      expect(await isOver(gone), how).toBe(true);
+    }
+  });
+
+  it('do not count a host that could not be told to end: it was gone already', async () => {
+    for (const kill of [
+      (): boolean => false,
+      (): boolean => {
+        throw new Error('no such process');
+      },
+    ]) {
+      const made = running();
+      const [host] = made.hosts;
+      if (host) {
+        host.kill = kill;
+      }
+      made.supervisor.want(false);
+      expect(await isOver(made.supervisor.gone())).toBe(true);
+    }
   });
 });

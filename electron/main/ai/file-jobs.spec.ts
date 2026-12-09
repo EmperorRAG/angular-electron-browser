@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createFileJobs } from './file-jobs';
+import { createFileJobs, whenFree } from './file-jobs';
 import { createJobLine } from './job-line';
 
 /** A promise and the function that settles it. */
@@ -127,5 +127,32 @@ describe('createFileJobs', () => {
     await settled();
     jobs.stopAll();
     expect(await long).toBe('told');
+  });
+});
+
+describe('whenFree', () => {
+  it('waits for whoever may have the file open, and for nobody when nobody may', async () => {
+    const open = held();
+    let over = false;
+    void whenFree(() => open.promise).then(() => {
+      over = true;
+    });
+    await settled();
+    expect(over).toBe(false);
+    open.resolve();
+    await settled();
+    expect(over).toBe(true);
+    await expect(whenFree(undefined)).resolves.toBeUndefined();
+  });
+
+  it('never rejects, whatever becomes of the asking', async () => {
+    await expect(
+      whenFree(() => Promise.reject(new Error('the host is gone'))),
+    ).resolves.toBeUndefined();
+    await expect(
+      whenFree(() => {
+        throw new Error('nobody to ask');
+      }),
+    ).resolves.toBeUndefined();
   });
 });

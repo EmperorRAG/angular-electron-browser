@@ -27,6 +27,19 @@ export interface FileJobs {
   stopAll(): void;
 }
 
+/**
+ * Waits until nothing else has a file open, as far as `free` can tell: what deletes a model's file asks
+ * first, since the AI host's engine may be reading it. Never rejects: the file is deleted whatever became of
+ * the asking, and the deleting says whether it could be.
+ */
+export async function whenFree(free: (() => Promise<void>) | undefined): Promise<void> {
+  try {
+    await free?.();
+  } catch {
+    // Nobody could say.
+  }
+}
+
 /** `failed` is told the reason of a job that rejected. Whoever asked for the job gets `undefined`. */
 export function createFileJobs(failed: (error: unknown) => void): FileJobs {
   /** The jobs that have not finished, to stop them. */

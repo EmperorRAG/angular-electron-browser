@@ -16,6 +16,9 @@
  * - anything else: `Echo: ` and the message itself, exactly as it came.
  * With a schema, it writes the plainest JSON that follows it.
  *
+ * A model whose file's name ends in `never-loads.gguf` is never loaded: the engine sets about it and does not
+ * come back, as native code may over a file. Its process still hears.
+ *
  * A token is a word, in what it reads and in what it writes. A turn costs two tokens more than its words, and
  * a conversation one more than its turns.
  *
@@ -45,6 +48,9 @@ export interface ScriptedOptions {
 
 /** What the engine says it computes on. */
 export const SCRIPTED_DEVICE = 'scripted';
+
+/** How the name of a model's file ends that this engine never comes back from loading. */
+export const NEVER_LOADS = 'never-loads.gguf';
 
 const wordsOf = (text: string): string[] => text.split(/\s+/).filter(Boolean);
 
@@ -229,6 +235,10 @@ export function createScriptedEngine(options: ScriptedOptions = {}): Engine {
   return {
     start: () => Promise.resolve(SCRIPTED_DEVICE),
     load(model) {
+      if (model.path.endsWith(NEVER_LOADS)) {
+        // Whoever waits for this waits for good.
+        return new Promise<void>(() => undefined);
+      }
       loaded = model;
       return Promise.resolve();
     },

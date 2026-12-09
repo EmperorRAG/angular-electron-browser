@@ -31,6 +31,10 @@ const FROM_HOST: readonly FromHost[] = [
   { type: 'pong', progress: 8192 },
   { type: 'warmed', ok: true },
   { type: 'warmed', ok: false },
+  { type: 'phase', phase: 'load', done: false },
+  { type: 'phase', phase: 'load', done: true },
+  { type: 'phase', phase: 'unload', done: false },
+  { type: 'phase', phase: 'unload', done: true },
 ];
 
 const MODEL = { path: '/data/oriel/models/small.gguf', format: 'gemma4', contextTokens: 8192 };
@@ -140,6 +144,16 @@ describe('isFromHost', () => {
       { type: 'warmed', ok: 1 },
       { type: 'warmed', ok: 'true' },
       { type: 'warmed', ok: null },
+      // One of the two things an engine does to a model's file, begun or done.
+      { type: 'phase' },
+      { type: 'phase', phase: 'load' },
+      { type: 'phase', done: true },
+      { type: 'phase', phase: 'start', done: false },
+      { type: 'phase', phase: '', done: false },
+      { type: 'phase', phase: ['load'], done: false },
+      { type: 'phase', phase: 'unload', done: 1 },
+      { type: 'phase', phase: 'unload', done: 'false' },
+      { type: 'phase', phase: 'unload', done: null },
     ];
     for (const value of refused) {
       expect(isFromHost(value), JSON.stringify(value)).toBe(false);

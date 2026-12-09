@@ -14,7 +14,7 @@ import {
   type ShippedModel,
 } from '../ai/catalogue';
 import { createHostParts } from '../ai/host-parts';
-import { pingEveryOf } from '../ai/host-supervisor';
+import { loadLimitOf, pingEveryOf } from '../ai/host-supervisor';
 import { createModelLines } from '../ai/job-line';
 import { createModelStore } from '../ai/model-store';
 import { createNetHop } from '../ai/net-hop';
@@ -215,6 +215,11 @@ export function createServices(deps: ServicesDeps): Services {
       // keeps the usual one.
       pingEveryMs: pingEveryOf(
         isPackaged(app.isPackaged) ? undefined : process.env['ORIEL_AI_PING_MS'],
+      ),
+      // The test of a load that never ends asks for less than the usual ten minutes. A packaged Oriel keeps
+      // those. The variable is main's own: the host is started with a list of variables that has no such one.
+      loadLimitMs: loadLimitOf(
+        isPackaged(app.isPackaged) ? undefined : process.env['ORIEL_AI_LOAD_LIMIT_MS'],
       ),
     }),
   });

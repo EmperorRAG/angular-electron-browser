@@ -810,6 +810,26 @@ describe('check', () => {
   });
 });
 
+describe('forget', () => {
+  it('takes the model off the list and leaves its copy, which the next start sweeps', async () => {
+    addedRecords(record).keep(
+      { ...MODEL, id: 'own-00000001', sha256: sha(BYTES) },
+      { size: BYTES.length, mtimeMs: 1, ctimeMs: 1, ino: 1, sha256: sha(BYTES) },
+    );
+    const files = filesWith();
+    await add(files);
+    files.forget();
+    files.forget();
+    expect(listed().map((each) => each.id)).toEqual(['own-00000001']);
+    expect([...readAiDocument(record.read()).checked.keys()]).toEqual(['own-00000001']);
+    expect(names()).toEqual(['own-0123abcd.gguf']);
+    // No model's file any more: nothing is there for a store of it, and what tidies up at start deletes it.
+    expect(files.look()).toEqual({ kind: 'none' });
+    sweepOwnFiles(folder, ['own-00000001']);
+    expect(names()).toEqual([]);
+  });
+});
+
 describe('removeAll', () => {
   it('deletes the copy, whole or not, and takes the model off the list', async () => {
     const files = filesWith();

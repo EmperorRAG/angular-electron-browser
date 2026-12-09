@@ -13,9 +13,18 @@
  * code, which runs beside the thread that answers. Either is stopped, and counted as a host that died for that
  * site: it would otherwise keep every other site waiting for good.
  *
+ * Three things the host does for no site, and nobody asks it meanwhile whether it is there: it starts its
+ * engine, the engine reads a model's file into memory, and it lets go of one. Each has a time to be done in. A
+ * host that takes longer to start, or to let go of a model, is stopped and counted as one that died, for no
+ * site. A load that takes longer is a load that failed: the host is stopped and left alone until the person
+ * asks, since one started anew would only set about the same file again.
+ *
+ * A host that is stopped may take a moment to end, and until it has it may have a model's file open: `gone`
+ * says when the last of them has ended.
+ *
  * Pure: the process is a plain shape that Electron's `UtilityProcess` fits, and the clock is handed in.
  */
-import { isFromHost, type FromHost, type FromMain } from '../../ai-host/protocol';
+import { isFromHost, type EnginePhase, type FromHost, type FromMain } from '../../ai-host/protocol';
 import { createStore, type Store } from '../store';
 import { MAX_STRIKES, RESTART_WINDOW_MS, restartDelay } from './ai-policy';
 
@@ -34,6 +43,32 @@ export const MAX_SILENT_PINGS = 3;
  * so a slow computer still gets further in far less; one that does not is answering nobody.
  */
 export const MAX_STALLED_PINGS = 60;
+
+/**
+ * How long a host may take from its start until it has said whether its engine runs. Only the engine's own
+ * code is loaded then, and no model: that takes a second or two.
+ */
+export const START_LIMIT_MS = 3 * 60_000;
+/**
+ * How long the engine may take to read a model's file into memory. The largest file Oriel offers is read in
+ * seconds from a disk of today, and in a few minutes from the slowest that could hold it.
+ */
+export const LOAD_LIMIT_MS = 10 * 60_000;
+/** How long the engine may take to let go of a model. */
+export const UNLOAD_LIMIT_MS = 60_000;
+/** The shortest time for a load that a test may ask for. */
+export const MIN_LOAD_LIMIT_MS = 250;
+
+/**
+ * The time a load may take that the end-to-end tests ask for, so that they need not wait ten minutes for a
+ * load that never ends. Only an unpackaged Oriel reads it (`app/services.ts`). It is a whole number of
+ * milliseconds and never more than the usual time: it can make the limit tighter, never slacker. Anything else
+ * is the usual time.
+ */
+export function loadLimitOf(asked: string | undefined): number {
+  const ms = asked !== undefined && /^\d{1,6}$/.test(asked) ? Number(asked) : LOAD_LIMIT_MS;
+  return ms >= MIN_LOAD_LIMIT_MS && ms <= LOAD_LIMIT_MS ? ms : LOAD_LIMIT_MS;
+}
 
 /**
  * The time between two questions to a working host that the end-to-end tests ask for, so that they need not
@@ -66,10 +101,13 @@ export type HostState =
   | { readonly kind: 'off' | 'starting' | 'stopped' | 'unusable' }
   | { readonly kind: 'ready'; readonly device: string };
 
-/** What the host says that is for others than the supervisor. */
+/**
+ * What the host says that is for others than the supervisor. Of `phase` the supervisor counts the time, and
+ * whoever keeps a model's file needs to know when the engine has let go of it.
+ */
 export type HostRequest = Extract<
   FromHost,
-  { readonly type: 'ask' | 'cancel' | 'load' | 'warmed' }
+  { readonly type: 'ask' | 'cancel' | 'load' | 'warmed' | 'phase' }
 >;
 
 /** `P`: the process as whoever starts it knows it (Electron's `UtilityProcess`). */
@@ -81,6 +119,8 @@ export interface SupervisorDeps<P extends HostProcess = HostProcess> {
   readonly after: (ms: number, then: () => void) => () => void;
   /** The time between two questions to a host that works for a site. Left out: `PING_EVERY_MS`. */
   readonly pingEveryMs?: number;
+  /** The time a load may take. Left out: `LOAD_LIMIT_MS`. */
+  readonly loadLimitMs?: number;
   /** A host has said that it listens: pages may be sent to it, and it may be told which model to use. */
   readonly up: (process: P) => void;
   /** That host is gone, or about to be stopped: no page may be sent to it, and what it had asked is void. */
@@ -101,6 +141,11 @@ export interface HostSupervisor extends Store<HostState> {
   send(message: FromMain): boolean;
   /** Whether the host died too often while it worked for this site. */
   struck(origin: string): boolean;
+  /**
+   * Resolves once every host that was stopped has ended: none of them has a model's file open any more. At
+   * once when there is none. It says nothing of the host that runs.
+   */
+  gone(): Promise<void>;
   /** The browser is quitting. */
   close(): void;
 }
@@ -116,6 +161,7 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
 ): HostSupervisor {
   const store = createStore<HostState>(OFF);
   const pingEvery = deps.pingEveryMs ?? PING_EVERY_MS;
+  const loadLimit = deps.loadLimitMs ?? LOAD_LIMIT_MS;
   let wanted = false;
   let running: P | null = null;
   /** The running host has said that it listens. */
@@ -136,6 +182,28 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
   /** How many answers in a row have said that the engine got no further. */
   let stalled = 0;
   let callOffPing = (): void => undefined;
+  /** Calls off the wait for the host's first word of its engine. */
+  let callOffStarting = (): void => undefined;
+  /** What the engine has set about and not finished, as the host says. Its time is counted. */
+  let phase: EnginePhase | null = null;
+  let callOffPhase = (): void => undefined;
+  /** The hosts that were stopped and have not ended yet. */
+  const leaving = new Set<P>();
+  /** Who waits for the last of them to end. */
+  let waiting: (() => void)[] = [];
+
+  /** The host has said how its engine fares, or is gone: its start is not timed any more. */
+  function untimeStart(): void {
+    callOffStarting();
+    callOffStarting = (): void => undefined;
+  }
+
+  /** The engine is done with what it had set about, or the host is gone: nothing of it is timed any more. */
+  function untimePhase(): void {
+    callOffPhase();
+    callOffPhase = (): void => undefined;
+    phase = null;
+  }
 
   /** The host works for nobody, or is gone: nobody asks whether it is there. */
   function unwatch(): void {
@@ -147,27 +215,59 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
     reached = null;
   }
 
-  /** Lets go of the host that runs, if one does. Nothing it says or does after this is looked at. */
-  function release(): P | null {
+  /**
+   * Lets go of the host that runs, if one does. Nothing it says or does after this is looked at. `alive`: it
+   * has not ended and is about to be made to (`end`). It counts as leaving before anybody hears that it is
+   * down: whoever asks `gone` at that word is told of this host too.
+   */
+  function release(alive: boolean): P | null {
     const process = running;
     const wasListening = listening;
     running = null;
     listening = false;
     workingFor = null;
     unwatch();
+    untimeStart();
+    untimePhase();
+    if (process && alive) {
+      leaving.add(process);
+    }
     if (process && wasListening) {
       deps.down();
     }
     return process;
   }
 
-  function stop(): void {
-    callOffStart();
-    const process = release();
+  /** A host that was stopped has ended, or was gone already: nobody waits for it any more. */
+  function ended(process: P): void {
+    if (leaving.delete(process) && leaving.size === 0) {
+      const all = waiting;
+      waiting = [];
+      for (const resolve of all) {
+        resolve();
+      }
+    }
+  }
+
+  /** Ends a host that was let go of. Until it has ended, it may have a model's file open. */
+  function end(process: P): void {
+    leaving.add(process);
+    let told = false;
     try {
-      process?.kill();
+      told = process.kill();
     } catch {
       // It was gone already.
+    }
+    if (!told) {
+      ended(process);
+    }
+  }
+
+  function stop(): void {
+    callOffStart();
+    const process = release(true);
+    if (process) {
+      end(process);
     }
   }
 
@@ -177,9 +277,10 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
     store.set(kind === 'stopped' ? STOPPED : UNUSABLE);
   }
 
-  function died(): void {
+  /** The host that ran is no more, or (`alive`) is taken for hung and ended next. */
+  function died(alive = false): void {
     const origin = workingFor;
-    release();
+    release(alive);
     if (origin !== null) {
       strikes.set(origin, (strikes.get(origin) ?? 0) + 1);
     }
@@ -209,12 +310,36 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
 
   /** The host is taken for hung: it is stopped, and counted as one that died for the site it worked for. */
   function hung(process: P): void {
-    died();
-    try {
-      process.kill();
-    } catch {
-      // It was gone already.
+    died(true);
+    end(process);
+  }
+
+  /**
+   * Counts the time of what the engine sets about, until the host says that it is done. The host does one
+   * such thing at a time: whatever it says meanwhile, a count that runs is not begun anew.
+   */
+  function time(process: P, what: EnginePhase, done: boolean): void {
+    if (done) {
+      if (phase === what) {
+        untimePhase();
+      }
+      return;
     }
+    if (phase !== null) {
+      return;
+    }
+    phase = what;
+    callOffPhase = deps.after(what === 'load' ? loadLimit : UNLOAD_LIMIT_MS, () => {
+      if (running !== process) {
+        return;
+      }
+      if (what === 'load') {
+        // A load that does not end is a load that failed: a host started anew would read the same file again.
+        halt('stopped');
+      } else {
+        hung(process);
+      }
+    });
   }
 
   /**
@@ -253,6 +378,7 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
         }
         break;
       case 'engine':
+        untimeStart();
         if (message.state === 'ready') {
           store.set({ kind: 'ready', device: message.device });
         } else {
@@ -288,6 +414,12 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
           hung(process);
         }
         break;
+      case 'phase':
+        time(process, message.phase, message.done);
+        if (listening) {
+          deps.heard(message);
+        }
+        break;
       case 'ask':
       case 'cancel':
       case 'load':
@@ -320,8 +452,14 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
       }
     });
     process.on('exit', () => {
+      ended(process);
       if (running === process) {
         died();
+      }
+    });
+    callOffStarting = deps.after(START_LIMIT_MS, () => {
+      if (running === process) {
+        hung(process);
       }
     });
   }
@@ -367,6 +505,13 @@ export function createHostSupervisor<P extends HostProcess = HostProcess>(
     },
 
     struck: (origin) => (strikes.get(origin) ?? 0) >= MAX_STRIKES,
+
+    gone: () =>
+      leaving.size === 0
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            waiting.push(resolve);
+          }),
 
     close() {
       wanted = false;

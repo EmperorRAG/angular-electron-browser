@@ -133,6 +133,11 @@ export interface OwnFiles {
    */
   check(signal: AbortSignal): Promise<boolean>;
   /**
+   * Takes the model off the document's list, and leaves its copy: that is then no model's file, and goes when
+   * Oriel next starts (`sweepOwnFiles`) unless `removeAll` deletes it first.
+   */
+  forget(): void;
+  /**
    * Takes the model off the document's list and deletes its copy, whole or not. Resolves `false` when
    * something could not be deleted: it is then no model's file, and goes when Oriel next starts
    * (`sweepOwnFiles`). In a models folder that is a link only the document changes.
@@ -535,6 +540,8 @@ export function createOwnFiles(deps: OwnFilesDeps): OwnFiles {
       record.keep(hashed);
       return true;
     },
+
+    forget: () => records.forget(model.id),
 
     async removeAll() {
       records.forget(model.id);

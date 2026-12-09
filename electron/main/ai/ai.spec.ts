@@ -8,7 +8,7 @@ import type {
 } from '@oriel/contract';
 import type { Caller, FromMain } from '../../ai-host/protocol';
 import { createStore } from '../store';
-import { type AddAsk, type AiService, createAi, type OwnModelParts } from './ai';
+import { type AddAsk, type AiService, createAi, type OwnModelParts, RELEASE_LIMIT_MS } from './ai';
 import type { CallingPage, GatePermissions } from './ai-gate';
 import { RESTART_DELAYS_MS } from './ai-policy';
 import type { FileState } from './ai-state';
@@ -20,7 +20,7 @@ import type {
   ShippedModel,
 } from './catalogue';
 import type { ModelFileFacts } from './gguf-rules';
-import type { HostProcess } from './host-supervisor';
+import { type HostProcess, LOAD_LIMIT_MS } from './host-supervisor';
 import type { ModelStore } from './model-store';
 import type { HeadRead } from './own-files';
 import { addQuestion, type AddQuestion, MAX_ADDED } from './own-models';
@@ -46,6 +46,16 @@ type Session = 'normal' | 'private';
 /** Lets everything that is ready to run, run. */
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** Whether a promise has resolved by now. One that was never made has not. */
+async function isOver(promise: Promise<void> | undefined): Promise<boolean> {
+  let over = false;
+  void promise?.then(() => {
+    over = true;
+  });
+  await settle();
+  return over;
+}
+
 /** The model in use as a slice has it, and where it stands. `undefined`: the computer is offered none. */
 const inUse = (state: AiState): AiModelState | undefined =>
   state.models.find(({ model }) => model.id === state.active);
@@ -64,6 +74,11 @@ function fakeFiles(initial: FileState = { kind: 'absent' }, file = FILE) {
   const disk = { unchanged: true, confirm: (): Promise<boolean> => Promise.resolve(true) };
   /** What a test wants done at the moment the file is to be removed. */
   const when = { removed: (): void => undefined };
+  /**
+   * What each removal waits for before it deletes anything, oldest first. It is asked for at once, which is
+   * as early as a store may ask.
+   */
+  const freed: Promise<void>[] = [];
   /** How many listen to what becomes of the file. */
   let listeners = 0;
   const make = (model: KnownModel): ModelStore => {
@@ -81,9 +96,10 @@ function fakeFiles(initial: FileState = { kind: 'absent' }, file = FILE) {
       },
       download: () => asked.push('download'),
       cancel: () => asked.push('cancel'),
-      remove() {
+      remove(free) {
         asked.push('remove');
         when.removed();
+        freed.push(free ? free() : Promise.resolve());
       },
       path: () => (state.get().kind === 'ready' ? file : null),
       confirm: () => {
@@ -94,7 +110,7 @@ function fakeFiles(initial: FileState = { kind: 'absent' }, file = FILE) {
       close: () => asked.push('close'),
     };
   };
-  return { state, asked, made, make, disk, when, heard: (): number => listeners };
+  return { state, asked, made, make, disk, when, freed, heard: (): number => listeners };
 }
 
 /** A host process that the test speaks for. */
@@ -291,6 +307,8 @@ function setup(
     readonly own?: Readonly<Record<string, ReturnType<typeof fakeFiles>>>;
     /** The files a person adds. Without it none is listed, and none can be added. */
     readonly added?: ReturnType<typeof fakeOwn>;
+    /** The time a load may take, when the host's parts say one. */
+    readonly loadLimitMs?: number;
   } = {},
 ) {
   const files = fakeFiles(options.file);
@@ -365,6 +383,7 @@ function setup(
           timer.off = true;
         };
       },
+      ...(options.loadLimitMs === undefined ? {} : { loadLimitMs: options.loadLimitMs }),
     },
   });
   const told: unknown[] = [];
@@ -403,7 +422,23 @@ function setup(
       }
       return timer?.ms;
     },
+    /** The time of a limit of so many milliseconds is up. `false`: nothing was counted against such a limit. */
+    limit(ms: number): boolean {
+      const due = timers.filter((each) => !each.off && each.ms === ms);
+      for (const timer of due) {
+        timer.off = true;
+        timer.then();
+      }
+      return due.length > 0;
+    },
   };
+}
+
+/** The host asks whether its engine may read the file of the model in use, and is told that it may. */
+async function reads(host: FakeProcess, id = 1): Promise<void> {
+  host.say({ type: 'load', id });
+  await settle();
+  expect(host.posted.at(-1)).toEqual({ type: 'answer', id, allowed: true });
 }
 
 const named = { path: FILE, format: 'gemma4', contextTokens: 2048 };
@@ -919,6 +954,33 @@ describe('the model in use', () => {
     expect(hosts).toHaveLength(2);
   });
 
+  it('has the chosen model’s file deleted only once the host that may have it open has ended', async () => {
+    const { ai, own, up } = three({ chosen: 'fieldwork-asked' });
+    const first = await up();
+    await reads(first);
+    ai.remove('fieldwork-asked');
+    // The choice is set back and another model is in use: the host that read the file is told to end.
+    expect(first.killed).toBe(true);
+    const [freed] = own['fieldwork-asked'].freed;
+    expect(await isOver(freed)).toBe(false);
+    // What the host in its place lets go of is not that file.
+    const second = await up();
+    second.say({ type: 'phase', phase: 'unload', done: true });
+    expect(await isOver(freed)).toBe(false);
+    first.exit();
+    expect(await isOver(freed)).toBe(true);
+  });
+
+  it('has another model’s file deleted at once, whatever the host has open of the model in use', async () => {
+    const { ai, own, up } = three();
+    const host = await up();
+    await reads(host);
+    ai.remove('fieldwork-small');
+    expect(await isOver(own['fieldwork-small'].freed[0])).toBe(true);
+    ai.remove('fieldwork-large');
+    expect(await isOver(own['fieldwork-large'].freed[0])).toBe(false);
+  });
+
   it('stays Oriel’s pick when that model’s file is removed: there is no choice to set back', async () => {
     const { ai, unchosen, own, hosts, up } = three();
     await up();
@@ -1417,6 +1479,11 @@ describe('a model file the person added', () => {
     expect(ended).toEqual([true]);
     expect(unchosen).toEqual([ADDED.id]);
     expect(chosen.get()).toBe('');
+    // Told to end is not ended: the copy is deleted once the host has gone, which never read it for all that
+    // anybody here knows, and may have.
+    expect(await isOver(copy.freed[0])).toBe(false);
+    first.exit();
+    expect(await isOver(copy.freed[0])).toBe(true);
     expect(ai.get()).toMatchObject({
       chosen: null,
       picked: 'fieldwork-small',
@@ -1921,6 +1988,24 @@ describe('an engine in trouble', () => {
     expect(next.posted).toEqual([{ type: 'config', model: named }]);
   });
 
+  it('is said to have stopped when a load does not end in its time, which is the usual one or the one it is given', async () => {
+    for (const [given, ms] of [
+      [undefined, LOAD_LIMIT_MS],
+      [300, 300],
+    ] as const) {
+      const { ai, up, limit } = setup({
+        file: { kind: 'ready' },
+        ...(given === undefined ? {} : { loadLimitMs: given }),
+      });
+      const host = await up();
+      host.say({ type: 'phase', phase: 'load', done: false });
+      expect(host.killed).toBe(false);
+      expect(limit(ms), String(ms)).toBe(true);
+      expect(host.killed).toBe(true);
+      expect(standing(ai)).toEqual({ kind: 'stopped' });
+    }
+  });
+
   it('is started again when the host dies, and said to have stopped when it dies too often', async () => {
     const { ai, up, hosts, wait, registered, told } = setup({ file: { kind: 'ready' } });
     ai.attach({ session: 'normal', permissions: fakePermissions() });
@@ -2143,6 +2228,145 @@ describe('warming the model', () => {
     ai.close();
     await expect(warm).resolves.toBe(false);
     expect(host.killed).toBe(true);
+  });
+});
+
+describe('a file that is to be deleted', () => {
+  /** As the file's store does: it says `absent` at once, which has the host told to let go of the file. */
+  function goesAtOnce(files: ReturnType<typeof fakeFiles>): void {
+    files.when.removed = () => files.state.set({ kind: 'absent' });
+  }
+
+  it('waits for nobody while no host was let read it', async () => {
+    // No host runs.
+    const off = setup({ file: { kind: 'ready' }, enabled: false });
+    off.ai.remove('fieldwork-small');
+    expect(await isOver(off.files.freed[0])).toBe(true);
+
+    // One runs and knows of the file, and its engine never set about it.
+    const on = setup({ file: { kind: 'ready' } });
+    await on.up();
+    on.ai.remove('fieldwork-small');
+    expect(await isOver(on.files.freed[0])).toBe(true);
+    expect(on.limit(RELEASE_LIMIT_MS)).toBe(false);
+  });
+
+  it('waits for nobody when the host asked to read it and was told no', async () => {
+    const refused = setup({ file: { kind: 'ready' } });
+    const host = await refused.up();
+    refused.files.disk.confirm = () => Promise.resolve(false);
+    host.say({ type: 'load', id: 1 });
+    await settle();
+    expect(host.posted).toContainEqual({ type: 'answer', id: 1, allowed: false });
+    refused.ai.remove('fieldwork-small');
+    expect(await isOver(refused.files.freed[0])).toBe(true);
+
+    // The file was the checked one, and went while it was looked at: the answer is no all the same.
+    const late = setup({ file: { kind: 'ready' } });
+    const asker = await late.up();
+    let found: (ok: boolean) => void = () => undefined;
+    late.files.disk.confirm = () =>
+      new Promise((resolve) => {
+        found = resolve;
+      });
+    goesAtOnce(late.files);
+    asker.say({ type: 'load', id: 1 });
+    await settle();
+    late.ai.remove('fieldwork-small');
+    found(true);
+    await settle();
+    expect(asker.posted).toContainEqual({ type: 'answer', id: 1, allowed: false });
+    late.ai.remove('fieldwork-small');
+    expect(await isOver(late.files.freed[1])).toBe(true);
+  });
+
+  it('waits until the host says that its engine has let go of it', async () => {
+    const { ai, files, up, limit } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    await reads(host);
+    host.say({ type: 'phase', phase: 'load', done: false });
+    host.say({ type: 'phase', phase: 'load', done: true });
+    goesAtOnce(files);
+    ai.remove('fieldwork-small');
+    expect(host.posted.at(-1)).toEqual({ type: 'config', model: null });
+    const [freed] = files.freed;
+    expect(await isOver(freed)).toBe(false);
+    // The engine sets about letting go. That, and the end of whatever else, is not the end of it.
+    host.say({ type: 'phase', phase: 'unload', done: false });
+    host.say({ type: 'phase', phase: 'load', done: true });
+    expect(await isOver(freed)).toBe(false);
+    host.say({ type: 'phase', phase: 'unload', done: true });
+    expect(await isOver(freed)).toBe(true);
+    // The host goes on: it holds no file, and nothing more is waited for.
+    expect(host.killed).toBe(false);
+    expect(limit(RELEASE_LIMIT_MS)).toBe(false);
+  });
+
+  it('waits for nobody once the engine has let go of it by itself, until the engine reads it again', async () => {
+    const { ai, files, up } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    await reads(host, 1);
+    host.say({ type: 'phase', phase: 'unload', done: false });
+    host.say({ type: 'phase', phase: 'unload', done: true });
+    ai.remove('fieldwork-small');
+    expect(await isOver(files.freed[0])).toBe(true);
+    await reads(host, 2);
+    ai.remove('fieldwork-small');
+    expect(await isOver(files.freed[1])).toBe(false);
+  });
+
+  it('waits for nobody when the host that read it has died: a process that is no more holds no file', async () => {
+    const { ai, files, up } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    await reads(host);
+    host.exit();
+    ai.remove('fieldwork-small');
+    expect(await isOver(files.freed[0])).toBe(true);
+  });
+
+  it('waits for a host that is stopped meanwhile until it has ended', async () => {
+    const { ai, files, enabled, up } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    await reads(host);
+    ai.remove('fieldwork-small');
+    const [freed] = files.freed;
+    // The feature is switched off: the host is told to end, and has the file open until it has.
+    enabled.set(false);
+    expect(host.killed).toBe(true);
+    expect(await isOver(freed)).toBe(false);
+    host.exit();
+    expect(await isOver(freed)).toBe(true);
+  });
+
+  it('waits no longer than the supervisor lets a host take, whatever the host leaves unsaid', async () => {
+    const { ai, files, up, limit } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    await reads(host);
+    ai.remove('fieldwork-small');
+    const [freed] = files.freed;
+    expect(await isOver(freed)).toBe(false);
+    expect(limit(RELEASE_LIMIT_MS)).toBe(true);
+    expect(await isOver(freed)).toBe(true);
+    // What the host says afterwards is nobody's news.
+    host.say({ type: 'phase', phase: 'unload', done: true });
+    expect(host.killed).toBe(false);
+  });
+
+  it('waits no longer when the browser quits, and for nothing afterwards', async () => {
+    const { ai, files, up, limit } = setup({ file: { kind: 'ready' } });
+    const host = await up();
+    await reads(host);
+    ai.remove('fieldwork-small');
+    const [freed] = files.freed;
+    expect(await isOver(freed)).toBe(false);
+    ai.close();
+    // The host is told to end and has not ended: what was to be deleted is the store's to delete as it closes.
+    expect(host.killed).toBe(true);
+    expect(await isOver(freed)).toBe(true);
+    expect(limit(RELEASE_LIMIT_MS)).toBe(false);
+    ai.remove('fieldwork-small');
+    expect(await isOver(files.freed[1])).toBe(true);
+    expect(limit(RELEASE_LIMIT_MS)).toBe(false);
   });
 });
 

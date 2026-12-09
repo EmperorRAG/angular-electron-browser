@@ -97,7 +97,7 @@ In this order. Nothing of it is dropped.
 | A page's own reload, and its own steps through its history, are recorded as visits again | Pull request B |
 | A page's own `blob:` link opens the new tab page | Pull request B |
 | Under `npm run start:ui` the mock reports Linux on every system | Pull request B |
-| A start, a load or an unload of the model that hangs is never ended | Pull request C |
+| On Windows, a fetched model that was removed is there again at the next start, when the browser was quit before the engine had let go of the file | A quit waits for nobody: Remove once more |
 | Scroll positions and form contents after a restore; location; Ctrl+6 on AZERTY | Yours to decide (section 6) |
 | A chooser for client certificates; dragging a page's link; folders inside folders in the bookmark bar; tabs of other windows as suggestions | Features of their own |
 | Clearing site data by time range; `Notification.permission`; the wording of `alert` and `confirm` | Electron's limits |

@@ -548,4 +548,35 @@ describe('remove', () => {
     expect(names()).toEqual(['own-0123abcd.gguf']);
     expect(listed()).toEqual(['own-0123abcd']);
   });
+
+  it('takes the model off the list at once, and deletes the copy only when whoever may have it open has let go', async () => {
+    const store = adding();
+    await until(store, kind('ready'));
+    let asked = 0;
+    let letGo = (): void => undefined;
+    const open = new Promise<void>((resolve) => {
+      letGo = resolve;
+    });
+    store.remove(() => {
+      asked += 1;
+      return open;
+    });
+    expect(store.get()).toEqual({ kind: 'absent' });
+    await pause();
+    expect(asked).toBe(1);
+    // A browser that quits now leaves a copy that no model has: it is swept when Oriel next starts.
+    expect(listed()).toEqual([]);
+    expect(names()).toEqual(['own-0123abcd.gguf']);
+    letGo();
+    await onDisk(() => expect(names()).toEqual([]));
+    expect(record.read()).toBeUndefined();
+  });
+
+  it('deletes the copy all the same when nobody can say whether it is open', async () => {
+    const store = adding();
+    await until(store, kind('ready'));
+    store.remove(() => Promise.reject(new Error('the host is gone')));
+    await onDisk(() => expect(names()).toEqual([]));
+    expect(listed()).toEqual([]);
+  });
 });

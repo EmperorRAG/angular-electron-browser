@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { GenerateOptions, Turn } from './engine';
-import { SCRIPTED_DEVICE, createScriptedEngine, sampleOf, scriptedCount } from './engine-scripted';
+import {
+  NEVER_LOADS,
+  SCRIPTED_DEVICE,
+  createScriptedEngine,
+  sampleOf,
+  scriptedCount,
+} from './engine-scripted';
 import type { HostModel } from './protocol';
 import { readSchema, withinBounds, type Schema } from './schema';
 
@@ -56,6 +62,21 @@ describe('the scripted engine', () => {
     await expect(engine.count([user('Hello')])).resolves.toBe(4);
     await engine.unload();
     await expect(engine.count([user('Hello')])).rejects.toThrow('no model is loaded');
+  });
+
+  it('never comes back from loading a model whose file is named for it, and has nothing in memory then', async () => {
+    const engine = createScriptedEngine();
+    let over = false;
+    const end = (): void => {
+      over = true;
+    };
+    void engine.load({ ...MODEL, path: `/models/fixture-${NEVER_LOADS}` }).then(end, end);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(over).toBe(false);
+    await expect(engine.count([user('Hello')])).rejects.toThrow('no model is loaded');
+    // The name says it, and nothing else of where the file is.
+    await engine.load({ ...MODEL, path: `/models/${NEVER_LOADS}/test.gguf` });
+    await expect(engine.count([user('Hello')])).resolves.toBe(4);
   });
 
   it('counts a word as a token, two more for a turn and one more for the conversation', () => {

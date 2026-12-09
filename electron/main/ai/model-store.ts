@@ -21,7 +21,7 @@ import { createStore, type Store } from '../store';
 import type { FileState } from './ai-state';
 import type { CatalogueModel, KnownModel } from './catalogue';
 import type { AddressRule } from './download-rules';
-import { createFileJobs } from './file-jobs';
+import { createFileJobs, whenFree } from './file-jobs';
 import { createModelLines, type ModelLines } from './job-line';
 import { downloadModel, type Hop } from './model-download';
 import { createModelFiles, type Found } from './model-files';
@@ -62,8 +62,12 @@ export interface ModelStore extends Store<FileState> {
    * `absent` when nothing had. Of a file the person added it stops the copy, and nothing of that is kept.
    */
   cancel(): void;
-  /** Deletes the file and whatever has arrived of it, stopping anything that runs. */
-  remove(): void;
+  /**
+   * Deletes the file and whatever has arrived of it, stopping anything that runs. The file is `absent` at
+   * once. `free` is asked before anything is deleted, and waited for: it resolves once nothing else has the
+   * file open, which the AI host's engine may. A browser that quits meanwhile waits no longer.
+   */
+  remove(free?: () => Promise<void>): void;
   /** Where the checked file is, or `null` unless it is `ready`. Ask `confirm()` before handing it to the engine. */
   path(): string | null;
   /**
@@ -140,6 +144,8 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
   );
   /** The bytes the running download has written, as it last said. */
   let latest = 0;
+  /** How many removals were asked for and have not ended: the file is still to be deleted. */
+  let removing = 0;
   let closed = false;
 
   const showProgress = createThrottle(
@@ -322,19 +328,24 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
       });
     },
 
-    remove() {
+    remove(free) {
       if (closed) {
         return;
       }
       const mine = ++epoch;
       stopAll();
       settle(ABSENT);
+      removing += 1;
       void enqueue(async () => {
+        // The engine may have the file open: it was told to let go when the file said `absent`.
+        await whenFree(free);
         if (!(await files.removeAll()) && mine === epoch) {
           // Whatever stayed is said as it is: a file that is in use, for one, is still the checked file.
           console.error("Oriel: the model's file could not all be deleted.");
           fromDisk(files.look());
         }
+      }).finally(() => {
+        removing -= 1;
       });
     },
 
@@ -364,6 +375,12 @@ export function createModelStore(deps: ModelStoreDeps): ModelStore {
       epoch += 1;
       stopAll();
       showProgress.cancel();
+      if (removing > 0) {
+        // The person asked for the file to go, and what was to delete it may never come to: nothing is waited
+        // for any more, and a job cut short by the quit deletes nothing. So it goes now. Where an open file
+        // cannot be deleted and the host has not ended yet, it stays, and is the model's file at the next start.
+        files.removeNow();
+      }
     },
   };
 }

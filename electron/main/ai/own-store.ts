@@ -19,7 +19,7 @@ import type { JsonFile } from '../services';
 import { createStore } from '../store';
 import type { FileState } from './ai-state';
 import type { AddedModel } from './catalogue';
-import { createFileJobs } from './file-jobs';
+import { createFileJobs, whenFree } from './file-jobs';
 import type { ModelFileFacts } from './gguf-rules';
 import { createModelLines, type ModelLines } from './job-line';
 import type { ModelStore } from './model-store';
@@ -176,8 +176,11 @@ export function createOwnStore(deps: OwnStoreDeps): ModelStore {
     void enqueueLong(lines.hash, (signal) => check(mine, signal));
   }
 
-  /** Stops whatever runs, and deletes the copy and what the document holds of the model. */
-  function remove(): void {
+  /**
+   * Stops whatever runs, and deletes the copy and what the document holds of the model. `free`: waited for
+   * before the copy is deleted (`ModelStore.remove`).
+   */
+  function remove(free?: () => Promise<void>): void {
     if (closed) {
       return;
     }
@@ -185,6 +188,10 @@ export function createOwnStore(deps: OwnStoreDeps): ModelStore {
     stopAll();
     settle(ABSENT);
     void enqueue(async () => {
+      // Off the list before anything is waited for: a copy that outlives this run is then swept at the next.
+      files.forget();
+      // The engine may have the copy open: its host was told to let go of it, or ended.
+      await whenFree(free);
       if (!(await files.removeAll())) {
         // It is no model's file any more, and goes when Oriel next starts.
         console.error("Oriel: an added model's file could not all be deleted.");
@@ -201,7 +208,7 @@ export function createOwnStore(deps: OwnStoreDeps): ModelStore {
     download: () => undefined,
 
     cancel() {
-      // Only a copy that is being made can be stopped, and nothing is kept of it.
+      // Only a copy that is being made can be stopped, and nothing is kept of it. No engine ever read it.
       if (store.get().kind === 'copying') {
         remove();
       }

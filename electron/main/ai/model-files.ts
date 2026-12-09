@@ -82,6 +82,12 @@ export interface ModelFiles {
    * models folder that is a link only the record goes.
    */
   removeAll(): Promise<boolean>;
+  /**
+   * Deletes the file and the part at once, and says nothing of how it went: what a browser that is quitting
+   * can still do for a file it was asked to remove. The record is left: the next run goes by what is on the
+   * disk.
+   */
+  removeNow(): void;
 }
 
 export interface ModelFilesDeps {
@@ -372,6 +378,13 @@ export function createModelFiles(deps: ModelFilesDeps): ModelFiles {
         removed = false;
       }
       return removed;
+    },
+
+    removeNow() {
+      if (ownFolder()) {
+        removeQuietly(file);
+        removeQuietly(part);
+      }
     },
   };
 }

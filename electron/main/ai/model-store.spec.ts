@@ -173,6 +173,26 @@ const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 
 const onDisk = (expected: () => void): Promise<void> =>
   vi.waitFor(expected, { timeout: 5000, interval: 10 });
 
+/**
+ * Something that may have the file open, as the AI host's engine may: whoever deletes the file waits until
+ * it has let go, which is when the test says. `asked`: how often it was waited for.
+ */
+function holder(): { readonly free: () => Promise<void>; asked(): number; letGo(): void } {
+  let asked = 0;
+  let letGo = (): void => undefined;
+  const open = new Promise<void>((resolve) => {
+    letGo = resolve;
+  });
+  return {
+    free: () => {
+      asked += 1;
+      return open;
+    },
+    asked: () => asked,
+    letGo: () => letGo(),
+  };
+}
+
 describe('the model store at start', () => {
   it('finds nothing', () => {
     expect(storeWith(server().hop).get()).toEqual({ kind: 'absent' });
@@ -488,6 +508,53 @@ describe('remove', () => {
     await until(store, kind('ready'));
     expect(ranges).toEqual([null]);
   });
+
+  it('says at once that the file is gone, and deletes nothing until whoever may have it open has let go', async () => {
+    const store = storeWith(server().hop);
+    store.download();
+    await until(store, kind('ready'));
+    const host = holder();
+    store.remove(host.free);
+    expect(store.get()).toEqual({ kind: 'absent' });
+    expect(store.path()).toBeNull();
+    await pause();
+    expect(host.asked()).toBe(1);
+    expect(existsSync(file())).toBe(true);
+    expect(readAiDocument(record.read()).checked.get(MODEL.id)?.sha256).toBe(SHA);
+    expect(store.get()).toEqual({ kind: 'absent' });
+    host.letGo();
+    await onDisk(() => expect(existsSync(file())).toBe(false));
+    expect(record.read()).toBeUndefined();
+  });
+
+  it('deletes the file all the same when nobody can say whether it is open', async () => {
+    const store = storeWith(server().hop);
+    store.download();
+    await until(store, kind('ready'));
+    store.remove(() => Promise.reject(new Error('the host is gone')));
+    await onDisk(() => expect(existsSync(file())).toBe(false));
+    expect(store.get()).toEqual({ kind: 'absent' });
+  });
+
+  it('fetches the file anew only once the old one has gone', async () => {
+    const { hop, ranges } = server();
+    const store = storeWith(hop);
+    store.download();
+    await until(store, kind('ready'));
+    ranges.length = 0;
+    const host = holder();
+    store.remove(host.free);
+    store.download();
+    expect(store.get()).toEqual({ kind: 'downloading', receivedBytes: 0 });
+    await pause();
+    // Nothing is asked of the server while the old file is still to be deleted.
+    expect(ranges).toEqual([]);
+    expect(existsSync(file())).toBe(true);
+    host.letGo();
+    await until(store, kind('ready'));
+    expect(ranges).toEqual([null]);
+    expect(existsSync(file())).toBe(true);
+  });
 });
 
 describe('confirm', () => {
@@ -597,6 +664,39 @@ describe('close', () => {
     expect(store.get()).toEqual({ kind: 'downloading', receivedBytes: 3072 });
     expect(statSync(part()).size).toBe(3072);
     expect(storeWith(server().hop).get()).toEqual({ kind: 'partial', receivedBytes: 3072 });
+  });
+
+  it('deletes in that very step a file it was to remove once somebody had let go of it', async () => {
+    const store = storeWith(server().hop);
+    store.download();
+    await until(store, kind('ready'));
+    put(part(), OTHER.subarray(0, 100));
+    const host = holder();
+    store.remove(host.free);
+    await pause();
+    expect(existsSync(file())).toBe(true);
+    store.close();
+    // Not a moment later: a browser that quits runs nothing that still waits.
+    expect(existsSync(file())).toBe(false);
+    expect(existsSync(part())).toBe(false);
+    host.letGo();
+    await pause();
+    expect(store.get()).toEqual({ kind: 'absent' });
+    expect(storeWith(server().hop).get()).toEqual({ kind: 'absent' });
+  });
+
+  it('deletes nothing as it closes when no removal is still under way', async () => {
+    const store = storeWith(server().hop);
+    store.download();
+    await until(store, kind('ready'));
+    store.remove();
+    await onDisk(() => expect(existsSync(file())).toBe(false));
+    // The removal has ended. What was fetched since is the model's file, and stays.
+    store.download();
+    await until(store, kind('ready'));
+    store.close();
+    expect(existsSync(file())).toBe(true);
+    expect(storeWith(server().hop).get()).toEqual({ kind: 'ready' });
   });
 });
 

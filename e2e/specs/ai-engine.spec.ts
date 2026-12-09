@@ -14,9 +14,12 @@ import {
   state,
   switchOn,
 } from '../support/ai';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { expect, invoke, launchApp, test as base } from '../support/app';
 import {
   catalogueFor,
+  MODEL_FILE,
   MODEL_ID,
   modelStatus,
   newRun,
@@ -110,6 +113,38 @@ test.describe('the engine', () => {
     // The engine ran where it belongs, and is still there.
     expect(await hostPids(app)).toHaveLength(1);
     expect(await modelStatus(ui)).toEqual({ kind: 'ready' });
+  });
+
+  test('a model that is removed right after it answered is gone from the disk, and stays gone', async ({
+    app,
+    ui,
+    profile,
+  }) => {
+    await switchOn(ui);
+    const page = await load(app, ui, AI);
+    await available(page, ENGINE);
+    await startAndAnswer(ui, page, { allow: true, remember: false });
+    await expect(conversation(page)).toHaveText('open', { timeout: ENGINE });
+    await ask(page, 'Once upon a time', { stopAfter: 3 });
+    await expect(state(page)).toHaveText('failed: AbortError', { timeout: ENGINE });
+    const [host] = await hostPids(app);
+    expect(host).toBeDefined();
+    const file = path.join(profile, 'data', 'oriel', 'models', MODEL_FILE);
+    expect(existsSync(file)).toBe(true);
+
+    // The engine has the file open, and where an open file cannot be deleted (on Windows) a deletion made now
+    // would fail. The person is told at once that the model is gone; the file goes when the host has said
+    // that its engine let go of it.
+    await invoke(ui, 'ai:remove', { id: MODEL_ID });
+    expect(await modelStatus(ui)).toEqual({ kind: 'absent' });
+    await expect.poll(() => existsSync(file), { timeout: 30_000 }).toBe(false);
+    // And it stays gone: a file that could not be deleted would be the model's again a moment later.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(existsSync(file)).toBe(false);
+    expect(await modelStatus(ui)).toEqual({ kind: 'absent' });
+    expect(await availability(page)).toBe('unavailable');
+    // Nobody ended the host for it: its engine let go of the file by itself.
+    expect(await hostPids(app)).toEqual([host]);
   });
 });
 

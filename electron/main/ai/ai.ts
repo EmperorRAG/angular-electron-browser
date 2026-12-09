@@ -19,6 +19,9 @@
  * every conversation. So does another model coming into use: no conversation goes on with a model it did not
  * begin with.
  *
+ * A model's file is deleted only once no host has it open (`released`): the host says when its engine has let
+ * go of a file, and a host that was stopped holds one until it has ended.
+ *
  * Pure: Electron's parts are handed in (`host-parts.ts`). `S` is a session and `P` the host process, and
  * nothing in here looks into either.
  */
@@ -40,7 +43,13 @@ import {
   type ShippedModel,
 } from './catalogue';
 import type { ModelFileFacts } from './gguf-rules';
-import { createHostSupervisor, type HostProcess, type HostState } from './host-supervisor';
+import {
+  createHostSupervisor,
+  type HostProcess,
+  type HostState,
+  LOAD_LIMIT_MS,
+  UNLOAD_LIMIT_MS,
+} from './host-supervisor';
 import type { ModelStore } from './model-store';
 import type { HeadRead } from './own-files';
 import { addQuestion, type AddQuestion, listedName, MAX_ADDED, ownId } from './own-models';
@@ -60,7 +69,16 @@ export interface AiHostParts<S, P extends HostProcess> {
   readonly after: (ms: number, then: () => void) => () => void;
   /** The time between two questions to a host at work, when it is not the usual one (`pingEveryOf`). */
   readonly pingEveryMs?: number;
+  /** The time the engine may take to read a model's file, when it is not the usual one (`loadLimitOf`). */
+  readonly loadLimitMs?: number;
 }
+
+/**
+ * The longest that whoever deletes a model's file waits for a host to let go of it. The supervisor ends a
+ * host sooner than this, whatever it is caught in: so the wait ends by itself, unless something is wrong with
+ * the counting here. Then the file is deleted all the same, which fails where an open file cannot be deleted.
+ */
+export const RELEASE_LIMIT_MS = LOAD_LIMIT_MS + 2 * UNLOAD_LIMIT_MS;
 
 /** What `createAi` needs for the model files a person adds. The disk's side of each is `own-files.ts`. */
 export interface OwnModelParts {
@@ -257,6 +275,15 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
   let warming: Promise<boolean> | null = null;
   /** Takes the host's answer to a `warm`, while one is awaited. */
   let warmed: ((ok: boolean) => void) | null = null;
+  /**
+   * The model whose file the engine of the host that listens may have open: the host was told that it may
+   * read it, and has not said since that it let go. A host has one model for as long as it listens.
+   */
+  let held: string | null = null;
+  /** Who looks again when the host that listens holds no file any more. */
+  let onLetGo: (() => void)[] = [];
+  /** Ends each wait for a file to be let go of, whatever it still waits for. */
+  const waits = new Set<() => void>();
   let closed = false;
 
   /** A session that is gone has nobody to send anywhere. */
@@ -296,6 +323,58 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
   /** `tell`, whatever happens: a file that cannot be looked at is one nobody is answered from. */
   const retell = (): void => void tell().catch(() => undefined);
 
+  /** The host that listens has let go of the model's file, or is gone: whoever waited for that looks again. */
+  function letGo(): void {
+    held = null;
+    const all = onLetGo;
+    onLetGo = [];
+    for (const look of all) {
+      look();
+    }
+  }
+
+  /**
+   * Resolves once no host has this model's file open, as far as can be told: the host that listens was never
+   * let read it or has said that it let go, and every host that was stopped has ended. Whoever deletes a
+   * model's file waits for this first (`ModelStore.remove`): where an open file cannot be deleted, on Windows,
+   * the file would stay otherwise, and be the model's again.
+   *
+   * It is an order kept among Oriel's own parts and no safeguard. A host that says it let go when it did not
+   * gains nothing: the deletion fails as it did before anybody waited. Never rejects. It never waits past
+   * `RELEASE_LIMIT_MS`, nor past the browser's quitting.
+   */
+  function released(id: string): Promise<void> {
+    return new Promise<void>((resolve) => {
+      if (closed) {
+        resolve();
+        return;
+      }
+      let over = false;
+      let callOff = (): void => undefined;
+      const end = (): void => {
+        if (!over) {
+          over = true;
+          callOff();
+          waits.delete(end);
+          resolve();
+        }
+      };
+      const look = (): void => {
+        if (over) {
+          return;
+        }
+        if (held === id) {
+          onLetGo.push(look);
+        } else {
+          void supervisor.gone().then(end);
+        }
+      };
+      waits.add(end);
+      callOff = host.after(RELEASE_LIMIT_MS, end);
+      look();
+    });
+  }
+
   /**
    * Answers the host's question whether its engine may read the model's file now. The engine reads the file
    * anew whenever the model was not in memory, which is long after the file was checked for the host's sake:
@@ -306,6 +385,7 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     const asker = listening;
     const mine = telling;
     const store = files;
+    const of = model;
     let allowed = false;
     try {
       allowed = configured && store !== null && (await store.confirm());
@@ -319,6 +399,10 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     }
     // What the host was told may have changed while the file was looked at: then it has other news already.
     const stands = mine === telling;
+    if (allowed && stands && of) {
+      // From this word on the engine may have the file open, until the host says that it has let go of it.
+      held = of.id;
+    }
     supervisor.send({ type: 'answer', id, allowed: allowed && stands });
     if (!allowed && stands) {
       retell();
@@ -343,6 +427,7 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     now: host.now,
     after: host.after,
     pingEveryMs: host.pingEveryMs,
+    loadLimitMs: host.loadLimitMs,
     up(process) {
       listening = process;
       for (const session of sessions) {
@@ -356,6 +441,8 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
       telling += 1;
       // A host that is gone has put nothing in memory.
       warmed?.(false);
+      // Nor does it hold a file, once it has ended (`supervisor.gone`).
+      letGo();
       gate.reset();
       for (const session of sessions) {
         register(session, null);
@@ -374,6 +461,12 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
           break;
         case 'warmed':
           warmed?.(message.ok);
+          break;
+        case 'phase':
+          // How long each may take is the supervisor's to count. Here, the end of an unload frees the file.
+          if (message.phase === 'unload' && message.done) {
+            letGo();
+          }
           break;
       }
     },
@@ -553,8 +646,9 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     // The choice names no model now, when it named this one: `rechoose` sets it back, takes up the pick, and
     // publishes the list without this model.
     rechoose();
-    // The store goes on by itself until the copy is deleted. Nothing listens to it any more.
-    copy?.remove();
+    // The store goes on by itself until the copy is deleted, which waits for the host that may still have it
+    // open. Nothing listens to the store any more.
+    copy?.remove(() => released(of.id));
   }
 
   /** An id for a model that is added now: one that no model here has. */
@@ -642,7 +736,8 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
       if (!of || !isFetched(of)) {
         return;
       }
-      stores.get(id)?.remove();
+      // The file says `absent` at once, and the host is told to let go of it (`watch`). Its bytes go once it has.
+      stores.get(id)?.remove(() => released(id));
       if (of === chosenModel()) {
         // A model without its file answers nobody: the computer goes back to the one Oriel picks.
         deps.unchoose?.();
@@ -700,6 +795,10 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
         stop();
       }
       supervisor.close();
+      // Nobody waits for a host any more. A store that was still to delete a file does so as it closes.
+      for (const end of [...waits]) {
+        end();
+      }
       for (const store of stores.values()) {
         store.close();
       }

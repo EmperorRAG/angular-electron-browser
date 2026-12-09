@@ -44,11 +44,14 @@ function writeCatalogue(profile: string, entries: readonly Entry[]): Record<stri
   return { ORIEL_AI_CATALOGUE: file };
 }
 
-/** The made model as a catalogue's entry: pinned to the fixture's bytes, fetched from `name` in run `run`. */
-function smallModel(info: ModelInfo, run: string, name: string): Entry {
+/**
+ * The made model as a catalogue's entry: pinned to the fixture's bytes, fetched from `name` in run `run`, and
+ * kept on the disk as `file`.
+ */
+function smallModel(info: ModelInfo, run: string, name: string, file = MODEL_FILE): Entry {
   return {
     id: MODEL_ID,
-    file: MODEL_FILE,
+    file,
     name: 'Fixture Small',
     publisher: 'Fieldwork',
     licence: 'Apache License 2.0',
@@ -63,14 +66,16 @@ function smallModel(info: ModelInfo, run: string, name: string): Entry {
 /**
  * Writes a catalogue of one small model, pinned to the fixture's made model and fetched from `name`
  * (model.gguf, drop.gguf, slow.gguf, other.gguf or missing.gguf) in run `run`, and returns the environment
- * that names it.
+ * that names it. `file`: the name its file has on the disk, when that is to be another: the engine that
+ * answers by rule goes by it (`NEVER_LOADS`).
  */
 export async function catalogueFor(
   profile: string,
   run: string,
   name: string,
+  file?: string,
 ): Promise<Record<string, string>> {
-  return writeCatalogue(profile, [smallModel(await modelInfo(), run, name)]);
+  return writeCatalogue(profile, [smallModel(await modelInfo(), run, name, file)]);
 }
 
 /**
