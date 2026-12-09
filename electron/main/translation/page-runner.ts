@@ -11,6 +11,12 @@
  * - `apply` never sends more than `collect` gave: only units `collect` gave under the same token, each once in a
  *   call, with as many texts as the unit had. Main also holds a document to the script's own limits
  *   (`unitsADocument`, `charsADocument`): what a page gives past them is cut, and the document is read in part.
+ * - A `restore` that answers `true` forgets what the document gave: a second translation of it starts within
+ *   its limits again, and a write for a unit read before the restore is not sent. The script's ids only grow,
+ *   also across a restore, so nothing it gives afterwards takes an old unit's place.
+ * - A door that rejects, as one into a document that has gone does for every call, answers `null` (`false`):
+ *   each call awaits the door inside `try`, so nothing is thrown at the caller and no rejection is left
+ *   unhandled, also when the door rejects after the time is up.
  *
  * Pure: it imports no Electron and no Node. The script's text and the timers are passed in.
  */
@@ -175,7 +181,12 @@ export function createPageScript(deps: PageScriptDeps): PageScript {
     },
 
     async restore(door: PageDoor, token: string): Promise<boolean> {
-      return readRestored(await ask(door, callCode('restore', [token]))) ?? false;
+      const restored = readRestored(await ask(door, callCode('restore', [token]))) ?? false;
+      if (restored) {
+        // The document is as it was: it may be read whole again, and no write of before may reach it.
+        documents.delete(token);
+      }
+      return restored;
     },
   };
 }
