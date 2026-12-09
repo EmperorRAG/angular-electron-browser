@@ -65,6 +65,15 @@ async function translatePopup(page, mock, translation, languages) {
 const TRANSLATE_POPUP = 'role=dialog[name="Translate this page"]';
 
 /**
+ * Runs "Translate page…" as the main process does. The action carries the command out once the toolbar has
+ * drawn it for the web page, which a command sent the moment the tab changed could reach before.
+ */
+async function translateCommand(page, mock) {
+  await page.locator('ori-translate-action').waitFor({ state: 'attached' });
+  await mock.emit('command', { id: 'page.translate', from: 'ui' });
+}
+
+/**
  * Every action that can show without a prompt layer: blocked pop-ups, zoom, translation, star, downloads,
  * private label.
  */
@@ -242,9 +251,52 @@ export const STATES = [
     skip: OVER_WEB_PAGE,
     steps: async (page, mock) => {
       await translating(mock, { phase: 'none', from: null });
-      await mock.emit('command', { id: 'page.translate', from: 'ui' });
+      await translateCommand(page, mock);
     },
     proof: `${TRANSLATE_POPUP} >> role=button[name="Translate from Japanese"]`,
+  },
+  {
+    // Oriel keeps nothing on disk, in a window that is not private: no control, and focus on the heading.
+    name: 'translate popup, offered, the language is not here, Oriel cannot save files',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      translatePopup(
+        page,
+        mock,
+        { phase: 'offered' },
+        { german: { files: { kind: 'absent' } }, canChange: false },
+      ),
+    proof: `${TRANSLATE_POPUP} >> text=Oriel cannot save files now, so it downloads nothing.`,
+  },
+  {
+    // A download that may not be fetched again: no "Try again".
+    name: 'translate popup, failed: files, private window',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => {
+      await makePrivate(mock);
+      await translatePopup(
+        page,
+        mock,
+        { phase: 'failed', problem: 'files' },
+        { german: { files: { kind: 'absent' } }, canChange: false },
+      );
+    },
+    proof: `${TRANSLATE_POPUP} >> text=German is not on this computer. A private window downloads nothing.`,
+  },
+  {
+    // No language is here, and a private window fetches none: the popup says so, and offers nothing.
+    name: 'translate popup, opened by its command, no language here, private window',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => {
+      await makePrivate(mock);
+      await translating(
+        mock,
+        { phase: 'none', from: null },
+        { german: { files: { kind: 'absent' } }, canChange: false },
+      );
+      await translateCommand(page, mock);
+    },
+    proof: `${TRANSLATE_POPUP} >> text=None of the languages Oriel translates is on this computer.`,
   },
   {
     name: 'bookmark added',
