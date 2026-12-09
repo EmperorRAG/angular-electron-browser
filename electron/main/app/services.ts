@@ -46,6 +46,7 @@ import { languageCatalogue } from '../translation/language-source';
 import { createPacks } from '../translation/pack-store';
 import { createPageScript } from '../translation/page-runner';
 import { createPageSource } from '../translation/page-source';
+import { createPictures } from '../translation/pictures/pictures';
 import { createTranslation } from '../translation/translation';
 import { alwaysTranslate } from '../translation/translation-document';
 
@@ -279,6 +280,8 @@ export function createServices(deps: ServicesDeps): Services {
     // A document's token: unguessable, and never the same twice.
     token: () => randomBytes(16).toString('hex'),
   });
+  // The text in pictures. A stand-in for now, which offers nothing: the service takes its place.
+  const pictures = createPictures();
   let normal: Profile | undefined;
   let privateProfile: Profile | undefined;
   // An icon's key says nothing of the profile it was fetched in: look where it can be.
@@ -339,6 +342,7 @@ export function createServices(deps: ServicesDeps): Services {
     prompts,
     ai,
     translation,
+    pictures,
     favicons,
     licences,
     storage,
@@ -371,8 +375,10 @@ export function createServices(deps: ServicesDeps): Services {
       }
     },
     close() {
-      // Every translation stops first, so that none asks the model or the engine for anything more; then the
-      // engine's view ends, and a language file's download stops.
+      // Every translation stops first, so that none asks the model or the engine for anything more: the
+      // pictures' before the pages', since a run of theirs reaches its page and the engine through page
+      // translation. Then the views end, and the downloads of files stop.
+      pictures.close();
       translation.close();
       // A download in progress stops; what has arrived stays for the next run to go on from. The process that
       // runs the model ends.
