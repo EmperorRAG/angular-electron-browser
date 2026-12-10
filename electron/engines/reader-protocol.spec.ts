@@ -15,6 +15,7 @@ import {
   READER_READ_MS,
   READER_SIDE,
   READER_START_MS,
+  readingSize,
   type ReadLine,
   type ToReader,
 } from './reader-protocol';
@@ -174,6 +175,23 @@ describe('the limits and the waits', () => {
     expect(READER_LOAD_MS).toBe(180_000);
     expect(READER_READ_MS).toBe(240_000);
     expect(READER_IDLE_MS).toBe(5 * 60_000);
+  });
+});
+
+describe('readingSize', () => {
+  it('reads a picture at its own size, or smaller so that its longer side is the reader’s', () => {
+    expect(readingSize(100, 50)).toEqual({ width: 100, height: 50 });
+    expect(readingSize(READER_SIDE, READER_SIDE)).toEqual({
+      width: READER_SIDE,
+      height: READER_SIDE,
+    });
+    expect(readingSize(4_096, 4_096)).toEqual({ width: READER_SIDE, height: READER_SIDE });
+    expect(readingSize(8_192, 3)).toEqual({ width: READER_SIDE, height: 1 });
+    expect(readingSize(3_000, 2_001)).toEqual({ width: READER_SIDE, height: 1_366 });
+  });
+
+  it('reads at a smaller side when one is given', () => {
+    expect(readingSize(100, 50, 10)).toEqual({ width: 10, height: 5 });
   });
 });
 

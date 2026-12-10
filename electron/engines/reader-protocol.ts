@@ -25,6 +25,27 @@ export const READER_IDLE_MS = 5 * 60_000;
 /** The kinds of picture the reader is given. */
 export type PictureMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
 
+/**
+ * The size a picture of `width` by `height` is read at: the same, or smaller so that no side passes `side`. Both
+ * ends keep to it: the reader decodes a picture to this size and answers in it, and main takes a `read` only in
+ * the size that the header of the picture it sent gives through this.
+ */
+export function readingSize(
+  width: number,
+  height: number,
+  side = READER_SIDE,
+): { readonly width: number; readonly height: number } {
+  const longer = Math.max(width, height);
+  if (longer <= side) {
+    return { width, height };
+  }
+  const scale = side / longer;
+  return {
+    width: Math.min(side, Math.max(1, Math.round(width * scale))),
+    height: Math.min(side, Math.max(1, Math.round(height * scale))),
+  };
+}
+
 /** One region of text: a box in the pixels of the answer's width and height, whole numbers, and its text. */
 export interface ReadLine {
   readonly x: number;

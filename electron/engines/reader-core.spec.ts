@@ -5,7 +5,6 @@ import {
   fitLines,
   type ReaderCoreDeps,
   type ReaderState,
-  readingSize,
   refusalOf,
 } from './reader-core';
 import {
@@ -323,6 +322,9 @@ describe('the reader page’s core', () => {
       () => Promise.reject(new Error('broken')),
       () => Promise.resolve(whiteOf(41, 30)),
       () => Promise.resolve({ width: 40, height: 30, data: new Uint8ClampedArray(4) }),
+      // Another width or height, with the data of the size that was asked for.
+      () => Promise.resolve({ width: 41, height: 30, data: new Uint8ClampedArray(40 * 30 * 4) }),
+      () => Promise.resolve({ width: 40, height: 31, data: new Uint8ClampedArray(40 * 30 * 4) }),
     ];
     for (const decode of decodes) {
       const { core, posted, scriptedBackend } = await loaded({ decode });
@@ -525,17 +527,6 @@ describe('the reader page’s core', () => {
 });
 
 describe('the reader’s helpers', () => {
-  it('reads a picture at its own size, or smaller so that its longer side is the reader’s', () => {
-    expect(readingSize(100, 50)).toEqual({ width: 100, height: 50 });
-    expect(readingSize(READER_SIDE, READER_SIDE)).toEqual({
-      width: READER_SIDE,
-      height: READER_SIDE,
-    });
-    expect(readingSize(4_096, 4_096)).toEqual({ width: READER_SIDE, height: READER_SIDE });
-    expect(readingSize(8_192, 3)).toEqual({ width: READER_SIDE, height: 1 });
-    expect(readingSize(3_000, 2_001)).toEqual({ width: READER_SIDE, height: 1_366 });
-  });
-
   it('cuts a long text at the limit, never inside one character', () => {
     const long = `${'あ'.repeat(MAX_READ_LINE_LENGTH - 1)}😀😀`;
     const [line] = fitLines([{ x: 0, y: 0, w: 1, h: 1, text: long }], 10, 10);
