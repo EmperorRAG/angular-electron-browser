@@ -7,7 +7,8 @@ import { ACTION_LIMITS, type ActionView } from '@oriel/contract';
  * What an extension shows in the toolbar's Extensions popup: lines of plain text and buttons, which Oriel draws.
  * Nothing the extension wrote is read as markup, and nothing of it styles itself: each line is text in a `<p>` of
  * Oriel's, in one of three tones Oriel chose, and each button runs a command the extension's manifest declares,
- * under the manifest's title for it. The section's heading, the extension's name, is Oriel's and stands outside.
+ * under the manifest's title for it, as a plain text button: Oriel's own rows, outside the view's box, are outlined.
+ * The section's heading, the extension's name, is Oriel's and stands outside too.
  */
 @Component({
   selector: 'ori-action-view',
@@ -50,7 +51,7 @@ import { ACTION_LIMITS, type ActionView } from '@oriel/contract';
       align-items: flex-start;
       gap: 8px;
       margin: 0;
-      padding: 2px 16px;
+      padding: 2px 12px;
       overflow-wrap: anywhere;
     }
 
@@ -77,7 +78,7 @@ import { ACTION_LIMITS, type ActionView } from '@oriel/contract';
       display: flex;
       flex-wrap: wrap;
       gap: 4px;
-      padding: 4px 8px;
+      padding: 4px;
     }
 
     .action-view__buttons button {

@@ -747,7 +747,9 @@ export const STATES = [
     proof: `${EXTENSIONS_POPUP} >> text=Claude was stopped.`,
   },
   {
-    // The narrowest window: the Downloads button makes room, the Extensions button in use stays.
+    // The narrowest window: the Extensions button in use, with its mark, beside the address bar. The bookmark
+    // star and the Downloads button (the seed's download in progress) still fit, so nothing makes room. The name
+    // sets the extension's name apart (U+2068 … U+2069).
     name: 'extensions: the button in use, narrowest window',
     skip: WEB_PAGE,
     viewport: { width: 480, height: 360 },
@@ -755,7 +757,9 @@ export const STATES = [
       extensionsOver(mock, [CLAUDE_ITEM], {
         tabs: { 'mock-2': { holder: CLAUDE_HOLDER, how: 'opened', acting: true } },
       }),
-    proof: 'ori-toolbar-actions button[aria-label="Extensions, Claude is using 1 tab"]',
+    proof:
+      'ori-nav-toolbar:has(ori-omnibox [role="combobox"][aria-label="Address and search bar"])' +
+      ' ori-toolbar-actions button[aria-label="Extensions, \u2068Claude\u2069 is using 1 tab"]:has(+ .extensions__mark)',
   },
   {
     name: 'extensions: Oriel menu while a tab is under control',

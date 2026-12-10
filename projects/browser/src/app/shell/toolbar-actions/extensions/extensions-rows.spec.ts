@@ -228,6 +228,19 @@ describe('extensionsRows', () => {
       );
       expect(section.handOver).toBe(false);
     });
+
+    it('is not offered while either slice says an extension controls the window, the other not yet', () => {
+      // The window's control has caught up and the extensions slice not yet.
+      const early = rowsOf({
+        items: [claude(), notes()],
+        locked: null,
+        control: { ...NO_CONTROL, window: NOTES },
+      });
+      expect(early.sections.some((section) => section.handOver)).toBe(false);
+      // The extensions slice has caught up and the window's control not yet.
+      const late = only(rowsOf({ locked: 'controlled' }).sections);
+      expect(late.handOver).toBe(false);
+    });
   });
 
   describe('control', () => {
@@ -272,6 +285,19 @@ describe('extensionsRows', () => {
       expect(rows.sections[0]).toMatchObject({ stopped: true, canContinue: false });
       expect(rows.sections.some((section) => section.handOver || section.canContinue)).toBe(false);
     });
+
+    it('does not offer to let it continue while either slice says an extension controls the window', () => {
+      const early = rowsOf({
+        items: [claude(), notes()],
+        locked: null,
+        control: { tabs: {}, window: NOTES, stopped: [CLAUDE] },
+      });
+      expect(early.sections[0]).toMatchObject({ stopped: true, canContinue: false });
+      const late = only(
+        rowsOf({ locked: 'controlled', control: { ...NO_CONTROL, stopped: [CLAUDE] } }).sections,
+      );
+      expect(late).toMatchObject({ stopped: true, canContinue: false });
+    });
   });
 
   describe('the button’s name', () => {
@@ -282,17 +308,26 @@ describe('extensionsRows', () => {
 
     it('says how many tabs an extension is using, one tab or more', () => {
       expect(rowsOf({ control: { ...NO_CONTROL, tabs: { t1: holding() } } }).name).toBe(
-        'Extensions, Claude is using 1 tab',
+        'Extensions, \u2068Claude\u2069 is using 1 tab',
       );
       expect(
         rowsOf({ control: { ...NO_CONTROL, tabs: { t1: holding(), t2: holding() } } }).name,
-      ).toBe('Extensions, Claude is using 2 tabs');
+      ).toBe('Extensions, \u2068Claude\u2069 is using 2 tabs');
     });
 
     it('says which extension controls the window', () => {
       expect(rowsOf({ control: { ...NO_CONTROL, window: CLAUDE } }).name).toBe(
-        'Extensions, Claude is controlling this window',
+        'Extensions, \u2068Claude\u2069 is controlling this window',
       );
+    });
+
+    it('sets each name apart, so that a right-to-left name cannot reorder the words around it', () => {
+      const name = 'מחברת';
+      const rows = rowsOf({
+        items: [claude({ name })],
+        control: { ...NO_CONTROL, tabs: { t1: holding({ extensionId: 'claude', name }) } },
+      });
+      expect(rows.name).toBe(`Extensions, \u2068${name}\u2069 is using 1 tab`);
     });
 
     it('joins several extensions, and both of one, with commas', () => {
@@ -301,13 +336,13 @@ describe('extensionsRows', () => {
         control: { tabs: { t1: holding(), t2: holding() }, window: NOTES, stopped: [] },
       });
       expect(rows.name).toBe(
-        'Extensions, Claude is using 2 tabs, Notes is controlling this window',
+        'Extensions, \u2068Claude\u2069 is using 2 tabs, \u2068Notes\u2069 is controlling this window',
       );
       const both = rowsOf({
         control: { tabs: { t1: holding() }, window: CLAUDE, stopped: [] },
       });
       expect(both.name).toBe(
-        'Extensions, Claude is using 1 tab, Claude is controlling this window',
+        'Extensions, \u2068Claude\u2069 is using 1 tab, \u2068Claude\u2069 is controlling this window',
       );
     });
   });

@@ -20,14 +20,10 @@ import { BrowserState } from '../../../state/browser-state';
 import { TOOLBAR_POPUP, ToolbarPopup } from '../popup/popup';
 import { tooltipSide } from '../tooltip-side';
 import {
-  continueWords,
   type ExtensionSection,
   type ExtensionsRows,
   extensionsRows,
-  handOverWords,
-  stoppedWords,
-  usingWords,
-  windowWords,
+  tabsWords,
 } from './extensions-rows';
 
 let nextId = 0;
@@ -51,8 +47,8 @@ export function extensionsRowsOf(): Signal<ExtensionsRows> {
 
 /**
  * The Extensions button and its popup. Each extension that has something to show here gets a section under a
- * heading Oriel writes, its name: the extension's view (lines and buttons Oriel draws, never markup), then
- * Oriel's own rows for its control of this window. Whatever changes what an extension may do (handing it a tab,
+ * heading Oriel writes, its name: Oriel's own rows for its control of this window, then the extension's view
+ * (lines and buttons Oriel draws, never markup) in a box of its own, so that the view cannot pass for the rows. Whatever changes what an extension may do (handing it a tab,
  * letting it continue) only asks the main process, which asks the person in a box of the system's first; the
  * popup stays open and shows the answer as the state changes.
  *
@@ -109,13 +105,8 @@ export class ExtensionsAction {
     read: ElementRef<HTMLElement>,
   });
 
-  protected readonly words = {
-    using: usingWords,
-    window: windowWords,
-    stopped: stoppedWords,
-    continue: continueWords,
-    handOver: handOverWords,
-  };
+  /** `1 tab`, `2 tabs`, after `{name} is using`. */
+  protected readonly tabs = tabsWords;
 
   protected headingId(index: number): string {
     return `${this.titleId}-${index}`;

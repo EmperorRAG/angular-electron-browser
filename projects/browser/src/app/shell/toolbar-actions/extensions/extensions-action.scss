@@ -87,6 +87,16 @@
   overflow-wrap: anywhere;
 }
 
+// The extension's view, in a box of its own below Oriel's rows: an outline that meets 3:1 against the popup's
+// surface (and that forced colours keep), inset from the section's edges. It draws no surface of its own, so the
+// view's text sits on the popup's.
+.extensions__view {
+  margin: 4px 16px 0;
+  padding-block: 4px;
+  border: 1px solid var(--mat-sys-outline);
+  border-radius: var(--mat-sys-corner-small);
+}
+
 .extensions__footer {
   display: flex;
   flex: none;

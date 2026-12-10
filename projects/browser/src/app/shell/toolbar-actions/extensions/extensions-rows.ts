@@ -23,7 +23,7 @@ export interface RowsInput {
   readonly tab: ActiveTab | null;
 }
 
-/** One extension's part of the popup: its view, then Oriel's own rows for its control. */
+/** One extension's part of the popup: Oriel's own rows for its control, then its view. */
 export interface ExtensionSection {
   readonly id: string;
   /** The extension's name, or the holder's where its item is gone. Oriel writes it as the section's heading. */
@@ -34,13 +34,13 @@ export interface ExtensionSection {
   readonly badge: string | null;
   /** It is on the window's stopped list: `{name} was stopped.`, and none of the rows below. */
   readonly stopped: boolean;
-  /** `Let {name} continue`: stopped, and the window is not one an extension controls. */
+  /** `Let {name} continue`: stopped, and the window is not one an extension controls (by either slice). */
   readonly canContinue: boolean;
   /** How many of this window's tabs it holds. */
   readonly using: number;
   /** It controls this window's own interface. */
   readonly window: boolean;
-  /** `Let {name} use this tab` is offered for the tab on show. */
+  /** `Let {name} use this tab` is offered for the tab on show (never in a window an extension controls). */
   readonly handOver: boolean;
 }
 
@@ -56,26 +56,23 @@ export interface ExtensionsRows {
 
 const COUNT = new Intl.NumberFormat('en');
 
-/** `{name} is using {n} tabs`, and `{name} is using 1 tab` for one (Appendix C). */
+/**
+ * A name of an extension's, set apart from the words around it (U+2068 FIRST STRONG ISOLATE … U+2069 POP
+ * DIRECTIONAL ISOLATE), for text that cannot hold a `<bdi>`, such as the button's name: a name in a right-to-left
+ * script cannot then reorder Oriel's words. Main strips such marks from the name itself.
+ */
+export function isolated(name: string): string {
+  return `\u2068${name}\u2069`;
+}
+
+/** `1 tab`, `2 tabs`: what follows `{name} is using` (Appendix C). */
+export function tabsWords(tabs: number): string {
+  return `${COUNT.format(tabs)} ${tabs === 1 ? 'tab' : 'tabs'}`;
+}
+
+/** `{name} is using {n} tabs`, and `{name} is using 1 tab` for one (Appendix C), the name isolated. */
 export function usingWords(name: string, tabs: number): string {
-  return `${name} is using ${COUNT.format(tabs)} ${tabs === 1 ? 'tab' : 'tabs'}`;
-}
-
-/** `{name} is controlling this window.` (the band's words). */
-export function windowWords(name: string): string {
-  return `${name} is controlling this window.`;
-}
-
-export function stoppedWords(name: string): string {
-  return `${name} was stopped.`;
-}
-
-export function continueWords(name: string): string {
-  return `Let ${name} continue`;
-}
-
-export function handOverWords(name: string): string {
-  return `Let ${name} use this tab`;
+  return `${isolated(name)} is using ${tabsWords(tabs)}`;
 }
 
 /** The badge as Oriel draws it: whole characters, at most `ACTION_LIMITS.badge` of them; empty is none. */
@@ -127,8 +124,10 @@ export function extensionsRows({
   const itemIds = new Set(extensions.items.map((item) => item.id));
   const held = Object.entries(control.tabs);
   const tabHeld = tab !== null && held.some(([id]) => id === tab.id);
-  const controlled = extensions.locked === 'controlled';
-  const unlocked = extensions.locked === null;
+  // Two slices say that an extension controls this window (`locked`, and the window's own `control.window`), each
+  // with its own revision: either is enough to offer no person-only request, so that none is offered while one of
+  // them has not yet caught up with the other. Main refuses such a request from that window in any case.
+  const unlocked = extensions.locked === null && control.window === null;
 
   const section = (id: string, name: string, item: ExtensionItem | null): ExtensionSection => {
     const stopped = control.stopped.some((holder) => holder.extensionId === id);
@@ -139,7 +138,7 @@ export function extensionsRows({
       view,
       badge: badgeOf(view),
       stopped,
-      canContinue: stopped && !controlled && unlocked,
+      canContinue: stopped && unlocked,
       using: stopped ? 0 : held.filter(([, entry]) => entry.holder.extensionId === id).length,
       window: !stopped && control.window?.extensionId === id,
       handOver:
@@ -165,7 +164,7 @@ export function extensionsRows({
 
   const said = sections.flatMap((each) => [
     ...(each.using > 0 ? [usingWords(each.name, each.using)] : []),
-    ...(each.window ? [`${each.name} is controlling this window`] : []),
+    ...(each.window ? [`${isolated(each.name)} is controlling this window`] : []),
   ]);
   return {
     shown: extensions.items.some(offers) || named.length > 0,

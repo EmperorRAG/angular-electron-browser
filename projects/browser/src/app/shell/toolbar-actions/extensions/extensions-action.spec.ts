@@ -173,14 +173,16 @@ describe('ExtensionsAction', () => {
     expect(host.querySelector('.extensions__mark')).toBeNull();
 
     await withControl(fixture, { ...NO_CONTROL, tabs: { t2: held, t3: held } });
-    expect(button(fixture).getAttribute('aria-label')).toBe('Extensions, Claude is using 2 tabs');
+    expect(button(fixture).getAttribute('aria-label')).toBe(
+      'Extensions, \u2068Claude\u2069 is using 2 tabs',
+    );
     const mark = host.querySelector('.extensions__mark');
     expect(mark?.getAttribute('aria-hidden')).toBe('true');
     expect(mark?.closest('button')).toBeNull();
 
     await withControl(fixture, { ...NO_CONTROL, window: CLAUDE });
     expect(button(fixture).getAttribute('aria-label')).toBe(
-      'Extensions, Claude is controlling this window',
+      'Extensions, \u2068Claude\u2069 is controlling this window',
     );
 
     // A stopped extension holds nothing: no mark, and the plain name.
@@ -220,6 +222,58 @@ describe('ExtensionsAction', () => {
     // What the extension wrote stays text.
     expect(sections[0]?.textContent).toContain('<b>Saved</b>');
     expect(sections[0]?.querySelector('b')).toBeNull();
+  });
+
+  it('draws the view in a box of its own, below Oriel’s rows, whose buttons a view cannot draw', async () => {
+    // A view that imitates Oriel's rows: a line in their words, and a button titled "Stop".
+    const mimic = claude({
+      action: {
+        title: 'Claude',
+        icon: 'description',
+        view: {
+          lines: [{ text: 'Claude is using 2 tabs', tone: 'normal' }],
+          buttons: [{ command: 'halt', label: 'Stop' }],
+          badge: null,
+        },
+      },
+    });
+    const fixture = await render([mimic], { ...NO_CONTROL, tabs: { t3: held } });
+    await openPopup(fixture);
+
+    const section = overlay('[role="dialog"] section');
+    const box = section?.querySelector('.extensions__view');
+    const rows = section?.querySelector('.extensions__control');
+    expect(box?.querySelector('ori-action-view')).not.toBeNull();
+    expect(rows?.contains(box ?? null)).toBe(false);
+    // Oriel's rows come first, right under the heading.
+    expect(rows && box && rows.compareDocumentPosition(box)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    const stops = [...(section?.querySelectorAll('button') ?? [])].filter(
+      (each) => each.textContent?.trim() === 'Stop',
+    );
+    expect(stops).toHaveLength(2);
+    const [oriels, views] = [
+      stops.find((each) => rows?.contains(each)),
+      stops.find((each) => box?.contains(each)),
+    ];
+    expect(oriels?.classList).toContain('mat-mdc-outlined-button');
+    expect(views?.classList).not.toContain('mat-mdc-outlined-button');
+
+    views?.click();
+    oriels?.click();
+    await settle(fixture);
+    expect(callsTo('extensions:command')).toEqual([{ id: 'claude', command: 'halt' }]);
+    expect(callsTo('control:stop')).toEqual([{ extensionId: 'claude' }]);
+  });
+
+  it('sets the name apart in its heading and in each of Oriel’s rows', async () => {
+    const fixture = await render([claude()], { ...NO_CONTROL, tabs: { [TAB]: held } });
+    await openPopup(fixture);
+
+    const section = overlay('[role="dialog"] section');
+    expect(section?.querySelector('h3 bdi')?.textContent).toBe('Claude');
+    const row = section?.querySelector('.extensions__row');
+    expect(row?.querySelector('bdi')?.textContent).toBe('Claude');
+    expect(row?.textContent?.trim()).toBe('Claude is using 1 tab');
   });
 
   it('sends a press of a view’s button as the extension’s command', async () => {
@@ -298,6 +352,22 @@ describe('ExtensionsAction', () => {
     expect(hasButton('Let Claude continue')).toBe(false);
     expect(hasButton('Let Other use this tab')).toBe(false);
     expect(hasButton('Stop')).toBe(true);
+  });
+
+  it('offers no person-only request while only the window’s control says an extension holds it', async () => {
+    // The extensions slice has not yet said `controlled`: the window's control is enough.
+    const fixture = await render([claude(), claude({ id: 'other', name: 'Other' })], {
+      tabs: {},
+      window: { extensionId: 'other', name: 'Other' },
+      stopped: [CLAUDE],
+    });
+    await openPopup(fixture);
+
+    expect(overlay('[role="dialog"]')?.textContent).toContain('Claude was stopped.');
+    expect(hasButton('Let Claude continue')).toBe(false);
+    expect(hasButton('Let Other use this tab')).toBe(false);
+    expect(callsTo('control:allow-again')).toEqual([]);
+    expect(callsTo('control:hand-over')).toEqual([]);
   });
 
   it('opens the Extensions page and closes, giving focus back to its button', async () => {

@@ -49,67 +49,84 @@
         >
           <!-- Oriel's words, as a heading: nothing in the view below can pass for them. -->
           <div class="extensions__heading">
-            <h3 class="extensions__name" tabindex="-1" [id]="heading">{{ section.name }}</h3>
+            <h3 class="extensions__name" tabindex="-1" [id]="heading">
+              <bdi>{{ section.name }}</bdi>
+            </h3>
             @if (section.badge; as badge) {
               <span class="extensions__badge">{{ badge }}</span>
             }
           </div>
-          @if (section.view; as view) {
-            <ori-action-view
-              class="extensions__view"
-              [view]="view"
-              [labelledBy]="heading"
-              (pressed)="command(section, $event)"
-            />
+          <!--
+            Oriel's own rows, directly under the heading and outside the view's box, with outlined buttons, which a
+            view cannot draw: a view that writes "Stop" or "{name} is using 2 tabs" cannot pass for them. Each name is
+            isolated (<bdi>), so that a name in a right-to-left script cannot reorder Oriel's words around it.
+          -->
+          @if (section.stopped || section.handOver || section.using > 0 || section.window) {
+            <div class="extensions__control">
+              @if (section.stopped) {
+                <p class="extensions__row">
+                  <bdi>{{ section.name }}</bdi> was stopped.
+                </p>
+                @if (section.canContinue) {
+                  <div class="extensions__buttons">
+                    <button
+                      matButton="outlined"
+                      type="button"
+                      [attr.aria-describedby]="heading"
+                      (click)="allowAgain(section)"
+                    >
+                      Let <bdi>{{ section.name }}</bdi> continue
+                    </button>
+                  </div>
+                }
+              } @else {
+                @if (section.handOver) {
+                  <div class="extensions__buttons">
+                    <button
+                      matButton="outlined"
+                      type="button"
+                      [attr.aria-describedby]="heading"
+                      (click)="handOver(section)"
+                    >
+                      Let <bdi>{{ section.name }}</bdi> use this tab
+                    </button>
+                  </div>
+                }
+                @if (section.using > 0) {
+                  <p class="extensions__row">
+                    <bdi>{{ section.name }}</bdi> is using {{ tabs(section.using) }}
+                  </p>
+                }
+                @if (section.window) {
+                  <p class="extensions__row">
+                    <bdi>{{ section.name }}</bdi> is controlling this window.
+                  </p>
+                }
+                @if (section.using > 0 || section.window) {
+                  <div class="extensions__buttons">
+                    <button
+                      matButton="outlined"
+                      type="button"
+                      [attr.aria-describedby]="heading"
+                      (click)="stop(section)"
+                    >
+                      Stop
+                    </button>
+                  </div>
+                }
+              }
+            </div>
           }
-          <div class="extensions__control">
-            @if (section.stopped) {
-              <p class="extensions__row">{{ words.stopped(section.name) }}</p>
-              @if (section.canContinue) {
-                <div class="extensions__buttons">
-                  <button
-                    matButton
-                    type="button"
-                    [attr.aria-describedby]="heading"
-                    (click)="allowAgain(section)"
-                  >
-                    {{ words.continue(section.name) }}
-                  </button>
-                </div>
-              }
-            } @else {
-              @if (section.handOver) {
-                <div class="extensions__buttons">
-                  <button
-                    matButton
-                    type="button"
-                    [attr.aria-describedby]="heading"
-                    (click)="handOver(section)"
-                  >
-                    {{ words.handOver(section.name) }}
-                  </button>
-                </div>
-              }
-              @if (section.using > 0) {
-                <p class="extensions__row">{{ words.using(section.name, section.using) }}</p>
-              }
-              @if (section.window) {
-                <p class="extensions__row">{{ words.window(section.name) }}</p>
-              }
-              @if (section.using > 0 || section.window) {
-                <div class="extensions__buttons">
-                  <button
-                    matButton
-                    type="button"
-                    [attr.aria-describedby]="heading"
-                    (click)="stop(section)"
-                  >
-                    Stop
-                  </button>
-                </div>
-              }
-            }
-          </div>
+          @if (section.view; as view) {
+            <!-- What the extension shows, in a box of its own below Oriel's rows. -->
+            <div class="extensions__view">
+              <ori-action-view
+                [view]="view"
+                [labelledBy]="heading"
+                (pressed)="command(section, $event)"
+              />
+            </div>
+          }
         </section>
       }
     </div>
