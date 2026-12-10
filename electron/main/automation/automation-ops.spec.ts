@@ -1371,6 +1371,11 @@ describe('the other operations', () => {
       });
     }
     expect(seeded.window.commands).toEqual([]);
+    // Stop is free, by `reachOfCommand` alone, in a seeded run too.
+    expect(value(await seeded.call('command', { window: 'w1', id: 'control.stop' }))).toEqual({
+      ran: true,
+    });
+    expect(seeded.window.commands).toEqual(['control.stop']);
     // In a person's run the runner asks the person: the command goes on to it.
     const person = rigged({ granted: { claude: ['automation', 'interface'] } });
     expect(value(await person.call('command', { window: 'w1', id: 'page.print' }))).toEqual({

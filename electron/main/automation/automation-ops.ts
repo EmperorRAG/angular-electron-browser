@@ -2068,7 +2068,8 @@ const command: Operation<CommandArgs> = async (w, ctx, args) => {
   }
   // The command runner checks `reachOfCommand` as for any press, and refuses without a word: the extension, whose
   // call controls this window, is told what the runner will refuse (person-only, and in a seeded run what leaves).
-  const reach = args.id === 'control.stop' ? 'free' : reachOfCommand(args.id);
+  // `control.stop` is `free` by `reachOfCommand`. No command is person-only today: that arm holds for one to come.
+  const reach = reachOfCommand(args.id);
   if (reach === 'person-only' || (reach === 'leaves' && w.seeded === true)) {
     return failure('not-allowed');
   }
