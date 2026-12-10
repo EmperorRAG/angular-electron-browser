@@ -64,6 +64,12 @@ describe('the requests about a tab’s translation', () => {
     expect(translation.translate).not.toHaveBeenCalled();
   });
 
+  it('reads the pictures in the language the request names', () => {
+    const { handlers, pictures } = setUp();
+    void handlers['pictures:translate']({ id: OWN_TAB, from: 'ko' });
+    expect(pictures.translate).toHaveBeenCalledExactlyOnceWith(OWN_TAB, 'ko');
+  });
+
   it('puts back both the text and the pictures of a tab of this window', () => {
     const { handlers, pictures, translation } = setUp();
     void handlers['translation:show-original']({ id: OWN_TAB });
