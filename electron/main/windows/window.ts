@@ -336,7 +336,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       }
     },
     // The tab controller is made below; the hold reads it only once a command has come.
-    claim: () => tabs.keyboardInUi(),
+    claim: () => tabs.keyboardWantsUi(),
     uiHolds: () => tabs.keyboardHolder() === 'ui',
   });
 

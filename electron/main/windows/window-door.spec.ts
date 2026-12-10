@@ -421,7 +421,7 @@ describe('a command’s wish and a page’s, one hold with the keyboard (AM-6)',
     const hold = createUiFocusHold({
       windowFocused: () => window.focused,
       focusUi: () => focused.push('ui'),
-      claim: () => keyboard.uiFocused(),
+      claim: () => keyboard.wantUi(),
       uiHolds: () => keyboard.held() === null,
     });
     keyboard.shown('a');
@@ -481,6 +481,17 @@ describe('a command’s wish and a page’s, one hold with the keyboard (AM-6)',
     expect(focused).toEqual([]);
     focus();
     expect(focused).toEqual(['b']);
+  });
+
+  it('a page, then the system hands the UI the keyboard (a view destroyed): the page, and no command was wished', () => {
+    const { keyboard, hold, focused, focus } = setUp();
+    keyboard.focus('a');
+    // The window's `ui.webContents.on('focus')`, through `keyboardInUi`: the system's report, no wish.
+    keyboard.uiFocused();
+    expect(focused).toEqual([]);
+    focus();
+    expect(focused).toEqual(['a']);
+    expect(hold.held()).toBe(false);
   });
 
   it('hands nothing on twice: a second focus of the window focuses nothing more', () => {

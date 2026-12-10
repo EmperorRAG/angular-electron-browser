@@ -67,7 +67,12 @@ export interface ExtensionsDeps {
   handlers(): ApiHandlers;
   /** An extension's host has ended or the extension went off: `app/services.ts` ends its control (`Automation.ended`), then its programs at the endpoint (`Endpoint.ended`). */
   ended(id: string): void;
+  /** The hosts' watches read their clock here too (`timers.now`). */
   readonly timers: Timers;
+  /**
+   * Read nowhere: the watches take their clock from `timers`. Kept only until `app/services.ts` stops passing it;
+   * drop it there, here and in the spec's set-up in one change.
+   */
   readonly now: () => number;
 }
 

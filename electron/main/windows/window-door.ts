@@ -78,8 +78,8 @@ export interface UiFocusHoldDeps {
   readonly windowFocused: () => boolean;
   readonly focusUi: () => void;
   /**
-   * A wish held back: the keyboard's bookkeeping names the window UI from now (`TabController.keyboardInUi`, which
-   * in a window behind others drops the page the keyboard held back). Focuses nothing.
+   * A wish held back: the keyboard's bookkeeping names the window UI from now (`TabController.keyboardWantsUi`,
+   * which drops the page the keyboard held back). Focuses nothing.
    */
   readonly claim: () => void;
   /** The keyboard's bookkeeping still names the window UI: no page was wished the keyboard, or took it, since. */
