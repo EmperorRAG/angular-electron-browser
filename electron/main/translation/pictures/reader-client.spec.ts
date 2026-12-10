@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   MAX_PICTURE_BYTES,
+  MAX_PICTURE_PIXELS,
+  MAX_PICTURE_SIDE,
   MAX_READ_LINE_LENGTH,
   MAX_READ_LINES,
   MAX_READER_BINARY_BYTES,
@@ -10,6 +12,7 @@ import {
   READER_READ_MS,
   READER_SIDE,
   READER_START_MS,
+  readingSize,
   type ReadLine,
   type ToReader,
 } from '../../../engines/reader-protocol';
@@ -29,16 +32,50 @@ const KO: ReaderFiles = {
   decoder: new Uint8Array([7]),
   vocab: new Uint8Array([8]),
 };
-const PNG: PictureBytes = { mime: 'image/png', bytes: new Uint8Array([137, 80, 78, 71]) };
-const JPEG: PictureBytes = { mime: 'image/jpeg', bytes: new Uint8Array([255, 216, 255]) };
+/** The first bytes of a PNG of `width` by `height`, as its header is read: its signature and its `IHDR`. */
+function pngOf(width: number, height: number): Uint8Array {
+  const bytes = new Uint8Array(33);
+  const view = new DataView(bytes.buffer);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  view.setUint32(8, 13);
+  bytes.set([0x49, 0x48, 0x44, 0x52], 12);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+  return bytes;
+}
+
+/** The first bytes of a JPEG of `width` by `height`: its start of image, then its frame's header. */
+function jpegOf(width: number, height: number): Uint8Array {
+  return new Uint8Array([
+    0xff,
+    0xd8,
+    0xff,
+    0xc0,
+    0x00,
+    0x0b,
+    0x08,
+    height >> 8,
+    height & 0xff,
+    width >> 8,
+    width & 0xff,
+    0x01,
+    0x01,
+    0x11,
+    0x00,
+  ]);
+}
+
+/** Pictures of 100 by 50, which a reader answers in those sides. */
+const PNG: PictureBytes = { mime: 'image/png', bytes: pngOf(100, 50) };
+const JPEG: PictureBytes = { mime: 'image/jpeg', bytes: jpegOf(100, 50) };
 
 /**
  * A `Uint8Array` that says it has `length` bytes without holding them, so that a limit of hundreds of megabytes
  * is tried without allocating it. Its buffer says the same, so that `exactBytes` takes it as it is; the guards
- * read only `byteLength`.
+ * read only `byteLength`. What it holds is `PNG`'s header, so that a picture of it is answered as `PNG` is.
  */
 const sized = (length: number): Uint8Array => {
-  const buffer = new ArrayBuffer(1);
+  const buffer = pngOf(100, 50).buffer;
   Object.defineProperty(buffer, 'byteLength', { value: length });
   const view = new Uint8Array(buffer);
   Object.defineProperty(view, 'byteLength', { value: length });
@@ -161,6 +198,8 @@ function fakeLink(responder: () => Responder): FakeLink {
       gone,
       end() {
         ended = true;
+        // As a real link's does: closing its port and its contents ends the view, and `gone` follows.
+        die();
       },
     },
     posted,
@@ -337,9 +376,9 @@ describe('createReaderClient', () => {
     await settle();
     expect(types(t.link().posted)).toEqual(['start', 'load', 'read']);
     expect(t.link().posted[2]).toMatchObject({ id: 1, mime: 'image/png' });
-    t.link().say({ type: 'read', id: 1, width: 10, height: 10, lines: [] });
+    t.link().say({ type: 'read', id: 1, width: 100, height: 50, lines: [] });
     await settle();
-    expect(first.value()).toEqual({ ok: true, width: 10, height: 10, lines: [] });
+    expect(first.value()).toEqual({ ok: true, width: 100, height: 50, lines: [] });
     expect(second.value()).toBeUndefined();
     expect(t.link().posted[3]).toMatchObject({ type: 'read', id: 2, mime: 'image/jpeg' });
     t.link().say({ type: 'unreadable', id: 2 });
@@ -401,6 +440,28 @@ describe('createReaderClient', () => {
       });
     }
 
+    it('counts a view that overran against the calls that wait: three calls are all answered after two start limits', async () => {
+      const t = setup();
+      t.respond(() => SILENT);
+      const calls = [PNG, JPEG, PNG].map((picture) =>
+        follow(t.client.read('ja', picture, never())),
+      );
+      await settle();
+      t.clock.advance(READER_START_MS);
+      await settle();
+      expect(calls.map((call) => call.value())).toEqual([
+        { ok: false, why: 'reader' },
+        undefined,
+        undefined,
+      ]);
+      t.clock.advance(READER_START_MS);
+      await settle();
+      for (const call of calls) {
+        expect(call.value()).toEqual({ ok: false, why: 'reader' });
+      }
+      expect(t.deps.open).toHaveBeenCalledTimes(2);
+    });
+
     it('the next picture after a link that overran opens a new one', async () => {
       const t = setup();
       t.respond(silentOnPictures);
@@ -424,11 +485,11 @@ describe('createReaderClient', () => {
   });
 
   describe('what the view says', () => {
-    /** Starts a picture and answers it with `reply`. */
-    async function answered(reply: (id: number) => unknown) {
+    /** Starts a picture, `PNG` unless another is given, and answers it with `reply`. */
+    async function answered(reply: (id: number) => unknown, picture = PNG) {
       const t = setup();
       t.respond(silentOnPictures);
-      const call = follow(t.client.read('ja', PNG, never()));
+      const call = follow(t.client.read('ja', picture, never()));
       await settle();
       const sent = t.link().posted.at(-1);
       t.link().say(reply(sent?.type === 'read' ? sent.id : -1));
@@ -440,13 +501,16 @@ describe('createReaderClient', () => {
       const lines = Array.from({ length: MAX_READ_LINES }, (_, i) =>
         line(i, 0, READER_SIDE - i, READER_SIDE, 'あ'.repeat(MAX_READ_LINE_LENGTH)),
       );
-      const { t, call } = await answered((id) => ({
-        type: 'read',
-        id,
-        width: READER_SIDE,
-        height: READER_SIDE,
-        lines,
-      }));
+      const { t, call } = await answered(
+        (id) => ({
+          type: 'read',
+          id,
+          width: READER_SIDE,
+          height: READER_SIDE,
+          lines,
+        }),
+        { mime: 'image/png', bytes: pngOf(4_000, 4_000) },
+      );
       expect(call.value()).toEqual({ ok: true, width: READER_SIDE, height: READER_SIDE, lines });
       expect(t.link().ended()).toBe(false);
     });
@@ -456,7 +520,7 @@ describe('createReaderClient', () => {
         type: 'read',
         id,
         width: 100,
-        height: 100,
+        height: 50,
         lines: [
           line(0, 0, 10, 10, '  猫 \n'),
           line(0, 10, 10, 10, ' \t\n '),
@@ -468,7 +532,7 @@ describe('createReaderClient', () => {
       expect(call.value()).toEqual({
         ok: true,
         width: 100,
-        height: 100,
+        height: 50,
         lines: [line(0, 0, 10, 10, '猫'), line(0, 30, 10, 10, '犬'), line(0, 40, 10, 10, 'a b')],
       });
     });
@@ -485,7 +549,7 @@ describe('createReaderClient', () => {
     const hostile: [string, (id: number) => unknown][] = [
       [
         'a box outside its sides',
-        (id) => ({ type: 'read', id, width: 10, height: 10, lines: [line(5, 5, 6, 1, '猫')] }),
+        (id) => ({ type: 'read', id, width: 100, height: 50, lines: [line(95, 5, 6, 1, '猫')] }),
       ],
       [
         'a side past READER_SIDE',
@@ -496,8 +560,8 @@ describe('createReaderClient', () => {
         (id) => ({
           type: 'read',
           id,
-          width: 10,
-          height: 10,
+          width: 100,
+          height: 50,
           lines: Array.from({ length: MAX_READ_LINES + 1 }, () => line(0, 0, 1, 1, '猫')),
         }),
       ],
@@ -506,15 +570,23 @@ describe('createReaderClient', () => {
         (id) => ({
           type: 'read',
           id,
-          width: 10,
-          height: 10,
+          width: 100,
+          height: 50,
           lines: [line(0, 0, 1, 1, 'x'.repeat(MAX_READ_LINE_LENGTH + 1))],
         }),
       ],
-      ['an unknown id', (id) => ({ type: 'read', id: id + 1, width: 1, height: 1, lines: [] })],
-      ['an old id', () => ({ type: 'read', id: 0, width: 1, height: 1, lines: [] })],
+      ['an unknown id', (id) => ({ type: 'read', id: id + 1, width: 100, height: 50, lines: [] })],
+      ['an old id', () => ({ type: 'read', id: 0, width: 100, height: 50, lines: [] })],
       ['unreadable for another id', (id) => ({ type: 'unreadable', id: id + 1 })],
-      ['a key more', (id) => ({ type: 'read', id, width: 1, height: 1, lines: [], extra: 1 })],
+      ['a key more', (id) => ({ type: 'read', id, width: 100, height: 50, lines: [], extra: 1 })],
+      [
+        'sides other than its picture’s',
+        (id) => ({ type: 'read', id, width: 2_048, height: 1, lines: [line(0, 0, 2_048, 1, 'x')] }),
+      ],
+      [
+        'its picture’s sides the other way round',
+        (id) => ({ type: 'read', id, width: 50, height: 100, lines: [] }),
+      ],
       ['no message at all', () => 'read'],
       ['a failure', (id) => ({ type: 'failed', what: 'read', id, from: 'ja' })],
       ['a ready it was not asked for', () => ({ type: 'ready' })],
@@ -525,6 +597,69 @@ describe('createReaderClient', () => {
         const { t, call } = await answered(reply);
         expect(call.value()).toEqual({ ok: false, why: 'reader' });
         expect(t.link().ended()).toBe(true);
+      });
+    }
+
+    it('takes a larger picture’s answer only in the sides the reader reads it at', async () => {
+      const large: PictureBytes = { mime: 'image/jpeg', bytes: jpegOf(3_000, 2_001) };
+      const right = await answered(
+        (id) => ({ type: 'read', id, width: READER_SIDE, height: 1_366, lines: [] }),
+        large,
+      );
+      expect(right.call.value()).toEqual({
+        ok: true,
+        width: READER_SIDE,
+        height: 1_366,
+        lines: [],
+      });
+      expect(right.t.link().ended()).toBe(false);
+      const wrong = await answered(
+        (id) => ({ type: 'read', id, width: READER_SIDE, height: 1_365, lines: [] }),
+        large,
+      );
+      expect(wrong.call.value()).toEqual({ ok: false, why: 'reader' });
+      expect(wrong.t.link().ended()).toBe(true);
+    });
+
+    const unreadable: [
+      string,
+      PictureBytes,
+      { readonly width: number; readonly height: number },
+    ][] = [
+      [
+        'no header main reads',
+        { mime: 'image/png', bytes: new Uint8Array([1, 2, 3, 4]) },
+        { width: 1, height: 1 },
+      ],
+      [
+        'a header of another kind',
+        { mime: 'image/jpeg', bytes: pngOf(100, 50) },
+        { width: 100, height: 50 },
+      ],
+      [
+        'a width past the limit',
+        { mime: 'image/png', bytes: pngOf(MAX_PICTURE_SIDE + 1, 10) },
+        readingSize(MAX_PICTURE_SIDE + 1, 10),
+      ],
+      [
+        'a height past the limit',
+        { mime: 'image/png', bytes: pngOf(10, MAX_PICTURE_SIDE + 1) },
+        readingSize(10, MAX_PICTURE_SIDE + 1),
+      ],
+      [
+        'pixels past the limit',
+        { mime: 'image/png', bytes: pngOf(4_001, MAX_PICTURE_PIXELS / 4_000) },
+        readingSize(4_001, MAX_PICTURE_PIXELS / 4_000),
+      ],
+    ];
+    for (const [name, picture, sides] of unreadable) {
+      it(`takes only unreadable for a picture with ${name}`, async () => {
+        const kept = await answered((id) => ({ type: 'unreadable', id }), picture);
+        expect(kept.call.value()).toEqual({ ok: false, why: 'picture' });
+        expect(kept.t.link().ended()).toBe(false);
+        const ended = await answered((id) => ({ type: 'read', id, ...sides, lines: [] }), picture);
+        expect(ended.call.value()).toEqual({ ok: false, why: 'reader' });
+        expect(ended.t.link().ended()).toBe(true);
       });
     }
 
@@ -539,6 +674,16 @@ describe('createReaderClient', () => {
         expect(await t.client.read('ja', PNG, never())).toEqual({ ok: false, why: 'reader' });
         expect(t.link().ended()).toBe(true);
       }
+    });
+
+    it('ends the link when a start is answered loaded, which is not ready', async () => {
+      const t = setup();
+      t.respond((message) =>
+        message.type === 'start' ? { type: 'loaded', from: 'ja' } : working(message),
+      );
+      expect(await t.client.read('ja', PNG, never())).toEqual({ ok: false, why: 'reader' });
+      expect(t.link().ended()).toBe(true);
+      expect(types(t.link().posted)).toEqual(['start']);
     });
 
     it('ends the link on a loaded of another language than the one it loads', async () => {
@@ -587,6 +732,20 @@ describe('createReaderClient', () => {
       expect(t.deps.open).toHaveBeenCalledTimes(2);
       expect(types(t.link().posted)).toEqual(['start', 'load', 'read']);
       expect(t.link().posted[2]).toMatchObject({ id: 2, mime: 'image/jpeg' });
+    });
+
+    it('counts a view that broke the rules once against the calls that wait, though its end is heard again when it is gone', async () => {
+      const t = setup();
+      t.respond(silentOnPictures);
+      const first = follow(t.client.read('ja', PNG, never()));
+      const second = follow(t.client.read('ja', JPEG, never()));
+      await settle();
+      t.respond(working);
+      t.link().say('nonsense');
+      await settle();
+      expect(first.value()).toEqual({ ok: false, why: 'reader' });
+      expect(second.value()).toEqual(DOG);
+      expect(t.deps.open).toHaveBeenCalledTimes(2);
     });
 
     it('fails only the picture that breaks the reader, round after round (two tabs, two sites)', async () => {
@@ -707,9 +866,26 @@ describe('createReaderClient', () => {
       controller.abort();
       await settle();
       expect(second.value()).toEqual({ ok: false, why: 'stopped' });
-      t.link().say({ type: 'read', id: 1, width: 1, height: 1, lines: [] });
+      t.link().say({ type: 'read', id: 1, width: 100, height: 50, lines: [] });
       await settle();
-      expect(first.value()).toEqual({ ok: true, width: 1, height: 1, lines: [] });
+      expect(first.value()).toEqual({ ok: true, width: 100, height: 50, lines: [] });
+      expect(types(t.link().posted)).toEqual(['start', 'load', 'read']);
+    });
+
+    it('aborted while the call waits its turn, it reads no files', async () => {
+      const t = setup();
+      t.respond(silentOnPictures);
+      const first = follow(t.client.read('ja', PNG, never()));
+      const controller = new AbortController();
+      const second = follow(t.client.read('ko', JPEG, controller.signal));
+      await settle();
+      controller.abort();
+      await settle();
+      expect(second.value()).toEqual({ ok: false, why: 'stopped' });
+      t.link().say({ type: 'read', id: 1, width: 100, height: 50, lines: [] });
+      await settle();
+      expect(first.value()).toEqual({ ok: true, width: 100, height: 50, lines: [] });
+      expect(t.deps.files.mock.calls).toEqual([['ja']]);
       expect(types(t.link().posted)).toEqual(['start', 'load', 'read']);
     });
 
@@ -726,7 +902,7 @@ describe('createReaderClient', () => {
       const second = follow(t.client.read('ja', JPEG, never()));
       await settle();
       expect(types(t.link().posted)).toEqual(['start', 'load', 'read']);
-      t.link().say({ type: 'read', id: 1, width: 1, height: 1, lines: [] });
+      t.link().say({ type: 'read', id: 1, width: 100, height: 50, lines: [] });
       await settle();
       expect(first.value()).toEqual({ ok: false, why: 'stopped' });
       expect(t.link().ended()).toBe(false);

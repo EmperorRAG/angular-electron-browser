@@ -141,6 +141,10 @@ function fakePages() {
   const doors = new Map<string, PageDoor>();
   const queues = new Map<string, Promise<unknown>>();
   const log: string[] = [];
+  /** Each call of the script, and the signal of the page's turn it was sent in: `null` outside any turn. */
+  const turns: { readonly call: string; readonly signal: AbortSignal | null }[] = [];
+  /** The signal of the turn whose work is being started, while it is. */
+  let turn: AbortSignal | null = null;
   /** Calls held until a test lets them go, by name. */
   const holds: Partial<Record<'pictures' | 'pixels' | 'overlay', Promise<unknown>>> = {};
   let made = 0;
@@ -158,6 +162,7 @@ function fakePages() {
   const script: PictureCalls = {
     pictures: async (door, token) => {
       log.push(`pictures ${token}`);
+      turns.push({ call: 'pictures', signal: turn });
       await holds.pictures;
       const document = owner(door, token);
       if (!document) return null;
@@ -168,6 +173,7 @@ function fakePages() {
     },
     pixels: async (door, token, id) => {
       log.push(`pixels ${token} ${id}`);
+      turns.push({ call: 'pixels', signal: turn });
       await holds.pixels;
       const document = owner(door, token);
       if (!document) return null;
@@ -176,6 +182,7 @@ function fakePages() {
     },
     overlay: async (door, token, shown) => {
       log.push(`overlay ${token} ${shown.id}`);
+      turns.push({ call: 'overlay', signal: turn });
       await holds.overlay;
       const document = owner(door, token);
       if (!document) return null;
@@ -184,6 +191,7 @@ function fakePages() {
     },
     clear: async (door, token) => {
       log.push(`clear ${token}`);
+      turns.push({ call: 'clear', signal: turn });
       await Promise.resolve();
       const document = owner(door, token);
       document?.overlays.clear();
@@ -205,8 +213,16 @@ function fakePages() {
       door,
       token,
       call: <T>(signal: AbortSignal, work: () => Promise<T>): Promise<T | null> => {
-        const run = async (): Promise<T | null> =>
-          signal.aborted || documents.get(tabId)?.token !== token ? null : work();
+        const run = async (): Promise<T | null> => {
+          if (signal.aborted || documents.get(tabId)?.token !== token) {
+            return null;
+          }
+          // The script's call says whose turn it is as it starts, before it waits for anything.
+          turn = signal;
+          const working = work();
+          turn = null;
+          return working;
+        };
         const next = (queues.get(tabId) ?? Promise.resolve()).then(run, run);
         queues.set(
           tabId,
@@ -221,8 +237,10 @@ function fakePages() {
     script,
     pageOf,
     log,
+    turns,
     holds,
     documents,
+    doors,
     /** The tab shows a new document, which lists these pictures. */
     show(
       tabId: string,
@@ -360,6 +378,8 @@ interface Options {
   readonly readers?: readonly LanguageFiles[];
   readonly pair?: LanguageFiles;
   readonly writable?: boolean;
+  /** Whether the readers' store keeps files; `writable` when it is not given. */
+  readonly readersWritable?: boolean;
 }
 
 function setup(options: Options = {}) {
@@ -367,7 +387,7 @@ function setup(options: Options = {}) {
   const pages = fakePages();
   const readers = fakeFiles<PictureReader>(
     [{ from: 'ja', sizeBytes: 160_458_632, files: options.readers?.[0] ?? READY }],
-    options.writable ?? true,
+    options.readersWritable ?? options.writable ?? true,
   );
   const packs = fakeFiles<PackState>(
     [
@@ -456,6 +476,46 @@ describe('translate', () => {
     expect(t.pages.log).toEqual(['pictures t1', 'pixels t1 7', 'overlay t1 7']);
   });
 
+  it('sends pictures, pixels and overlay in the tab’s turn, under the run’s own signal, which its stop aborts', async () => {
+    const t = setup();
+    t.pages.show('tab1', [1, 2]);
+    const overlaying = held<void>();
+    t.pages.holds.overlay = overlaying.promise;
+    t.pictures.translate('tab1', 'ja');
+    await t.drain();
+    const turns = [...t.pages.turns];
+    expect(turns.map(({ call }) => call)).toEqual(['pictures', 'pixels', 'overlay']);
+    const signal = turns[0]?.signal ?? null;
+    expect(signal).not.toBeNull();
+    expect(signal?.aborted).toBe(false);
+    for (const one of turns) {
+      expect(one.signal).toBe(signal);
+    }
+    // The stop aborts the very signal the run's calls went under: a call that waits its turn is not sent.
+    t.pictures.showOriginal('tab1');
+    expect(signal?.aborted).toBe(true);
+    overlaying.release();
+    await t.drain();
+    expect(t.pages.turns.slice(turns.length).map(({ call }) => call)).toEqual(['clear']);
+  });
+
+  it('takes the newer door of the same document at the next press', async () => {
+    const t = setup();
+    const document = t.pages.show('tab1', [1]);
+    t.pictures.translate('tab1', 'ja');
+    await t.drain();
+    expect(t.state('tab1').phase).toBe('done');
+    // The tab hands a new door for the same document: the old one opens on nothing now.
+    t.pages.doors.set('tab1', { run: () => Promise.resolve(null) });
+    t.pages.documents.set('tab1', { ...document, pictures: [1, 2] });
+    t.pictures.translate('tab1', 'ja');
+    await t.drain();
+    expect(t.state('tab1')).toEqual(
+      state({ phase: 'done', from: 'ja', done: 1, total: 1, lines: 4 }),
+    );
+    expect(t.pages.log.slice(-3)).toEqual(['pictures t1', 'pixels t1 2', 'overlay t1 2']);
+  });
+
   it('does nothing without a reader or a pair for the language, or for a tab without a page', async () => {
     const t = setup();
     t.pages.show('tab1');
@@ -466,6 +526,18 @@ describe('translate', () => {
     expect(t.pages.log).toEqual([]);
     expect(t.changes).toEqual([]);
     expect(t.state('tab1')).toEqual(NO_PICTURES);
+  });
+
+  it('does nothing for a language whose reader is here but which has no pair: nothing is fetched', async () => {
+    const t = setup();
+    t.readers.store.set([...t.readers.store.get(), { from: 'ko', sizeBytes: 1, files: READY }]);
+    t.pages.show('tab1');
+    t.pictures.translate('tab1', 'ko');
+    await t.drain();
+    expect(t.state('tab1')).toEqual(NO_PICTURES);
+    expect(t.changes).toEqual([]);
+    expect(t.pages.log).toEqual([]);
+    expect([...t.readers.calls, ...t.packs.calls]).toEqual([]);
   });
 
   it('does nothing while working or fetching', async () => {
@@ -645,6 +717,20 @@ describe('files that are not here', () => {
     );
   });
 
+  it('are fetched from neither store when the one that is missing a file keeps nothing: failed with files', () => {
+    const t = setup({ readers: [ABSENT], readersWritable: false });
+    t.pages.show('tab1');
+    t.pictures.translate('tab1', 'ja');
+    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'files' }));
+    const u = setup({ pair: ABSENT, writable: false, readersWritable: true });
+    u.pages.show('tab1');
+    u.pictures.translate('tab1', 'ja');
+    expect(u.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'files' }));
+    expect([...t.readers.calls, ...t.packs.calls, ...u.readers.calls, ...u.packs.calls]).toEqual(
+      [],
+    );
+  });
+
   it('in a private tab are used when they are here', async () => {
     const t = setup();
     t.pages.show('tab1', [1], { private: true });
@@ -720,6 +806,44 @@ describe('failures', () => {
     t.pictures.translate('tab3', 'ja');
     await t.drain();
     expect(t.state('tab3').phase).toBe('done');
+  });
+
+  it('of the reader in another tab of the site turn failed with reader into failed with site at the next press, told', async () => {
+    const t = setup();
+    t.reader.answers.set(1, () => ({ ok: false, why: 'reader' }));
+    t.pages.show('tab1', [1]);
+    t.pictures.translate('tab1', 'ja');
+    await t.drain();
+    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'reader' }));
+    // Another tab of the site uses up the second failure.
+    t.pages.show('tab2', [1], { url: 'https://manga.example/chapter/2' });
+    t.pictures.translate('tab2', 'ja');
+    await t.drain();
+    expect(t.state('tab2')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'site' }));
+    t.changes.length = 0;
+    t.pictures.translate('tab1', 'ja');
+    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'site' }));
+    expect(t.changes).toEqual(['tab1']);
+    expect(t.reader.reads).toEqual(['ja 1', 'ja 1']);
+  });
+
+  it('of the run itself, which rejects, are failed with reader: the tab is never left working', async () => {
+    const t = setup();
+    t.pages.show('tab1', [1]);
+    let thrown = false;
+    // A listener that throws while the run tells its counts makes the run reject.
+    t.pictures.onChange((tabId) => {
+      const now = t.state(tabId);
+      if (!thrown && now.phase === 'working' && now.total > 0) {
+        thrown = true;
+        throw new Error('a listener that throws');
+      }
+    });
+    t.pictures.translate('tab1', 'ja');
+    await t.drain();
+    expect(thrown).toBe(true);
+    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'reader' }));
+    expect(t.reader.reads).toEqual([]);
   });
 
   it('of the page and the files are failed with those, and counted for no site', async () => {
@@ -1035,6 +1159,25 @@ describe('the readers', () => {
 describe('the service', () => {
   it('knows nothing of a tab it was not told of', () => {
     expect(setup().state('tab9')).toEqual(NO_PICTURES);
+  });
+
+  it('closed starts nothing at a press: no state, no run, no download', async () => {
+    const t = setup();
+    t.pages.show('tab1', [1]);
+    t.pictures.close();
+    t.pictures.translate('tab1', 'ja');
+    await t.drain();
+    expect(t.state('tab1')).toEqual(NO_PICTURES);
+    expect(t.changes).toEqual([]);
+    expect(t.pages.log).toEqual([]);
+    const u = setup({ readers: [ABSENT], pair: ABSENT });
+    u.pages.show('tab1');
+    u.pictures.close();
+    u.pictures.translate('tab1', 'ja');
+    await u.drain();
+    expect(u.state('tab1')).toEqual(NO_PICTURES);
+    expect(u.changes).toEqual([]);
+    expect([...u.readers.calls, ...u.packs.calls]).toEqual([]);
   });
 
   it('closed stops every run and closes the reader and the readers, not the packs nor the engine', async () => {

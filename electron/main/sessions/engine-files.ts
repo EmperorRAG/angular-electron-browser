@@ -101,7 +101,10 @@ function refused(status: number): Response {
   return new Response(null, { status, headers: { 'x-content-type-options': 'nosniff' } });
 }
 
-/** Serves what `resolve` names under `root`, each with its type, `nosniff` and the engine's policy. */
+/**
+ * Serves what `resolve` names under `root`, each with its type, `nosniff`, no caching, prefetching of names off
+ * and the engine's policy.
+ */
 function createHandler(
   resolve: (root: string, requestUrl: string) => EngineFile | null,
   enginesRoot: string,
@@ -128,6 +131,9 @@ function createHandler(
         'x-content-type-options': 'nosniff',
         'content-security-policy': engineContentSecurityPolicy(),
         'cache-control': 'no-store',
+        // Prefetching for the page's links stays off, and the page cannot turn it on. Chromium still looks up
+        // the host of a `<link rel="dns-prefetch">` whatever this says: no header or directive governs that.
+        'x-dns-prefetch-control': 'off',
       },
     });
   };

@@ -503,7 +503,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       if (pairOf(from)?.files.kind === 'downloading') {
         patchPair(from, { files: { kind: 'ready' } });
         settleWaiting(from, () => mockTranslated(from));
-        picturesArrived(from);
+        picturesNext(from);
       }
     });
   }
@@ -565,10 +565,23 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     }
   }
 
-  /** Reads the pictures of the tabs that waited for files of `from`, once the reader's and the language's are here. */
-  function picturesArrived(from: string): void {
+  /**
+   * Moves on the tabs whose pictures wait for files of `from`, as the main process does: it fetches the language's
+   * files first, then the picture reader's, and reads the pictures once both are here.
+   */
+  function picturesNext(from: string): void {
     if (readable(from)) {
       settlePictures(from, (tab) => mockPicturesRead(from, tab.pictures.lines));
+    } else if (
+      slices.tabs.tabs.some(
+        (tab) => tab.pictures.phase === 'fetching' && tab.pictures.from === from,
+      )
+    ) {
+      if (pairOf(from)?.files.kind === 'ready') {
+        fetchReader(from);
+      } else {
+        fetchLanguage(from);
+      }
     }
   }
 
@@ -579,8 +592,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
 
   /**
    * Starts fetching a picture reader's files, as `fetchLanguage` does a language's: they arrive on the next turn,
-   * unless the download was stopped first, and the tabs that waited for them read their pictures if the language's
-   * files are here too.
+   * unless the download was stopped first, and the tabs that waited for them move on (`picturesNext`).
    */
   function fetchReader(from: string): void {
     const files = changeableReader(from)?.files;
@@ -591,7 +603,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     setTimeout(() => {
       if (readerOf(from)?.files.kind === 'downloading') {
         patchReader(from, { kind: 'ready' });
-        picturesArrived(from);
+        picturesNext(from);
       }
     });
   }
@@ -1160,7 +1172,8 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       }
     },
     // Show original takes the pictures' text away too, and stops a run of them, as in the main process. A site
-    // where reading pictures stopped twice stays off: the mock knows no sites, so such a tab stays as it is.
+    // where reading pictures stopped twice stays off, as it does there: the mock knows no sites, so such a tab
+    // stays as it is.
     'translation:show-original': ({ id }) => {
       const tab = slices.tabs.tabs.find((each) => each.id === id);
       if (tab?.content.kind !== 'web') {
@@ -1176,10 +1189,11 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         patchTab(id, { translation, pictures: cleared });
       }
     },
-    // No picture is read here: three pictures are "read" at once, one of them not, in seven lines. The reader's
-    // files and the language's arrive on the next turn when they are missing; a window that may fetch none fails
-    // for want of them. A request that names no tab showing a web page, or a language Oriel reads in no picture,
-    // does nothing, as do the three of `readers:` where the window may not change them (`canChange`).
+    // No picture is read here: three pictures are "read" at once, one of them not, in seven lines. The language's
+    // files and then the reader's arrive a turn each when they are missing; a window that may fetch none fails for
+    // want of them. A request that names no tab showing a web page, or a language Oriel reads in no picture, does
+    // nothing, as do the three of `readers:` where the window may not change them (`canChange`). A failure keeps
+    // no lines and no counts, as in the main process, which takes the boxes of the document away.
     'pictures:translate': ({ id, from }) => {
       const tab = slices.tabs.tabs.find((each) => each.id === id);
       if (
@@ -1192,18 +1206,20 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       }
       // The lines already shown in this document stay counted, as in the main process.
       const { lines } = tab.pictures;
+      // A site where the text's engine stopped twice is off for pictures too, as in the main process.
+      if (tab.translation.phase === 'failed' && tab.translation.problem === 'site') {
+        patchTab(id, { pictures: { ...NO_PICTURES, phase: 'failed', from, problem: 'site' } });
+        return;
+      }
       if (readable(from)) {
         patchTab(id, { pictures: mockPicturesRead(from, lines) });
       } else if (slices.languages.canChange) {
         picturesBefore.set(id, tab.pictures);
         patchTab(id, { pictures: { ...NO_PICTURES, phase: 'fetching', from, lines } });
-        fetchReader(from);
-        fetchLanguage(from);
+        picturesNext(from);
       } else {
         // A private window fetches nothing.
-        patchTab(id, {
-          pictures: { ...NO_PICTURES, phase: 'failed', from, lines, problem: 'files' },
-        });
+        patchTab(id, { pictures: { ...NO_PICTURES, phase: 'failed', from, problem: 'files' } });
       }
     },
     'languages:download': ({ from }) => fetchLanguage(from),

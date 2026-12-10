@@ -29,11 +29,11 @@ const fetching = (from: string, lines = 0): TabPictures => ({
   from,
   lines,
 });
-const failed = (problem: TabPictures['problem'], lines = 0): TabPictures => ({
+/** A failure, as the main process has it: no lines and no counts, since it took the document's boxes away. */
+const failed = (problem: TabPictures['problem']): TabPictures => ({
   ...NO_PICTURES,
   phase: 'failed',
   from: 'ja',
-  lines,
   problem,
 });
 
@@ -217,30 +217,63 @@ describe('the mock bridge and a tab’s pictures', () => {
     expect(mock.slice('tabs').tabs[1]?.translation).toEqual(NO_TRANSLATION);
   });
 
-  it('fetches first what is missing, and reads the pictures once the reader and the language are both here', async () => {
-    const missing: readonly (readonly [LanguageFiles, LanguageFiles])[] = [
-      [ABSENT, ABSENT],
-      [ABSENT, READY],
-      [READY, ABSENT],
-      [{ kind: 'failed', reason: 'network' }, ABSENT],
+  it('fetches the language’s files first, then the reader’s, as the main process does, and then reads', async () => {
+    const mock = mockWith(withJapanese(ABSENT, ABSENT));
+    await mock.invoke('pictures:translate', { id: 'mock-1', from: 'ja' });
+    expect(picturesOf(mock, 'mock-1')).toEqual(fetching('ja'));
+    expect(pairOf(mock, 'ja')?.files).toEqual({ kind: 'downloading', receivedBytes: 0 });
+    expect(readerOf(mock, 'ja')?.files).toEqual(ABSENT);
+
+    await nextTurn();
+    expect(pairOf(mock, 'ja')?.files).toEqual(READY);
+    expect(readerOf(mock, 'ja')?.files).toEqual({ kind: 'downloading', receivedBytes: 0 });
+    expect(picturesOf(mock, 'mock-1')).toEqual(fetching('ja'));
+
+    await nextTurn();
+    expect(readerOf(mock, 'ja')?.files).toEqual(READY);
+    expect(picturesOf(mock, 'mock-1')).toEqual(mockPicturesRead('ja'));
+    // Only the tab that asked.
+    expect(picturesOf(mock, 'mock-2')).toEqual(NO_PICTURES);
+  });
+
+  it('fetches only what is missing, and reads the pictures once the reader and the language are both here', async () => {
+    const missing: readonly (readonly [LanguageFiles, LanguageFiles, string])[] = [
+      [ABSENT, READY, 'reader'],
+      [READY, ABSENT, 'language'],
+      [{ kind: 'failed', reason: 'network' }, READY, 'reader'],
+      [READY, { kind: 'failed', reason: 'network' }, 'language'],
     ];
-    for (const [reader, language] of missing) {
+    for (const [reader, language, fetched] of missing) {
       const label = `${reader.kind} reader, ${language.kind} language`;
       const mock = mockWith(withJapanese(reader, language));
 
       await mock.invoke('pictures:translate', { id: 'mock-1', from: 'ja' });
       expect(picturesOf(mock, 'mock-1'), label).toEqual(fetching('ja'));
-      for (const files of [readerOf(mock, 'ja')?.files, pairOf(mock, 'ja')?.files]) {
-        expect(files?.kind, label).toMatch(/^(downloading|ready)$/);
-      }
+      const [under, here] =
+        fetched === 'reader'
+          ? [readerOf(mock, 'ja')?.files, pairOf(mock, 'ja')?.files]
+          : [pairOf(mock, 'ja')?.files, readerOf(mock, 'ja')?.files];
+      expect(under, label).toEqual({ kind: 'downloading', receivedBytes: 0 });
+      expect(here, label).toEqual(READY);
 
       await nextTurn();
       expect(readerOf(mock, 'ja')?.files, label).toEqual(READY);
       expect(pairOf(mock, 'ja')?.files, label).toEqual(READY);
       expect(picturesOf(mock, 'mock-1'), label).toEqual(mockPicturesRead('ja'));
-      // Only the tab that asked.
-      expect(picturesOf(mock, 'mock-2'), label).toEqual(NO_PICTURES);
     }
+  });
+
+  it('never fetches the reader’s files when the language’s download is cancelled', async () => {
+    const mock = mockWith(withJapanese(ABSENT, ABSENT));
+    await mock.invoke('pictures:translate', { id: 'mock-1', from: 'ja' });
+    await mock.invoke('languages:cancel', { from: 'ja' });
+    expect(picturesOf(mock, 'mock-1')).toEqual(NO_PICTURES);
+
+    await nextTurn();
+    await nextTurn();
+    expect(pairOf(mock, 'ja')?.files).toEqual(ABSENT);
+    expect(readerOf(mock, 'ja')?.files).toEqual(ABSENT);
+    expect(picturesOf(mock, 'mock-1')).toEqual(NO_PICTURES);
   });
 
   it('reads the pictures of every tab that waited, also when the files came from Settings', async () => {
@@ -324,9 +357,9 @@ describe('the mock bridge and a tab’s pictures', () => {
     expect(picturesOf(mock, 'mock-1')?.lines).toBe(14);
 
     for (const problem of ['files', 'reader', 'engine', 'page'] as const) {
-      mock.patchTab('mock-2', { pictures: failed(problem, 2) });
+      mock.patchTab('mock-2', { pictures: failed(problem) });
       await mock.invoke('pictures:translate', { id: 'mock-2', from: 'ja' });
-      expect(picturesOf(mock, 'mock-2'), problem).toEqual(mockPicturesRead('ja', 2));
+      expect(picturesOf(mock, 'mock-2'), problem).toEqual(mockPicturesRead('ja'));
     }
 
     const busy: readonly TabPictures[] = [
@@ -344,7 +377,28 @@ describe('the mock bridge and a tab’s pictures', () => {
     }
   });
 
-  it('keeps the lines already shown while it fetches, or fails for want of files', async () => {
+  it('reads nothing on a site where the text’s engine stopped twice, and says so, fetching nothing', async () => {
+    for (const files of [READY, ABSENT] as const) {
+      const mock = mockWith(withJapanese(files, files));
+      mock.patchTab('mock-1', {
+        translation: { ...NO_TRANSLATION, phase: 'failed', from: 'de', problem: 'site' },
+        pictures: { ...mockPicturesRead('ja'), lines: 4 },
+      });
+      await mock.invoke('pictures:translate', { id: 'mock-1', from: 'ja' });
+      await nextTurn();
+      // No lines and no counts, as in the main process.
+      expect(picturesOf(mock, 'mock-1'), files.kind).toEqual(failed('site'));
+      expect(readerOf(mock, 'ja')?.files, files.kind).toEqual(files);
+      expect(pairOf(mock, 'ja')?.files, files.kind).toEqual(files);
+      // Another tab on another site reads as before.
+      await mock.invoke('pictures:translate', { id: 'mock-2', from: 'ja' });
+      if (files.kind === 'ready') {
+        expect(picturesOf(mock, 'mock-2')).toEqual(mockPicturesRead('ja'));
+      }
+    }
+  });
+
+  it('keeps the lines already shown while it fetches, and none when it fails for want of files', async () => {
     const shown = { ...mockPicturesRead('ja'), lines: 4 };
 
     const mock = mockWith(withJapanese(ABSENT, READY));
@@ -357,14 +411,14 @@ describe('the mock bridge and a tab’s pictures', () => {
     const closed = mockWith(withJapanese(ABSENT, READY, false));
     closed.patchTab('mock-1', { pictures: shown });
     await closed.invoke('pictures:translate', { id: 'mock-1', from: 'ja' });
-    expect(picturesOf(closed, 'mock-1')).toEqual(failed('files', 4));
+    expect(picturesOf(closed, 'mock-1')).toEqual(failed('files'));
   });
 
   it('sends a tab back to where it was when the download it waits for is cancelled or removed', async () => {
     const before: readonly TabPictures[] = [
       NO_PICTURES,
       { ...mockPicturesRead('ja'), lines: 4 },
-      failed('reader', 1),
+      failed('reader'),
     ];
     const stops = [
       ['readers:cancel', ABSENT, READY],
@@ -396,7 +450,7 @@ describe('the mock bridge and a tab’s pictures', () => {
       { ...NO_PICTURES, phase: 'working', from: 'ja', done: 1, total: 3, lines: 2 },
       mockPicturesRead('ja'),
       { ...mockPicturesRead('ja'), lines: 0 },
-      failed('reader', 2),
+      failed('reader'),
     ];
     for (const pictures of shown) {
       const mock = mockWith();
