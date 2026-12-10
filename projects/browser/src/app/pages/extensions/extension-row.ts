@@ -153,16 +153,20 @@ export class ExtensionRow {
 
   /** The person flipped one of the row's switches: the form holds the flip already. */
   protected async flip(name: SwitchName, on: boolean): Promise<void> {
-    if (this.locked() || this.busy()) {
-      return;
-    }
-    const { id } = this.item();
-    this.busy.set(true);
     // Signal Forms gives a control a value only when it differs from the one it gave it last, and the switch
     // made the flip itself. A switch is put back once the flip is drawn, even if the answer comes first.
     const drawn = new Promise<void>((resolve) => {
       afterNextRender(() => resolve(), { injector: this.injector });
     });
+    if (this.locked() || this.busy()) {
+      // The switches take no flip now, so none should reach here; one that does is undone, and only that one:
+      // a request that is out keeps its own flip until main answers it.
+      await drawn;
+      this.model.update((now) => ({ ...now, [name]: !on }));
+      return;
+    }
+    const { id } = this.item();
+    this.busy.set(true);
     let answer: ExtensionAnswer | 'refused';
     try {
       answer =

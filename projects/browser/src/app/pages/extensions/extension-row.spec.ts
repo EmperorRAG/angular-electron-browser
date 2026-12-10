@@ -1,6 +1,8 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
 import { Component, computed, inject, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { MatSlideToggle, MatSlideToggleChange } from '@angular/material/slide-toggle';
+import { By } from '@angular/platform-browser';
 import type { ExtensionItem, ExtensionStatus } from '@oriel/contract';
 import { mockBridge } from '../../../testing/mock';
 import { MOCK_CLAUDE } from '../../mock/mock-bridge';
@@ -63,6 +65,22 @@ function button(fixture: Fixture, label: string): HTMLButtonElement | undefined 
   return [...host(fixture).querySelectorAll<HTMLButtonElement>('button:not([role])')].find(
     (each) => words(each) === label,
   );
+}
+
+/**
+ * Flips a switch past Material's halt of a disabled one, as if a press had reached the row anyway: the switch
+ * turns and tells the form, then says it changed.
+ */
+function forceFlip(fixture: Fixture, element: HTMLButtonElement): void {
+  const flipped = fixture.debugElement
+    .queryAll(By.directive(MatSlideToggle))
+    .map((each) => each.componentInstance as MatSlideToggle)
+    .find((each) => each.buttonId === element.id);
+  if (!flipped) {
+    throw new Error('No slide toggle owns that switch');
+  }
+  flipped.toggle();
+  flipped.change.emit(new MatSlideToggleChange(flipped, flipped.checked));
 }
 
 const on = (element: HTMLElement): boolean => element.getAttribute('aria-checked') === 'true';
@@ -157,6 +175,33 @@ describe('ExtensionRow', () => {
 
       expect(invoke).toHaveBeenCalledTimes(1);
       expect(on(main)).toBe(true);
+    });
+
+    it('undoes a flip that reaches it while main’s question is open, and keeps the one that is out', async () => {
+      const fixture = await render();
+      const invoke = vi.spyOn(mockBridge(), 'invoke').mockReturnValue(new Promise(() => undefined));
+      const main = toggle(fixture, 'Turn on Claude');
+
+      main.click();
+      await settled(fixture);
+      forceFlip(fixture, main);
+      await settled(fixture);
+
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(on(main)).toBe(true);
+    });
+
+    it('undoes a flip that reaches it while the window is locked, and sends nothing', async () => {
+      const fixture = await render();
+      fixture.componentInstance.locked.set(true);
+      await settled(fixture);
+      const main = toggle(fixture, 'Turn on Claude');
+
+      forceFlip(fixture, main);
+      await settled(fixture);
+
+      expect(asked()).toEqual([]);
+      expect(on(main)).toBe(false);
     });
   });
 
