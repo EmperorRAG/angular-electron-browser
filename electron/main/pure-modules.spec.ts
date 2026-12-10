@@ -88,39 +88,58 @@ const importsOf = (file: string): { module: string; typeOnly: boolean }[] =>
   importsIn(readFileSync(file, 'utf8'));
 const modulesOf = (file: string): string[] => importsOf(file).map(({ module }) => module);
 
-/** The source file a relative module names, from the file that asks for it, or `null` when it names none. */
+/**
+ * The source file a relative module names, from the file that asks for it, or `null` when it names none. A name
+ * written with `.js` at its end, as Node's own resolution wants it, names the `.ts` file of that name.
+ */
 function sourceOf(file: string, module: string): string | null {
   if (!module.startsWith('.')) {
     return null;
   }
   const base = path.resolve(path.dirname(file), module);
   return (
-    [`${base}.ts`, path.join(base, 'index.ts'), base].find(
+    [`${base}.ts`, path.join(base, 'index.ts'), base, base.replace(/\.js$/, '.ts')].find(
       (candidate) => candidate.endsWith('.ts') && existsSync(candidate),
     ) ?? null
   );
 }
 
 /**
- * How a source file brings Electron with it, as the chain of files from it to the one that asks for Electron, or
- * `null` when it brings none: it asks for Electron, or a module it imports for its values does, at any depth.
- * Type-only imports are left out (the build erases them): pure modules take `JsonFile` and the like as types
- * from `services.ts`, which names Electron's types.
+ * Whether one import, as `importsIn` reads it, asks for Electron in a way that counts. In the file itself every
+ * import of Electron counts, a type-only one too: it is an import all the same. In a module that file imports,
+ * only an import that brings code counts, since a type-only import is erased by the build.
  */
-function electronVia(file: string, seen = new Set<string>()): string[] | null {
+const countsAsElectron = (
+  { module, typeOnly }: { module: string; typeOnly: boolean },
+  inTheFileItself: boolean,
+): boolean => isElectron(module) && (inTheFileItself || !typeOnly);
+
+/**
+ * How a source file brings Electron with it, as the chain of files from it to the one that asks for Electron, or
+ * `null` when it brings none: it asks for Electron itself (a type-only import counts there), or a module it
+ * imports for its values asks for Electron's code, at any depth. Type-only imports are not followed (the build
+ * erases them): pure modules take `JsonFile` and the like as types from `services.ts`, which names Electron's
+ * types.
+ */
+function electronVia(
+  file: string,
+  seen = new Set<string>(),
+  inTheFileItself = true,
+): string[] | null {
   if (seen.has(file)) {
     return null;
   }
   seen.add(file);
-  for (const { module, typeOnly } of importsOf(file)) {
+  for (const found of importsOf(file)) {
+    const { module, typeOnly } = found;
+    if (countsAsElectron(found, inTheFileItself)) {
+      return [relative(file), module];
+    }
     if (typeOnly) {
       continue;
     }
-    if (isElectron(module)) {
-      return [relative(file), module];
-    }
     const source = sourceOf(file, module);
-    const via = source === null ? null : electronVia(source, seen);
+    const via = source === null ? null : electronVia(source, seen, false);
     if (via !== null) {
       return [relative(file), ...via];
     }
@@ -433,12 +452,54 @@ describe('module boundaries', () => {
     ]) {
       expect(importsIn(source), source).toEqual([]);
     }
+    // In the file itself, an import of Electron counts whether it brings code or not; in a module the file
+    // imports, only one that brings code does.
+    for (const source of [
+      "import type { WebContents } from 'electron';",
+      "import { type WebContents } from 'electron';",
+      "export type { Session } from 'electron';",
+      "import { app } from 'electron';",
+      "const { app } = require('electron/main');",
+    ]) {
+      expect(
+        importsIn(source).some((found) => countsAsElectron(found, true)),
+        source,
+      ).toBe(true);
+    }
+    for (const [source, counts] of [
+      ["import type { WebContents } from 'electron';", false],
+      ["import { type WebContents } from 'electron';", false],
+      ["import { app } from 'electron';", true],
+      ["import { type WebContents, app } from 'electron';", true],
+      ["import type { JsonFile } from '../services';", false],
+    ] as const) {
+      expect(
+        importsIn(source).some((found) => countsAsElectron(found, false)),
+        source,
+      ).toBe(counts);
+    }
+    // `services.ts` names Electron's types: it asks for Electron itself, and brings none of its code into a
+    // module that imports it.
     const services = path.join(ROOT, 'electron', 'main', 'services.ts');
     expect(asksForElectron(readFileSync(services, 'utf8'))).toBe(true);
-    expect(bringsElectron(services)).toBe(false);
+    expect(bringsElectron(services)).toBe(true);
+    expect(electronVia(services, new Set(), false)).toBeNull();
     expect(bringsElectron(path.join(ROOT, 'electron', 'main', 'sessions', 'sessions.ts'))).toBe(
       true,
     );
+    // A relative name written with `.js` at its end is followed to its `.ts` file.
+    const hostClient = path.join(ROOT, 'electron', 'main', 'extensions', 'host-client.ts');
+    for (const module of [
+      '../../extension-host/ext-protocol',
+      '../../extension-host/ext-protocol.js',
+      '../../extension-host/ext-protocol.ts',
+    ]) {
+      expect(sourceOf(hostClient, module), module).toBe(
+        path.join(ROOT, 'electron', 'extension-host', 'ext-protocol.ts'),
+      );
+    }
+    expect(sourceOf(hostClient, '../../extension-host/no-such-file.js')).toBeNull();
+    expect(sourceOf(hostClient, 'electron')).toBeNull();
   });
 
   it('lets the preload import nothing but Electron and the contract', () => {

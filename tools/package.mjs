@@ -159,7 +159,12 @@ const BUILT_INS_SOURCE = 'extensions';
 /**
  * The index as the app reads it (`readBuiltInIndex` in electron/main/extensions/built-ins.ts, `readPinnedFiles`
  * in extensions-document.ts): its bytes, its extensions, each one's files (its manifest and 32 scripts at most),
- * and the bytes of a manifest and of a script. An id and a file's name are the app's patterns too.
+ * the bytes of a manifest and of a script, and the bytes of an extension's scripts together, to which its
+ * manifest's limit is added. An id and a file's name are the app's patterns too. These are copies, and nothing
+ * but these words ties them to the app: a change to any of the three sources changes them here in the same
+ * commit. `INDEX_BYTES` and `MAX_BUILT_INS` are built-ins.ts's; `files`, `manifestBytes`, `fileBytes` and
+ * `totalBytes` are MANIFEST_LIMITS in electron/main/extensions/manifest.ts (`files` there is 32, the scripts,
+ * and here 33, with the manifest); EXTENSION_FILE is its FILE_NAME; EXTENSION_ID is contract/extensions.ts's.
  */
 const BUILT_IN_LIMITS = {
   indexBytes: 64 * 1024,
@@ -167,6 +172,7 @@ const BUILT_IN_LIMITS = {
   files: 33,
   manifestBytes: 64 * 1024,
   fileBytes: 1024 * 1024,
+  totalBytes: 4 * 1024 * 1024,
 };
 const EXTENSION_ID = /^[a-z][a-z0-9-]{1,31}$/;
 const EXTENSION_FILE = /^[a-z0-9][a-z0-9_-]{0,58}\.js$/;
@@ -579,6 +585,7 @@ function readBuiltInIndex(bytes) {
       };
     }
     const names = [];
+    let total = 0;
     for (const file of files) {
       const manifest = file?.name === MANIFEST_FILE;
       const most = manifest ? BUILT_IN_LIMITS.manifestBytes : BUILT_IN_LIMITS.fileBytes;
@@ -598,9 +605,15 @@ function readBuiltInIndex(bytes) {
         };
       }
       names.push(file.name);
+      total += file.size;
     }
     if (!names.includes(MANIFEST_FILE)) {
       return { problem: `${entry.id}'s files do not hold its ${MANIFEST_FILE}` };
+    }
+    if (total > BUILT_IN_LIMITS.totalBytes + BUILT_IN_LIMITS.manifestBytes) {
+      return {
+        problem: `${entry.id}'s files together are larger than ${BUILT_IN_LIMITS.totalBytes + BUILT_IN_LIMITS.manifestBytes} bytes`,
+      };
     }
   }
   return { index };
