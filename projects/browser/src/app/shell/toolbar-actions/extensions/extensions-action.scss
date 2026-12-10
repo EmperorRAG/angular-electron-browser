@@ -1,0 +1,106 @@
+:host {
+  display: contents;
+}
+
+// Holds the button and the mark drawn beside it.
+.extensions {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+// A dot at the button's top end: its shape says "in use", not its colour alone. Drawn as a border, which forced
+// colours keep (in the system's text colour), where they would drop a background.
+.extensions__mark {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 5px solid var(--mat-sys-primary);
+  border-radius: 50%;
+  // A ring of the toolbar's own colour keeps the dot apart from the icon under it.
+  box-shadow: 0 0 0 2px var(--mat-sys-surface);
+  pointer-events: none;
+}
+
+.extensions__title {
+  flex: none;
+  margin: 0;
+  padding: 16px 16px 8px;
+  font: var(--mat-sys-title-medium);
+}
+
+// The sections are what scrolls when the window is short: the heading and "Manage extensions" stay in view.
+.extensions__sections {
+  flex: 1 1 auto;
+  width: 360px;
+  max-width: 100%;
+  overflow: auto;
+}
+
+.extensions__section {
+  padding-block: 8px;
+  border-block-start: 1px solid var(--mat-sys-outline-variant); // decorative divider
+}
+
+.extensions__heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 16px;
+}
+
+.extensions__name {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  font: var(--mat-sys-title-small);
+}
+
+// The extension's badge, as text in a chip of Oriel's.
+.extensions__badge {
+  flex: none;
+  padding: 0 8px;
+  border: 1px solid var(--mat-sys-outline);
+  border-radius: var(--mat-sys-corner-small);
+  font: var(--mat-sys-label-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.extensions__row {
+  margin: 0;
+  padding: 2px 16px;
+  overflow-wrap: anywhere;
+}
+
+.extensions__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 8px;
+}
+
+.extensions__buttons button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+// The extension's view, in a box of its own below Oriel's rows: an outline that meets 3:1 against the popup's
+// surface (and that forced colours keep), inset from the section's edges. It draws no surface of its own, so the
+// view's text sits on the popup's.
+.extensions__view {
+  margin: 4px 16px 0;
+  padding-block: 4px;
+  border: 1px solid var(--mat-sys-outline);
+  border-radius: var(--mat-sys-corner-small);
+}
+
+.extensions__footer {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+  padding: 8px;
+  border-block-start: 1px solid var(--mat-sys-outline-variant); // decorative divider
+}

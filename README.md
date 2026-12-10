@@ -40,8 +40,8 @@ npm run build && npm run package   # an unsigned app in release/, for testing
 - Warnings and blocks: certificate errors, pop-ups a page opens by itself, third-party cookies, and a question before a downloaded program is opened.
 - "Continue where you left off", clearing browsing data, settings, and light, dark and high-contrast themes that follow the system.
 - A language model on the computer, for the sites the person allows. A page uses it through the Prompt API (`LanguageModel`), as it does in Chrome, and a model answers that llama.cpp runs: Gemma 4, unless the person chooses another. It is off until it is switched on in Settings, which lists the models the computer can run. One is downloaded when the person asks for it (Gemma 4 is 5.2 GB, or 3.3 GB on a computer with less memory), and "Add a model file…" takes a model file of the person's own, which Oriel copies into its own folder. Beside Google's own files the list has E4B Heretic: a copy of Gemma 4 E4B that somebody else changed with the tool Heretic, so that it answers what Google's model declines. Settings says so with it, and Oriel never picks it by itself. Each site asks first. What a page sends and what the model writes stay on the computer, in memory only.
-- Page translation from German and Japanese into English, on the computer, with Bergamot, the engine Firefox translates with. While "Offer to translate pages" is on, as it is at first, a page in either language puts a Translate action into the toolbar. The text is replaced where it stands, links and the page's own elements stay what they were, and "Show original" puts every text back exactly. A language's files (24 MB for German, 46 MB for Japanese) are downloaded from Mozilla's server when the person asks, in the popup or in Settings (in this version the server refuses Oriel's requests: see below), and "Always translate" translates that language's pages by itself once its files are there. "Translate page…", in the application menu, the Oriel menu and a web page's own right-click menu, offers both languages for a page whose language Oriel cannot tell, and "Show original" sits beside it while a page is translated. A switch in Settings, off at first, lets the model on the computer read sentences that look wrong and correct them, also on sites the person has not allowed to use it; it needs Google's Gemma 4 E4B or E2B as Oriel downloads them.
-- Text in pictures, from Japanese into English, on the computer, and only when the person asks: "Translate pictures from Japanese" in the translate popup, also on a page whose language Oriel cannot tell ("Translate page…" opens the popup there). A detector finds the text in each picture and manga-ocr reads it, both run by ONNX Runtime Web in a view of their own that no window shows; Bergamot translates each line, and a box with the English text is laid over each region of the picture: as tall as its text, centred on its region, and moved, where boxes would cover each other, apart and inside the picture. The boxes are text in the page, marked as English, in the system's colours for the page's colour scheme, and a pointer goes through them to the page. While it reads, the popup counts the pictures ("Reading picture 4 of 12…"), and afterwards says how many were read and how many lines are translated ("6 pictures read. 30 lines are translated on this page."), and how many pictures could not be read. "Show original" takes the boxes away, with the text's translation if there is one. The picture reader's four files (160 MB) are downloaded from Hugging Face when the person asks, in the popup or under "Text in pictures" in Settings, Translation, and the popup's button downloads what is missing, one after the other: Japanese's language files first, then the reader's. A picture that the page may not read itself is fetched once more by Oriel, without cookies.
+- Page translation from German and Japanese into English, on the computer, with Bergamot, the engine Firefox translates with. While "Offer to translate pages" is on, as it is at first, a page in either language puts a Translate action into the toolbar. The text is replaced where it stands, links and the page's own elements stay what they were, and "Show original" puts every text back exactly. A language's files (24 MB for German, 46 MB for Japanese) are downloaded from Mozilla's server when the person asks, in the popup or in Settings, and "Always translate" translates that language's pages by itself once its files are there. "Translate page…", in the application menu, the Oriel menu and a web page's own right-click menu, offers both languages for a page whose language Oriel cannot tell, and "Show original" sits beside it while a page is translated. A switch in Settings, off at first, lets the model on the computer read sentences that look wrong and correct them, also on sites the person has not allowed to use it; it needs Google's Gemma 4 E4B or E2B as Oriel downloads them.
+- Text in pictures, from Japanese into English, on the computer, and only when the person asks: "Translate pictures from Japanese" in the translate popup, also on a page whose language Oriel cannot tell ("Translate page…" opens the popup there). A detector finds the text in each picture and manga-ocr reads it, both run by ONNX Runtime Web in a view of their own that no window shows; Bergamot translates each line, and a box with the English text is laid over each region of the picture: as tall as its text, centred on its region, and moved, where boxes would cover each other, apart and inside the picture. The boxes are text in the page, marked as English, in the system's colours for the page's colour scheme, and a pointer goes through them to the page. While it reads, the popup counts the pictures ("Reading picture 4 of 12…"), and afterwards says how many were read and how many lines are translated ("6 pictures read. 30 lines are translated on this page."), and how many pictures could not be read. "Show original" takes the boxes away, with the text's translation if there is one. The picture reader's four files (160 MB) are downloaded from Hugging Face when the person asks, in the popup or under "Text in pictures" in Settings, Translation, and the popup's button downloads what is missing, one after the other: Japanese's language files first, then the reader's. The button names what it would download ("Download Japanese and its picture reader (206.4 MB) and translate pictures"), and while it downloads, and after a failure, the popup says which part: "Downloading Japanese… The picture reader for Japanese comes next.", or "The picture reader for Japanese could not be downloaded. The server would not give the files." A picture that the page may not read itself is fetched once more by Oriel, without cookies.
 
 Not there yet: signing, notarisation, automatic updates and installers; extensions, sync, profiles, a password manager and autofill. `npm run package` makes an app for testing, not for release.
 
@@ -49,7 +49,7 @@ The language model's limits: text in and text out, through the Prompt API only (
 
 A model file of the person's own is taken when Oriel knows its kind: one whole GGUF file (version 3) of the Gemma 4, Llama or Qwen 3.5 kind, whose template writes turns as Gemma 4 or as ChatML does, or which has no template at all (what a site sends then reaches it as plain text). It must have been made for conversations of at least 2,048 tokens, and a conversation with it is as long as it was made for, 8,192 tokens at most. Its file may be no larger than six tenths of the computer's memory. Eight such files are kept at most. Oriel never picks one by itself, and removing one deletes Oriel's copy, never the person's file.
 
-Downloading a language does not work in this version. Mozilla's server answers HTTP 406 to Oriel's request, which names the browser as Chrome does, as every download of Oriel's does, and after half a minute or more Settings says "Download failed. The connection was lost.", which misleads: a 406 is tried again as a lost connection is, and then given up. The tests fetch from the fixture site and cannot see it. Whole files put in place by hand are hashed against their pins and used. Where the files come from is M-J's decision (`TODO.md`, section 6). Text in pictures needs Japanese's language files as well, so in this version they must be put in place by hand for it too. The picture reader's own files come from Hugging Face, not from Mozilla.
+Language files are asked of Mozilla's server under Oriel's own name and version (`Oriel/0.0.0` while `package.json` says 0.0.0) and nothing else, in a download session of their own. Until this version every download of Oriel's named the browser as Chrome does, and Mozilla's server answers that name with HTTP 406, so no language could be downloaded; on 10 December it gave Oriel's own name the byte a probe asked for. Models and the picture reader are still fetched under the Chrome-like name, from Hugging Face. Oriel never names itself as Firefox or as another client to get a file: if Mozilla's server refuses Oriel's name one day, the download fails, and a mirror of the files is the way that is left (`TODO.md`, section 6). A server's refusal now ends a download after one request, where it once was tried again for a minute and then called a lost connection: a 401, 403, 404 or 410 at the pinned address is said as "The server no longer offers the files.", and any other 4xx but 408, 421, 425 and 429 as "The server would not give the files.", in the popup and in Settings, at once. Whole files put in place by hand are still hashed against their pins and used. The tests fetch from the fixture site, which notes the user agent of every request and can answer 406 like Mozilla's server.
 
 Translation's limits, in this first version: German and Japanese, into English only. Oriel goes by the language a page declares, and by kana for Japanese. It translates the text a page shows, from the top down, but not frames, `alt`, `title`, `placeholder` or `aria-label`, the tab's title, or text that appears after the page was translated (Show original, then Translate once more, takes it). A page of more than 3,000 blocks or 600,000 characters is translated in part, and the popup says so. The model's check reads twelve sentences a page at most, and none in a private window or on an `http:` page from another computer. "Offer to translate pages" takes effect from the next page that loads. "Translate page…" from the application menu does nothing in a tab that shows no web page. A language that was removed stays loaded in the engine until the engine has been idle for five minutes. When a kept language file cannot be read, the popup says it could not be downloaded while Settings still lists it as on this computer, and "Try again" repeats that: remove the language in Settings and download it again. The popup's count can end below its total, for blocks that were blank, left out or changed by the page meanwhile, and once a page is translated the popup shows no count. A block with links or bold words whose answer Oriel's reader refuses is translated text by text, each piece as a sentence of its own, which reads worse: a piece can gain a capital or lose its verb, and the pieces of a Japanese block are joined without spaces. That happens when Bergamot's HTML mode repeats a link's text, or answers with an entity Oriel's reader does not take, such as `&nbsp;`. A sentence that would be checked while the model's host is still starting is not checked. Whether the check helps is not shown: on a trial with the real model its rules missed the engine's real errors, and it changed nothing. Not tried: a translated page that Back brings out of Chromium's back-forward cache may keep its translation while Oriel offers nothing for it; reload it. `TODO.md` lists what comes later.
 
@@ -148,6 +148,62 @@ reader view         oriel://reader/   text in pictures: one for every window, in
 | `npm run start:preview`, `npm run build:preview`, `npm run watch` | The previews app in `src/` by itself: served, built into `dist/oriel`, and rebuilt on every change. It renders nothing by itself; `npm run gallery` and `npm run bundle` are what use it. |
 
 The end-to-end tests need a display. The ones that depend on which window has the keyboard also need a screen that is not locked: on your own machine they skip when the system gives the app no keyboard focus, and on CI they always run. A test that drives the window UI also fails if the UI breaks its Trusted Types policy. `tools/README.md` describes each gate.
+
+## Claude Code, and the bridge
+
+The bridge gives Claude Code, Claude Desktop or any MCP client Claude in Chrome's tools for Oriel: the tabs, a page's
+outline and text, clicks, keys and screenshots, and a few of Oriel's own (`oriel_windows`, `oriel_run_command`,
+`oriel_context_menu`, `oriel_dialog`, `oriel_status`, `oriel_launch`, `oriel_quit`). It is a Node program beside the
+browser, run from this repository after `npm run build`, and never part of a package: an MCP server over stdio
+(`dist/bridge/oriel-mcp.mjs`) and the same tools from a command line (`dist/bridge/oriel-agent.mjs`). It talks to Oriel
+only at the endpoint's socket, through the Claude extension, which must be on in Oriel's Extensions page.
+
+`.mcp.json` names it as the server `oriel` (`node tools/oriel-mcp.mjs`, which says "Run npm run build first" when there
+is no build), and Claude Code asks you to allow it the first time a session starts in this folder.
+
+From the command line, a development Oriel on a throwaway profile, a screenshot of its first tab, and the end:
+
+```sh
+npm run build
+node dist/bridge/oriel-agent.mjs launch '{"fixtures":true}'
+node dist/bridge/oriel-agent.mjs tabs_create_mcp '{"url":"http://127.0.0.1:<port>/hello"}'
+node dist/bridge/oriel-agent.mjs computer '{"action":"screenshot","tabId":1}'
+node dist/bridge/oriel-agent.mjs quit
+```
+
+`launch` starts the repository's own Electron in a new folder under the system's temporary folder, with the Claude
+extension on and asking nothing, behind your other windows, and with `fixtures` the tests' fixture site on a free port,
+which it prints (`<port>` above); `tabs_create_mcp` says the new tab's number. A picture is written to a file of its own,
+whose path is printed. `node dist/bridge/oriel-agent.mjs self-check` checks the MCP server without an Oriel. Exit codes:
+0 done, 1 the tool answered an error, 2 usage, 3 no Oriel to connect to.
+
+Which Oriel the bridge talks to is `ORIEL_PROFILE`, or `--profile` on the command line:
+
+- `launched` (the default): the Oriel that `oriel_launch` started;
+- `default`: your own Oriel, which asks you, in a box of the system's, whether the program may connect;
+- a folder: the Oriel whose profile is that folder (what `ORIEL_USER_DATA_DIR` names).
+
+Claude Desktop, in its configuration file (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "oriel": {
+      "command": "node",
+      "args": ["/path/to/angular-electron-browser/tools/oriel-mcp.mjs"],
+      "env": { "ORIEL_PROFILE": "default" }
+    }
+  }
+}
+```
+
+What stands, and what does not. Oriel writes a new token at each start into `endpoint.json` in its profile, readable
+by you alone, and listens on a socket in a folder that only you may enter; each side proves by an HMAC that it holds the
+token, which never crosses the socket, and the bridge reads neither document if anyone else could. That stops other
+users of the computer, web pages, and programs that can only connect. It does not stop a program that runs as you: it
+can read the profile's files, as it can read any browser's cookies. And inside a site you allowed for the Claude
+extension, a page's own text can steer an agent: the tools mark what they return from a page as the page's, but a model
+may still act on it.
 
 ## Merging
 

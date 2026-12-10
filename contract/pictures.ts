@@ -17,6 +17,9 @@ export type PicturesPhase = 'none' | 'fetching' | 'working' | 'done' | 'failed';
  */
 export type PicturesProblem = 'files' | 'reader' | 'engine' | 'page' | 'site';
 
+/** The two parts of what reads a language's pictures: the language's own files, and the picture reader's. */
+export type PicturesPart = 'language' | 'reader';
+
 export interface TabPictures {
   readonly phase: PicturesPhase;
   /** The language the pictures are read in: from `fetching` on. */
@@ -32,6 +35,8 @@ export interface TabPictures {
   readonly more: boolean;
   /** Set with `failed`. */
   readonly problem: PicturesProblem | null;
+  /** With `fetching`: the files downloading now. With `failed` and `files`: the first part missing or failed. Else null. */
+  readonly part: PicturesPart | null;
 }
 
 export const NO_PICTURES: TabPictures = {
@@ -43,6 +48,7 @@ export const NO_PICTURES: TabPictures = {
   skipped: 0,
   more: false,
   problem: null,
+  part: null,
 };
 
 /** The files that read one language's text in pictures, and where they stand. */

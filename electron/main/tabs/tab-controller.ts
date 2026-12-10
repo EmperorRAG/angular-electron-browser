@@ -24,6 +24,10 @@ import {
   type TabsState,
 } from '@oriel/contract';
 import { PAGE_WORLD } from '../../page-script/page-shapes';
+import type { Automation } from '../automation/automation';
+import { PAGE_METHODS } from '../automation/doors';
+import { AUTOMATION_WORLD, createTabDoor } from '../automation/tab-door';
+import { createViewDoor, type InputMarks } from '../automation/view-door';
 import { isFaviconSource } from '../favicons/favicon-rules';
 import type { Favicons } from '../favicons/favicons';
 import type { ExternalRequest, HistoryStore, TabOwner } from '../services';
@@ -46,6 +50,17 @@ import {
   isCertificateError,
   problemName,
 } from './certificate-rules';
+import {
+  dialogPreferences,
+  fullscreenVerdict,
+  getsDoor,
+  givingBack,
+  heldAs,
+  leaveWithoutAsking,
+  popupFrom,
+  popupPlacement,
+  pressOf,
+} from './controlled-tab';
 import { createKeyboard } from './keyboard';
 import { clampMoveIndex, indexAfterPinChange, insertIndex } from './tab-order';
 
@@ -92,9 +107,10 @@ export interface TabControllerDeps {
   readonly onKey: (input: Input) => boolean;
   /**
    * Chromium sent a page something the person did with the keyboard, a mouse, a finger or a pen. Escape that
-   * takes the screen back from a page is not among it: Chromium keeps that key for itself.
+   * takes the screen back from a page is not among it: Chromium keeps that key for itself. `agent`: it was
+   * automation's input, sent through the tab's door, and is no sign of the person.
    */
-  readonly onInput: (tabId: string, input: InputEvent) => void;
+  readonly onInput: (tabId: string, input: InputEvent, agent: boolean) => void;
   /**
    * A page asks the person before it is left (`beforeunload`), usually because it holds work that is not saved.
    * `closing`: its tab is being closed; otherwise the tab is going elsewhere or reloading. `true` lets the page
@@ -123,6 +139,21 @@ export interface TabControllerDeps {
   /** A tab's page has taken the keyboard: the window UI is told, and lets go of the focus it had. */
   readonly onKeyboardEntered: (tabId: string) => void;
   readonly now?: () => number;
+  /** How automation names this window (`TabDoor.windowId`). */
+  readonly windowId?: string;
+  /**
+   * The automation service. Each tab of a window that is not private hands it one door (`TabDoor`), and nothing
+   * else ever gets one. Not given: no tab gets a door.
+   */
+  readonly automation?: Pick<
+    Automation,
+    'tabOpened' | 'tabGone' | 'pageFullscreen' | 'controlled' | 'control'
+  >;
+  /**
+   * A seeded run (unpackaged only): its pages are made with their dialogs turned off, and are left without
+   * their leave question (AM-2).
+   */
+  readonly seeded?: boolean;
 }
 
 /** A tab's history, to give to another tab: a duplicate, a reopened tab, a restored session. */
@@ -202,8 +233,15 @@ export interface TabController {
   openBlockedPopup(id: string): void;
   /** Moves keyboard focus into the active tab's page, when a web page is showing. */
   focusPage(): boolean;
+  /** Which view has the keyboard by Oriel's own bookkeeping: a page, or the window UI (or nothing yet). */
+  keyboardHolder(): 'ui' | 'page';
   /** The window UI's view has gained the keyboard: no page has it. */
   keyboardInUi(): void;
+  /**
+   * A command wants the window UI's keyboard while the window is behind others (AM-6): the bookkeeping names the
+   * window UI, and a page held back for the window's focus is dropped. Focuses nothing.
+   */
+  keyboardWantsUi(): void;
   /** The window has become the one the person is working in: the keyboard goes where it belongs by now. */
   settleKeyboard(): void;
   /** Brings a page that has the whole screen back into the window. `false` when none had it. */
@@ -254,6 +292,12 @@ interface Tab {
   blockedPopups: readonly string[];
   /** When the person last pressed a key or a button in the page. */
   lastInputAt: number;
+  /** When automation last pressed a key or a button in the page, through the tab's door: never the person. */
+  agentInputAt: number;
+  /** The marks of the tab's view door: which input now arriving is automation's. `null`: the tab has no door. */
+  marks: InputMarks | null;
+  /** Told each time the tab is put on show (its door clears the metrics override then). */
+  readonly shownListeners: Set<() => void>;
   /** History to load when the tab is first shown: a restored tab costs nothing until then. */
   waiting: TabHistory | null;
   /**
@@ -271,6 +315,12 @@ interface Tab {
    * `settle`). `null`: it knows.
    */
   leftScreenAt: number | null;
+  /**
+   * When its page, under control, was given the whole screen back as it took it (`fullscreenVerdict`). For
+   * `GIVE_BACK_MS` after that it is not shown as having the screen: no notice and no full page flash for a screen
+   * it is leaving. `null`: it was not given back, or it has left.
+   */
+  givenBackAt: number | null;
   /** The tab was asked to close: what to keep of it for "Reopen closed tab" once its page has gone. */
   closing: ClosedTab | null;
   /** Which of its requests may go on past a certificate problem, and whether its warning may be passed. */
@@ -299,8 +349,17 @@ const POPUP_GRACE_MS = 5000;
  * to move a window into full screen, and as long again to bring it out.
  */
 const FULLSCREEN_SETTLE_MS = 3000;
+/**
+ * How long a page under control that was given the whole screen back may take to leave it before it is shown as
+ * having it, notice and all: the Escape that gives it back is answered at once, so a page still there after this
+ * kept it some other way, and the person must see that.
+ */
+const GIVE_BACK_MS = 1000;
 
-/** What every tab's page runs with. A page opened by another page gets the same, whatever it asked for. */
+/**
+ * What every tab's page runs with. A page opened by another page gets the same, whatever it asked for. A seeded
+ * run adds `disableDialogs` (`dialogPreferences`).
+ */
 const PAGE_PREFERENCES = {
   sandbox: true,
   contextIsolation: true,
@@ -359,6 +418,13 @@ export function createTabController(deps: TabControllerDeps): TabController {
   let disposed = false;
   /** The page on show has the whole screen. */
   let fullscreen = false;
+  /** The tab whose page was put on show last: its door is told when another takes its place. */
+  let shownPage: Tab | undefined;
+  /** Every page's preferences, set at its creation and never changed. */
+  const pagePreferences = {
+    ...PAGE_PREFERENCES,
+    ...dialogPreferences(deps.seeded ?? false),
+  } as const satisfies WebPreferences;
 
   const find = (id: string): Tab | undefined => tabs.find((tab) => tab.id === id);
   const active = (): Tab | undefined => (activeId ? find(activeId) : undefined);
@@ -447,10 +513,12 @@ export function createTabController(deps: TabControllerDeps): TabController {
     }
     if (tab.content.kind === 'web') {
       // It shows a page after all: the turn went on after the keyboard was sent to the window UI.
-      tab.view.webContents.focus();
-      keyboard.pageFocused(tab);
-    } else {
+      keyboard.focus(tab);
+    } else if (deps.windowFocused()) {
       deps.onKeyboardLeft(tab.id);
+    } else {
+      // In a window behind others focusing a view brings the window forward (AM-6): it waits for `settle`.
+      keyboardLeft = true;
     }
   }
 
@@ -470,7 +538,14 @@ export function createTabController(deps: TabControllerDeps): TabController {
       }
     }
     deps.area.show(page?.view ?? null);
-    const full = page?.fullscreen ?? false;
+    if (page !== shownPage) {
+      shownPage = page;
+      page?.shownListeners.forEach((listener) => listener());
+    }
+    const full = page
+      ? !givingBack({ givenBackAt: page.givenBackAt, now: now(), wait: GIVE_BACK_MS }) &&
+        page.fullscreen
+      : false;
     if (full !== fullscreen) {
       fullscreen = full;
       deps.onPageFullscreen(full, full && page ? page.url : null);
@@ -478,8 +553,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
     settle(false);
     if (page?.wantsFocus) {
       page.wantsFocus = false;
-      page.view.webContents.focus();
-      keyboard.pageFocused(page);
+      keyboard.focus(page);
     }
     keyboard.shown(page ?? null);
     changed();
@@ -812,31 +886,59 @@ export function createTabController(deps: TabControllerDeps): TabController {
       }
     });
     contents.on('input-event', (_event, input) => {
+      // Automation's input was marked by the tab's door before it was sent, and arrives within that call: it is
+      // no sign of the person, and moves automation's clock alone.
+      const agent = tab.marks?.take(input) ?? false;
       // A key reaches this event as `rawKeyDown`. Escape does not count: it is how a person, or the browser for
       // them, takes the screen back from a page, and no sign that they want the page to open anything.
-      const key = input.type === 'rawKeyDown' || input.type === 'keyDown';
-      if (
-        input.type === 'mouseDown' ||
-        input.type === 'touchEnd' ||
-        (key && (input as Partial<Input>).key !== 'Escape')
-      ) {
+      const press = pressOf({ type: input.type, key: (input as Partial<Input>).key, agent });
+      if (press === 'person') {
         tab.lastInputAt = now();
+      } else if (press === 'agent') {
+        tab.agentInputAt = now();
       }
-      deps.onInput(tab.id, input);
+      deps.onInput(tab.id, input, agent);
     });
     contents.on('enter-html-full-screen', () => {
       tab.fullscreen = true;
       tab.leftScreenAt = null;
+      tab.givenBackAt = null;
+      // A page under control is given the screen back at once: it may not take the person's screen. Electron has
+      // already begun to take the window into full screen when it says so; denying the permission would stop that
+      // sooner, and is the permissions service's. Here the page is not shown as having the screen while it leaves
+      // it (no notice, no full page), and is shown so if it is still there after `GIVE_BACK_MS`.
+      if (fullscreenVerdict(deps.automation?.pageFullscreen(tab.id) ?? false) === 'give-back') {
+        tab.givenBackAt = now();
+        exitFullscreen(tab);
+        setTimeout(() => {
+          if (disposed || !tabs.includes(tab) || tab.givenBackAt === null) {
+            return;
+          }
+          tab.givenBackAt = null;
+          sync();
+        }, GIVE_BACK_MS);
+      }
       sync();
     });
     contents.on('leave-html-full-screen', () => {
       tab.fullscreen = false;
+      tab.givenBackAt = null;
       tab.leftScreenAt = deps.animatesFullscreen ? now() : null;
       sync();
     });
     // A page with work that is not saved may ask before it is left (`beforeunload`). Electron wants the answer
     // before this listener returns, which is why the question is a native dialog that the main process waits in.
     contents.on('will-prevent-unload', (event) => {
+      // A seeded run asks nobody, and a tab the extension opened is left without asking. A tab the person
+      // handed over, and every other, asks the person.
+      const how =
+        deps.automation && deps.windowId !== undefined
+          ? heldAs(deps.automation.control(deps.windowId), tab.id)
+          : null;
+      if (leaveWithoutAsking({ seeded: deps.seeded ?? false, how })) {
+        event.preventDefault();
+        return;
+      }
       const closing = tab.closing !== null;
       // The person sees the page they are asked about.
       activate(tab.id);
@@ -866,6 +968,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
     // The tab was closed, its page closed itself (`window.close()`), or the contents went away under us.
     contents.on('destroyed', () => {
       pageGone(tab);
+      doorGone(tab);
       if (!tabs.includes(tab)) {
         return;
       }
@@ -895,31 +998,44 @@ export function createTabController(deps: TabControllerDeps): TabController {
     };
     contents.on('will-frame-navigate', judge);
     contents.on('will-redirect', judge);
-    // A new window is a new tab, next to the one that asked. One the person did not ask for is held back.
+    // A new window is a new tab, next to the one that asked. One that nobody asked for is held back. One that
+    // automation's press opened comes in behind the tab on show, and is the extension's.
     contents.setWindowOpenHandler(({ url, disposition }) => {
       if (pageVerdict(tab, url, true) !== 'allow') {
         return { action: 'deny' };
       }
-      if (now() - tab.lastInputAt > POPUP_GRACE_MS) {
+      const verdict = popupFrom({
+        now: now(),
+        lastInputAt: tab.lastInputAt,
+        agentInputAt: tab.agentInputAt,
+        grace: POPUP_GRACE_MS,
+      });
+      if (verdict === 'blocked') {
         tab.blockedPopups = [...tab.blockedPopups, url].slice(-BLOCKED_POPUPS_KEPT);
         deps.onPopupBlocked(tab.id);
         changed();
         return { action: 'deny' };
       }
-      const background = disposition === 'background-tab';
-      const options: OpenOptions = { background, afterId: tab.id, focus: !background };
+      const placement = popupPlacement(verdict, { tabId: tab.id, disposition });
+      const options: OpenOptions = {
+        background: placement.background,
+        afterId: tab.id,
+        focus: placement.focus,
+      };
       return {
         action: 'allow',
         // A tab does not close because the tab that opened it did.
         outlivesOpener: true,
-        overrideBrowserWindowOptions: { webPreferences: PAGE_PREFERENCES },
+        overrideBrowserWindowOptions: { webPreferences: pagePreferences },
         // Chromium has already made the page for the new window when it calls this. The tab takes that page
         // over instead of loading the address afresh, which keeps `window.opener` and the name of the window:
         // sign-in windows that report back to the page that opened them depend on both. A link that asks for
         // no opener comes without a page, and its tab loads the address itself.
         createWindow: (made) => {
           const guest = (made as { readonly webContents?: WebContents }).webContents;
-          const opened = guest ? adopt(guest, options, url) : find(open(url, options));
+          const opened = guest
+            ? adopt(guest, options, url, placement.opener)
+            : find(openTab(url, options, placement.opener));
           return (opened ?? tab).view.webContents;
         },
       };
@@ -931,7 +1047,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
     const view = new WebContentsView(
       adopted
         ? { webContents: adopted }
-        : { webPreferences: { session: deps.session, ...PAGE_PREFERENCES } },
+        : { webPreferences: { session: deps.session, ...pagePreferences } },
     );
     view.setBackgroundColor('#ffffff');
     deps.area.attach(view);
@@ -956,11 +1072,15 @@ export function createTabController(deps: TabControllerDeps): TabController {
       findAfterLoad: false,
       blockedPopups: [],
       lastInputAt: 0,
+      agentInputAt: 0,
+      marks: null,
+      shownListeners: new Set(),
       waiting: null,
       awaited: null,
       failed: [],
       fullscreen: false,
       leftScreenAt: null,
+      givenBackAt: null,
       closing: null,
       certificates: createCertificateGate(deps.certificateExceptions),
       documents: 0,
@@ -995,17 +1115,23 @@ export function createTabController(deps: TabControllerDeps): TabController {
    * A tab for the page Chromium made when a page opened a window. The page loads on its own, and may have set
    * out for `url` before anything here could hear of it.
    */
-  function adopt(contents: WebContents, options: OpenOptions, url: string): Tab {
+  function adopt(
+    contents: WebContents,
+    options: OpenOptions,
+    url: string,
+    opener: string | null,
+  ): Tab {
     const tab = create(contents.getURL() || 'about:blank', false, contents);
     tab.loading = contents.isLoading();
     tab.goingTo = tab.loading ? url : null;
     place(tab, options);
+    handDoor(tab, opener);
     sync();
     return tab;
   }
 
   /** Makes a tab and puts it in the strip. What changed is not shown until `sync`. */
-  function add(url: string, options: OpenOptions): Tab {
+  function add(url: string, options: OpenOptions, opener: string | null = null): Tab {
     const entry = options.history?.entries[options.history.index];
     const wanted = entry?.url ?? url;
     const target =
@@ -1021,13 +1147,118 @@ export function createTabController(deps: TabControllerDeps): TabController {
     } else {
       load(tab, target);
     }
+    handDoor(tab, opener);
     return tab;
   }
 
-  function open(url: string = NEW_TAB_URL, options: OpenOptions = {}): string {
-    const tab = add(url, options);
+  /** `opener`: the tab whose automation's press opened this one, or `null`. */
+  function openTab(url: string, options: OpenOptions, opener: string | null): string {
+    const tab = add(url, options, opener);
     sync();
     return tab.id;
+  }
+
+  function open(url: string = NEW_TAB_URL, options: OpenOptions = {}): string {
+    return openTab(url, options, null);
+  }
+
+  /**
+   * Hands the automation service the tab's door, the one way automation reaches a tab: in a window that is not
+   * private, and to that service alone. The door is kept nowhere else; the tab keeps only its marks.
+   */
+  function handDoor(tab: Tab, opener: string | null): void {
+    const automation = deps.automation;
+    if (!getsDoor({ private: deps.private, automation: automation !== undefined }) || !automation) {
+      return;
+    }
+    const contents = tab.view.webContents;
+    const view = createViewDoor({ view: tab.view, methods: PAGE_METHODS, now });
+    tab.marks = view.marks;
+    const door = createTabDoor({
+      view,
+      tabId: tab.id,
+      windowId: deps.windowId ?? '',
+      documents: () => tab.documents,
+      gone: () => contents.isDestroyed() || find(tab.id) !== tab,
+      shows: () => tab.content.kind,
+      url: () => tab.url,
+      title: () => tab.title,
+      onShow: () => tab.id === activeId && tab.content.kind === 'web',
+      fit: () => deps.area.fit(tab.view),
+      navigate: (url) => go(tab, url),
+      back: () => controller.back(tab.id),
+      forward: () => controller.forward(tab.id),
+      reload: () => controller.reload(tab.id),
+      activate: () => {
+        activate(tab.id);
+      },
+      close: () => closeTab(tab, false),
+      leaveFullscreen: () => exitFullscreen(tab),
+      runIsolated: async (world, code) => {
+        // Automation's own world alone: never `PAGE_WORLD`, the translation's, nor the page's own.
+        if (world !== AUTOMATION_WORLD) {
+          throw new Error('Not the world of automation.');
+        }
+        if (contents.isDestroyed()) {
+          throw new Error('The page has gone.');
+        }
+        return contents.executeJavaScriptInIsolatedWorld(AUTOMATION_WORLD, [{ code }]);
+      },
+      whenShown: (listener) => {
+        tab.shownListeners.add(listener);
+        return () => {
+          tab.shownListeners.delete(listener);
+        };
+      },
+    });
+    automation.tabOpened(door, opener);
+  }
+
+  /** The tab has gone: so has its door. Saying it twice does no harm. */
+  function doorGone(tab: Tab): void {
+    if (tab.marks) {
+      tab.marks.clear();
+      tab.marks = null;
+      tab.shownListeners.clear();
+      deps.automation?.tabGone(tab.id);
+    }
+  }
+
+  /**
+   * Automation's navigation of a tab, judged by the address policy as the browser's own is. It does not hand the
+   * page the keyboard: automation never moves the person's focus.
+   */
+  function go(tab: Tab, url: string): void {
+    if (find(tab.id) !== tab) {
+      return;
+    }
+    if (navigationVerdict({ url, initiator: 'browser', mainFrame: true }) === 'allow') {
+      tab.typed = false;
+      tab.waiting = null;
+      load(tab, url);
+      sync();
+    }
+  }
+
+  /**
+   * Closes a tab. `mayAsk`: a web page is asked first and may have the person confirm (`confirmLeave`), so the
+   * tab can still be there afterwards; without it the page is closed without its leave question.
+   */
+  function closeTab(tab: Tab, mayAsk: boolean): void {
+    if (find(tab.id) !== tab) {
+      return;
+    }
+    // Only a web page that has loaded can have something to say. A page that was asked and has not answered
+    // (it hangs) is not asked twice.
+    const ask = mayAsk && tab.content.kind === 'web' && !tab.waiting && !tab.closing;
+    tab.closing ??= { ...historyOf(tab), position: tabs.indexOf(tab), pinned: tab.pinned };
+    if (tab.fullscreen) {
+      // The page gives the whole screen back first, as it would for any other reason: that is what has
+      // Electron bring the window out of full screen, wherever the window is on its way to.
+      exitFullscreen(tab);
+    }
+    // The tab leaves the strip when its page has gone (`destroyed`): at once, unless the page asks the person.
+    tab.view.webContents.close({ waitForBeforeUnload: ask });
   }
 
   function openRecords(records: readonly TabRecord[]): void {
@@ -1054,7 +1285,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
     return true;
   }
 
-  return {
+  const controller: TabController = {
     open,
     openRecords,
     state,
@@ -1063,20 +1294,9 @@ export function createTabController(deps: TabControllerDeps): TabController {
     has: (id) => find(id) !== undefined,
     close(id) {
       const tab = find(id);
-      if (!tab) {
-        return;
+      if (tab) {
+        closeTab(tab, true);
       }
-      // Only a web page that has loaded can have something to say. A page that was asked and has not answered
-      // (it hangs) is not asked twice.
-      const ask = tab.content.kind === 'web' && !tab.waiting && !tab.closing;
-      tab.closing ??= { ...historyOf(tab), position: tabs.indexOf(tab), pinned: tab.pinned };
-      if (tab.fullscreen) {
-        // The page gives the whole screen back first, as it would for any other reason: that is what has
-        // Electron bring the window out of full screen, wherever the window is on its way to.
-        exitFullscreen(tab);
-      }
-      // The tab leaves the strip when its page has gone (`destroyed`): at once, unless the page asks the person.
-      tab.view.webContents.close({ waitForBeforeUnload: ask });
     },
     activateRelative(by) {
       const index = tabs.findIndex((tab) => tab.id === activeId);
@@ -1251,11 +1471,12 @@ export function createTabController(deps: TabControllerDeps): TabController {
       if (tab?.content.kind !== 'web') {
         return false;
       }
-      tab.view.webContents.focus();
-      keyboard.pageFocused(tab);
+      keyboard.focus(tab);
       return true;
     },
+    keyboardHolder: () => (keyboard.held() === null ? 'ui' : 'page'),
     keyboardInUi: () => keyboard.uiFocused(),
+    keyboardWantsUi: () => keyboard.wantUi(),
     settleKeyboard() {
       keyboard.settle();
       if (keyboardLeft) {
@@ -1284,10 +1505,12 @@ export function createTabController(deps: TabControllerDeps): TabController {
       // The window and its views are already gone; only the pages are left to close.
       for (const tab of all) {
         pageGone(tab);
+        doorGone(tab);
         if (!tab.view.webContents.isDestroyed()) {
           tab.view.webContents.close();
         }
       }
     },
   };
+  return controller;
 }

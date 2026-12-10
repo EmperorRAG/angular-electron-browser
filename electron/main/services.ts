@@ -28,6 +28,7 @@ import type {
 } from '@oriel/contract';
 import type { AddAsk } from './ai/ai';
 import type { Automation } from './automation/automation';
+import type { Endpoint } from './endpoint/endpoint';
 import type { ExtensionsService } from './extensions/types';
 import type { Favicons } from './favicons/favicons';
 import type { Store } from './store';
@@ -300,6 +301,8 @@ export interface Services {
   readonly extensions: ExtensionsService;
   /** What extensions control of tabs and windows: one for the whole browser. */
   readonly automation: Automation;
+  /** Where programs on this computer reach the extensions that hold `endpoint`. Closed at quit, before `close`. */
+  readonly endpoint: Pick<Endpoint, 'close'>;
   readonly storage: Storage;
   /** The window UI's own session. */
   readonly uiSession: Session;

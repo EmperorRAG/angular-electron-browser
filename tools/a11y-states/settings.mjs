@@ -345,6 +345,11 @@ export const STATES = [
     `${AI} >> text="Download failed. huggingface.co no longer offers this file."`,
   ),
   ai(
+    'download failed, refused by the server',
+    { kind: 'failed', reason: 'refused', receivedBytes: 0 },
+    `${AI} >> text="Download failed. The server would not give the file."`,
+  ),
+  ai(
     'download failed, wrong file',
     { kind: 'failed', reason: 'mismatch', receivedBytes: 0 },
     `${AI} >> text="Download failed. The file that arrived was not the right one, so it was deleted."`,
@@ -593,6 +598,24 @@ export const STATES = [
     },
     `${TRANSLATION} >> text="The disk has too little free space for the files."`,
   ),
+  // The two reasons a server gives at once: it would not give the files, or no longer offers them. Each is a
+  // state of its own, so that each proof holds its own row's words.
+  translation(
+    'a download the server refused',
+    {
+      de: language('de', { kind: 'failed', reason: 'refused' }),
+      ja: language('ja', { kind: 'absent' }),
+    },
+    `${TRANSLATION} >> text="The server would not give the files."`,
+  ),
+  translation(
+    'a download the server no longer offers',
+    {
+      de: language('de', { kind: 'absent' }),
+      ja: language('ja', { kind: 'failed', reason: 'gone' }),
+    },
+    `${TRANSLATION} >> text="The server no longer offers the files."`,
+  ),
   {
     name: 'translation, asking before a language is removed',
     steps: async (page, mock) => {
@@ -661,6 +684,15 @@ export const STATES = [
       pictures: reader({ kind: 'failed', reason: 'network' }),
     },
     `${PICTURES} >> text="The connection was lost."`,
+  ),
+  translation(
+    'the picture reader refused by the server',
+    {
+      de: language('de', { kind: 'absent' }),
+      ja: language('ja', { kind: 'ready' }),
+      pictures: reader({ kind: 'failed', reason: 'refused' }),
+    },
+    `${PICTURES} >> text="The server would not give the files."`,
   ),
   {
     name: 'translation, asking before the picture reader is removed',

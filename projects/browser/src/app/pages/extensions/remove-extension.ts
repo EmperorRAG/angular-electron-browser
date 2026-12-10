@@ -32,7 +32,7 @@ let nextId = 0;
         matButton
         type="button"
         [disabled]="busy() || locked() !== null"
-        [attr.aria-describedby]="failure() ? id + '-failed' : null"
+        [attr.aria-describedby]="describedBy()"
         (click)="remove()"
       >
         {{ words }}<span class="visually-hidden">{{ hiddenName() }}</span>
@@ -53,6 +53,8 @@ export class RemoveExtension {
   readonly item = input.required<ExtensionItem>();
   /** Why this window may change nothing: `ExtensionsState.locked`. */
   readonly locked = input<ExtensionsState['locked']>(null);
+  /** The id of the page's words of why this window may change nothing, while `locked`. */
+  readonly lockedBy = input<string | null>(null);
   /**
    * The person pressed Remove for the extension of this id, and main is asking them. The page keeps the id, and
    * moves focus once the slice no longer lists it (to the next row's heading, or to "Load from folder…"): main
@@ -81,6 +83,14 @@ export class RemoveExtension {
   protected readonly busy = signal(false);
   /** Why the last press removed nothing, until the next press. */
   protected readonly failure = signal<string | null>(null);
+  /** What describes the button: why it does nothing here, while locked, and why the last press failed. */
+  protected readonly describedBy = computed(() => {
+    const ids = [
+      ...(this.locked() !== null && this.lockedBy() ? [this.lockedBy()] : []),
+      ...(this.failure() ? [`${this.id}-failed`] : []),
+    ];
+    return ids.length > 0 ? ids.join(' ') : null;
+  });
 
   protected async remove(): Promise<void> {
     if (this.busy() || this.locked() !== null || !this.removable()) {

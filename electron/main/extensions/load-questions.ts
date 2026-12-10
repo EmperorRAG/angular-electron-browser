@@ -5,30 +5,13 @@
  * The name, the author and the version come from a manifest that the manifest's reader let through: printable
  * ASCII, without "oriel" in the name. A box of the system's shows plain text, so nothing is escaped or marked up.
  */
-import {
-  EXTENSION_PERMISSIONS,
-  STORAGE_PERMISSION_WORDS,
-  type ExtensionPermission,
-} from '@oriel/contract';
+import type { ExtensionPermission } from '@oriel/contract';
 import type { ExtensionManifest } from './manifest';
+import { permissionWords } from './questions';
 import type { Question } from './types';
 
-/** Each permission in words, as the question and the Extensions page say it. */
-const PERMISSION_WORDS: Readonly<Record<ExtensionPermission, string>> = {
-  automation:
-    'Open tabs of its own, and see and control them and the tabs you hand it, asking first for each site',
-  interface:
-    'See and control Oriel’s own window, its menus and pages included, while its own switch is on',
-  endpoint: 'Talk with programs on this computer that you let connect',
-  storage: STORAGE_PERMISSION_WORDS,
-};
-
-/** What the permissions let an extension do, in words: in the order of `EXTENSION_PERMISSIONS`, joined by "; ". */
-export function permissionWords(permissions: readonly ExtensionPermission[]): string {
-  return EXTENSION_PERMISSIONS.filter((each) => permissions.includes(each))
-    .map((each) => PERMISSION_WORDS[each])
-    .join('; ');
-}
+// Each permission in words is written once, in `questions.ts`, as the question to turn an extension on says it.
+export { permissionWords };
 
 /** The sentence of a question that says what the extension may do. */
 function mayWords(permissions: readonly ExtensionPermission[]): string {

@@ -33,7 +33,7 @@ const GERMAN = {
 const JAPANESE = {
   from: 'ja',
   to: 'en',
-  sizeBytes: 31_000_000,
+  sizeBytes: 45_905_120,
   files: { kind: 'absent' },
   always: false,
 };
@@ -59,6 +59,7 @@ const NO_PICTURES = {
   skipped: 0,
   more: false,
   problem: null,
+  part: null,
 };
 /** Japanese and its picture reader, both on this computer. */
 const READER_HERE = {
@@ -135,6 +136,72 @@ async function openDownloads(page, mock) {
   await showWebPage(mock);
   await page.locator('ori-toolbar-actions button[aria-label^="Downloads"]').click();
   await page.getByRole('dialog', { name: 'Downloads' }).waitFor();
+}
+
+/** Claude as built in, turned on: it holds `automation` and has no action of its own. */
+const CLAUDE_ITEM = {
+  id: 'claude',
+  name: 'Claude',
+  version: '1.0.0',
+  author: 'Oriel',
+  description:
+    'Lets Claude Code, Claude Desktop and other MCP clients see and use Oriel. Part of Oriel, not a product of Anthropic.',
+  origin: 'built-in',
+  permissions: ['automation', 'interface', 'endpoint'],
+  enabled: true,
+  switches: [
+    { name: 'interface', on: false },
+    { name: 'every-site', on: false },
+  ],
+  sites: 0,
+  status: { kind: 'running' },
+  action: null,
+};
+/** A second extension with a view of its own: a line of each tone, two buttons and a badge. */
+const NOTES_ITEM = {
+  ...CLAUDE_ITEM,
+  id: 'notes',
+  name: 'Notes',
+  author: 'Someone',
+  description: 'Keeps notes about pages.',
+  permissions: ['interface'],
+  switches: [{ name: 'interface', on: false }],
+  action: {
+    title: 'Notes',
+    icon: 'description',
+    view: {
+      lines: [
+        { text: 'Two notes on this site.', tone: 'normal' },
+        { text: 'Saved a minute ago.', tone: 'muted' },
+        { text: 'One note could not be saved.', tone: 'warning' },
+      ],
+      buttons: [
+        { command: 'open', label: 'Open notes' },
+        { command: 'retry', label: 'Save again' },
+      ],
+      badge: '2',
+    },
+  },
+};
+const CLAUDE_HOLDER = { extensionId: 'claude', name: 'Claude' };
+const NOTES_HOLDER = { extensionId: 'notes', name: 'Notes' };
+const EXTENSIONS_POPUP = 'role=dialog[name="Extensions"]';
+
+/** mock-2's web page shows, with these extensions and this control of the window. */
+async function extensionsOver(mock, items, control = {}, locked = null) {
+  await showWebPage(mock);
+  await mock.set('extensions', { items, locked });
+  await mock.set('window', {
+    ...(await mock.slice('window')),
+    control: { tabs: {}, window: null, stopped: [], ...control },
+  });
+}
+
+/** The same, with the Extensions popup open. */
+async function extensionsPopup(page, mock, items, control, locked) {
+  await extensionsOver(mock, items, control, locked);
+  await page.locator('ori-toolbar-actions button[aria-label^="Extensions"]').click();
+  await page.getByRole('dialog', { name: 'Extensions' }).waitFor();
 }
 
 export const STATES = [
@@ -270,6 +337,19 @@ export const STATES = [
     proof: `${TRANSLATE_POPUP} >> text=German could not be downloaded.`,
   },
   {
+    // The server would not give the files: the line says why, and "Try again" stays.
+    name: 'translate popup, failed: files, refused by the server',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      translatePopup(
+        page,
+        mock,
+        { phase: 'failed', problem: 'files' },
+        { german: { files: { kind: 'failed', reason: 'refused' } } },
+      ),
+    proof: `${TRANSLATE_POPUP} >> text="German could not be downloaded. The server would not give the files."`,
+  },
+  {
     name: 'translate popup, failed: engine',
     skip: OVER_WEB_PAGE,
     steps: async (page, mock) => translatePopup(page, mock, { phase: 'failed', problem: 'engine' }),
@@ -374,6 +454,36 @@ export const STATES = [
     proof: `${TRANSLATE_POPUP} >> role=button[name="Download the picture reader for Japanese (160.5 MB) and translate pictures"s]`,
   },
   {
+    // The reader is here and the language is not: the button names the language alone, and its size.
+    name: 'translate popup, pictures: the language is not here',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      translatePopup(page, mock, { phase: 'offered' }, { reader: { files: { kind: 'ready' } } }),
+    proof: `${TRANSLATE_POPUP} >> role=button[name="Download Japanese (45.9 MB) and translate pictures"s]`,
+  },
+  {
+    // Neither is here: one button names both, and the size of both.
+    name: 'translate popup, pictures: neither the language nor the reader is here',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => translatePopup(page, mock, { phase: 'offered' }),
+    proof: `${TRANSLATE_POPUP} >> role=button[name="Download Japanese and its picture reader (206.4 MB) and translate pictures"s]`,
+  },
+  {
+    // Neither is here, in a private window: the line names the language, which main would fetch first.
+    name: 'translate popup, pictures: neither is here, private window',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => {
+      await makePrivate(mock);
+      await picturesPopup(
+        page,
+        mock,
+        { phase: 'failed', from: 'ja', problem: 'files', part: 'language' },
+        { canChange: false },
+      );
+    },
+    proof: `${TRANSLATE_POPUP} >> text=Pictures in Japanese cannot be read here: Japanese is not on this computer. A private window downloads nothing.`,
+  },
+  {
     // No control at all, and focus on the heading.
     name: 'translate popup, pictures: the reader is not here, private window',
     skip: OVER_WEB_PAGE,
@@ -402,13 +512,26 @@ export const STATES = [
       picturesPopup(
         page,
         mock,
-        { phase: 'fetching', from: 'ja' },
+        { phase: 'fetching', from: 'ja', part: 'reader' },
         {
           japanese: { files: { kind: 'ready' } },
           reader: { files: { kind: 'downloading', receivedBytes: 40_114_658 } },
         },
       ),
     proof: `${TRANSLATE_POPUP} >> role=progressbar[name="Downloading the picture reader for Japanese"]`,
+  },
+  {
+    // The language's files come first, and the line says that the reader's come next.
+    name: 'translate popup, pictures: fetching the language, the reader next',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(
+        page,
+        mock,
+        { phase: 'fetching', from: 'ja', part: 'language' },
+        { japanese: { files: { kind: 'downloading', receivedBytes: 9_000_000 } } },
+      ),
+    proof: `${TRANSLATE_POPUP} >> text="Downloading Japanese… The picture reader for Japanese comes next."`,
   },
   {
     // Two downloads at once, each with a bar of its own name.
@@ -483,10 +606,28 @@ export const STATES = [
       picturesPopup(
         page,
         mock,
-        { phase: 'failed', from: 'ja', problem: 'files' },
-        { reader: { files: { kind: 'failed', reason: 'network' } } },
+        { phase: 'failed', from: 'ja', problem: 'files', part: 'reader' },
+        {
+          japanese: { files: { kind: 'ready' } },
+          reader: { files: { kind: 'failed', reason: 'network' } },
+        },
       ),
-    proof: `${TRANSLATE_POPUP} >> text=The picture reader for Japanese could not be downloaded.`,
+    proof: `${TRANSLATE_POPUP} >> text="The picture reader for Japanese could not be downloaded. The connection was lost."`,
+  },
+  {
+    name: 'translate popup, pictures failed: files of the reader, refused by the server',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(
+        page,
+        mock,
+        { phase: 'failed', from: 'ja', problem: 'files', part: 'reader' },
+        {
+          japanese: { files: { kind: 'ready' } },
+          reader: { files: { kind: 'failed', reason: 'refused' } },
+        },
+      ),
+    proof: `${TRANSLATE_POPUP} >> text="The picture reader for Japanese could not be downloaded. The server would not give the files."`,
   },
   {
     // The language's files come first: where they failed, the line names the language.
@@ -496,10 +637,10 @@ export const STATES = [
       picturesPopup(
         page,
         mock,
-        { phase: 'failed', from: 'ja', problem: 'files' },
+        { phase: 'failed', from: 'ja', problem: 'files', part: 'language' },
         { japanese: { files: { kind: 'failed', reason: 'network' } } },
       ),
-    proof: `${TRANSLATE_POPUP} >> text="Japanese could not be downloaded."`,
+    proof: `${TRANSLATE_POPUP} >> text="Japanese could not be downloaded. The connection was lost."`,
   },
   {
     name: 'translate popup, pictures failed: reader',
@@ -638,5 +779,72 @@ export const STATES = [
       await page.getByRole('menuitem', { name: 'New window' }).hover();
     },
     proof: 'role=menu[name="Oriel menu"] >> [role=menuitem]:hover:has(kbd)',
+  },
+  {
+    // Claude can be handed the tab on show; Notes shows a view of each tone, its buttons and a badge.
+    name: 'extensions: popup on a web page with two sections',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => extensionsPopup(page, mock, [CLAUDE_ITEM, NOTES_ITEM]),
+    proof: `${EXTENSIONS_POPUP} >> role=button[name="Let Claude use this tab"]`,
+  },
+  {
+    name: 'extensions: popup, Claude using two tabs and the window',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      extensionsPopup(page, mock, [CLAUDE_ITEM], {
+        tabs: {
+          'mock-2': { holder: CLAUDE_HOLDER, how: 'handed', acting: true },
+          'mock-3': { holder: CLAUDE_HOLDER, how: 'opened', acting: false },
+        },
+        window: CLAUDE_HOLDER,
+      }),
+    proof: `${EXTENSIONS_POPUP} >> text=Claude is using 2 tabs`,
+  },
+  {
+    name: 'extensions: popup, Claude stopped',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      extensionsPopup(page, mock, [CLAUDE_ITEM], { stopped: [CLAUDE_HOLDER] }),
+    proof: `${EXTENSIONS_POPUP} >> role=button[name="Let Claude continue"]`,
+  },
+  {
+    // An extension controls the window: neither "Let Claude use this tab" nor "Let Claude continue".
+    name: 'extensions: popup in a window an extension controls',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      extensionsPopup(
+        page,
+        mock,
+        [CLAUDE_ITEM, NOTES_ITEM],
+        { window: NOTES_HOLDER, stopped: [CLAUDE_HOLDER] },
+        'controlled',
+      ),
+    proof: `${EXTENSIONS_POPUP} >> text=Claude was stopped.`,
+  },
+  {
+    // The narrowest window: the Extensions button in use, with its mark, beside the address bar. The bookmark
+    // star and the Downloads button (the seed's download in progress) still fit, so nothing makes room. The name
+    // sets the extension's name apart (U+2068 … U+2069).
+    name: 'extensions: the button in use, narrowest window',
+    skip: WEB_PAGE,
+    viewport: { width: 480, height: 360 },
+    steps: async (page, mock) =>
+      extensionsOver(mock, [CLAUDE_ITEM], {
+        tabs: { 'mock-2': { holder: CLAUDE_HOLDER, how: 'opened', acting: true } },
+      }),
+    proof:
+      'ori-nav-toolbar:has(ori-omnibox [role="combobox"][aria-label="Address and search bar"])' +
+      ' ori-toolbar-actions button[aria-label="Extensions, \u2068Claude\u2069 is using 1 tab"]:has(+ .extensions__mark)',
+  },
+  {
+    name: 'extensions: Oriel menu while a tab is under control',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => {
+      await extensionsOver(mock, [CLAUDE_ITEM], {
+        tabs: { 'mock-2': { holder: CLAUDE_HOLDER, how: 'opened', acting: false } },
+      });
+      await action(page, 'Oriel menu').click();
+    },
+    proof: `role=menu[name="Oriel menu"] >> role=menuitem[name="Stop extensions' control"]`,
   },
 ];

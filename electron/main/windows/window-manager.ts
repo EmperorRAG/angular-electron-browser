@@ -14,6 +14,14 @@ import {
   type WindowOptions,
   type WindowPlace,
 } from './window';
+import { controlOf, type WindowControl } from './window-door';
+
+export { controlOf, NO_WINDOW_CONTROL, type WindowControl } from './window-door';
+
+/** A place without its full screen: what a window under `startBehind` is given. */
+function withoutFullscreen(place: WindowPlace | null): WindowPlace | null {
+  return place && { ...place, fullscreen: false };
+}
 
 /** How far a new window opens from the one it was opened from, so that both show their tabs. */
 const CASCADE = 24;
@@ -37,6 +45,19 @@ export interface WindowManagerDeps {
   };
   /** The room each screen has for windows, as it is now. */
   readonly workAreas: () => readonly SavedBounds[];
+  /**
+   * The automation service, as far as the windows read it: each window that is not private is handed on to it,
+   * and its control is published in the window it names. Without it: the services' own automation service in a
+   * run that is not seeded (`controlOf(services.automation, false)`), so that Stop, the gate and what each window
+   * shows always read the real service. `main.ts` passes the run's `seeded` here.
+   */
+  readonly control?: () => WindowControl;
+  /**
+   * Every window of the run opens behind (`showInactive()`, no focus), restores no full screen, and none is moved
+   * to the top: a window that a program launched never takes the person's keyboard or Space
+   * (`ORIEL_START_BEHIND`, unpackaged only).
+   */
+  readonly startBehind?: boolean;
 }
 
 export interface OpenWindowOptions extends WindowOptions {
@@ -56,12 +77,26 @@ export interface WindowManager {
   notify(notice: NoticeEvent, isPrivate?: boolean): void;
   /** The windows a saved session keeps, as they are now, the one used last at the end. Never a private one. */
   snapshots(): readonly SavedWindow[];
+  /** The window automation names `windowId` (`String(base.id)`). */
+  byId(windowId: string): OrielWindow | undefined;
 }
 
 /** Every open window, and which of them the person used last. */
 export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   // Most recently focused last.
   let windows: readonly OrielWindow[] = [];
+  const control = deps.control ?? (() => controlOf(deps.services().automation, false));
+  const behind = deps.startBehind === true;
+  /**
+   * How automation names each window (`String(base.id)`), taken while the window is alive: a window that has
+   * closed has a destroyed `base`, whose `id` throws.
+   */
+  const ids = new WeakMap<OrielWindow, string>();
+  const idOf = (window: OrielWindow): string | undefined => ids.get(window);
+  const byId = (windowId: string): OrielWindow | undefined =>
+    windows.find((window) => idOf(window) === windowId);
+  /** The control's subscription, from the first window until the last one closes. */
+  let unsubscribe: (() => void) | null = null;
 
   const current = (): OrielWindow | undefined => windows.at(-1);
 
@@ -95,9 +130,12 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   const manager: WindowManager = {
     current,
     all: () => windows,
-    open(options = {}) {
+    open(asked = {}) {
       const services = deps.services();
       const kept = (window: OrielWindow): boolean => !window.profile.private;
+      // Under `startBehind` every window opens behind, and a saved place's full screen is not restored.
+      const options: OpenWindowOptions = behind ? { ...asked, behind: true } : asked;
+      const place = options.place ?? nextPlace();
       const window = createOrielWindow(
         {
           services,
@@ -107,11 +145,12 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
           runCommand: deps.runCommand,
           openWindow: (wanted) => manager.open(wanted),
           onUiReady: deps.onUiReady,
+          control,
           onShown(shown) {
             // A window that opens without the keyboard still comes out on top of the others. The one in use
-            // goes back above it.
+            // goes back above it. Not under `startBehind`: no window of that run is moved to the top.
             const front = current();
-            if (options.behind && front && front !== shown && front.base.isVisible()) {
+            if (!behind && options.behind && front && front !== shown && front.base.isVisible()) {
               front.base.moveTop();
             }
           },
@@ -134,6 +173,14 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
           },
           onClosed(closed) {
             windows = windows.filter((each) => each !== closed);
+            const closedId = idOf(closed);
+            if (kept(closed) && closedId !== undefined) {
+              control().windowGone(closedId);
+            }
+            if (windows.length === 0 && unsubscribe) {
+              unsubscribe();
+              unsubscribe = null;
+            }
             if (kept(closed)) {
               deps.session().closing();
             } else if (!windows.some((each) => each.profile.private)) {
@@ -141,9 +188,21 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
             }
           },
         },
-        { ...options, place: onScreen(options.place ?? nextPlace()) },
+        {
+          ...options,
+          place: onScreen(behind ? withoutFullscreen(place) : place),
+        },
       );
+      ids.set(window, String(window.base.id));
       windows = [...windows, window];
+      if (!unsubscribe) {
+        unsubscribe = control().subscribe((windowId) => byId(windowId)?.publishControl());
+      }
+      // A private window is never handed on.
+      const door = window.door();
+      if (kept(window) && door) {
+        control().windowOpened(door);
+      }
       return window;
     },
     ownerOf(contents) {
@@ -166,6 +225,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     },
     snapshots: () =>
       windows.filter((window) => !window.profile.private).map((window) => window.snapshot()),
+    byId,
   };
   return manager;
 }

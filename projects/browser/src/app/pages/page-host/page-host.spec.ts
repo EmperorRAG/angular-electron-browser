@@ -68,6 +68,18 @@ describe('PageHost', () => {
     expect(shown()?.querySelector('ori-new-tab-page')).not.toBeNull();
   });
 
+  it('draws the Extensions page for a tab at oriel://extensions/', async () => {
+    const { bridge, host, shown, stable } = await render();
+    await bridge.invoke('tab:new', { url: 'oriel://extensions/' });
+    await vi.waitFor(() => expect(host.querySelector('ori-extensions-page h1')).not.toBeNull());
+    await stable();
+
+    expect(shown()?.querySelector('ori-extensions-page h1')?.textContent?.trim()).toBe(
+      'Extensions',
+    );
+    expect(shown()?.querySelectorAll('ori-extension-row')).toHaveLength(1);
+  });
+
   it('keeps a tab’s element for as long as the tab shows what the window UI draws', async () => {
     const { bridge, failed, pages, stable } = await render();
     const [, before] = pages();

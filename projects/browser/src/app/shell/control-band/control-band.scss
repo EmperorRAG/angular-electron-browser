@@ -1,0 +1,42 @@
+// Without rows the band has no box of its own: the page area gets the room. Its live region is still there,
+// empty, so that a screen reader is listening before the first sentence comes.
+:host {
+  display: grid;
+  // The sentences take what is left and wrap; the buttons are as wide as their words. At the smallest window
+  // (480 × 360) a sentence goes onto more lines, and nothing is cut.
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 4px;
+  flex: none;
+}
+
+// Part of the chrome, like the toolbar above it. The window behind is transparent, so the band paints itself.
+:host(.control-band--shown) {
+  padding-block: 4px;
+  padding-inline: 16px 8px;
+  border-block-end: 1px solid var(--mat-sys-outline-variant);
+  background: var(--mat-sys-surface);
+  color: var(--mat-sys-on-surface);
+}
+
+// One live region for every sentence, laid on the band's own rows, so that each sentence sits beside its
+// button. A subgrid is stretched over its rows, so its sentences are centred in them here, on the same line
+// through the middle as their buttons: a sentence of one line beside a button that is taller, and a button
+// beside a sentence that wraps onto more lines (a small window, text at 200 %).
+.control-band__said {
+  display: grid;
+  grid-column: 1;
+  grid-template-rows: subgrid;
+  align-items: center;
+  font: var(--mat-sys-body-medium);
+}
+
+.control-band__sentence {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.control-band__button {
+  grid-column: 2;
+}

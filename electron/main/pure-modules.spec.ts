@@ -149,6 +149,7 @@ describe('module boundaries', () => {
       'electron/main/ai/file-jobs.ts',
       'electron/main/ai/gguf-header.ts',
       'electron/main/ai/gguf-rules.ts',
+      'electron/main/ai/hop-identity.ts',
       'electron/main/ai/job-line.ts',
       'electron/main/ai/model-files.ts',
       'electron/main/ai/model-download.ts',

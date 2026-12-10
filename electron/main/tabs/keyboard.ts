@@ -36,13 +36,27 @@ export interface KeyboardDeps<Page> {
 export interface Keyboard<Page> {
   /** A page's view gained the keyboard: the person clicked in it, or the browser put the keyboard there. */
   pageFocused(page: Page): void;
-  /** The window UI's view gained the keyboard. */
+  /** The window UI's view gained the keyboard: the system says so, also when it took it from a view that went. */
   uiFocused(): void;
+  /**
+   * A command wants the window UI's keyboard while the window is behind others (the window's `sendCommand`, AM-6):
+   * Oriel's bookkeeping names the window UI from now, and a page held back for `settle` is dropped, so that the
+   * later of the two wishes wins. Focuses nothing: the window hands the UI the keyboard at its focus.
+   */
+  wantUi(): void;
   /**
    * `page` is the page on show now; `null` when the window UI draws what the tab shows, or there is no tab.
    * When the keyboard was in a page that is not the one on show any more, it is handed on.
    */
   shown(page: Page | null): void;
+  /**
+   * The browser puts the keyboard in `page` (the person sent its tab somewhere, or asked for the page). Done at
+   * once in the window the person is working in; in a window behind others it is held back for `settle`, since
+   * focusing a view there brings the window forward over other apps (AM-6).
+   */
+  focus(page: Page): void;
+  /** The page that has the keyboard by Oriel's own bookkeeping; `null`: the window UI, or nothing yet. */
+  held(): Page | null;
   /** The window has become the one the person is working in: hands on what was held back while it was not. */
   settle(): void;
 }
@@ -56,6 +70,8 @@ export function createKeyboard<Page>(deps: KeyboardDeps<Page>): Keyboard<Page> {
    * over, it is the page that had the keyboard: the system took the keyboard out of a view that was going.
    */
   let justLeft: Page | null = null;
+  /** The page the browser put the keyboard in while the window was behind others: focused at `settle`. */
+  let owed: Page | null = null;
 
   function follow(): void {
     if (holder === null || holder === onShow || !deps.windowFocused()) {
@@ -74,6 +90,7 @@ export function createKeyboard<Page>(deps: KeyboardDeps<Page>): Keyboard<Page> {
     pageFocused(page) {
       holder = page;
       justLeft = null;
+      owed = null;
     },
     uiFocused() {
       const from = holder;
@@ -87,6 +104,11 @@ export function createKeyboard<Page>(deps: KeyboardDeps<Page>): Keyboard<Page> {
         });
       }
     },
+    wantUi() {
+      holder = null;
+      justLeft = null;
+      owed = null;
+    },
     shown(page) {
       onShow = page;
       if (holder === null && justLeft !== null && justLeft !== page) {
@@ -95,6 +117,32 @@ export function createKeyboard<Page>(deps: KeyboardDeps<Page>): Keyboard<Page> {
       }
       follow();
     },
-    settle: follow,
+    focus(page) {
+      holder = page;
+      justLeft = null;
+      if (deps.windowFocused()) {
+        owed = null;
+        deps.focusPage(page);
+      } else {
+        owed = page;
+      }
+    },
+    held: () => holder,
+    settle() {
+      if (!deps.windowFocused()) {
+        return;
+      }
+      const due = owed;
+      owed = null;
+      // Still the page on show: it is given the keyboard now, also when the system gave the window UI the
+      // keyboard back as the window came forward.
+      if (due !== null && due === onShow) {
+        holder = due;
+        justLeft = null;
+        deps.focusPage(due);
+        return;
+      }
+      follow();
+    },
   };
 }

@@ -37,12 +37,24 @@ function page(
 /** Lets every promise that is ready run to its end. */
 const settled = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-function setUp(options: { readonly saved?: unknown; readonly private?: boolean } = {}) {
+function setUp(
+  options: {
+    readonly saved?: unknown;
+    readonly private?: boolean;
+    /** Whether an extension holds a tab, or controls its window. Absent: the dependency is not given. */
+    readonly controlled?: (tabId: string) => boolean;
+  } = {},
+) {
   const prompts = createPromptQueue();
   const writes: unknown[] = [];
   const read = vi.fn(() => options.saved);
   const file: JsonFile = { read, write: (value) => writes.push(value) };
-  const permissions = createPermissions({ prompts, file, private: options.private ?? false });
+  const permissions = createPermissions({
+    prompts,
+    file,
+    private: options.private ?? false,
+    ...(options.controlled ? { controlled: options.controlled } : {}),
+  });
 
   const handlers: {
     request?: RequestHandler;
@@ -1018,5 +1030,243 @@ describe('remembered answers', () => {
     const permissions = createPermissions({ prompts, file: null, private: false });
     permissions.set({ origin: SITE, permission: 'camera', setting: 'allow' });
     expect(permissions.get()).toEqual({ sites: [{ origin: SITE, grants: { camera: 'allow' } }] });
+  });
+});
+
+describe('a tab under an extension’s control', () => {
+  const HELD = 'tab-held';
+  const CAMERA_SITE = 'https://site.example';
+  const CAMERA_PAGE = `${CAMERA_SITE}/call`;
+  const keptCamera = { sites: [{ origin: CAMERA_SITE, grants: { camera: 'allow' } }] };
+  const camera = (tabId = HELD, rememberable = false) => ({
+    kind: 'permission',
+    tabId,
+    origin: CAMERA_SITE,
+    permission: 'camera',
+    rememberable,
+  });
+  const video = { mediaTypes: ['video'], securityOrigin: `${CAMERA_SITE}/` };
+
+  /** A profile whose `held` set says which tabs are under control; it can change while a test runs. */
+  function controlledSetUp(saved: unknown = keptCamera, initially: readonly string[] = [HELD]) {
+    const held = new Set(initially);
+    const controlled = vi.fn((tabId: string) => held.has(tabId));
+    return { held, controlled, ...setUp({ saved, controlled }) };
+  }
+
+  it('does not use a kept yes: the person is asked, without the offer to keep, and the answer decides', async () => {
+    const yes = controlledSetUp();
+    const granted = yes.request(yes.tab(CAMERA_PAGE, HELD), 'media', video);
+    await settled();
+    expect(yes.controlled).toHaveBeenCalledWith(HELD);
+    expect(yes.asked()).toEqual([camera()]);
+    expect(granted).toEqual([]);
+    yes.answer(true);
+    await settled();
+    expect(granted).toEqual([true]);
+
+    const no = controlledSetUp();
+    const refused = no.request(no.tab(CAMERA_PAGE, HELD), 'media', video);
+    await settled();
+    expect(no.asked()).toEqual([camera()]);
+    no.answer(false);
+    await settled();
+    expect(refused).toEqual([false]);
+    expect(no.permissions.get()).toEqual(keptCamera);
+  });
+
+  it('keeps no yes, whatever the answer says about keeping it', async () => {
+    const { tab, request, answer, permissions, writes, asked } = controlledSetUp({ sites: [] });
+    const first = request(tab(CAMERA_PAGE, HELD), 'media', video);
+    await settled();
+    expect(asked()).toEqual([camera()]);
+    // A hostile or faulty window sends "remember" though nothing offered it.
+    answer(true, true);
+    await settled();
+    expect(first).toEqual([true]);
+    expect(permissions.get()).toEqual({ sites: [] });
+    expect(writes).toEqual([]);
+
+    // With a kept yes there already, nothing is written either.
+    const kept = controlledSetUp();
+    const second = kept.request(kept.tab(CAMERA_PAGE, HELD), 'media', video);
+    await settled();
+    kept.answer(true, true);
+    await settled();
+    expect(second).toEqual([true]);
+    expect(kept.permissions.get()).toEqual(keptCamera);
+    expect(kept.writes).toEqual([]);
+  });
+
+  it('keeps no no either, and the page is refused', async () => {
+    const { tab, request, answer, permissions, writes } = controlledSetUp();
+    const refused = request(tab(CAMERA_PAGE, HELD), 'media', video);
+    await settled();
+    answer(false, true);
+    await settled();
+    expect(refused).toEqual([false]);
+    expect(permissions.get()).toEqual(keptCamera);
+    expect(writes).toEqual([]);
+  });
+
+  it('is refused without a question by a kept no', async () => {
+    const { tab, request, asked } = controlledSetUp({
+      sites: [{ origin: CAMERA_SITE, grants: { camera: 'block' } }],
+    });
+    const refused = request(tab(CAMERA_PAGE, HELD), 'media', video);
+    await settled();
+    expect(refused).toEqual([false]);
+    expect(asked()).toEqual([]);
+  });
+
+  it('leaves a tab that is not held as it was: a kept yes passes without a question', async () => {
+    const { tab, request, asked, controlled } = controlledSetUp();
+    const granted = request(tab(CAMERA_PAGE, 'tab-free'), 'media', video);
+    await settled();
+    expect(granted).toEqual([true]);
+    expect(asked()).toEqual([]);
+    expect(controlled).toHaveBeenCalledWith('tab-free');
+  });
+
+  it('keeps an answer given in a tab that is not held, as before', async () => {
+    const { tab, request, answer, permissions, asked } = controlledSetUp({ sites: [] });
+    const granted = request(tab(CAMERA_PAGE, 'tab-free'), 'media', video);
+    await settled();
+    expect(asked()).toEqual([camera('tab-free', true)]);
+    answer(true, true);
+    await settled();
+    expect(granted).toEqual([true]);
+    expect(permissions.get()).toEqual(keptCamera);
+  });
+
+  it('never shares a question asked under control with one that offers to keep its answer', async () => {
+    const { tab, request, asked, answer, held, permissions } = controlledSetUp({ sites: [] });
+    const contents = tab(CAMERA_PAGE, HELD);
+    const underControl = request(contents, 'media', video);
+    await settled();
+    expect(asked()).toEqual([camera()]);
+
+    // The extension gives the tab back; the page asks again while the first question is still open.
+    held.delete(HELD);
+    const givenBack = request(contents, 'media', video);
+    await settled();
+    expect(asked()).toEqual([camera(), camera(HELD, true)]);
+
+    // The first answer, sent with "remember", settles the first request alone and keeps nothing.
+    answer(true, true);
+    await settled();
+    expect(underControl).toEqual([true]);
+    expect(givenBack).toEqual([]);
+    expect(permissions.get()).toEqual({ sites: [] });
+
+    // The second offered to keep, and keeps.
+    answer(true, true);
+    await settled();
+    expect(givenBack).toEqual([true]);
+    expect(permissions.get()).toEqual(keptCamera);
+  });
+
+  it('keeps nothing from a question that offered it, when the tab was taken over before the answer', async () => {
+    const { tab, request, asked, answer, held, permissions, writes } = controlledSetUp(
+      { sites: [] },
+      [],
+    );
+    const granted = request(tab(CAMERA_PAGE, HELD), 'media', video);
+    await settled();
+    expect(asked()).toEqual([camera(HELD, true)]);
+    held.add(HELD);
+    answer(true, true);
+    await settled();
+    expect(granted).toEqual([true]);
+    expect(permissions.get()).toEqual({ sites: [] });
+    expect(writes).toEqual([]);
+  });
+
+  it('uses no kept yes for the second half of a request once the tab is taken over', async () => {
+    const both = { mediaTypes: ['video', 'audio'] };
+    const { tab, request, asked, answer, held } = controlledSetUp(
+      { sites: [{ origin: CAMERA_SITE, grants: { microphone: 'allow' } }] },
+      [],
+    );
+    const granted = request(tab(CAMERA_PAGE, HELD), 'media', both);
+    await settled();
+    expect(asked()).toEqual([camera(HELD, true)]);
+    held.add(HELD);
+    answer(true);
+    await settled();
+    expect(asked()).toEqual([{ ...camera(), permission: 'microphone' }]);
+    answer(true);
+    await settled();
+    expect(granted).toEqual([true]);
+  });
+
+  it('stays under control for the rest of a request when the tab is given back during it', async () => {
+    const both = { mediaTypes: ['video', 'audio'] };
+    const { tab, request, asked, answer, held } = controlledSetUp({
+      sites: [{ origin: CAMERA_SITE, grants: { microphone: 'allow' } }],
+    });
+    const granted = request(tab(CAMERA_PAGE, HELD), 'media', both);
+    await settled();
+    expect(asked()).toEqual([camera()]);
+    held.delete(HELD);
+    answer(true);
+    await settled();
+    expect(asked()).toEqual([{ ...camera(), permission: 'microphone' }]);
+    answer(true);
+    await settled();
+    expect(granted).toEqual([true]);
+  });
+
+  it('takes a question about control that throws for a yes: nothing kept is used or kept', async () => {
+    const { tab, request, asked, answer, permissions, check } = setUp({
+      saved: keptCamera,
+      controlled: () => {
+        throw new Error('the automation service is gone');
+      },
+    });
+    const contents = tab(CAMERA_PAGE, HELD);
+    expect(check(contents, 'media', `${CAMERA_SITE}/`, { mediaType: 'video' })).toBe(false);
+    const granted = request(contents, 'media', video);
+    await settled();
+    expect(asked()).toEqual([camera()]);
+    answer(true, true);
+    await settled();
+    expect(granted).toEqual([true]);
+    expect(permissions.get()).toEqual(keptCamera);
+  });
+
+  it('answers a check no on a kept yes, and yes on what needs no question', () => {
+    const { tab, check, asked } = controlledSetUp();
+    const held = tab(CAMERA_PAGE, HELD);
+    const free = tab(CAMERA_PAGE, 'tab-free');
+    expect(check(held, 'media', `${CAMERA_SITE}/`, { mediaType: 'video' })).toBe(false);
+    expect(check(free, 'media', `${CAMERA_SITE}/`, { mediaType: 'video' })).toBe(true);
+    // What needs no question at all is still allowed under control.
+    expect(check(held, 'clipboard-sanitized-write', `${CAMERA_SITE}/`)).toBe(true);
+    expect(check(held, 'fullscreen', `${CAMERA_SITE}/`)).toBe(true);
+    // What is refused stays refused.
+    expect(check(held, 'usb', `${CAMERA_SITE}/`)).toBe(false);
+    // A check from no page goes by the origin, as before.
+    expect(check(null, 'media', `${CAMERA_SITE}/`, { mediaType: 'video' })).toBe(true);
+    expect(asked()).toEqual([]);
+  });
+
+  it('asks the language model’s question with nothing kept, whatever was kept before', async () => {
+    const saved = { sites: [{ origin: CAMERA_SITE, grants: { 'language-model': 'allow' } }] };
+    const { permissions, asked, answer, writes } = controlledSetUp(saved);
+    const asking = permissions.request(HELD, CAMERA_SITE, 'language-model');
+    await settled();
+    expect(asked()).toEqual([{ ...camera(), permission: 'language-model' }]);
+    answer(false, true);
+    await expect(asking).resolves.toBe('block');
+    expect(permissions.get()).toEqual(saved);
+    expect(writes).toEqual([]);
+
+    // A tab that is not held is asked as before, with the offer to keep.
+    const free = permissions.request('tab-free', CAMERA_SITE, 'language-model');
+    await settled();
+    expect(asked()).toEqual([{ ...camera('tab-free', true), permission: 'language-model' }]);
+    answer(true);
+    await expect(free).resolves.toBe('allow');
   });
 });

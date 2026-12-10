@@ -1,18 +1,17 @@
 /**
  * The one request `model-download.ts` makes at a time, on Electron's network: it follows no redirect (the download
- * holds each hop to its rule and asks for the next itself), sends and keeps no cookie, uses no cache, and names the
- * browser as Chrome does. Its session is its own and lives in memory: nothing of a download is kept, and nothing of
- * the person's browsing goes along.
+ * holds each hop to its rule and asks for the next itself), sends and keeps no cookie, uses no cache, and names
+ * itself as its identity says (`hop-identity.ts`: Chrome's name for models and picture readers, Oriel's own for
+ * language files). Each identity's session is its own and lives in memory: nothing of a download is kept, and
+ * nothing of the person's browsing, or of the other identity's downloads, goes along.
  *
  * Thin on purpose: the rules are in `download-rules.ts`, and the end-to-end test is this file's test.
  */
 import { type IncomingMessage, net, type Session, session } from 'electron';
 import { on } from 'node:events';
-import { browserUserAgent } from '../sessions/user-agent';
+import { type HopIdentity, inMemory } from './hop-identity';
 import type { Hop, HopAnswer } from './model-download';
 
-/** No `persist:`: the session is held in memory, and gone when the browser quits. */
-const PARTITION = 'oriel-ai-download';
 /** Chunks of a body waiting to be written before the network is asked to wait. */
 const WAITING_CHUNKS = 64;
 
@@ -20,10 +19,16 @@ const NO_BODY: AsyncIterable<Uint8Array> = {
   [Symbol.asyncIterator]: () => ({ next: () => Promise.resolve({ done: true, value: undefined }) }),
 };
 
-/** The download's session: no page ever runs in it, and it may be asked for nothing. */
-function downloadSession(): Session {
-  const own = session.fromPartition(PARTITION, { cache: false });
-  own.setUserAgent(browserUserAgent(own.getUserAgent()));
+/**
+ * The download's session: no page ever runs in it, and it may be asked for nothing. Its partition is never
+ * `persist:`, so it is held in memory and gone when the browser quits.
+ */
+function downloadSession(identity: HopIdentity): Session {
+  if (!inMemory(identity.partition)) {
+    throw new Error('A download’s session is held in memory.');
+  }
+  const own = session.fromPartition(identity.partition, { cache: false });
+  own.setUserAgent(identity.userAgent(own.getUserAgent()));
   own.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   own.setPermissionCheckHandler(() => false);
   return own;
@@ -58,8 +63,11 @@ async function* chunksOf(response: IncomingMessage): AsyncGenerator<Uint8Array> 
   }
 }
 
-/** Makes the hop. The session is made with the first request: nothing is set up for a download nobody asks for. */
-export function createNetHop(): Hop {
+/**
+ * Makes the hop for `identity`. The session is made with the first request: nothing is set up for a download
+ * nobody asks for.
+ */
+export function createNetHop(identity: HopIdentity): Hop {
   let own: Session | undefined;
   return (url, { headers, signal }) =>
     new Promise<HopAnswer>((resolve, reject) => {
@@ -67,7 +75,7 @@ export function createNetHop(): Hop {
         reject(signal.reason);
         return;
       }
-      own ??= downloadSession();
+      own ??= downloadSession(identity);
       const request = net.request({
         url,
         method: 'GET',

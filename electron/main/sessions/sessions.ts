@@ -1,14 +1,17 @@
 import { type Session, session } from 'electron';
-import { ORIEL_SCHEME } from '@oriel/contract';
+import { isExtensionId, ORIEL_SCHEME } from '@oriel/contract';
+import type { ServedFiles } from '../extensions/types';
 import type { FaviconImage } from '../favicons/favicons';
-import { ENGINES_ROOT, UI_ROOT } from '../paths';
+import { ENGINES_ROOT, EXTENSION_HOST_ROOT, UI_ROOT } from '../paths';
 import { createEngineProtocolHandler, createReaderProtocolHandler } from './engine-files';
+import { createExtensionProtocolHandler } from './extension-files';
 import { placeholderResponse } from './placeholder-protocol';
 import { createUiProtocolHandler } from './ui-protocol';
 
 const UI_PARTITION = 'oriel-ui'; // in memory: the UI stores nothing
 const ENGINE_PARTITION = 'oriel-engines'; // in memory: the engine stores nothing
 const READER_PARTITION = 'oriel-reader'; // in memory: the reader stores nothing
+const EXTENSION_PARTITION = 'oriel-ext-'; // and the extension's id; in memory: a host keeps nothing on disk
 const BROWSING_PARTITION = 'persist:oriel-browsing';
 let privateSessions = 0;
 
@@ -34,7 +37,7 @@ export function createUiSession(favicon: (key: string) => Promise<FaviconImage |
  * A hidden view's session in memory, under `partition`: it serves `oriel:` by `handler` alone, grants no
  * permission, starts no download, and every request to the network is cancelled.
  */
-function createHiddenViewSession(
+export function createHiddenViewSession(
   partition: string,
   handler: (request: Request) => Promise<Response>,
 ): Session {
@@ -83,6 +86,33 @@ export function createReaderSession(): Session {
     createReaderProtocolHandler(ENGINES_ROOT),
   );
   return readerSession;
+}
+
+const extensionSessions = new Map<string, Session>();
+
+/**
+ * Extension `id`'s host session, made once for each id and the same for every host of it after, whatever
+ * `served` a later call gives: the partition `oriel-ext-<id>`, in memory. Chromium never shares a renderer
+ * process between storage partitions, so each extension's host has a process of its own and shares no storage
+ * with another extension's, the engine's or the reader's. It serves `oriel://ext-host/` alone: Oriel's page and
+ * scripts, and the extension's files from the bytes `served()` holds (`extension-files.ts`); it grants no
+ * permission, starts no download, and every request over `http`, `https`, `ws` and `wss` is cancelled. That
+ * does not make a host without network: what is left open is said in `CLAUDE.md`, as for the engine view.
+ * An id that is not an extension's (`isExtensionId`) is refused with a thrown error.
+ */
+export function createExtensionSession(id: string, served: () => ServedFiles | null): Session {
+  if (!isExtensionId(id)) {
+    throw new Error('Not an extension id.');
+  }
+  let made = extensionSessions.get(id);
+  if (made === undefined) {
+    made = createHiddenViewSession(
+      `${EXTENSION_PARTITION}${id}`,
+      createExtensionProtocolHandler(EXTENSION_HOST_ROOT, served),
+    );
+    extensionSessions.set(id, made);
+  }
+  return made;
 }
 
 /**

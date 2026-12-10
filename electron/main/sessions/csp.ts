@@ -1,3 +1,12 @@
+import { ORIEL_SCHEME } from '@oriel/contract';
+
+/**
+ * The extension host's name at `oriel://`, never `extension` (one letter from the page `oriel://extensions/`).
+ * Defined here, where its policy names its worker, and given on by `extension-files.ts`, which serves it: so
+ * neither module imports the other in a circle.
+ */
+export const EXTENSION_HOST = 'ext-host';
+
 /** `index.html` carries this text wherever the per-response nonce belongs (`ngCspNonce`, style tags). */
 export const NONCE_PLACEHOLDER = '__ORIEL_NONCE__';
 
@@ -53,4 +62,42 @@ export function engineContentSecurityPolicy(): string {
     "form-action 'none'",
     "frame-ancestors 'none'",
   ].join('; ');
+}
+
+/** The directives both of the extension host's policies share; `worker` is the one that differs. */
+function extensionPolicy(worker: string): string {
+  return [
+    "default-src 'none'",
+    "script-src 'self'",
+    `worker-src ${worker}`,
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+}
+
+/**
+ * The extension host's page (`host.html`, `host.js`): Oriel's own scripts, and one worker, `runtime.js`, and
+ * nothing else. No WebAssembly, no `eval`, no inline script, no connection of any kind (`connect-src` falls to
+ * `'none'`), no frame, no form. The page relays between main's port and the worker; the extension's own script
+ * never runs in it.
+ *
+ * A policy governs no more than that. Neither WebRTC nor a page's DNS hints pass it, as for the engine's
+ * (`engineContentSecurityPolicy`): the view keeps WebRTC off UDP (`engine-view.ts`), and what is still open to
+ * the page's own scripts is said in `CLAUDE.md`. Those are Oriel's scripts alone.
+ */
+export function extensionContentSecurityPolicy(): string {
+  return extensionPolicy(`${ORIEL_SCHEME}://${EXTENSION_HOST}/runtime.js`);
+}
+
+/**
+ * Every other answer of `oriel://ext-host/`: `runtime.js` and the extension's files. A worker takes its policy
+ * from its own script's answer, so `runtime.js`'s answer alone governs the extension's script, which runs in that
+ * worker (the headers of the modules it imports are not read): its own origin's scripts, no worker of its own, no
+ * WebAssembly, no `eval`, no connection (fetch, WebSocket, WebTransport, beacons), no import of `data:` or `blob:`.
+ * The worker has no DOM, so no `<link rel="dns-prefetch">`, and no `RTCPeerConnection`, which is given to windows
+ * alone. The session's cancelling does not stop WebTransport over UDP: this policy does.
+ */
+export function extensionWorkerContentSecurityPolicy(): string {
+  return extensionPolicy("'none'");
 }

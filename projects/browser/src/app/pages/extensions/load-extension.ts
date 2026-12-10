@@ -84,7 +84,7 @@ function isLoaded(item: ExtensionItem, old: ExtensionItem | undefined, answered:
       matButton="outlined"
       type="button"
       [disabled]="busy() || locked() !== null"
-      [attr.aria-describedby]="refusal() ? id + '-refused' : null"
+      [attr.aria-describedby]="describedBy()"
       (click)="load()"
     >
       <mat-icon svgIcon="ori:add" aria-hidden="true" />
@@ -103,6 +103,8 @@ function isLoaded(item: ExtensionItem, old: ExtensionItem | undefined, answered:
 export class LoadExtension {
   /** Why this window may change nothing: `ExtensionsState.locked`. */
   readonly locked = input<ExtensionsState['locked']>(null);
+  /** The id of the page's words of why this window may change nothing, while `locked`. */
+  readonly lockedBy = input<string | null>(null);
   /** Main loaded an extension, and the `extensions` slice lists it under this id, off: emitted once it does. */
   readonly loaded = output<{ id: string; replaced: boolean }>();
 
@@ -116,6 +118,14 @@ export class LoadExtension {
   protected readonly busy = signal(false);
   /** Why the last press loaded nothing, until the next press. */
   protected readonly refusal = signal<string | null>(null);
+  /** What describes the button: why it does nothing here, while locked, and why the last press loaded nothing. */
+  protected readonly describedBy = computed(() => {
+    const ids = [
+      ...(this.locked() !== null && this.lockedBy() ? [this.lockedBy()] : []),
+      ...(this.refusal() ? [`${this.id}-refused`] : []),
+    ];
+    return ids.length > 0 ? ids.join(' ') : null;
+  });
   /** What main said it loaded, until the slice lists it. */
   private readonly awaited = signal<Pending | null>(null);
 

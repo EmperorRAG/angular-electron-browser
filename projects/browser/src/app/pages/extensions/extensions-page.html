@@ -1,0 +1,29 @@
+<h1 #title class="page-title" [oriPageHeading]="tab()">Extensions</h1>
+<p class="page-lead">{{ intro }}</p>
+<ori-load-extension
+  [locked]="locked()"
+  [lockedBy]="lockedWords() === null ? null : lockedId"
+  (loaded)="focusRow($event.id)"
+/>
+
+@if (lockedWords(); as words) {
+  <p class="extensions__locked" [id]="lockedId">{{ words }}</p>
+}
+
+<!-- An extension removed takes its row away: focus goes to the next row's name, or to "Load from folder…". -->
+<div [oriListFocus]="ids()" listControl="h2" [listOtherwise]="loadButton() ?? title">
+  @for (item of items(); track item.id) {
+    <ori-extension-row
+      [attr.data-ori-entry]="item.id"
+      [item]="item"
+      [locked]="lockedWords() !== null"
+      [lockedBy]="lockedWords() === null ? null : lockedId"
+    >
+      <ori-remove-extension
+        [item]="item"
+        [locked]="locked()"
+        [lockedBy]="lockedWords() === null ? null : lockedId"
+      />
+    </ori-extension-row>
+  }
+</div>

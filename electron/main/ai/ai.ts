@@ -171,6 +171,8 @@ export interface AiDeps<S, P extends HostProcess> {
    */
   readonly checking?: () => boolean;
   readonly host: AiHostParts<S, P>;
+  /** An extension holds the tab, or controls its window: a kept allow for the model is not used there (`ai-gate.ts`). */
+  readonly controlled?: (tabId: string) => boolean;
 }
 
 /** A profile whose pages may reach the model. */
@@ -544,6 +546,7 @@ export function createAi<S, P extends HostProcess>(deps: AiDeps<S, P>): AiServic
     checking,
     checkModel: () => isCheckModel(model, checkPins),
     blocked: (_profile, origin) => checks.dropSite(origin),
+    controlled: deps.controlled,
   });
 
   /** Takes back every check that waits once the check or the feature is off. */
