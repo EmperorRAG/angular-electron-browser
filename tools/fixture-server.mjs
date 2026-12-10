@@ -91,9 +91,13 @@
 //   /packs/<run>/<id>.zst     a language file, packed, with `Range` (206, or 416 past the end). <run> is any id of
 //                             letters, digits, _ and - that a test picks. A run whose id starts with `wrong` serves
 //                             the `.model` files with one byte changed: only the hash tells. One whose id starts with
-//                             `slow` serves every file at 4 KiB a second. Any other name is a 404
+//                             `slow` serves every file at 4 KiB a second. One whose id starts with `refused` answers
+//                             every request 406, with an empty body, as Mozilla's server answers a client it will not
+//                             serve; one whose id starts with `mozilla` answers 406 to every request that does not name
+//                             itself `Oriel/<version>` and nothing else, as Mozilla's server did when it was probed on
+//                             10 December, and serves the rest. Any other name is a 404
 //   /packs/<run>/requests     the requests of that run as JSON, oldest first: [{"path": "de-en.model.zst",
-//                             "range": "bytes=100-" or null}]
+//                             "range": "bytes=100-" or null, "userAgent": the request's User-Agent or null}]
 //   /pictures/<page>?run=<run>
 //                             pages for picture translation, in Japanese, whose pictures are drawn for the reader that
 //                             answers by rule (`electron/engines/reader-scripted.ts`). PICTURE_PAGES below lists them
@@ -119,8 +123,10 @@
 //   /readers/<run>/<file>     a reader's file by its name on the disk (`ja.detector.onnx`, `ja.vocab.txt`), with
 //                             `Range` (206, or 416 past the end). A run whose id starts with `wrong` serves the detector
 //                             with one byte changed: only the hash tells. One whose id starts with `slow` serves every
-//                             file at 4 KiB a second. Any other name is a 404
-//   /readers/<run>/requests   the requests of that run as JSON, oldest first: [{"path": "ja.vocab.txt", "range"}]
+//                             file at 4 KiB a second. Runs whose ids start with `refused` or `mozilla` answer 406 as
+//                             the language files' do. Any other name is a 404
+//   /readers/<run>/requests   the requests of that run as JSON, oldest first: [{"path": "ja.vocab.txt", "range",
+//                             "userAgent"}]
 //   anything else             404, "Not found"
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -1048,6 +1054,35 @@ function packedFor(run, id, packed) {
   return changed;
 }
 
+/** Oriel's own name, and nothing else: what Mozilla's server answered when it was probed on 10 December. */
+const ORIEL_ONLY = /^Oriel\/\S+$/;
+
+/**
+ * Whether run `run` refuses `request`, as a server that will not serve that client: a run whose id starts with
+ * `refused` refuses every request, and one whose id starts with `mozilla` every request that does not name itself
+ * `Oriel/<version>` alone.
+ */
+function refusedIn(run, request) {
+  return (
+    run.startsWith('refused') ||
+    (run.startsWith('mozilla') && !ORIEL_ONLY.test(request.headers['user-agent'] ?? ''))
+  );
+}
+
+/** A refusal as Mozilla's edge sends it to a client it will not serve: 406, no body, and nothing to wait for. */
+function refuse(response) {
+  response
+    .writeHead(406, { 'cache-control': 'no-store', 'retry-after': '0', 'content-length': 0 })
+    .end();
+}
+
+/** What a request for a language's file or a reader's is noted as: its file, its `Range` and its user agent. */
+const noted = (request, name) => ({
+  path: name,
+  range: request.headers.range ?? null,
+  userAgent: request.headers['user-agent'] ?? null,
+});
+
 /** Everything under /packs/: what the files are, a file, and what a run asked. */
 function packRoute({ request, response, url }) {
   if (url.pathname === '/packs/info') {
@@ -1075,7 +1110,11 @@ function packRoute({ request, response, url }) {
   }
   const log = PACK_REQUESTS.get(run) ?? [];
   PACK_REQUESTS.set(run, log);
-  log.push({ path: name, range: request.headers.range ?? null });
+  log.push(noted(request, name));
+  if (refusedIn(run, request)) {
+    refuse(response);
+    return;
+  }
   const id = name.endsWith('.zst') ? name.slice(0, -'.zst'.length) : '';
   const file = packs().get(id);
   if (!file) {
@@ -1524,7 +1563,11 @@ function readerRoute({ request, response, url }) {
   }
   const log = READER_REQUESTS.get(run) ?? [];
   READER_REQUESTS.set(run, log);
-  log.push({ path: name, range: request.headers.range ?? null });
+  log.push(noted(request, name));
+  if (refusedIn(run, request)) {
+    refuse(response);
+    return;
+  }
   const file = readerFiles().get(name);
   if (!file) {
     send(response, 404, page('Not found'));

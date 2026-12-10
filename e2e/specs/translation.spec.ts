@@ -14,6 +14,7 @@ import {
 } from '../support/app';
 import { runApp } from '../support/model';
 import {
+  asChrome,
   closePopup,
   collectGarbage,
   download,
@@ -35,6 +36,7 @@ import {
   openInNewTab,
   openOtherWindow,
   openPrivateWindow,
+  ORIEL_NAME,
   OTHER_SITE,
   packedFilesOf,
   packInfo,
@@ -126,6 +128,9 @@ async function textsOf(
 const sha256Of = (file: string): string =>
   createHash('sha256').update(readFileSync(file)).digest('hex');
 
+/** How long a refusal may take to be said, from the press: one request a file, and no waiting between. */
+const REFUSED_WITHIN_MS = 5_000;
+
 test.describe('page translation', () => {
   test('a German page is offered, and an English one and one of an unknown language are not', async ({
     app,
@@ -191,6 +196,10 @@ test.describe('page translation', () => {
       'de-en.model.zst',
       'de-en.vocab.zst',
     ]);
+    // Asked for under Oriel's own name and version, and nothing else: no other browser's name.
+    for (const request of await packRequests(run)) {
+      expect(request.userAgent, request.path).toMatch(ORIEL_NAME);
+    }
     expect(await filesOf(ui, 'de')).toEqual({ kind: 'ready' });
     expect(await filesOf(ui, 'ja')).toEqual({ kind: 'absent' });
     // Kept packed, as they were fetched, under their pins.
@@ -795,7 +804,9 @@ test.describe('page translation', () => {
           problem: 'files',
         });
       const popup = await showPopup(ui);
-      await expect(popup).toContainText('German could not be downloaded.');
+      await expect(popup).toContainText(
+        'German could not be downloaded. The files that arrived were not the right ones, so they were deleted.',
+      );
       await expect(popup.getByRole('button', { name: 'Try again' })).toBeVisible();
       await closePopup(ui);
       expect(await filesOf(ui, 'de')).toEqual({ kind: 'failed', reason: 'mismatch' });
@@ -803,6 +814,84 @@ test.describe('page translation', () => {
 
       const section = await translationSettings(ui);
       await expect(languageRow(section, 'German')).toContainText('Download failed');
+    });
+  });
+
+  test.describe('files the server refuses', () => {
+    test.use({ packs: 'refused' });
+
+    test('are asked for once each, and the popup and Settings say why within seconds', async ({
+      app,
+      ui,
+      profile,
+      run,
+    }) => {
+      await load(app, ui, TRANSLATE.german);
+      await expect.poll(() => phaseOf(ui)).toBe('offered');
+      const started = Date.now();
+      await pressInPopup(ui, /^Download German \(.+\) and translate$/);
+      await expect
+        .poll(() => translationOf(ui), { timeout: REFUSED_WITHIN_MS })
+        .toMatchObject({ phase: 'failed', problem: 'files' });
+      const popup = await showPopup(ui);
+      await expect(
+        popup.getByText('German could not be downloaded. The server would not give the files.', {
+          exact: true,
+        }),
+      ).toBeVisible({ timeout: REFUSED_WITHIN_MS });
+      expect(Date.now() - started).toBeLessThan(REFUSED_WITHIN_MS);
+      await expect(popup.getByRole('button', { name: 'Try again' })).toBeVisible();
+      await closePopup(ui);
+      expect(await filesOf(ui, 'de')).toEqual({ kind: 'failed', reason: 'refused' });
+
+      // One request a file at most, under Oriel's own name, and nothing kept.
+      const requests = await packRequests(run);
+      expect(requests.length).toBeGreaterThan(0);
+      const names = requests.map((each) => each.path);
+      expect(new Set(names).size).toBe(names.length);
+      for (const request of requests) {
+        expect(request.userAgent, request.path).toMatch(ORIEL_NAME);
+      }
+      expect(packedFilesOf(profile)).toEqual([]);
+
+      const section = await translationSettings(ui);
+      await expect(languageRow(section, 'German')).toContainText('Download failed');
+      await expect(languageRow(section, 'German')).toContainText(
+        'The server would not give the files.',
+      );
+    });
+  });
+
+  test.describe("a server that answers only Oriel's own name, as Mozilla's does", () => {
+    test.use({ packs: 'mozilla' });
+
+    test('gives the files to the popup and to Settings, and the page is translated', async ({
+      app,
+      ui,
+      run,
+    }) => {
+      const page = await load(app, ui, TRANSLATE.german);
+      await pressInPopup(ui, /^Download German \(.+\) and translate$/);
+      await untilPhase(ui, 'translated');
+      expect(await textsOf(page, GERMAN_TRANSLATED)).toEqual(GERMAN_TRANSLATED);
+
+      const section = await translationSettings(ui);
+      await languageRow(section, 'Japanese')
+        .getByRole('button', { name: 'Download Japanese' })
+        .click();
+      await expect(languageRow(section, 'Japanese')).toContainText('On this computer', FETCH);
+
+      const requests = await packRequests(run);
+      expect([...new Set(requests.map((each) => each.path))].sort()).toEqual([
+        'de-en.lex.zst',
+        'de-en.model.zst',
+        'de-en.vocab.zst',
+        'ja-en.lex.zst',
+        'ja-en.model.zst',
+        'ja-en.vocab.zst',
+      ]);
+      expect(requests.filter((each) => !ORIEL_NAME.test(each.userAgent ?? ''))).toEqual([]);
+      expect(requests.filter((each) => asChrome(each.userAgent))).toEqual([]);
     });
   });
 

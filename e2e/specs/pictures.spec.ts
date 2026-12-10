@@ -18,8 +18,11 @@ import {
   boxOf,
   byMain,
   contentsAt,
-  DOWNLOAD_AND_TRANSLATE,
+  DOWNLOAD_BOTH,
+  DOWNLOAD_LANGUAGE,
+  DOWNLOAD_READER,
   downloadJapanese,
+  downloadReader,
   drawingOf,
   endReader,
   inReader,
@@ -60,6 +63,7 @@ import {
   watchReader,
 } from '../support/pictures';
 import {
+  asChrome,
   closePopup,
   download,
   ENGINE,
@@ -69,6 +73,7 @@ import {
   openInNewTab,
   openOtherWindow,
   openPrivateWindow,
+  ORIEL_NAME,
   OTHER_SITE,
   packRequests,
   type PackRun,
@@ -140,6 +145,13 @@ const sha256Of = (file: string): string =>
   createHash('sha256').update(readFileSync(file)).digest('hex');
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The names that were asked for more than once: a refusal is believed after one request. */
+const askedTwice = (requests: readonly { path: string }[]): string[] =>
+  requests.map((each) => each.path).filter((name, at, all) => all.indexOf(name) !== at);
+
+/** How long a refusal may take to be said, from the press: one request a file, and no waiting between. */
+const REFUSED_WITHIN_MS = 5_000;
 
 /**
  * What is wrong with how the lines of the overlay after `selector` lie: a line outside the picture's left or right
@@ -854,7 +866,7 @@ test.describe('picture translation', () => {
     expect(await readerPid(app)).toBeNull();
   });
 
-  test('"Download the picture reader for Japanese and translate pictures" fetches the pinned files, then reads', async ({
+  test('"Download Japanese and its picture reader and translate pictures" fetches the pinned files, then reads', async ({
     app,
     ui,
     profile,
@@ -864,9 +876,10 @@ test.describe('picture translation', () => {
   }) => {
     const page = await loadPictures(app, ui, picturesPage('own', run));
     const popup = await showPopup(ui);
-    // Looking at a page fetches nothing.
+    // Looking at a page fetches nothing. Neither part is here, and the one button names both.
     expect(await readerRequests(readerRun)).toEqual([]);
-    await popup.getByRole('button', { name: DOWNLOAD_AND_TRANSLATE }).click();
+    await expect(popup.getByRole('button', { name: /pictures/ })).toHaveCount(1);
+    await popup.getByRole('button', { name: DOWNLOAD_BOTH }).click();
     await untilPictures(ui, 'done');
     expect(await overlayTexts(page)).toEqual(OWN_READ);
 
@@ -877,6 +890,13 @@ test.describe('picture translation', () => {
       'ja-en.model.zst',
       'ja-en.vocab.zst',
     ]);
+    // The language's files under Oriel's own name alone, the reader's under Chrome's.
+    for (const request of await packRequests(packRun)) {
+      expect(request.userAgent, request.path).toMatch(ORIEL_NAME);
+    }
+    for (const request of await readerRequests(readerRun)) {
+      expect(asChrome(request.userAgent), `${request.path}: ${request.userAgent}`).toBe(true);
+    }
     expect((await readerOf(ui))?.files).toEqual({ kind: 'ready' });
     // Kept under their pins, and what each hashed to is written down.
     const info = await readerInfo();
@@ -922,11 +942,9 @@ test.describe('picture translation', () => {
     expect((await readerOf(ui))?.files).toEqual({ kind: 'absent' });
     await expect.poll(() => readerFilesOf(profile)).toEqual([]);
 
-    // A page of pictures offers the download again.
+    // A page of pictures offers the download again: the language's files were never fetched, so both.
     await openInNewTab(app, ui, picturesPage('own', run));
-    await expect(
-      (await showPopup(ui)).getByRole('button', { name: DOWNLOAD_AND_TRANSLATE }),
-    ).toBeVisible();
+    await expect((await showPopup(ui)).getByRole('button', { name: DOWNLOAD_BOTH })).toBeVisible();
   });
 
   test('a private window offers no download and fetches nothing, even when its UI asks main itself', async ({
@@ -942,8 +960,9 @@ test.describe('picture translation', () => {
     expect((await slice(privateUi, 'languages')).canChange).toBe(false);
     await loadPictures(app, privateUi, `${picturesPage('own', run)}&window=private`);
     const popup = await showPopup(privateUi);
+    // Neither part is here: the popup names the first that main would fetch, the language.
     await expect(popup).toContainText(
-      'Pictures in Japanese cannot be read here: the picture reader is not on this computer. A private window downloads nothing.',
+      'Pictures in Japanese cannot be read here: Japanese is not on this computer. A private window downloads nothing.',
     );
     await expect(popup.getByRole('button', { name: /pictures/ })).toHaveCount(0);
     await closePopup(privateUi);
@@ -954,7 +973,7 @@ test.describe('picture translation', () => {
     await invoke(privateUi, 'pictures:translate', { id: activeId ?? '', from: 'ja' });
     await expect
       .poll(() => picturesOf(privateUi), FETCH)
-      .toMatchObject({ phase: 'failed', problem: 'files' });
+      .toMatchObject({ phase: 'failed', problem: 'files', part: 'language' });
     // Long enough for a download to ask the site.
     await pause(1_500);
     expect(await readerRequests(readerRun)).toEqual([]);
@@ -962,8 +981,18 @@ test.describe('picture translation', () => {
     expect((await readerOf(ui))?.files).toEqual({ kind: 'absent' });
     expect(picturesDocumentOf(profile)).toBeNull();
 
+    // With the language's files fetched in the other window, the popup names the reader.
+    await download(ui, 'ja');
+    await loadPictures(app, privateUi, `${picturesPage('own', run)}&window=private&language=1`);
+    const languageHere = await showPopup(privateUi);
+    await expect(languageHere).toContainText(
+      'Pictures in Japanese cannot be read here: the picture reader is not on this computer. A private window downloads nothing.',
+    );
+    await expect(languageHere.getByRole('button', { name: /pictures/ })).toHaveCount(0);
+    await closePopup(privateUi);
+
     // Fetched in the other window, the files are there for this one too.
-    await downloadJapanese(ui);
+    await downloadReader(ui);
     const again = await loadPictures(
       app,
       privateUi,
@@ -1141,13 +1170,16 @@ test.describe('picture translation', () => {
       run,
     }) => {
       await loadPictures(app, ui, picturesPage('own', run));
-      await pressInPopup(ui, DOWNLOAD_AND_TRANSLATE);
+      await pressInPopup(ui, DOWNLOAD_BOTH);
       await expect
         .poll(() => picturesOf(ui), FETCH)
-        .toMatchObject({ phase: 'failed', from: 'ja', problem: 'files' });
+        .toMatchObject({ phase: 'failed', from: 'ja', problem: 'files', part: 'language' });
       const popup = await showPopup(ui);
       await expect(
-        popup.getByText('Japanese could not be downloaded.', { exact: true }),
+        popup.getByText(
+          'Japanese could not be downloaded. The files that arrived were not the right ones, so they were deleted.',
+          { exact: true },
+        ),
       ).toBeVisible();
       await expect(popup).not.toContainText(
         'The picture reader for Japanese could not be downloaded.',
@@ -1166,12 +1198,14 @@ test.describe('picture translation', () => {
     test('is refused, and kept nowhere', async ({ app, ui, profile, run }) => {
       await download(ui, 'ja');
       await loadPictures(app, ui, picturesPage('own', run));
-      await pressInPopup(ui, DOWNLOAD_AND_TRANSLATE);
+      await pressInPopup(ui, DOWNLOAD_READER);
       await expect
         .poll(() => picturesOf(ui), FETCH)
-        .toMatchObject({ phase: 'failed', problem: 'files' });
+        .toMatchObject({ phase: 'failed', problem: 'files', part: 'reader' });
       const popup = await showPopup(ui);
-      await expect(popup).toContainText('The picture reader for Japanese could not be downloaded.');
+      await expect(popup).toContainText(
+        'The picture reader for Japanese could not be downloaded. The files that arrived were not the right ones, so they were deleted.',
+      );
       await expect(popup.getByRole('button', { name: 'Try pictures again' })).toBeVisible();
       await closePopup(ui);
       expect((await readerOf(ui))?.files).toEqual({ kind: 'failed', reason: 'mismatch' });
@@ -1188,10 +1222,13 @@ test.describe('picture translation', () => {
     test('shows its progress, and Cancel puts the tab back as it was', async ({ app, ui, run }) => {
       await download(ui, 'ja');
       await loadPictures(app, ui, picturesPage('own', run));
-      await pressInPopup(ui, DOWNLOAD_AND_TRANSLATE);
+      await pressInPopup(ui, DOWNLOAD_READER);
       await untilPictures(ui, 'fetching');
+      expect((await picturesOf(ui)).part).toBe('reader');
       const popup = await showPopup(ui);
-      await expect(popup).toContainText('Downloading the picture reader for Japanese…');
+      await expect(
+        popup.getByText('Downloading the picture reader for Japanese…', { exact: true }),
+      ).toBeVisible();
       await expect(
         popup.getByRole('progressbar', { name: 'Downloading the picture reader for Japanese' }),
       ).toBeVisible();
@@ -1200,8 +1237,168 @@ test.describe('picture translation', () => {
       await untilPictures(ui, 'none');
       expect((await readerOf(ui))?.files.kind).toBe('absent');
       await expect(
-        (await showPopup(ui)).getByRole('button', { name: DOWNLOAD_AND_TRANSLATE }),
+        (await showPopup(ui)).getByRole('button', { name: DOWNLOAD_READER }),
       ).toBeVisible();
+    });
+  });
+
+  test('"Download Japanese and translate pictures" fetches only the language\'s files where the reader is here', async ({
+    app,
+    ui,
+    packRun,
+    readerRun,
+    run,
+  }) => {
+    await downloadReader(ui);
+    const asked = (await readerRequests(readerRun)).length;
+    const page = await loadPictures(app, ui, picturesPage('own', run));
+    const popup = await showPopup(ui);
+    await expect(popup.getByRole('button', { name: /pictures/ })).toHaveCount(1);
+    await popup.getByRole('button', { name: DOWNLOAD_LANGUAGE }).click();
+    await untilPictures(ui, 'done');
+    expect(await overlayTexts(page)).toEqual(OWN_READ);
+    expect(await packsAskedFor(packRun)).toEqual([
+      'ja-en.lex.zst',
+      'ja-en.model.zst',
+      'ja-en.vocab.zst',
+    ]);
+    // Nothing of the reader's is fetched again.
+    expect(await readerRequests(readerRun)).toHaveLength(asked);
+  });
+
+  test.describe('a language download that takes its time', () => {
+    test.use({ packs: 'slow' });
+
+    test('says the reader comes next, names the language on its bar, and Cancel stops before the reader', async ({
+      app,
+      ui,
+      readerRun,
+      run,
+    }) => {
+      await loadPictures(app, ui, picturesPage('own', run));
+      await pressInPopup(ui, DOWNLOAD_BOTH);
+      await untilPictures(ui, 'fetching');
+      expect((await picturesOf(ui)).part).toBe('language');
+      const popup = await showPopup(ui);
+      await expect(
+        popup.getByText('Downloading Japanese… The picture reader for Japanese comes next.', {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(popup.getByRole('progressbar', { name: 'Downloading Japanese' })).toBeVisible();
+
+      await popup.getByRole('button', { name: 'Cancel download' }).click();
+      await untilPictures(ui, 'none');
+      expect((await readerOf(ui))?.files.kind).toBe('absent');
+      expect(await readerRequests(readerRun)).toEqual([]);
+      await expect(
+        (await showPopup(ui)).getByRole('button', { name: DOWNLOAD_BOTH }),
+      ).toBeVisible();
+    });
+  });
+
+  test.describe('language files the server refuses', () => {
+    test.use({ packs: 'refused' });
+
+    test("are asked for once each, under Oriel's own name, and the popup says why within seconds", async ({
+      app,
+      ui,
+      packRun,
+      readerRun,
+      run,
+    }) => {
+      await loadPictures(app, ui, picturesPage('own', run));
+      const started = Date.now();
+      await pressInPopup(ui, DOWNLOAD_BOTH);
+      await expect
+        .poll(() => picturesOf(ui), { timeout: REFUSED_WITHIN_MS })
+        .toMatchObject({ phase: 'failed', from: 'ja', problem: 'files', part: 'language' });
+      const popup = await showPopup(ui);
+      await expect(
+        popup.getByText('Japanese could not be downloaded. The server would not give the files.', {
+          exact: true,
+        }),
+      ).toBeVisible({ timeout: REFUSED_WITHIN_MS });
+      expect(Date.now() - started).toBeLessThan(REFUSED_WITHIN_MS);
+      await expect(popup.getByRole('button', { name: 'Try pictures again' })).toBeVisible();
+
+      const requests = await packRequests(packRun);
+      expect(requests.length).toBeGreaterThan(0);
+      expect(askedTwice(requests)).toEqual([]);
+      for (const request of requests) {
+        expect(request.userAgent, request.path).toMatch(ORIEL_NAME);
+      }
+      // The reader comes after the language, and is never asked for.
+      expect(await readerRequests(readerRun)).toEqual([]);
+      expect((await readerOf(ui))?.files.kind).toBe('absent');
+    });
+  });
+
+  test.describe("a reader's files the server refuses", () => {
+    test.use({ readers: 'refused' });
+
+    test("are asked for once each, under Chrome's name, and the popup names the reader and why", async ({
+      app,
+      ui,
+      readerRun,
+      run,
+    }) => {
+      await download(ui, 'ja');
+      await loadPictures(app, ui, picturesPage('own', run));
+      const started = Date.now();
+      await pressInPopup(ui, DOWNLOAD_READER);
+      await expect
+        .poll(() => picturesOf(ui), { timeout: REFUSED_WITHIN_MS })
+        .toMatchObject({ phase: 'failed', from: 'ja', problem: 'files', part: 'reader' });
+      const popup = await showPopup(ui);
+      await expect(
+        popup.getByText(
+          'The picture reader for Japanese could not be downloaded. The server would not give the files.',
+          { exact: true },
+        ),
+      ).toBeVisible({ timeout: REFUSED_WITHIN_MS });
+      expect(Date.now() - started).toBeLessThan(REFUSED_WITHIN_MS);
+      expect((await readerOf(ui))?.files).toEqual({ kind: 'failed', reason: 'refused' });
+
+      const requests = await readerRequests(readerRun);
+      expect(requests.length).toBeGreaterThan(0);
+      expect(askedTwice(requests)).toEqual([]);
+      for (const request of requests) {
+        expect(asChrome(request.userAgent), `${request.path}: ${request.userAgent}`).toBe(true);
+      }
+
+      const section = await translationSettings(ui);
+      await expect(readerRow(section, 'Japanese')).toContainText(
+        'The server would not give the files.',
+      );
+    });
+  });
+
+  test.describe("a server that answers only Oriel's own name, as Mozilla's does", () => {
+    test.use({ packs: 'mozilla' });
+
+    test("gives the language's files, and the reader is fetched as Chrome", async ({
+      app,
+      ui,
+      packRun,
+      readerRun,
+      run,
+    }) => {
+      const page = await loadPictures(app, ui, picturesPage('own', run));
+      await pressInPopup(ui, DOWNLOAD_BOTH);
+      await untilPictures(ui, 'done');
+      expect(await overlayTexts(page)).toEqual(OWN_READ);
+      expect(await packsAskedFor(packRun)).toEqual([
+        'ja-en.lex.zst',
+        'ja-en.model.zst',
+        'ja-en.vocab.zst',
+      ]);
+      expect(
+        (await packRequests(packRun)).every((each) => ORIEL_NAME.test(each.userAgent ?? '')),
+      ).toBe(true);
+      expect((await readerRequests(readerRun)).every((each) => asChrome(each.userAgent))).toBe(
+        true,
+      );
     });
   });
 });
