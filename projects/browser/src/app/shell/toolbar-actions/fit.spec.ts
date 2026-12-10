@@ -7,9 +7,10 @@ const NONE: ActionsWanted = {
   translate: false,
   star: false,
   downloads: false,
+  extensions: false,
   private: false,
 };
-const UNPINNED = { zoom: false, translate: false, downloads: false };
+const UNPINNED = { zoom: false, translate: false, downloads: false, extensions: false };
 
 /**
  * What the address bar and the actions share in the narrowest window, 480px wide: the rest goes to the three
@@ -31,6 +32,7 @@ describe('fitActions', () => {
       zoom: true,
       translate: true,
       downloads: true,
+      extensions: false,
       privateWord: true,
     });
   });
@@ -40,6 +42,7 @@ describe('fitActions', () => {
       zoom: false,
       translate: false,
       downloads: false,
+      extensions: false,
       privateWord: false,
     });
   });
@@ -50,6 +53,7 @@ describe('fitActions', () => {
       zoom: true,
       translate: false,
       downloads: true,
+      extensions: false,
       privateWord: false,
     });
   });
@@ -60,6 +64,7 @@ describe('fitActions', () => {
       zoom: false,
       translate: false,
       downloads: true,
+      extensions: false,
       privateWord: false,
     });
     expect(fitActions(wanted, NARROW + 60, UNPINNED).privateWord).toBe(true);
@@ -71,6 +76,7 @@ describe('fitActions', () => {
       zoom: true,
       translate: false,
       downloads: false,
+      extensions: false,
       privateWord: false,
     });
     const full = { ...crowded, question: true };
@@ -78,22 +84,39 @@ describe('fitActions', () => {
       zoom: false,
       translate: false,
       downloads: false,
+      extensions: false,
       privateWord: false,
     });
   });
 
   it('keeps an action whose popup is open, and lets the other one make room', () => {
     const full = { ...NONE, question: true, popups: true, zoom: true, star: true, downloads: true };
-    expect(fitActions(full, NARROW, { zoom: false, translate: false, downloads: true })).toEqual({
+    expect(
+      fitActions(full, NARROW, {
+        zoom: false,
+        translate: false,
+        downloads: true,
+        extensions: false,
+      }),
+    ).toEqual({
       zoom: false,
       translate: false,
       downloads: true,
+      extensions: false,
       privateWord: false,
     });
-    expect(fitActions(full, NARROW, { zoom: true, translate: false, downloads: false })).toEqual({
+    expect(
+      fitActions(full, NARROW, {
+        zoom: true,
+        translate: false,
+        downloads: false,
+        extensions: false,
+      }),
+    ).toEqual({
       zoom: true,
       translate: false,
       downloads: false,
+      extensions: false,
       privateWord: false,
     });
   });
@@ -111,6 +134,7 @@ describe('fitActions', () => {
       zoom: false,
       translate: true,
       downloads: false,
+      extensions: false,
       privateWord: false,
     });
     const full = { ...crowded, question: true };
@@ -118,8 +142,75 @@ describe('fitActions', () => {
       zoom: false,
       translate: false,
       downloads: false,
+      extensions: false,
       privateWord: false,
     });
     expect(fitActions(full, NARROW, { ...UNPINNED, translate: true }).translate).toBe(true);
+  });
+
+  it('counts the Extensions button, and shows it while the room is not known', () => {
+    const wanted = { ...NONE, zoom: true, star: true, downloads: true, extensions: true };
+    expect(fitActions(wanted, null, UNPINNED).extensions).toBe(true);
+    // The zoom, the star and the downloads fit in the narrowest window; with the Extensions button they do not.
+    expect(fitActions(wanted, NARROW, UNPINNED)).toEqual({
+      zoom: true,
+      translate: false,
+      downloads: false,
+      extensions: true,
+      privateWord: false,
+    });
+  });
+
+  it('drops the Extensions button after the zoom button and before the Translate button', () => {
+    const crowded = {
+      ...NONE,
+      zoom: true,
+      translate: true,
+      star: true,
+      downloads: true,
+      extensions: true,
+    };
+    expect(fitActions(crowded, NARROW, UNPINNED)).toEqual({
+      zoom: false,
+      translate: true,
+      downloads: false,
+      extensions: true,
+      privateWord: false,
+    });
+    const fuller = { ...crowded, popups: true };
+    expect(fitActions(fuller, NARROW, UNPINNED)).toEqual({
+      zoom: false,
+      translate: true,
+      downloads: false,
+      extensions: false,
+      privateWord: false,
+    });
+    const full = { ...fuller, question: true };
+    expect(fitActions(full, NARROW, UNPINNED)).toEqual({
+      zoom: false,
+      translate: false,
+      downloads: false,
+      extensions: false,
+      privateWord: false,
+    });
+  });
+
+  it('keeps the Extensions button while its popup is open, and lets the Translate button make room', () => {
+    const fuller = {
+      ...NONE,
+      popups: true,
+      zoom: true,
+      translate: true,
+      star: true,
+      downloads: true,
+      extensions: true,
+    };
+    expect(fitActions(fuller, NARROW, { ...UNPINNED, extensions: true })).toEqual({
+      zoom: false,
+      translate: false,
+      downloads: false,
+      extensions: true,
+      privateWord: false,
+    });
   });
 });

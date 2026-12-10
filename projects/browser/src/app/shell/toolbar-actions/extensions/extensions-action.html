@@ -1,0 +1,122 @@
+<span class="extensions">
+  <button
+    matIconButton
+    type="button"
+    cdkOverlayOrigin
+    #origin="cdkOverlayOrigin"
+    aria-haspopup="dialog"
+    [oriToolbarAction]="rows().name"
+    [tooltipPosition]="side()"
+    [attr.aria-expanded]="open()"
+    (click)="show()"
+  >
+    <mat-icon svgIcon="ori:extension" aria-hidden="true" />
+  </button>
+  <!--
+    "In use": a dot beside the button, not inside it, hidden from assistive technology because the button's name
+    says the same. Its shape is the cue, and forced colours draw it too.
+  -->
+  @if (rows().inUse) {
+    <span class="extensions__mark" aria-hidden="true"></span>
+  }
+</span>
+<ng-template
+  [cdkConnectedOverlay]="popup"
+  [cdkConnectedOverlayOrigin]="origin"
+  [cdkConnectedOverlayOpen]="open()"
+  (backdropClick)="open.set(false)"
+  (detach)="closed()"
+>
+  <!--
+    A row's button that goes takes focus to its section's heading; a section that goes, to the next section's
+    heading, else to "Manage extensions" (`ListFocus`).
+  -->
+  <ori-toolbar-popup
+    [labelledBy]="titleId"
+    [oriListFocus]="after()"
+    listControl="h3"
+    listName="h3"
+    [listOtherwise]="manageButton()?.nativeElement"
+  >
+    <h2 class="extensions__title" [id]="titleId">Extensions</h2>
+    <div class="extensions__sections">
+      @for (section of sections(); track section.id) {
+        @let heading = headingId($index);
+        <section
+          class="extensions__section"
+          [attr.data-ori-entry]="section.id"
+          [attr.aria-labelledby]="heading"
+        >
+          <!-- Oriel's words, as a heading: nothing in the view below can pass for them. -->
+          <div class="extensions__heading">
+            <h3 class="extensions__name" tabindex="-1" [id]="heading">{{ section.name }}</h3>
+            @if (section.badge; as badge) {
+              <span class="extensions__badge">{{ badge }}</span>
+            }
+          </div>
+          @if (section.view; as view) {
+            <ori-action-view
+              class="extensions__view"
+              [view]="view"
+              [labelledBy]="heading"
+              (pressed)="command(section, $event)"
+            />
+          }
+          <div class="extensions__control">
+            @if (section.stopped) {
+              <p class="extensions__row">{{ words.stopped(section.name) }}</p>
+              @if (section.canContinue) {
+                <div class="extensions__buttons">
+                  <button
+                    matButton
+                    type="button"
+                    [attr.aria-describedby]="heading"
+                    (click)="allowAgain(section)"
+                  >
+                    {{ words.continue(section.name) }}
+                  </button>
+                </div>
+              }
+            } @else {
+              @if (section.handOver) {
+                <div class="extensions__buttons">
+                  <button
+                    matButton
+                    type="button"
+                    [attr.aria-describedby]="heading"
+                    (click)="handOver(section)"
+                  >
+                    {{ words.handOver(section.name) }}
+                  </button>
+                </div>
+              }
+              @if (section.using > 0) {
+                <p class="extensions__row">{{ words.using(section.name, section.using) }}</p>
+              }
+              @if (section.window) {
+                <p class="extensions__row">{{ words.window(section.name) }}</p>
+              }
+              @if (section.using > 0 || section.window) {
+                <div class="extensions__buttons">
+                  <button
+                    matButton
+                    type="button"
+                    [attr.aria-describedby]="heading"
+                    (click)="stop(section)"
+                  >
+                    Stop
+                  </button>
+                </div>
+              }
+            }
+          </div>
+        </section>
+      }
+    </div>
+    <div class="extensions__footer">
+      <button #manageExtensions matButton type="button" (click)="manage()">
+        Manage extensions
+      </button>
+    </div>
+  </ori-toolbar-popup>
+</ng-template>

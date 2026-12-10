@@ -1,6 +1,9 @@
 import { LiveAnnouncer } from '@angular/cdk/a11y';
 import { TestBed } from '@angular/core/testing';
 import {
+  commandSpec,
+  type ControlState,
+  NO_CONTROL,
   NO_PICTURES,
   NO_TRANSLATION,
   type TabPictures,
@@ -107,6 +110,7 @@ describe('OrielMenu', () => {
       'Translate page…',
       'Show original',
       'Clear browsing data',
+      'Extensions',
       'Settings',
     ]);
     expect(document.querySelectorAll('.cdk-overlay-container mat-divider')).toHaveLength(4);
@@ -117,8 +121,8 @@ describe('OrielMenu', () => {
     expect(hint?.textContent?.trim()).toBe('Ctrl+T');
     expect(hint?.getAttribute('aria-hidden')).toBe('true');
     expect(item('Settings').querySelector('kbd')?.textContent?.trim()).toBe('Ctrl+,');
-    // The two rows of translation have no shortcut: they neither announce nor show one.
-    const keyless = ['Translate page…', 'Show original'];
+    // The two rows of translation and the Extensions page have no shortcut: they neither announce nor show one.
+    const keyless = ['Translate page…', 'Show original', 'Extensions'];
     for (const each of items()) {
       const name = nameOf(each) ?? '';
       if (keyless.includes(name)) {
@@ -312,5 +316,63 @@ describe('OrielMenu', () => {
     await settle(fixture);
     expect(overlay('[role="menu"]')).toBeNull();
     expect(document.activeElement).toBe(action(fixture, 'Oriel menu'));
+  });
+
+  it('opens the Extensions page, between "Clear browsing data" and Settings', async () => {
+    const { fixture } = await openMenu();
+    const names = items().map(nameOf);
+    expect(names.indexOf('Extensions')).toBe(names.indexOf('Clear browsing data') + 1);
+    expect(names.indexOf('Settings')).toBe(names.indexOf('Extensions') + 1);
+    expect(item('Extensions').querySelector('mat-icon')?.getAttribute('data-mat-icon-name')).toBe(
+      'extension',
+    );
+
+    item('Extensions').click();
+    await settle(fixture);
+    expect(callsTo('command:run')).toEqual([{ id: 'open.extensions' }]);
+  });
+
+  it('heads the menu with "Stop extensions\' control" only while something of the window is under control', async () => {
+    const fixture = await renderActions();
+    const bridge = mockBridge();
+    const holder = { extensionId: 'claude', name: 'Claude' };
+    const control = async (patch: Partial<ControlState>): Promise<void> => {
+      bridge.set('window', { ...bridge.slice('window'), control: { ...NO_CONTROL, ...patch } });
+      await settle(fixture);
+    };
+    const opened = async (): Promise<string[]> => {
+      action(fixture, 'Oriel menu').click();
+      await settle(fixture);
+      const names = items().map((each) => nameOf(each) ?? '');
+      pressEscape();
+      await settle(fixture);
+      return names;
+    };
+    const stop = commandSpec('control.stop').label;
+
+    expect(await opened()).not.toContain(stop);
+    // A stopped extension holds nothing: there is nothing to stop.
+    await control({ stopped: [holder] });
+    expect(await opened()).not.toContain(stop);
+
+    await control({ window: holder });
+    expect((await opened())[0]).toBe(stop);
+
+    await control({ tabs: { 'mock-1': { holder, how: 'handed', acting: true } } });
+    action(fixture, 'Oriel menu').click();
+    await settle(fixture);
+    const row = items()[0];
+    expect(row && nameOf(row)).toBe(stop);
+    expect(row?.querySelector('mat-icon')?.getAttribute('data-mat-icon-name')).toBe('close');
+    expect(row?.getAttribute('aria-keyshortcuts')).toBe('Shift+Escape');
+    expect(row?.querySelector('kbd.ori-menu-shortcut')?.getAttribute('aria-hidden')).toBe('true');
+    expect(row?.getAttribute('aria-disabled')).not.toBe('true');
+    // A group of its own: a divider follows it.
+    expect(row?.nextElementSibling?.tagName).toBe('MAT-DIVIDER');
+
+    row?.click();
+    await settle(fixture);
+    expect(callsTo('command:run')).toEqual([{ id: 'control.stop' }]);
+    expect(overlay('[role="menu"]')).toBeNull();
   });
 });
