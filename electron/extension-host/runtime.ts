@@ -2,8 +2,9 @@
  * `runtime.js`: Oriel's module script that starts an extension's worker. It builds `oriel` from the API table,
  * freezes it, sets it on `self`, imports `./ext/<background>`, and says `ready` (plan A.4).
  *
- * The worker's realm is the extension's: it can change anything in it, so nothing here is a defence. The host's
- * page and main check every message. The runtime only makes the API pleasant and correct for an extension that
+ * The worker's realm is the extension's: it can change anything in it, so nothing here is a defence, but for one
+ * thing done before the extension's script runs (`takeStores`): the stores that would keep what the script writes
+ * in Oriel's main process are taken from the realm, getters and all. The host's page and main check every message. The runtime only makes the API pleasant and correct for an extension that
  * behaves: numbered calls that settle promises, listeners that are counted as done, and arguments that are plain
  * JSON before they are posted, so that `postMessage` never throws on a function or a cycle.
  */
@@ -22,6 +23,50 @@ const FILE_NAME = /^[a-z0-9][a-z0-9_-]{0,58}\.js$/;
 /** The worker's global object, as the runtime uses it. */
 export interface RuntimeSelf {
   readonly location: { readonly href: string };
+}
+
+/**
+ * The worker's stores, taken from its global object before the extension's script runs. The host's session keeps
+ * them in memory, in Oriel's main process, with a quota of gigabytes: an extension without the `storage`
+ * permission (part C) would keep data for the run, and one that writes without end would grow main itself.
+ * `BroadcastChannel` goes too: an extension's worker talks to main's port alone.
+ */
+export const SCOPE_STORES = ['indexedDB', 'caches', 'BroadcastChannel'] as const;
+/** The same, on the worker's `navigator`: the storage manager (with the origin's private file system) and buckets. */
+export const NAVIGATOR_STORES = ['storage', 'storageBuckets'] as const;
+
+/**
+ * Takes each name from `target` and from every object of its prototype chain: each place that holds the name, an
+ * accessor or a value, is made `undefined`, read only and not configurable, and so is `target`'s own. The original
+ * getter is kept nowhere, so a script that runs later in the realm cannot call it back. Throws when a place cannot
+ * be changed: the runtime then starts no script.
+ */
+export function takeAway(target: object, names: readonly string[]): void {
+  const gone: PropertyDescriptor = {
+    value: undefined,
+    writable: false,
+    enumerable: false,
+    configurable: false,
+  };
+  for (const name of names) {
+    for (let at: object | null = target; at !== null; at = Object.getPrototypeOf(at) as object | null) {
+      if (Object.hasOwn(at, name)) {
+        Object.defineProperty(at, name, gone);
+      }
+    }
+    if (!Object.hasOwn(target, name)) {
+      Object.defineProperty(target, name, gone);
+    }
+  }
+}
+
+/** Takes the worker's stores (`SCOPE_STORES`, `NAVIGATOR_STORES`) from `scope` and its `navigator`. */
+export function takeStores(scope: object): void {
+  takeAway(scope, SCOPE_STORES);
+  const navigator: unknown = (scope as { readonly navigator?: unknown }).navigator;
+  if (typeof navigator === 'object' && navigator !== null) {
+    takeAway(navigator, NAVIGATOR_STORES);
+  }
 }
 
 export interface RuntimeDeps {
@@ -177,6 +222,14 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
   }
 
   function start(extension: Readonly<Record<string, unknown>>): void {
+    try {
+      takeStores(deps.self);
+    } catch {
+      // A store that stays would outlive the script's restarts and grow main: no script starts beside it.
+      post({ type: 'failed', what: 'script' });
+      over = true;
+      return;
+    }
     const oriel = build(extension);
     Object.defineProperty(deps.self, 'oriel', {
       value: oriel,

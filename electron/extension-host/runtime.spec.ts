@@ -58,7 +58,7 @@ vi.mock('./json-value', () => ({
   },
 }));
 
-const { createRuntime } = await import('./runtime');
+const { createRuntime, takeAway } = await import('./runtime');
 
 const EXTENSION: HostStart = {
   id: 'sample',
@@ -423,5 +423,107 @@ describe('the worker’s wiring', () => {
     await vi.waitFor(() =>
       expect(booted.posted).toContainEqual({ type: 'failed', what: 'script' }),
     );
+  });
+});
+
+describe('the worker’s stores (final review, F3)', () => {
+  /** A worker's scope as Chromium makes one: the stores as accessors of the global and of its navigator's prototype. */
+  function scopeWithStores() {
+    const opened: string[] = [];
+    const navigatorProto = {};
+    for (const name of ['storage', 'storageBuckets']) {
+      Object.defineProperty(navigatorProto, name, {
+        get: () => (opened.push(name), { name }),
+        configurable: true,
+        enumerable: true,
+      });
+    }
+    const scopeProto = {};
+    Object.defineProperty(scopeProto, 'caches', {
+      get: () => (opened.push('caches'), {}),
+      configurable: true,
+      enumerable: true,
+    });
+    const scope = Object.create(scopeProto) as Record<string, unknown> & {
+      location: { href: string };
+      oriel?: unknown;
+    };
+    scope.location = { href: 'oriel://ext-host/runtime.js' };
+    Object.defineProperty(scope, 'indexedDB', {
+      get: () => (opened.push('indexedDB'), {}),
+      configurable: true,
+      enumerable: true,
+    });
+    Object.defineProperty(scope, 'BroadcastChannel', {
+      value: function BroadcastChannel() {},
+      writable: true,
+      configurable: true,
+    });
+    scope['navigator'] = Object.create(navigatorProto) as object;
+    return { scope, scopeProto, navigatorProto, opened };
+  }
+
+  it('are gone before the extension’s script is imported, and their getters with them', () => {
+    const { scope, scopeProto, navigatorProto, opened } = scopeWithStores();
+    const seen: unknown[] = [];
+    const runtime = createRuntime({
+      post: () => undefined,
+      importModule: () => {
+        // What the extension's script finds when it runs.
+        seen.push(scope['indexedDB'], scope['caches'], scope['BroadcastChannel']);
+        const navigator = scope['navigator'] as Record<string, unknown>;
+        seen.push(navigator['storage'], navigator['storageBuckets']);
+        return Promise.resolve();
+      },
+      self: scope,
+    });
+    runtime.heard({ type: 'start', extension: EXTENSION });
+    expect(seen).toEqual([undefined, undefined, undefined, undefined, undefined]);
+    expect(opened).toEqual([]);
+    // No getter is left on the chain to call back, and none can be put back.
+    for (const [at, name] of [
+      [scope, 'indexedDB'],
+      [scopeProto, 'caches'],
+      [navigatorProto, 'storage'],
+      [navigatorProto, 'storageBuckets'],
+    ] as const) {
+      expect(Object.getOwnPropertyDescriptor(at, name)).toEqual({
+        value: undefined,
+        writable: false,
+        enumerable: false,
+        configurable: false,
+      });
+    }
+    expect(() => Object.defineProperty(scope, 'caches', { get: () => ({}) })).toThrow(TypeError);
+    expect(() => delete scope['indexedDB']).toThrow(TypeError);
+  });
+
+  it('a store that cannot be taken starts no script, and says so', () => {
+    const { scope } = scopeWithStores();
+    Object.defineProperty(scope, 'BroadcastChannel', {
+      value: function BroadcastChannel() {},
+      configurable: false,
+      writable: false,
+    });
+    const posted: FromHost[] = [];
+    const imported: string[] = [];
+    const runtime = createRuntime({
+      post: (message) => posted.push(message),
+      importModule: (address) => (imported.push(address), Promise.resolve()),
+      self: scope,
+    });
+    runtime.heard({ type: 'start', extension: EXTENSION });
+    expect(imported).toEqual([]);
+    expect(posted).toEqual([{ type: 'failed', what: 'script' }]);
+    expect(scope.oriel).toBeUndefined();
+  });
+
+  it('takeAway names each place once, also where the name was nowhere', () => {
+    const target = {};
+    takeAway(target, ['indexedDB']);
+    expect(Object.getOwnPropertyDescriptor(target, 'indexedDB')).toMatchObject({
+      value: undefined,
+      configurable: false,
+    });
   });
 });
