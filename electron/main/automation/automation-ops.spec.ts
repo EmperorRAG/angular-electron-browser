@@ -5,7 +5,7 @@
  * kit and the timers (`automationRig`). Where a real module reads the protocol, the page answers through a small
  * model of it here (`modelPage`), in the protocol's own shapes.
  */
-import { COMMAND_IDS, commandKeys, type OrielPlatform } from '@oriel/contract';
+import { COMMAND_IDS, commandKeys, NO_CONTROL, type OrielPlatform } from '@oriel/contract';
 import { describe, expect, it } from 'vitest';
 import { AUTOMATION } from '../../extension-host/api-automation';
 import type { Answer } from '../../extension-host/ext-protocol';
@@ -487,6 +487,54 @@ describe('keys', () => {
     rig.window.state.activeTab = null;
     await rig.call('keys', { target: WINDOW, chords: ['a'] });
     expect(rig.window.ui.inputs.at(-1)?.kind).toBe('keyUp');
+  });
+});
+
+describe('a document a caller’s script ran in (final review, F1)', () => {
+  it('stays under control after the tab is taken back, until the tab leaves it', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    door.protocol.answers.set('Runtime.evaluate', { result: { type: 'number', value: 1 } });
+    // The script may leave a timer behind that waits for the tab to be the person's.
+    value(await rig.call('evaluate', { tab: 't1', code: 'setInterval(() => {}, 1000)', timeoutMs: 500 }));
+    rig.automation.takeBack('t1');
+    await rig.clock.advance(0);
+    expect(rig.automation.control('w1')).toEqual(NO_CONTROL);
+    // No band, yet a kept permission is not used, a download is refused, the whole screen is given back.
+    expect(rig.automation.controlled('t1')).toBe(true);
+    expect(rig.automation.scriptedBy('t1')).toBe('Name of claude');
+    expect(rig.automation.pageFullscreen('t1')).toBe(true);
+    // A new document holds nothing of the script's: the tab is wholly the person's.
+    door.moveDocument(`${SITE}/next`);
+    expect(rig.automation.controlled('t1')).toBe(false);
+    expect(rig.automation.scriptedBy('t1')).toBeNull();
+    expect(rig.automation.pageFullscreen('t1')).toBe(false);
+  });
+
+  it('stays under control after Stop, and after the extension releases the tab itself', async () => {
+    const rig = rigged();
+    const first = await handed(rig, 't1');
+    const second = await handed(rig, 't2');
+    for (const door of [first, second]) {
+      door.protocol.answers.set('Runtime.evaluate', { result: { type: 'number', value: 1 } });
+    }
+    value(await rig.call('evaluate', { tab: 't1', code: '1', timeoutMs: 500 }));
+    value(await rig.call('evaluate', { tab: 't2', code: '1', timeoutMs: 500 }));
+    value(await rig.call('release', { tab: 't2' }));
+    expect(rig.automation.controlled('t2')).toBe(true);
+    rig.automation.stop('claude');
+    await rig.clock.advance(0);
+    expect(rig.automation.controlled('t1')).toBe(true);
+    expect(rig.automation.controlled('t2')).toBe(true);
+  });
+
+  it('a tab handed back without a script run in it is the person’s at once', async () => {
+    const rig = rigged();
+    await handed(rig);
+    rig.automation.takeBack('t1');
+    await rig.clock.advance(0);
+    expect(rig.automation.controlled('t1')).toBe(false);
+    expect(rig.automation.scriptedBy('t1')).toBeNull();
   });
 });
 

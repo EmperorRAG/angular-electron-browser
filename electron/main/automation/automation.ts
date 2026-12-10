@@ -66,8 +66,16 @@ export interface Automation {
   downloadRefused(tabId: string): void;
   /** True: the input now arriving is automation's. */
   agentInput(tabId: string): boolean;
-  /** An extension holds the tab, or controls the window that shows it. */
+  /**
+   * An extension holds the tab, or controls the window that shows it, or its script ran in the document the tab
+   * shows now (which stays under control after the tab is released, until the tab leaves that document).
+   */
   controlled(tabId: string): boolean;
+  /**
+   * The name of the extension whose script ran in the document the tab shows now, whether or not it still holds
+   * the tab; `null` otherwise.
+   */
+  scriptedBy(tabId: string): string | null;
   takesMenu(tabId: string): boolean;
   offerMenu(tabId: string, menu: OfferedMenu): void;
   call(extensionId: string, op: string, args: unknown, signal: AbortSignal): Promise<Answer>;
@@ -1165,6 +1173,10 @@ export function createAutomation(deps: AutomationDeps): Automation {
       return answerOf(failure(checked));
     }
     const { tab, win } = checked;
+    if (op === 'evaluate' && tab) {
+      // From here on what the script leaves in this document is the extension's, until the tab leaves it.
+      tab.scripted = { document: tab.door.document(), ext };
+    }
     callBegan(ext, tab, win, interfaceOp);
     try {
       // 10 and 11. The operation, raced against the caller, Stop and its deadline; the site after.
@@ -1183,11 +1195,21 @@ export function createAutomation(deps: AutomationDeps): Automation {
     if (!tab) {
       return false;
     }
-    if (tab.holder !== null) {
+    if (tab.holder !== null || scriptedBy(tab) !== null) {
       return true;
     }
     const win = windows.get(tab.door.windowId);
     return win !== undefined && win.controller !== null && win.door.activeTab() === tabId;
+  }
+
+  /**
+   * The extension whose script ran in the document the tab shows now, or `null`. That document is never the
+   * person's again: what the script left running (a timer, a listener) would use what the person allowed the
+   * site once the tab is released, by Stop, by `release` or by the extension's own housekeeping.
+   */
+  function scriptedBy(tab: TabEntry): string | null {
+    const scripted = tab.scripted;
+    return scripted !== null && scripted.document === tab.door.document() ? scripted.ext : null;
   }
 
   function newTab(door: TabDoor): TabEntry {
@@ -1220,6 +1242,7 @@ export function createAutomation(deps: AutomationDeps): Automation {
       refs: createRefTable({ ui: () => 0, page: () => door.document() }),
       names: new Map(),
       held: createHeld(),
+      scripted: null,
     };
     return entry;
   }
@@ -1388,6 +1411,11 @@ export function createAutomation(deps: AutomationDeps): Automation {
       return (tabs.get(tabId)?.inputDepth ?? 0) > 0;
     },
     controlled,
+    scriptedBy(tabId) {
+      const tab = tabs.get(tabId);
+      const ext = tab ? scriptedBy(tab) : null;
+      return ext === null ? null : extensions.name(ext);
+    },
     takesMenu(tabId) {
       const tab = tabs.get(tabId);
       if (!tab || timers.now() >= tab.takesMenuUntil) {

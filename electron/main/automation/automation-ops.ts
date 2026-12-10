@@ -252,6 +252,12 @@ export interface TabEntry {
   readonly refs: RefTable;
   readonly names: Map<number, string>;
   readonly held: Held;
+  /**
+   * The document a caller's script last ran in (`evaluate`), and whose script it was. What that script left
+   * running stays the extension's while the document lasts, whoever holds the tab: the document stays under
+   * control (no kept permission, no download, no whole screen) until the tab has left it.
+   */
+  scripted: { readonly document: number; readonly ext: string } | null;
 }
 
 /** One normal window, as the service keeps it. */
