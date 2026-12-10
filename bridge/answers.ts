@@ -85,6 +85,8 @@ export const SAY = {
     `The bridge could not read Oriel's endpoint.json in ${profile}. Check that the folder is yours, then call again.`,
   socketNotYours:
     'The socket Oriel names is not in a folder of yours, so the bridge does not use it. Quit Oriel and start it again.',
+  pipeNotOriels:
+    'The pipe Oriel names is not one that Oriel makes, so the bridge does not use it. Quit Oriel and start it again.',
   dead: 'Oriel is not running (its last run did not quit cleanly). Start it again.',
   agentFolder: (folder: string) =>
     `The bridge's own folder ${folder} is not a private folder of yours, so the bridge does not use it. Remove it, then call again.`,

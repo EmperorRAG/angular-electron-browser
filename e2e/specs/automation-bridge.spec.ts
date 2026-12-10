@@ -53,8 +53,13 @@ async function ownTmp(): Promise<{
   return { folder, env: { TMPDIR: folder, TEMP: folder, TMP: folder } };
 }
 
+/**
+ * Removes a bridge's temporary folder, which holds the profile of the Oriel it launched. On Windows `quit` ends that
+ * Oriel by `TerminateProcess`, and its helper processes (GPU, network, renderers) let go of the profile's files only
+ * as they notice: Windows refuses to delete a file one of them still holds, so the removal waits longer for them.
+ */
 const removeQuietly = (folder: string): Promise<void> =>
-  rm(folder, { recursive: true, force: true, maxRetries: 5 });
+  rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 
 /** Whether a process answers `kill(pid, 0)`. */
 function alive(pid: number): boolean {

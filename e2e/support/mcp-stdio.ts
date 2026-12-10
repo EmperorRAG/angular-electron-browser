@@ -6,9 +6,10 @@ const ROOT = path.resolve(__dirname, '../..');
 
 /**
  * The variables of the test's own environment that a bridge it starts is given: what a program needs to run on
- * each system, and nothing of Oriel's (`ORIEL_*`), so that what the test names is all the bridge is told. On Linux
- * that is also where the display is, which the bridge hands on to the Oriel it launches (`PASSED_ON_LINUX_DISPLAY`
- * in `bridge/launch.ts`).
+ * each system, and nothing of Oriel's (`ORIEL_*`), so that what the test names is all the bridge is told. On Windows
+ * that is every variable the bridge hands on there (`PASSED_ON_WINDOWS` in `bridge/launch.ts`), so that the Oriel a
+ * test launches through the bridge is given what a client's would be; on Linux also where the display is, which the
+ * bridge hands on to the Oriel it launches (`PASSED_ON_LINUX_DISPLAY`).
  */
 const BASE = [
   'PATH',
@@ -19,6 +20,7 @@ const BASE = [
   'TEMP',
   'TMP',
   'APPDATA',
+  'LOCALAPPDATA',
   ...(process.platform === 'linux'
     ? ['DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']
     : []),

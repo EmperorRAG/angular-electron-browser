@@ -385,7 +385,7 @@ export function nodeLauncher(repo: string, rendezvous: Rendezvousing): LaunchDep
         env: options.env,
         detached: true,
         stdio: ['ignore', options.log, options.log],
-        windowsHide: true,
+        windowsHide: options.windowsHide,
       }),
     alive: isAlive,
     kill: (pid, signal) => {
