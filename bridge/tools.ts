@@ -2,8 +2,9 @@
  * The bridge's tools (plan A.10): one list for the MCP server and the command line. Sixteen are the Claude
  * extension's, relayed to Oriel as they are; `oriel_status`, `oriel_launch` and `oriel_quit` the bridge answers
  * itself. Each input is a strict zod object: a key not in the tool's row is refused, and the rules between keys
- * (exactly one of `tabId` and `windowId`, what each `computer` action needs) are refinements of the same schema,
- * which the MCP SDK runs as it validates a call. The Claude extension checks the same arguments again.
+ * (exactly one of `tabId` and `windowId`, what each `computer` action needs) are refinements of the same schema.
+ * Each tool's run parses its arguments with it (the MCP SDK lists the schema and leaves the refusal to the run, whose
+ * words say what to do next: `listedOnly` in `server.ts`). The Claude extension checks the same arguments again.
  */
 import * as z from 'zod';
 import type { Outcome } from './answers';
