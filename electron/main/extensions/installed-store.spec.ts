@@ -195,6 +195,23 @@ describe('add', () => {
     expect(namesIn(elsewhere)).toEqual([]);
   });
 
+  it('rejects a failure of the disk without a path in its message', async () => {
+    // A file where the folder of copies goes: Node's own error would name the path.
+    mkdirSync(path.dirname(folder), { recursive: true });
+    writeFileSync(folder, 'not a folder');
+
+    const error: unknown = await store.add(checkedOf('notes', { 'a.js': 'a();\n' })).then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).not.toContain(root);
+    expect(message).not.toContain('extensions');
+    expect(message).not.toMatch(/E[A-Z]{3,}/);
+  });
+
   it('rejects a copy that is not as its pins say, leaving no part and the old copy as it was', async () => {
     await store.add(checkedOf('notes', { 'a.js': 'old();\n' }));
     const before = contentOf(copy('notes'));
@@ -580,12 +597,56 @@ describe('readPins', () => {
     ['a hash that is no string', [manifestPin, { ...scriptPin, sha256: 1 }]],
   ];
 
-  it.each(refusals)('refuses %s', async (_, value) => {
+  it.each(refusals)('refuses %s', (_, value) => {
     expect(readPins(value)).toBeNull();
-    // `served` and `manifestOf` read the pins first, and answer null with them.
+  });
+
+  /**
+   * Pins of the very copy just added, each list breaking one rule of `readPins` and nothing else: the names, sizes
+   * and hashes are the copy's own, so no later check of `served` or `manifestOf` would refuse them, and only
+   * `readPins` can. The other rules cannot be broken that way (a wrong size, hash or name, or a count or total past
+   * the limits, is refused by the reading or the manifest's own names as well), and are held above, to `readPins`.
+   */
+  const brokenOnlyForReadPins = (
+    pins: readonly PinnedFile[],
+  ): readonly (readonly [string, unknown])[] => {
+    const [manifest, script] = pins;
+    if (manifest === undefined || script === undefined) {
+      throw new Error('The test copy has no script.');
+    }
+    return [
+      ['a key more', [manifest, { ...script, mode: 0o600 }]],
+      ['a symbol key', [manifest, { ...script, [Symbol('x')]: 1 }]],
+      [
+        'an object of another prototype',
+        [manifest, Object.assign(Object.create({ inherited: 1 }) as object, script)],
+      ],
+      [
+        'a getter',
+        [
+          manifest,
+          Object.defineProperty({ name: script.name, size: script.size }, 'sha256', {
+            get: () => script.sha256,
+            enumerable: true,
+          }),
+        ],
+      ],
+      ['a script named twice', [manifest, script, script]],
+      ['manifest.json twice', [manifest, manifest, script]],
+    ];
+  };
+
+  it('is what refuses pins that are the copy’s own but for one rule, in served and manifestOf', async () => {
     const checked = checkedOf('notes', { 'background.js': 'export {};\n' });
     await store.add(checked);
-    expect(await store.served('notes', value as readonly PinnedFile[])).toBeNull();
-    expect(store.manifestOf('notes', value as readonly PinnedFile[])).toBeNull();
+    // The copy's own pins serve it: what refuses below is the rule broken, nothing else.
+    expect(await store.served('notes', checked.pins)).not.toBeNull();
+    expect(store.manifestOf('notes', checked.pins)).not.toBeNull();
+
+    for (const [rule, value] of brokenOnlyForReadPins(checked.pins)) {
+      expect(readPins(value), rule).toBeNull();
+      expect(await store.served('notes', value as readonly PinnedFile[]), rule).toBeNull();
+      expect(store.manifestOf('notes', value as readonly PinnedFile[]), rule).toBeNull();
+    }
   });
 });

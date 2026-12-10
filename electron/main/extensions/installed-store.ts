@@ -12,6 +12,11 @@
  * copies is refused when it is one, a link at a copy's name is removed as a link, and every file is opened without
  * following one. The pins come from a document that can be changed while Oriel is closed, so they are read as a
  * stranger's every time (`readPins`).
+ *
+ * The store does not serialise its own calls: two `add`s of one id at once could each set the other's copy aside,
+ * and a `sweep` during an `add` removes its part or set-aside folder. Its caller runs `add`, `remove` and `sweep`
+ * one at a time (or sweeps only as Oriel starts, before any load). A rejection of `add` carries a fixed message of
+ * its own, never Node's error, so no path of Oriel's folder goes on with it.
  */
 import { randomBytes } from 'node:crypto';
 import {
@@ -414,7 +419,8 @@ export function createInstalledStore(deps: InstalledStoreDeps): InstalledStore {
   }
 
   async function removeCopy(id: string): Promise<boolean> {
-    // Nothing is deleted through a folder of copies that is a link: add never wrote through one.
+    // Nothing is deleted through a folder of copies that is a link. `add` never writes through one, so nothing behind
+    // it is a copy of Oriel's, and nothing of Oriel's is left: `true`. (The next sweep does nothing there either.)
     if (!isFolderOfItsOwn(entryAt(root))) {
       return true;
     }
@@ -436,7 +442,10 @@ export function createInstalledStore(deps: InstalledStoreDeps): InstalledStore {
     add(checked) {
       const id = checked.manifest.id;
       mustBeId(id);
-      return addChecked(id, checked);
+      return addChecked(id, checked).catch(() => {
+        // Node's errors name paths of Oriel's folder: none goes on with the rejection.
+        throw new Error('The copy of the extension could not be written.');
+      });
     },
 
     served,
