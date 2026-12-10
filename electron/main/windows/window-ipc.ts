@@ -48,6 +48,14 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     }
   };
 
+  /** Runs a request about extensions, which a private window refuses: it changes no extension. */
+  const notPrivate = <T>(channel: string, run: () => T): T => {
+    if (profile.private) {
+      throw new Error(`${channel}: refused, a private window changes no extension`);
+    }
+    return run();
+  };
+
   return {
     'state:get': deps.snapshot,
     'ui:ready': deps.onUiReady,
@@ -208,13 +216,19 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
 
     'command:run': ({ id }) => deps.runCommand(id),
 
-    // Every grant is a question in a box of the system's, which the service puts through `ask`.
-    'extensions:enable': ({ id, on }) => services.extensions.enable(id, on, deps.ask),
+    // Every grant is a question in a box of the system's, which the service puts through `ask`. Extensions never
+    // see a private window, and none is changed from one. Whether an extension controls this window is checked
+    // before a handler runs (`registerInvokeHandlers`).
+    'extensions:enable': ({ id, on }) =>
+      notPrivate('extensions:enable', () => services.extensions.enable(id, on, deps.ask)),
     'extensions:switch': ({ id, name, on }) =>
-      services.extensions.setSwitch(id, name, on, deps.ask),
-    'extensions:forget-sites': ({ id }) => services.extensions.forgetSites(id),
-    'extensions:restart': ({ id }) => services.extensions.restart(id),
-    'extensions:command': ({ id, command }) => services.extensions.command(id, command),
+      notPrivate('extensions:switch', () => services.extensions.setSwitch(id, name, on, deps.ask)),
+    'extensions:forget-sites': ({ id }) =>
+      notPrivate('extensions:forget-sites', () => services.extensions.forgetSites(id)),
+    'extensions:restart': ({ id }) =>
+      notPrivate('extensions:restart', () => services.extensions.restart(id)),
+    'extensions:command': ({ id, command }) =>
+      notPrivate('extensions:command', () => services.extensions.command(id, command)),
 
     'control:stop': (request) => services.automation.stop(request?.extensionId),
     // A window hands over and takes back its own tabs, and no others.

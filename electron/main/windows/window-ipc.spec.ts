@@ -34,7 +34,16 @@ function setUp({ isPrivate = false, writable = true } = {}) {
     tabs: { has: (tabId: string) => tabId === OWN_TAB },
     profile: { private: isPrivate },
   };
+  const extensions = {
+    enable: vi.fn(() => Promise.resolve('done')),
+    setSwitch: vi.fn(() => Promise.resolve('cancelled')),
+    forgetSites: vi.fn(),
+    restart: vi.fn(),
+    command: vi.fn(),
+  };
+  const ask = vi.fn();
   const services = {
+    extensions,
     bookmarks: {},
     settings: {},
     translation,
@@ -49,12 +58,12 @@ function setUp({ isPrivate = false, writable = true } = {}) {
     runCommand: vi.fn(),
     confirmOpen: vi.fn(),
     addAsk: { pick: vi.fn(), confirm: vi.fn() },
-    ask: vi.fn(),
+    ask,
     onDrawn: vi.fn(),
     onOverlay: vi.fn(),
     onUiReady: vi.fn(),
   });
-  return { handlers, translation, pictures };
+  return { handlers, translation, pictures, extensions, ask };
 }
 
 describe('the requests about a tab’s translation', () => {
@@ -128,4 +137,52 @@ describe('the requests about the picture readers’ files', () => {
       expect(asked.remove).not.toHaveBeenCalled();
     }
   });
+});
+
+describe('the requests about extensions', () => {
+  it('turns an extension on or off with this window’s own question, and answers what the service answers', async () => {
+    const { handlers, extensions, ask } = setUp();
+    await expect(handlers['extensions:enable']({ id: 'claude', on: true })).resolves.toBe('done');
+    expect(extensions.enable).toHaveBeenCalledExactlyOnceWith('claude', true, ask);
+  });
+
+  it('turns a switch on or off with this window’s own question, and answers what the service answers', async () => {
+    const { handlers, extensions, ask } = setUp();
+    await expect(
+      handlers['extensions:switch']({ id: 'claude', name: 'interface', on: true }),
+    ).resolves.toBe('cancelled');
+    expect(extensions.setSwitch).toHaveBeenCalledExactlyOnceWith('claude', 'interface', true, ask);
+  });
+
+  it('forgets the sites, starts again and runs a command through the service', () => {
+    const { handlers, extensions } = setUp();
+    void handlers['extensions:forget-sites']({ id: 'claude' });
+    void handlers['extensions:restart']({ id: 'claude' });
+    void handlers['extensions:command']({ id: 'claude', command: 'open-panel' });
+    expect(extensions.forgetSites).toHaveBeenCalledExactlyOnceWith('claude');
+    expect(extensions.restart).toHaveBeenCalledExactlyOnceWith('claude');
+    expect(extensions.command).toHaveBeenCalledExactlyOnceWith('claude', 'open-panel');
+  });
+
+  it.each([
+    ['extensions:enable', { id: 'claude', on: true }],
+    ['extensions:enable', { id: 'claude', on: false }],
+    ['extensions:switch', { id: 'claude', name: 'every-site', on: true }],
+    ['extensions:forget-sites', { id: 'claude' }],
+    ['extensions:restart', { id: 'claude' }],
+    ['extensions:command', { id: 'claude', command: 'open-panel' }],
+  ] as const)(
+    'refuses %s in a private window, and asks the service nothing',
+    async (channel, arg) => {
+      const { handlers, extensions, ask } = setUp({ isPrivate: true });
+      const handler = handlers[channel] as (arg: unknown) => unknown;
+      await expect(Promise.resolve().then(() => handler(arg))).rejects.toThrow(
+        `${channel}: refused, a private window changes no extension`,
+      );
+      for (const call of Object.values(extensions)) {
+        expect(call).not.toHaveBeenCalled();
+      }
+      expect(ask).not.toHaveBeenCalled();
+    },
+  );
 });
