@@ -14,6 +14,7 @@ import {
 } from '../support/app';
 import { newRun } from '../support/model';
 import {
+  boxOf,
   byMain,
   contentsAt,
   DOWNLOAD_AND_TRANSLATE,
@@ -21,6 +22,7 @@ import {
   drawingOf,
   endReader,
   inReader,
+  inside,
   loadPictures,
   newReaderRun,
   overlap,
@@ -42,6 +44,7 @@ import {
   readerFilesOf,
   readerInfo,
   readerOf,
+  readerPid,
   readerPreferences,
   readerRequests,
   readerRow,
@@ -67,6 +70,7 @@ import {
   openPrivateWindow,
   OTHER_SITE,
   packRequests,
+  type PackRun,
   packsAskedFor,
   phaseOf,
   popupOf,
@@ -74,6 +78,7 @@ import {
   showPopup,
   TRANSLATE,
   translateAction,
+  translationOf,
   translationSettings,
   untilPhase,
 } from '../support/translation';
@@ -88,6 +93,8 @@ import {
  */
 
 const test = base.extend<{
+  /** How the fixture site serves this test's language files. */
+  packs: PackRun;
   /** How the fixture site serves this test's reader's files. */
   readers: ReaderRun;
   /** `real`: the reader and the engine that ship, without ORIEL_TRANSLATION_ENGINE. */
@@ -99,10 +106,11 @@ const test = base.extend<{
   /** The run this test's pictures are asked for in. */
   run: string;
 }>({
+  packs: ['whole', { option: true }],
   readers: ['whole', { option: true }],
   engine: ['scripted', { option: true }],
-  packRun: async ({}, use) => {
-    await use(newPackRun());
+  packRun: async ({ packs }, use) => {
+    await use(newPackRun(packs));
   },
   readerRun: async ({ readers }, use) => {
     await use(newReaderRun(readers));
@@ -177,7 +185,9 @@ test.describe('picture translation', () => {
       expect(hit, `a press on the ${region.colour} line`).toBe('first');
     }
 
-    await expect(await showPopup(ui)).toContainText('2 pictures read, 4 lines translated.');
+    await expect(await showPopup(ui)).toContainText(
+      '2 pictures read. 4 lines are translated on this page.',
+    );
     await expect(popupOf(ui).getByRole('button', { name: 'Show original' })).toBeVisible();
     // Pictures the page may read are read where they are: main fetched none of them.
     expect((await pictureRequests(run)).filter(byMain)).toEqual([]);
@@ -209,9 +219,58 @@ test.describe('picture translation', () => {
         accept: 'image/*',
         acceptEncoding: 'identity',
         userAgent: byPage[0]?.userAgent,
-        fetchDest: null,
+        // What a page's own <img> says of itself, so that the picture's server judges main's fetch as the page's.
+        fetchSite: 'cross-site',
+        fetchMode: 'no-cors',
+        fetchDest: 'image',
       },
     ]);
+  });
+
+  test('a picture of another site that its server keeps to its own origin is skipped and counted', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    await downloadJapanese(ui);
+    const page = await loadPictures(app, ui, picturesPage('guarded', run));
+    // The page shows it: only main's fetch is told `Cross-Origin-Resource-Policy: same-origin`.
+    expect(
+      await page.evaluate(
+        () => (document.getElementById('first') as HTMLImageElement).naturalWidth,
+      ),
+    ).toBe(480);
+
+    await translatePictures(ui);
+    expect(await picturesOf(ui)).toEqual({
+      phase: 'done',
+      from: 'ja',
+      done: 1,
+      total: 1,
+      lines: 0,
+      skipped: 1,
+      more: false,
+      problem: null,
+    });
+    await expect(overlayHosts(page)).toHaveCount(0);
+    await expect(await showPopup(ui)).toContainText('1 picture could not be read.');
+    // Main asked once, said what it is, and left the answer unread.
+    expect((await pictureRequests(run)).filter(byMain)).toMatchObject([
+      { name: 'three.png', fetchSite: 'cross-site', fetchMode: 'no-cors', fetchDest: 'image' },
+    ]);
+  });
+
+  test('a picture of another site that its server gives to every origin is read', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    await downloadJapanese(ui);
+    const page = await loadPictures(app, ui, picturesPage('shared', run));
+    await translatePictures(ui);
+    expect(await picturesOf(ui)).toMatchObject({ done: 1, total: 1, lines: 3, skipped: 0 });
+    expect(await overlayTexts(page)).toEqual([['hello', 'world', 'cat']]);
+    expect((await pictureRequests(run)).filter(byMain)).toHaveLength(1);
   });
 
   test('a picture its site gives only with a cookie is skipped and counted; one without text is read', async ({
@@ -245,7 +304,7 @@ test.describe('picture translation', () => {
       { after: 'first', lang: 'en', lines: ['hello', 'world', 'cat'] },
     ]);
     const popup = await showPopup(ui);
-    await expect(popup).toContainText('2 pictures read, 3 lines translated.');
+    await expect(popup).toContainText('2 pictures read. 3 lines are translated on this page.');
     await expect(popup).toContainText('1 picture could not be read.');
     // Main asked once, with neither the cookie nor a referrer, and was refused.
     expect((await pictureRequests(run)).filter(byMain)).toMatchObject([
@@ -289,6 +348,130 @@ test.describe('picture translation', () => {
     await translatePictures(ui);
     expect(await picturesOf(ui)).toMatchObject({ done: 3, total: 3, lines: 3, skipped: 1 });
     expect((await pictureRequests(run)).filter(byMain)).toHaveLength(2);
+  });
+
+  test('an <img> that shows another picture at the same size loses its boxes at once, and the next press reads it', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    await downloadJapanese(ui);
+    const page = await loadPictures(app, ui, picturesPage('own', run));
+    await translatePictures(ui);
+    expect(await overlayTexts(page)).toEqual(OWN_READ);
+
+    // The page turns as a reader of pages does, by the address: `swapped` has `three`'s size, so no size changes.
+    await page.evaluate(async (address) => {
+      const picture = document.getElementById('first') as HTMLImageElement;
+      picture.src = address;
+      await picture.decode();
+    }, `/pictures/img/swapped.png?run=${run}`);
+    await expect
+      .poll(() => overlaysOf(page), { timeout: 2_000 })
+      .toEqual([{ after: 'framed', lang: 'en', lines: ['world'] }]);
+
+    // Its picture is a new one: the next press reads it, and only it.
+    await pressInPopup(ui, TRANSLATE_PICTURES);
+    await expect
+      .poll(() => overlaysOf(page), FETCH)
+      .toEqual([
+        { after: 'first', lang: 'en', lines: ['cat'] },
+        { after: 'framed', lang: 'en', lines: ['world'] },
+      ]);
+    expect(await picturesOf(ui)).toMatchObject({ phase: 'done', done: 1, total: 1 });
+  });
+
+  test('a canvas the page draws anew is read anew at the next press, and its old boxes go', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    await downloadJapanese(ui);
+    const page = await loadPictures(app, ui, picturesPage('canvas', run));
+    await chooseMenuItem(app, 'page.translate');
+    await popupOf(ui).getByRole('button', { name: TRANSLATE_PICTURES, exact: true }).click();
+    await untilPictures(ui, 'done');
+    expect(await overlayTexts(page)).toEqual([['hello', 'world', 'cat']]);
+    await closePopup(ui);
+
+    // Drawn over as `swapped`, at the same size: what the canvas shows now is "cat" alone.
+    await page.evaluate(() => (globalThis as { drawSwapped?: () => void }).drawSwapped?.());
+    await pressInPopup(ui, TRANSLATE_PICTURES);
+    await expect
+      .poll(() => overlaysOf(page), FETCH)
+      .toEqual([{ after: 'drawn', lang: 'en', lines: ['cat'] }]);
+    expect(await picturesOf(ui)).toMatchObject({ phase: 'done', done: 1, total: 1 });
+  });
+
+  test('a picture the page hides hides its boxes, and they come back with it', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    await downloadJapanese(ui);
+    const page = await loadPictures(app, ui, picturesPage('own', run));
+    await translatePictures(ui);
+    await expect(overlayGroups(page)).toHaveCount(2);
+
+    const show = (display: string): Promise<void> =>
+      page.locator('#first').evaluate((picture, value) => {
+        (picture as HTMLElement).style.display = value;
+      }, display);
+    await show('none');
+    // Out of sight, and out of what assistive technology reads: `#second`'s group alone is left.
+    await expect(overlayGroups(page)).toHaveCount(1);
+    await expect(overlayGroups(page)).toHaveText('world');
+
+    await show('');
+    await expect(overlayGroups(page)).toHaveCount(2);
+    expect(await overlayTexts(page)).toEqual(OWN_READ);
+    // Back over their regions.
+    const three = await drawingOf('three');
+    await expect
+      .poll(async () => {
+        const places = await placesOf(page, '#first');
+        return three.regions.every((region, at) => {
+          const line = places.lines[at];
+          return line !== undefined && overlap(line, regionOnPage(region, three, places.picture));
+        });
+      })
+      .toBe(true);
+  });
+
+  test("a picture in a table's cell and one in a <picture> that its offsets move: each line lies inside its picture", async ({
+    app,
+    ui,
+    run,
+  }) => {
+    await downloadJapanese(ui);
+    const page = await loadPictures(app, ui, picturesPage('layout', run));
+    await translatePictures(ui);
+    expect(await overlaysOf(page)).toEqual([
+      { after: 'celled', lang: 'en', lines: ['hello', 'world', 'cat'] },
+      { after: 'placed', lang: 'en', lines: ['world'] },
+    ]);
+
+    // [the picture, the element its overlay follows, its drawing]
+    const pictures = [
+      ['#celled', '#celled', 'three'],
+      ['#pictured', '#placed', 'green'],
+    ] as const;
+    for (const [picture, after, name] of pictures) {
+      const drawn = await drawingOf(name);
+      const shown = await boxOf(page, picture);
+      const { lines } = await placesOf(page, after);
+      expect(lines).toHaveLength(drawn.regions.length);
+      for (const [at, region] of drawn.regions.entries()) {
+        const line = lines[at];
+        expect(line && inside(line, shown), `${picture}'s ${region.colour} line, inside it`).toBe(
+          true,
+        );
+        expect(
+          line && overlap(line, regionOnPage(region, drawn, shown)),
+          `${picture}'s ${region.colour} line, over its region`,
+        ).toBe(true);
+      }
+    }
   });
 
   test('a canvas the page drew is read, from "Translate page…" on a page whose language Oriel cannot tell', async ({
@@ -520,7 +703,7 @@ test.describe('picture translation', () => {
       .toMatchObject({ phase: 'failed', problem: 'site' });
     const twice = await showPopup(ui);
     await expect(twice).toContainText(
-      'Reading pictures stopped twice on this site. It stays off here until Oriel is started again.',
+      'Translating pictures stopped twice on this site. It stays off here until Oriel is started again.',
     );
     await expect(twice.getByRole('button', { name: /pictures/ })).toHaveCount(0);
     await closePopup(ui);
@@ -539,6 +722,48 @@ test.describe('picture translation', () => {
     const other = await loadPictures(app, ui, picturesPage('own', run, OTHER_SITE));
     await translatePictures(ui);
     expect(await overlayTexts(other)).toEqual(OWN_READ);
+  });
+
+  test('a site the text engine stopped for twice is offered no pictures, and main refuses them there', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    await downloadJapanese(ui);
+    await download(ui, 'de');
+    await load(app, ui, TRANSLATE.crash);
+    await pressInPopup(ui, 'Translate');
+    await expect
+      .poll(() => translationOf(ui), FETCH)
+      .toMatchObject({ phase: 'failed', problem: 'engine' });
+    await (await showPopup(ui)).getByRole('button', { name: 'Try again' }).click();
+    await expect
+      .poll(() => translationOf(ui), FETCH)
+      .toMatchObject({ phase: 'failed', problem: 'site' });
+    // Where the text's part says so, the pictures' part offers nothing either, though the reader is here.
+    const twice = await showPopup(ui);
+    await expect(twice).toContainText('Translation stopped twice on this site.');
+    await expect(twice.getByRole('button')).toHaveCount(0);
+    await closePopup(ui);
+
+    // A new document of the site, with pictures: its window's UI asks main itself, and main refuses.
+    const page = await loadPictures(app, ui, picturesPage('own', run));
+    await expect
+      .poll(() => translationOf(ui), FETCH)
+      .toMatchObject({ phase: 'failed', problem: 'site' });
+    const tab = (await slice(ui, 'tabs')).activeId ?? '';
+    await invoke(ui, 'pictures:translate', { id: tab, from: 'ja' });
+    await expect
+      .poll(() => picturesOf(ui), FETCH)
+      .toEqual({ ...NO_PICTURES, phase: 'failed', from: 'ja', problem: 'site' });
+    const popup = await showPopup(ui);
+    await expect(popup).toContainText(
+      'Translating pictures stopped twice on this site. It stays off here until Oriel is started again.',
+    );
+    await expect(popup.getByRole('button')).toHaveCount(0);
+    await expect(overlayHosts(page)).toHaveCount(0);
+    // No picture reached a reader: no reader view was ever made.
+    expect(await readerPid(app)).toBeNull();
   });
 
   test('"Download the picture reader for Japanese and translate pictures" fetches the pinned files, then reads', async ({
@@ -815,6 +1040,36 @@ test.describe('picture translation', () => {
     await translatePictures(ui);
     expect(await overlayTexts(again)).toEqual(OWN_READ);
     expect(await readerContentsId(app)).toBe(reader);
+  });
+
+  test.describe('a language file with a wrong byte', () => {
+    test.use({ packs: 'wrong' });
+
+    test('fails the download before the reader is fetched, and the popup names the language', async ({
+      app,
+      ui,
+      packRun,
+      readerRun,
+      run,
+    }) => {
+      await loadPictures(app, ui, picturesPage('own', run));
+      await pressInPopup(ui, DOWNLOAD_AND_TRANSLATE);
+      await expect
+        .poll(() => picturesOf(ui), FETCH)
+        .toMatchObject({ phase: 'failed', from: 'ja', problem: 'files' });
+      const popup = await showPopup(ui);
+      await expect(
+        popup.getByText('Japanese could not be downloaded.', { exact: true }),
+      ).toBeVisible();
+      await expect(popup).not.toContainText(
+        'The picture reader for Japanese could not be downloaded.',
+      );
+
+      // The language first: its files were asked for, the reader's never were.
+      expect(await packsAskedFor(packRun)).toContain('ja-en.model.zst');
+      expect(await readerRequests(readerRun)).toEqual([]);
+      expect((await readerOf(ui))?.files.kind).toBe('absent');
+    });
   });
 
   test.describe('a reader file with a wrong byte', () => {

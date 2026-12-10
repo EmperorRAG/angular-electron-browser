@@ -24,7 +24,19 @@ import { download, FETCH, pressInPopup } from './translation';
 
 /** The fixture site's pages of pictures (`tools/fixture-server.mjs`, PICTURE_PAGES). */
 export type PicturePage =
-  'own' | 'cross' | 'cookie' | 'canvas' | 'strict' | 'markup' | 'slow' | 'crash' | 'many' | 'empty';
+  | 'own'
+  | 'cross'
+  | 'cookie'
+  | 'canvas'
+  | 'strict'
+  | 'markup'
+  | 'slow'
+  | 'crash'
+  | 'many'
+  | 'empty'
+  | 'layout'
+  | 'guarded'
+  | 'shared';
 
 /**
  * A page of pictures, whose pictures carry `run` in their addresses so that the site notes their requests under
@@ -69,7 +81,9 @@ export interface PictureRequest {
   readonly accept: string | null;
   readonly acceptEncoding: string | null;
   readonly userAgent: string | null;
-  /** `Sec-Fetch-Dest`: what Chromium sends, and main's own fetch does not. */
+  /** `Sec-Fetch-Site`, `Sec-Fetch-Mode` and `Sec-Fetch-Dest`: Chromium's, and main's own fetch sends them too. */
+  readonly fetchSite: string | null;
+  readonly fetchMode: string | null;
   readonly fetchDest: string | null;
 }
 
@@ -78,8 +92,12 @@ export async function pictureRequests(run: string): Promise<PictureRequest[]> {
   return (await (await fetch(`${SITE}/pictures/requests?run=${run}`)).json()) as PictureRequest[];
 }
 
-/** Whether a request for a picture came from main's own fetch, which is not Chromium's and sends no `Sec-Fetch-Dest`. */
-export const byMain = (request: PictureRequest): boolean => request.fetchDest === null;
+/**
+ * Whether a request for a picture came from main's own fetch, which is not Chromium's: it takes the bytes as they
+ * are (`Accept-Encoding: identity`, where Chromium offers its compressions) and carries no cookie.
+ */
+export const byMain = (request: PictureRequest): boolean =>
+  request.acceptEncoding === 'identity' && request.cookie === null;
 
 // -------------------------------------------------------------------------------------------------------------
 // The reader's files.
@@ -315,6 +333,25 @@ export function placesOf(
     };
   }, selector);
 }
+
+/** Where the element `selector` is on the page. */
+export function boxOf(page: Page, selector: string): Promise<Box> {
+  return page.evaluate((target) => {
+    const element = document.querySelector(target);
+    if (!element) {
+      throw new Error(`The page has no ${target}.`);
+    }
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return { x, y, width, height };
+  }, selector);
+}
+
+/** Whether `inner` lies inside `outer`, give or take half a pixel of rounding. */
+export const inside = (inner: Box, outer: Box): boolean =>
+  inner.x >= outer.x - 0.5 &&
+  inner.y >= outer.y - 0.5 &&
+  inner.x + inner.width <= outer.x + outer.width + 0.5 &&
+  inner.y + inner.height <= outer.y + outer.height + 0.5;
 
 /** Whether two boxes share some of their area. */
 export const overlap = (one: Box, other: Box): boolean =>

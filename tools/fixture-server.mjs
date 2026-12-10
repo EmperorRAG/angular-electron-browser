@@ -99,17 +99,20 @@
 //                             answers by rule (`electron/engines/reader-scripted.ts`). PICTURE_PAGES below lists them
 //                             and what each is for. <run> (letters, digits, _ and -, as a test picks it) is put into the
 //                             address of every picture, so that the requests of one test are kept apart
-//   /pictures/img/<name>.png?run=<run>
+//   /pictures/img/<name>.png?run=<run>[&corp=same-origin|cross-origin]
 //                             a PNG this server draws: white, with rectangles of the reader's key colours. DRAWINGS
 //                             below has each name's size and rectangles. `secret.png` answers 403 unless the request
-//                             carries the cookie `pictures=1` or a `Referer` of this site under either of its names
+//                             carries the cookie `pictures=1` or a `Referer` of this site under either of its names.
+//                             `corp=cross-origin` sends `Cross-Origin-Resource-Policy: cross-origin` to every request;
+//                             `corp=same-origin` sends `same-origin` only to a request that says `Sec-Fetch-Site:
+//                             cross-site` and `Accept-Encoding: identity` (main's fetch), so the page still shows it
 //   /pictures/info            DRAWINGS as JSON: {"<name>": {"width", "height", "regions": [{"colour", "x", "y", "w",
 //                             "h"}]}}
 //   /pictures/cookie-set      sets the cookie `pictures=1; Path=/; SameSite=None; Secure`
 //   /pictures/requests?run=<run>
 //                             the requests for pictures of that run as JSON, oldest first: [{"name": "three.png",
-//                             "host", "cookie", "referer", "accept", "acceptEncoding", "userAgent", "fetchDest"}], each
-//                             header null when the request had none
+//                             "host", "cookie", "referer", "accept", "acceptEncoding", "userAgent", "fetchSite",
+//                             "fetchMode", "fetchDest"}], each header null when the request had none
 //   /readers/info             {"<id>": {"file", "sizeBytes", "sha256"}} of the four files of the tests' picture reader
 //                             for Japanese (`ja.detector`, `ja.encoder`, `ja.decoder`, `ja.vocab`): made from a fixed
 //                             seed, no model
@@ -1147,6 +1150,12 @@ const DRAWINGS = {
   strip: { width: 200, height: 2000, regions: [{ colour: 'red', x: 20, y: 100, w: 160, h: 200 }] },
   // White alone: read, and no line in it.
   blank: { width: 240, height: 180, regions: [] },
+  // "cat" alone, at `three`'s size: what a page swaps `three` for, or draws over it.
+  swapped: {
+    width: 480,
+    height: 360,
+    regions: [{ colour: 'blue', x: 60, y: 140, w: 360, h: 80 }],
+  },
 };
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -1210,11 +1219,15 @@ const runOf = (url) => {
 
 /**
  * `<img>` of a drawing at its own size, with the run in its address: from this site, or from `host` (`http://…`).
- * `n` makes the address of each copy of one drawing its own.
+ * `n` makes the address of each copy of one drawing its own; `corp` asks for a `Cross-Origin-Resource-Policy`.
  */
-function drawing(name, run, { id, host = '', n } = {}) {
+function drawing(name, run, { id, host = '', n, corp } = {}) {
   const { width, height } = DRAWINGS[name];
-  const query = [run === null ? '' : `run=${run}`, n === undefined ? '' : `n=${n}`]
+  const query = [
+    run === null ? '' : `run=${run}`,
+    n === undefined ? '' : `n=${n}`,
+    corp === undefined ? '' : `corp=${corp}`,
+  ]
     .filter(Boolean)
     .join('&');
   const src = `${host}/pictures/img/${name}.png${query ? `?${query}` : ''}`;
@@ -1225,17 +1238,24 @@ function drawing(name, run, { id, host = '', n } = {}) {
 const picturesIn = (body) =>
   pageIn('ja', 'こんにちは、世界。', `<p id="cat">猫、こんにちは、世界。</p>${body}`);
 
-/** Draws `three`'s rectangles on the canvas `#drawn`: what the page draws, the page itself may read. */
+/**
+ * Draws `three`'s rectangles on the canvas `#drawn`: what the page draws, the page itself may read. A test draws
+ * it anew as `swapped` with `drawSwapped()`, in the page's own world.
+ */
 const CANVAS_SCRIPT = `
   const canvas = document.getElementById('drawn');
   const context = canvas.getContext('2d');
   const colours = ${JSON.stringify(KEY_COLOURS)};
-  context.fillStyle = '#ffffff';
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  for (const { colour, x, y, w, h } of ${JSON.stringify(DRAWINGS.three.regions)}) {
-    context.fillStyle = 'rgb(' + colours[colour].join(', ') + ')';
-    context.fillRect(x, y, w, h);
-  }
+  const draw = (regions) => {
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    for (const { colour, x, y, w, h } of regions) {
+      context.fillStyle = 'rgb(' + colours[colour].join(', ') + ')';
+      context.fillRect(x, y, w, h);
+    }
+  };
+  draw(${JSON.stringify(DRAWINGS.three.regions)});
+  globalThis.drawSwapped = () => draw(${JSON.stringify(DRAWINGS.swapped.regions)});
 `;
 
 /**
@@ -1296,6 +1316,31 @@ const PICTURE_PAGES = {
     ),
   // No picture that is read: only one too small.
   empty: (run) => picturesIn(`<p>${drawing('small', run, { id: 'small' })}</p>`),
+  // `three` from the other name, whose server tells main's fetch, and main's alone, that it is for its own
+  // origin (`Cross-Origin-Resource-Policy: same-origin`): the page shows it, main must not read it.
+  guarded: (run, other) =>
+    picturesIn(
+      `<p>${drawing('three', run, { id: 'first', host: other, corp: 'same-origin' })}</p>`,
+    ),
+  // `three` from the other name, which its server gives to every origin (`cross-origin`).
+  shared: (run, other) =>
+    picturesIn(
+      `<p>${drawing('three', run, { id: 'first', host: other, corp: 'cross-origin' })}</p>`,
+    ),
+  // Each picture in an offset parent of its own, away from the page's corner: `three` in a table's cell
+  // (`#celled`), `green` in a <picture> that its own offsets move (`#placed`, around `#pictured`), inside a
+  // positioned block.
+  layout: (run) =>
+    picturesIn(
+      '<table style="margin-left: 120px; border-spacing: 16px"><tr>' +
+        '<td style="width: 140px">The first cell.</td>' +
+        `<td style="padding: 24px 0 0 36px">${drawing('three', run, { id: 'celled' })}</td>` +
+        '</tr></table>' +
+        '<div style="position: relative; margin-left: 90px; padding: 40px 0 0 110px">' +
+        '<picture id="placed" style="position: relative; display: block; left: 80px; top: 30px">' +
+        `${drawing('green', run, { id: 'pictured' })}</picture>` +
+        '</div>',
+    ),
 };
 
 /** The requests of each run for pictures, by run id. Both listeners share them. */
@@ -1317,8 +1362,23 @@ function mayHaveSecret(request) {
   );
 }
 
+/**
+ * The `Cross-Origin-Resource-Policy` a picture's address asks for, for this request: `cross-origin` to every
+ * request; `same-origin` only to a fetch that says it is cross-site and takes the bytes as they are (main's), so
+ * that the page itself, whose Chromium would hold to it, still shows the picture.
+ */
+function resourcePolicyFor(request, corp) {
+  if (corp === 'cross-origin') {
+    return 'cross-origin';
+  }
+  const mains =
+    request.headers['sec-fetch-site'] === 'cross-site' &&
+    request.headers['accept-encoding'] === 'identity';
+  return corp === 'same-origin' && mains ? 'same-origin' : null;
+}
+
 /** A drawing as a PNG, its request noted under its run. */
-function servePicture(request, response, name, run) {
+function servePicture(request, response, name, run, corp) {
   if (!Object.hasOwn(DRAWINGS, name)) {
     send(response, 404, page('Not found'));
     return;
@@ -1335,6 +1395,8 @@ function servePicture(request, response, name, run) {
       accept: header('accept'),
       acceptEncoding: header('accept-encoding'),
       userAgent: header('user-agent'),
+      fetchSite: header('sec-fetch-site'),
+      fetchMode: header('sec-fetch-mode'),
       fetchDest: header('sec-fetch-dest'),
     });
   }
@@ -1343,7 +1405,11 @@ function servePicture(request, response, name, run) {
     return;
   }
   const png = pngOf(name);
-  sendFile(response, 'image/png', png, { 'content-length': png.length });
+  const policy = resourcePolicyFor(request, corp);
+  sendFile(response, 'image/png', png, {
+    'content-length': png.length,
+    ...(policy === null ? {} : { 'cross-origin-resource-policy': policy }),
+  });
 }
 
 /** A page of PICTURE_PAGES for its run, with this site's other name. */
@@ -1363,7 +1429,7 @@ function pictureRoute({ request, response, url }) {
   const run = runOf(url);
   const picture = /^\/pictures\/img\/(\w{1,32})\.png$/.exec(url.pathname);
   if (picture) {
-    servePicture(request, response, picture[1], run);
+    servePicture(request, response, picture[1], run, url.searchParams.get('corp'));
   } else if (url.pathname === '/pictures/info') {
     sendJson(response, DRAWINGS);
   } else if (url.pathname === '/pictures/requests') {
