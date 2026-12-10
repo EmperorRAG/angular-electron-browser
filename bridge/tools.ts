@@ -79,7 +79,7 @@ function tool<S extends z.ZodType<Record<string, unknown>>>(spec: {
             content: [
               {
                 type: 'text',
-                text: `Invalid arguments for ${spec.name}: ${issuesOf(parsed.error)}`,
+                text: `Invalid arguments for ${spec.name}: ${issuesOf(parsed.error)}. ${nextStep(spec.name, spec.input)}`,
               },
             ],
           },
@@ -89,6 +89,17 @@ function tool<S extends z.ZodType<Record<string, unknown>>>(spec: {
       return spec.run(parsed.data, context);
     },
   };
+}
+
+/**
+ * What to do after a refused argument (A.10: an error's text says what to do next): call the tool again with the
+ * keys it takes, named, as its schema in `tools/list` gives them.
+ */
+export function nextStep(name: string, input: z.ZodType): string {
+  const keys = input instanceof z.ZodObject ? Object.keys(input.shape) : [];
+  return keys.length === 0
+    ? `Call ${name} again with no arguments.`
+    : `Call ${name} again with only the keys it takes (${keys.join(', ')}), each as its schema says.`;
 }
 
 /** A zod error as one line: each issue's path and message. */

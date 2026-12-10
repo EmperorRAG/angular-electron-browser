@@ -522,4 +522,20 @@ describe('running', () => {
     expect(outcome.result.isError).toBe(true);
     expect(outcome.result.content[0]).toMatchObject({ type: 'text' });
   });
+
+  it('says what to do next after refused arguments: call again with the keys the tool takes (T4 review, 3)', async () => {
+    const unknownKey = await spec('tabs_close_mcp').run({ tabId: 1, nope: 1 }, context({}));
+    const said = unknownKey.result.content[0];
+    const text = said?.type === 'text' ? said.text : '';
+    expect(text).toContain('Invalid arguments for tabs_close_mcp: ');
+    expect(text).toContain('"nope"');
+    expect(text).toContain(
+      'Call tabs_close_mcp again with only the keys it takes (tabId), each as its schema says.',
+    );
+    const none = await spec('oriel_quit').run({ now: true }, context({}));
+    const quit = none.result.content[0];
+    expect(quit?.type === 'text' ? quit.text : '').toContain(
+      'Call oriel_quit again with no arguments.',
+    );
+  });
 });

@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { connect, createServer as createNetServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { McpServer } from '@modelcontextprotocol/server';
+import { McpServer, type StandardSchemaWithJSON } from '@modelcontextprotocol/server';
 import { SAY, done, failure, outcomeOf, type Outcome } from './answers';
 import { createLauncher, type Child, type LaunchDeps } from './launch';
 import { createLink, type Link, type LinkAnswer, type LinkDeps } from './link';
@@ -22,7 +22,7 @@ import {
   type RendezvousDeps,
   type Rendezvousing,
 } from './rendezvous';
-import { BRIDGE_VERSION, TOOLS, type LaunchArgs, type ToolContext } from './tools';
+import { BRIDGE_VERSION, TOOLS, type LaunchArgs, type ToolContext, type ToolSpec } from './tools';
 
 export interface BridgeOptions {
   readonly choice: ProfileChoice;
@@ -215,6 +215,24 @@ export function createBridge(options: BridgeOptions, parts: BridgeParts): Bridge
   };
 }
 
+/**
+ * The schema the SDK is given for a tool: the tool's own JSON Schema, as zod writes it, for `tools/list`, and a
+ * validation that lets every call through to the tool's run, which parses the arguments with that same zod schema
+ * and refuses with words that say what to do next (`tools.ts`). The SDK's own refusal names the fault and no next
+ * step (T4's review, finding 3). Nothing is let through unchecked: `ToolSpec.run` parses before it runs.
+ */
+export function listedOnly(input: ToolSpec['input']): StandardSchemaWithJSON {
+  const own = input['~standard'];
+  return {
+    '~standard': {
+      version: 1,
+      vendor: 'oriel',
+      validate: (value: unknown) => ({ value }),
+      jsonSchema: own.jsonSchema,
+    },
+  };
+}
+
 /** The MCP server: every tool of `tools.ts`, each handler turning any failure into an `isError` result. */
 export function createServer(
   bridge: Bridge,
@@ -230,7 +248,7 @@ export function createServer(
       {
         title: spec.title,
         description: spec.description,
-        inputSchema: spec.input,
+        inputSchema: listedOnly(spec.input),
         annotations: { ...spec.annotations },
       },
       async (args, ctx) => {

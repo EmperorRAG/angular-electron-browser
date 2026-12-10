@@ -486,22 +486,16 @@ test.describe('automation of a tab', () => {
         page.evaluate(() => (window as unknown as { t3Screen: [string, number][] }).t3Screen);
       const enter = refIn(await outlineOf(agent, { tabId: tab }), 'button', 'Enter full screen');
       okText(await agent.call('computer', { action: 'left_click', tabId: tab, ref: enter }));
-      // The page was given the screen, and it was taken back within a second of the press.
+      // The page is refused the screen before Electron begins to take the window into it (final security
+      // review, F4): the refusal is told to the extension, and the page never had the screen.
       await expect
-        .poll(async () => (await screenLog()).map(([what]) => what))
-        .toEqual(['press', 'full screen', 'windowed']);
-      const [[, pressed], , [, back]] = (await screenLog()) as [
-        [string, number],
-        [string, number],
-        [string, number],
-      ];
-      expect(back - pressed).toBeLessThan(1_000);
-      expect((await slice(ui, 'window')).pageFullscreen).toBe(false);
+        .poll(async () => okText(await agent.call('tabs_context_mcp', {})))
+        .toContain(
+          `While Claude used tab ${tab}, its page asked for "fullscreen", and Oriel refused it.`,
+        );
+      expect((await screenLog()).map(([what]) => what)).toEqual(['press']);
       await expect(page.locator('#state')).toHaveText('windowed');
-      const told = okText(await agent.call('tabs_context_mcp', {}));
-      expect(told).toContain(
-        `While Claude used tab ${tab}, its page asked for "fullscreen", and Oriel refused it.`,
-      );
+      expect((await slice(ui, 'window')).pageFullscreen).toBe(false);
 
       // A file chooser the page opens at Claude's press: refused, and the extension is told.
       okText(
