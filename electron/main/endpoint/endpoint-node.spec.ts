@@ -238,6 +238,9 @@ describe.skipIf(!unix)('the endpoint on a real socket', () => {
   it('falls back to /tmp/oriel-endpoint-<uid>-… for a long TMPDIR', async () => {
     const long = path.join(scratch, 'x'.repeat(120));
     vi.stubEnv('TMPDIR', long);
+    // On Linux a good $XDG_RUNTIME_DIR comes before the temporary folder (A.8), and a desktop session or CI's
+    // runner sets one: this case is the temporary folder's alone.
+    vi.stubEnv('XDG_RUNTIME_DIR', undefined);
     expect(os.tmpdir()).toBe(long);
     const place = await makeSocketPlace();
     expect(place).not.toBeNull();
