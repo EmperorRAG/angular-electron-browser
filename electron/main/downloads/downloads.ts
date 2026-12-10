@@ -101,6 +101,12 @@ export interface DownloadsDeps {
   ) => { readonly name: string; readonly what: 'tab' | 'window' } | null;
   /** A development Oriel the bridge started (`ORIEL_AUTOMATION_SEED`): a controlled tab's downloads are kept. */
   readonly seeded?: boolean;
+  /**
+   * Told once, right after the notice, of each download `controlledBy` refused, with the same `contents`, so that
+   * the refusal goes on the list of what the tab's page asked and was refused (A.7). Never for a seeded run, a
+   * download that was not refused, or the person's own retry. A throw changes nothing: the download stays refused.
+   */
+  readonly refusedIn?: (contents: unknown) => void;
 }
 
 export interface ProfileDownloads extends Downloads {
@@ -650,6 +656,11 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
           ? `${name} controls this tab, so ${file} was not downloaded. Take the tab back to download it.`
           : `${name} controls this window, so ${file} was not downloaded.`,
     });
+    try {
+      deps.refusedIn?.(contents);
+    } catch {
+      // The download is refused all the same; only the extension's list misses it.
+    }
     return true;
   }
 

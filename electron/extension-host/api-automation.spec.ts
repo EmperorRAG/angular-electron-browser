@@ -15,6 +15,7 @@ const WINDOW = { window: 'w_1' };
 /** The smallest valid argument of each operation. */
 const SMALLEST: Readonly<Record<keyof typeof AUTOMATION, Readonly<Record<string, unknown>>>> = {
   targets: {},
+  // `{}` passes too (the person's own new tab): `url` is kept here so that its type is tried with the rest.
   open: { url: 'https://example.com/' },
   close: { tab: 'a' },
   release: { tab: 'a' },
@@ -136,6 +137,9 @@ describe('each guard', () => {
         if (op === 'navigate' && key === 'step') {
           continue; // exactly one of url and step: tried below
         }
+        if (op === 'open' && key === 'url') {
+          continue; // open without an address: tried below
+        }
         expect(passes(op, without(SMALLEST[op], key))).toBe(false);
       }
     },
@@ -202,14 +206,22 @@ describe('each guard', () => {
 describe('each bound, by one', () => {
   const at = (n: number): string => 'a'.repeat(n);
 
-  it('open: a url of 1 to 2,048 characters without a control character; window and background', () => {
+  it('open: a url, when there is one, of 1 to 2,048 characters without a control character; window and background', () => {
     expect(passes('open', { url: at(2_048) })).toBe(true);
     expect(passes('open', { url: at(2_049) })).toBe(false);
     expect(passes('open', { url: '' })).toBe(false);
+    expect(passes('open', { url: 3 })).toBe(false);
+    expect(passes('open', { url: null })).toBe(false);
+    expect(passes('open', { url: undefined })).toBe(false);
     expect(passes('open', { url: 'https://a/\n' })).toBe(false);
     expect(passes('open', { url: 'https://a/', window: 'w', background: true })).toBe(true);
     expect(passes('open', { url: 'https://a/', background: 'yes' })).toBe(false);
-    expect(passes('open', {})).toBe(false);
+    // Without an address: the person's own new tab, in a window and in the background as with one.
+    expect(passes('open', {})).toBe(true);
+    expect(passes('open', { window: 'w', background: true })).toBe(true);
+    expect(passes('open', { window: 'w/1' })).toBe(false);
+    expect(passes('open', { background: 1 })).toBe(false);
+    expect(passes('open', { href: 'https://a/' })).toBe(false);
   });
 
   it('navigate: exactly one of url and step', () => {

@@ -283,6 +283,8 @@ export interface World {
   /** Milliseconds since the epoch. */
   readonly now: () => number;
   readonly openTab: (windowId: string | null, url: string, background: boolean) => string | null;
+  /** Opens the person's own new tab, which shows no web page; absent, `open` without an address is refused. */
+  readonly openEmpty?: (windowId: string | null, background: boolean) => string | null;
   readonly lastWindow: () => string | null;
   holdsInterface(ext: string): boolean;
   tab(tabId: string): TabEntry | undefined;
@@ -911,6 +913,9 @@ const targets: Operation<TargetsArgs> = async (w, ctx) => {
 };
 
 const open: Operation<OpenArgs> = async (w, ctx, args) => {
+  if (args.url === undefined) {
+    return openEmpty(w, ctx, args);
+  }
   const origin = siteOf(args.url);
   if (origin === null) {
     return failure('not-allowed');
@@ -926,12 +931,7 @@ const open: Operation<OpenArgs> = async (w, ctx, args) => {
   if (tabId === null) {
     return failure('gone');
   }
-  w.claimOpened(tabId, ctx.ext);
-  let tab = w.tab(tabId);
-  while (!tab && !ctx.signal.aborted && w.timers.now() < ctx.deadline - 250) {
-    await w.sleep(POLL_MS, ctx.signal);
-    tab = w.tab(tabId);
-  }
+  const tab = await claimArrived(w, ctx, tabId);
   if (!tab) {
     return failure('gone');
   }
@@ -956,6 +956,65 @@ const open: Operation<OpenArgs> = async (w, ctx, args) => {
     settled,
   });
 };
+
+/** The opened tab becomes the caller's, and is waited for until its door has come (within the call's limit). */
+async function claimArrived(
+  w: World,
+  ctx: CallContext,
+  tabId: string,
+): Promise<TabEntry | undefined> {
+  w.claimOpened(tabId, ctx.ext);
+  let tab = w.tab(tabId);
+  while (!tab && !ctx.signal.aborted && w.timers.now() < ctx.deadline - 250) {
+    await w.sleep(POLL_MS, ctx.signal);
+    tab = w.tab(tabId);
+  }
+  return tab;
+}
+
+/**
+ * `open` without an address: the person's own new tab, which shows no web page. There is no destination, so no
+ * site check before; the tab is claimed and settled as any opened tab, but never attached, and every read of it
+ * answers `not-allowed` until the extension takes it to a web page, which the site check governs as always. Its
+ * own title is answered only while it still shows the new-tab page: one the person took elsewhere meanwhile is
+ * checked as any opened tab is after its settle.
+ */
+async function openEmpty(w: World, ctx: CallContext, args: OpenArgs): Promise<OpResult> {
+  if (!w.openEmpty) {
+    return failure('not-allowed');
+  }
+  if (args.window !== undefined && !w.window(args.window)) {
+    return failure('gone');
+  }
+  const tabId = w.openEmpty(args.window ?? null, args.background ?? false);
+  if (tabId === null) {
+    return failure('gone');
+  }
+  const tab = await claimArrived(w, ctx, tabId);
+  if (!tab) {
+    return failure('gone');
+  }
+  const settled = await firstSettle(w, tab, ctx);
+  if (w.tab(tabId) !== tab) {
+    return failure('gone');
+  }
+  const shows = tab.door.shows();
+  if (shows === 'internal') {
+    return done({ tab: tabId, url: '', title: cap(tab.door.title(), TITLE_MAX), settled });
+  }
+  // The person may have taken the tab elsewhere while the call waited: the site check after, as for any open.
+  // An error or a certificate page names the address that failed, so its title is not the extension's either.
+  const after = shows === 'web' || shows === 'crashed' ? siteAfter(w, ctx, tab) : 'not-allowed';
+  if (after !== null) {
+    return failure(after);
+  }
+  return done({
+    tab: tabId,
+    url: cap(tab.door.url(), AUTOMATION_LIMITS.url),
+    title: cap(tab.door.title(), TITLE_MAX),
+    settled,
+  });
+}
 
 const close: Operation<TabArgs> = async (w, ctx, args) => {
   const tab = w.tab(args.tab);

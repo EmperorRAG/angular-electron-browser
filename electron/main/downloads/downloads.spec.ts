@@ -145,6 +145,8 @@ interface SetupOptions {
   ) => { readonly name: string; readonly what: 'tab' | 'window' } | null;
   /** A development Oriel the bridge started. */
   readonly seeded?: boolean;
+  /** Told of each download refused under control, as the automation service's list would be. */
+  readonly refusedIn?: (contents: unknown) => void;
 }
 
 /** A question put before a file is opened, as the window that asks would hold it. */
@@ -230,6 +232,7 @@ function setup(options: SetupOptions = {}) {
     newId: () => `d${++ids}`,
     ...(options.controlledBy ? { controlledBy: options.controlledBy } : {}),
     ...(options.seeded === undefined ? {} : { seeded: options.seeded }),
+    ...(options.refusedIn ? { refusedIn: options.refusedIn } : {}),
   });
   const session = fakeSession();
   downloads.watch(session);
@@ -1784,6 +1787,72 @@ describe('a download from a page under an extension’s control', () => {
     const full = setup({ exists: () => true });
     full.session.start(fakeItem({ name: `../${'x'.repeat(80)}.pdf` }));
     expect(full.notices[0]?.message).toBe(`Could not save “${quotedName}” in the downloads folder`);
+  });
+
+  it('tells the tab’s list once, with the page, of each download it refused', () => {
+    const refusedIn = vi.fn();
+    const { session, notices } = setup({ controlledBy: holder(), refusedIn });
+    expect(session.start(fakeItem({ name: 'report.pdf' }), HELD_TAB)).toBe(true);
+    expect(refusedIn).toHaveBeenCalledOnce();
+    expect(refusedIn).toHaveBeenCalledWith(HELD_TAB);
+    expect(notices).toHaveLength(1);
+    expect(session.start(fakeItem({ name: 'other.pdf' }), HELD_WINDOW)).toBe(true);
+    expect(refusedIn).toHaveBeenCalledTimes(2);
+    expect(refusedIn).toHaveBeenLastCalledWith(HELD_WINDOW);
+  });
+
+  it('tells the list nothing in a seeded run, nor for a page nobody controls', () => {
+    const seededRefusedIn = vi.fn();
+    const seeded = setup({ controlledBy: holder(), seeded: true, refusedIn: seededRefusedIn });
+    expect(seeded.session.start(fakeItem(), HELD_TAB)).toBe(false);
+    expect(seededRefusedIn).not.toHaveBeenCalled();
+
+    const refusedIn = vi.fn();
+    const { session, downloads, only } = setup({ controlledBy: holder(), refusedIn });
+    const first = fakeItem({ name: 'free.pdf', url: 'https://files.example/free.pdf' });
+    expect(session.start(first, FREE)).toBe(false);
+    expect(refusedIn).not.toHaveBeenCalled();
+  });
+
+  it('tells the list nothing for the person’s retry, though every page is held meanwhile', () => {
+    // Free at first; then every download is under control, a page named or none (a held tab that closed at
+    // once), so that only the retry's own exemption keeps the list untold.
+    let held = false;
+    const controlledBy = vi.fn(() => (held ? { name: 'Claude', what: 'tab' as const } : null));
+    const refusedIn = vi.fn();
+    const { session, downloads, only } = setup({ controlledBy, refusedIn });
+    const first = fakeItem({ name: 'free.pdf', url: 'https://files.example/free.pdf' });
+    expect(session.start(first, FREE)).toBe(false);
+    first.emit('done', 'interrupted');
+    expect(only().state).toBe('failed');
+
+    held = true;
+    // The person starts the failed download again from the list; Electron names no page.
+    downloads.retry(only().id);
+    const again = fakeItem({ name: 'free.pdf', url: 'https://files.example/free.pdf' });
+    expect(session.start(again)).toBe(false);
+    expect(only().state).toBe('in-progress');
+    expect(refusedIn).not.toHaveBeenCalled();
+
+    // The control: a download from no page that is no retry is refused, and the list is told.
+    const other = fakeItem({ name: 'other.pdf', url: 'https://files.example/other.pdf' });
+    expect(session.start(other)).toBe(true);
+    expect(refusedIn).toHaveBeenCalledOnce();
+    expect(refusedIn).toHaveBeenCalledWith(undefined);
+  });
+
+  it('keeps a download refused when telling the list throws', () => {
+    const { session, list, notices } = setup({
+      controlledBy: holder(),
+      refusedIn: () => {
+        throw new Error('no tab');
+      },
+    });
+    const item = fakeItem({ name: 'report.pdf' });
+    expect(session.start(item, HELD_TAB)).toBe(true);
+    expect(item.savePath).toBe('');
+    expect(list()).toEqual([]);
+    expect(notices).toHaveLength(1);
   });
 
   it('changes nothing when nobody can control anything', () => {

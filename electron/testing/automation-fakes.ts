@@ -959,6 +959,8 @@ export interface Rig {
     readonly url: string;
     readonly background: boolean;
   }[];
+  /** What `openEmpty` was asked, when the rig was made with one (`openEmpty: true` or `'none'`). */
+  readonly openedEmpty: { readonly windowId: string | null; readonly background: boolean }[];
   addTab(
     tabId: string,
     options?: {
@@ -988,6 +990,11 @@ export function automationRig(
   options: {
     readonly seeded?: boolean;
     readonly granted?: Readonly<Record<string, readonly string[]>>;
+    /**
+     * Hands the service an `openEmpty`, which opens a tab of the person's new-tab page (`oriel://newtab/`), or with
+     * `'none'` answers `null`, as main's does for a private window or when there is no normal window.
+     */
+    readonly openEmpty?: boolean | 'none';
   } = {},
 ): Rig {
   const clock = fakeTimers();
@@ -995,6 +1002,7 @@ export function automationRig(
   const extensions = fakeExtensions({ granted: options.granted ?? { claude: ['automation'] } });
   const tabs = new Map<string, FakeTabDoor>();
   const opened: { windowId: string | null; url: string; background: boolean }[] = [];
+  const openedEmpty: { windowId: string | null; background: boolean }[] = [];
   let serial = 0;
   const automation = create({
     extensions,
@@ -1004,6 +1012,25 @@ export function automationRig(
       const door = rig.addTab(`new${serial}`, { url, windowId: windowId ?? 'w1' });
       return door.tabId;
     },
+    ...(options.openEmpty === true || options.openEmpty === 'none'
+      ? {
+          openEmpty(windowId: string | null, background: boolean) {
+            openedEmpty.push({ windowId, background });
+            if (options.openEmpty === 'none') {
+              return null;
+            }
+            serial += 1;
+            const door = rig.addTab(`new${serial}`, {
+              url: 'oriel://newtab/',
+              shows: 'internal',
+              onShow: false,
+              windowId: windowId ?? 'w1',
+            });
+            door.state.title = 'New tab';
+            return door.tabId;
+          },
+        }
+      : {}),
     lastWindow: () => 'w1',
     image: fakeImageKit(),
     platform: 'mac',
@@ -1020,6 +1047,7 @@ export function automationRig(
     log,
     tabs,
     opened,
+    openedEmpty,
     addTab(tabId, tab = {}) {
       const door = fakeTabDoor({
         tabId,
