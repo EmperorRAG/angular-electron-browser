@@ -947,13 +947,13 @@ const open: Operation<OpenArgs> = async (w, ctx, args) => {
   if (settled) {
     const attached = await w.attach(tab, ctx);
     if (attached !== null) {
-      return failure(attached);
+      return refuseOpened(w, tab, attached);
     }
   }
   // The site check after: a redirect may have taken the tab to a site the extension may not use.
   const after = siteAfter(w, ctx, tab);
   if (after !== null) {
-    return failure(after);
+    return refuseOpened(w, tab, after);
   }
   return done({
     tab: tabId,
@@ -962,6 +962,17 @@ const open: Operation<OpenArgs> = async (w, ctx, args) => {
     settled,
   });
 };
+
+/**
+ * A tab this call opened and claimed, but answers with a refusal: the extension is never told its id, so it goes
+ * to the person (released, left open) rather than stay the extension's where nothing can reach or close it.
+ */
+async function refuseOpened(w: World, tab: TabEntry, code: Code): Promise<OpResult> {
+  if (w.tab(tab.door.tabId) === tab && tab.holder !== null) {
+    await w.release(tab);
+  }
+  return failure(code);
+}
 
 /** The opened tab becomes the caller's, and is waited for until its door has come (within the call's limit). */
 async function claimArrived(
@@ -1012,7 +1023,7 @@ async function openEmpty(w: World, ctx: CallContext, args: OpenArgs): Promise<Op
   // An error or a certificate page names the address that failed, so its title is not the extension's either.
   const after = shows === 'web' || shows === 'crashed' ? siteAfter(w, ctx, tab) : 'not-allowed';
   if (after !== null) {
-    return failure(after);
+    return refuseOpened(w, tab, after);
   }
   return done({
     tab: tabId,

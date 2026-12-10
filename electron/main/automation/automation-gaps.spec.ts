@@ -233,6 +233,8 @@ describe('open without an address', () => {
     expect(JSON.stringify(answer)).not.toContain('Private matters');
     expect(JSON.stringify(answer)).not.toContain('unasked.test');
     expect(door.protocol.attached).toBe(false);
+    // The tab the person took elsewhere is theirs again: the extension was never told its id.
+    expect(rig.automation.controlled('new1')).toBe(false);
   });
 
   it('answers the page a person took the new tab to only when its site is allowed', async () => {
@@ -273,6 +275,7 @@ describe('open without an address', () => {
     const answer = await opening;
     expect(answer).toMatchObject({ ok: false, detail: 'not-allowed' });
     expect(JSON.stringify(answer)).not.toContain('elsewhere');
+    expect(rig.automation.controlled('new1')).toBe(false);
   });
 
   it('answers gone, claiming and opening nothing, when openEmpty opens no tab', async () => {

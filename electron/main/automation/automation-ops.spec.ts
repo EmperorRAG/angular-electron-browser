@@ -1427,6 +1427,8 @@ describe('after the review of U7', () => {
     }
     await rig.clock.advance(1_000);
     expect(await opening).toEqual({ ok: false, error: 'permission', detail: 'site-refused' });
+    // The extension was never told the tab's id: the tab is the person's again, not one it holds out of reach.
+    expect(rig.automation.controlled('new1')).toBe(false);
   });
 
   it('console, requests and dialog: what a page of a site not allowed said is never answered, back on an allowed one either', async () => {
