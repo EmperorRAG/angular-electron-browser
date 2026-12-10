@@ -50,6 +50,7 @@ import {
   type OriBookmark,
   parseInternalUrl,
   type PictureReader,
+  type PicturesPart,
   reachOf,
   removeBookmark,
   type RemovedBookmark,
@@ -576,9 +577,16 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     });
   }
 
-  /** Whether the picture reader's files and the language's are both on this computer. */
-  const readable = (from: string): boolean =>
-    readerOf(from)?.files.kind === 'ready' && pairOf(from)?.files.kind === 'ready';
+  /**
+   * The part of what reads pictures in `from` that main fetches next, or names as missing: the language's files
+   * first, then the picture reader's. `null` where both are here.
+   */
+  const missingPart = (from: string): PicturesPart | null =>
+    pairOf(from)?.files.kind !== 'ready'
+      ? 'language'
+      : readerOf(from)?.files.kind !== 'ready'
+        ? 'reader'
+        : null;
 
   /**
    * Where the pictures of each tab that waits for files were before it was asked to read them: a stopped download
@@ -612,17 +620,29 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
 
   /**
    * Moves on the tabs whose pictures wait for files of `from`, as the main process does: it fetches the language's
-   * files first, then the picture reader's, and reads the pictures once both are here.
+   * files first, then the picture reader's, and reads the pictures once both are here. Each tab that waits names
+   * the part that is fetched now (`part`).
    */
   function picturesNext(from: string): void {
-    if (readable(from)) {
+    const part = missingPart(from);
+    if (part === null) {
       settlePictures(from, (tab) => mockPicturesRead(from, tab.pictures.lines));
     } else if (
       slices.tabs.tabs.some(
         (tab) => tab.pictures.phase === 'fetching' && tab.pictures.from === from,
       )
     ) {
-      if (pairOf(from)?.files.kind === 'ready') {
+      if (
+        slices.tabs.tabs.some(
+          (tab) =>
+            tab.pictures.phase === 'fetching' &&
+            tab.pictures.from === from &&
+            tab.pictures.part !== part,
+        )
+      ) {
+        settlePictures(from, (tab) => ({ ...tab.pictures, part }));
+      }
+      if (part === 'reader') {
         fetchReader(from);
       } else {
         fetchLanguage(from);
@@ -1368,15 +1388,18 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         patchTab(id, { pictures: { ...NO_PICTURES, phase: 'failed', from, problem: 'site' } });
         return;
       }
-      if (readable(from)) {
+      const part = missingPart(from);
+      if (part === null) {
         patchTab(id, { pictures: mockPicturesRead(from, lines) });
       } else if (slices.languages.canChange) {
         picturesBefore.set(id, tab.pictures);
-        patchTab(id, { pictures: { ...NO_PICTURES, phase: 'fetching', from, lines } });
+        patchTab(id, { pictures: { ...NO_PICTURES, phase: 'fetching', from, lines, part } });
         picturesNext(from);
       } else {
-        // A private window fetches nothing.
-        patchTab(id, { pictures: { ...NO_PICTURES, phase: 'failed', from, problem: 'files' } });
+        // A private window fetches nothing, and names the first part that is not here.
+        patchTab(id, {
+          pictures: { ...NO_PICTURES, phase: 'failed', from, problem: 'files', part },
+        });
       }
     },
     'languages:download': ({ from }) => fetchLanguage(from),

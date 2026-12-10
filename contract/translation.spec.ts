@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { SLICE_NAMES, type Slices, type TabState } from './state';
+import { type AiDownloadFailure, SLICE_NAMES, type Slices, type TabState } from './state';
 import {
   isLanguageCode,
+  type LanguageFailure,
+  type LanguageFiles,
   type LanguagesState,
   NO_TRANSLATION,
   type TabTranslation,
@@ -114,5 +116,22 @@ describe('the translation in the state', () => {
       total: 40,
     };
     expect(structuredClone(translation)).toEqual(translation);
+  });
+});
+
+describe('a failed download of a language', () => {
+  it('has every reason a model’s download has, `gone` and `refused` among them', () => {
+    const reasons: readonly LanguageFailure[] = [
+      'network',
+      'space',
+      'disk',
+      'gone',
+      'mismatch',
+      'refused',
+    ] satisfies readonly AiDownloadFailure[];
+    for (const reason of reasons) {
+      const files: LanguageFiles = { kind: 'failed', reason };
+      expect(structuredClone(files)).toEqual(files);
+    }
   });
 });

@@ -99,6 +99,13 @@ function server(serve: () => Serve = () => ({})) {
   return { hop, ranges };
 }
 
+/** Real timers, waits between tries included. */
+const GLOBAL: Timers = {
+  now: () => performance.now(),
+  setTimeout: (run, ms) => setTimeout(run, ms),
+  clearTimeout: (handle) => clearTimeout(handle as Parameters<typeof clearTimeout>[0]),
+};
+
 /** Real timers, except that a wait between tries passes at once. */
 const QUICK: Timers = {
   now: () => performance.now(),
@@ -310,6 +317,37 @@ describe('download', () => {
       reason: 'gone',
       receivedBytes: 3000,
     });
+  });
+
+  it('fails as refused after one request when the server will not give the file, keeping the part', async () => {
+    put(part(), BYTES.subarray(0, 3000));
+    // Mozilla's server answers so to a client that names itself as Chrome does.
+    const refusing = server(() => ({ status: 406 }));
+    const store = storeWith(refusing.hop, { timers: GLOBAL });
+    const started = performance.now();
+    store.download();
+    expect(await until(store, kind('failed'))).toEqual({
+      kind: 'failed',
+      reason: 'refused',
+      receivedBytes: 3000,
+    });
+    // Said at once: no wait between tries, and no second try.
+    expect(performance.now() - started).toBeLessThan(FIRST_WAIT_MS);
+    await pause();
+    expect(refusing.ranges).toEqual(['bytes=3000-']);
+    expect(existsSync(part())).toBe(true);
+  });
+
+  it('tries again after an error of the request’s that may pass, and only then gives up as network', async () => {
+    const busy = server(() => ({ status: 429 }));
+    const store = storeWith(busy.hop);
+    store.download();
+    expect(await until(store, kind('failed'))).toEqual({
+      kind: 'failed',
+      reason: 'network',
+      receivedBytes: 0,
+    });
+    expect(busy.ranges.length).toBeGreaterThan(1);
   });
 
   it('fails as a mismatch when the bytes are not the pinned file, and keeps nothing of them', async () => {

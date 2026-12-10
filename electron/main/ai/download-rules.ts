@@ -46,6 +46,12 @@ const REDIRECTS: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 const GONE: ReadonlySet<number> = new Set([401, 403, 404, 410]);
 /** From an address the pinned one sent the request to: the signature has expired. */
 const EXPIRED: ReadonlySet<number> = new Set([403, 410]);
+/**
+ * The errors of a request's own (4xx) that may pass by themselves: a request that took too long (408), one that
+ * reached the wrong server (421), one sent too early (425), and too many requests (429). Every other 4xx says the
+ * server will not give the file to this request, and asking again in the same way only meets it again.
+ */
+const PASSING: ReadonlySet<number> = new Set([408, 421, 425, 429]);
 /** What an unpackaged Oriel with a test catalogue may also fetch over plain http: this computer, by name. */
 const LOOPBACK: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '[::1]']);
 /**
@@ -181,7 +187,7 @@ export type Verdict =
   | { readonly kind: 'retry' }
   | {
       readonly kind: 'fail';
-      readonly reason: Extract<AiDownloadFailure, 'gone' | 'mismatch' | 'network'>;
+      readonly reason: Extract<AiDownloadFailure, 'gone' | 'mismatch' | 'network' | 'refused'>;
     };
 
 const MISMATCH: Verdict = { kind: 'fail', reason: 'mismatch' };
@@ -294,7 +300,15 @@ export function judge(answer: Answer, asked: Asked, rule: AddressRule): Verdict 
   if (asked.followed > 0 && EXPIRED.has(status)) {
     return { kind: 'again' };
   }
-  // 5xx, 429, a 404 from the CDN, and whatever else a server may say.
+  if (asked.followed > 0 && status === 404) {
+    // A CDN behind a redirect has answered so for a moment before, and then given the file.
+    return RETRY;
+  }
+  if (status >= 400 && status < 500 && !PASSING.has(status)) {
+    // The server will not give the file to this request (Mozilla's answers 406 to some clients): said at once.
+    return { kind: 'fail', reason: 'refused' };
+  }
+  // 5xx, 408, 421, 425, 429, and whatever else a server may say that is no error of the request's.
   return RETRY;
 }
 

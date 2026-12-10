@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { INVOKE_CHANNELS } from './channels';
 import { INVOKE_GUARDS } from './guards';
-import { NO_PICTURES, type PictureReader, type TabPictures } from './pictures';
+import { NO_PICTURES, type PictureReader, type PicturesPart, type TabPictures } from './pictures';
 import type { Slices, TabState } from './state';
 import { isLanguageCode, type LanguagesState } from './translation';
 
@@ -16,6 +16,7 @@ describe('NO_PICTURES', () => {
       skipped: 0,
       more: false,
       problem: null,
+      part: null,
     } satisfies TabPictures);
   });
 
@@ -61,6 +62,34 @@ describe('the pictures in the state', () => {
       problem: 'site',
     };
     expect(structuredClone(failed)).toEqual(failed);
+  });
+
+  it('names the part of the files downloading now, and the part missing or failed', () => {
+    const parts: readonly PicturesPart[] = ['language', 'reader'];
+    for (const part of parts) {
+      const fetching: TabPictures = { ...NO_PICTURES, phase: 'fetching', from: 'ja', part };
+      expect(structuredClone(fetching)).toEqual(fetching);
+      const failed: TabPictures = {
+        ...NO_PICTURES,
+        phase: 'failed',
+        from: 'ja',
+        problem: 'files',
+        part,
+      };
+      expect(structuredClone(failed)).toEqual(failed);
+    }
+  });
+
+  it('says a reader whose server would not give its files, apart from one that no longer offers them', () => {
+    const readers: readonly PictureReader[] = [
+      { from: 'ja', sizeBytes: 160_458_632, files: { kind: 'failed', reason: 'refused' } },
+      { from: 'ko', sizeBytes: 1_024, files: { kind: 'failed', reason: 'gone' } },
+    ];
+    expect(structuredClone(readers)).toEqual(readers);
+    expect(readers.map(({ files }) => (files.kind === 'failed' ? files.reason : null))).toEqual([
+      'refused',
+      'gone',
+    ]);
   });
 });
 

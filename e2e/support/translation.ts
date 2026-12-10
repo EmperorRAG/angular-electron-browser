@@ -68,9 +68,10 @@ export async function packInfo(): Promise<Readonly<Record<string, PackInfo>>> {
 
 /**
  * How a run of the fixture site serves the files: as they are, with one byte of each model changed (only the hash
- * tells), or at 4 KiB a second.
+ * tells), at 4 KiB a second, refused with a 406 to every request (`refused`), or refused with a 406 to every request
+ * that does not name itself `Oriel/<version>` alone, as Mozilla's server answers (`mozilla`).
  */
-export type PackRun = 'whole' | 'wrong' | 'slow';
+export type PackRun = 'whole' | 'wrong' | 'slow' | 'refused' | 'mozilla';
 
 /** An id that keeps one test's requests for language files apart from every other's. */
 export const newPackRun = (how: PackRun = 'whole'): string =>
@@ -114,11 +115,25 @@ export async function languageCatalogueFor(
   return { ORIEL_TRANSLATION_CATALOGUE: file };
 }
 
-/** A request the fixture site's pack routes got: the file's name, and its `Range`. */
+/** A request the fixture site's pack routes got: the file's name, its `Range` and its `User-Agent`. */
 export interface PackRequest {
   readonly path: string;
   readonly range: string | null;
+  readonly userAgent: string | null;
 }
+
+/** The name language files are asked for under: Oriel's own, with its version, and nothing else. */
+export const ORIEL_NAME = /^Oriel\/\S+$/;
+
+/**
+ * Whether a user agent names the browser as Chrome does, and names neither Oriel nor Electron: the name models and
+ * picture readers are fetched under, and the name Mozilla's server refuses.
+ */
+export const asChrome = (userAgent: string | null): boolean =>
+  userAgent !== null &&
+  /^Mozilla\/5\.0 \(/.test(userAgent) &&
+  /\bChrome\/\d/.test(userAgent) &&
+  !/Oriel|Electron/i.test(userAgent);
 
 /** What the site's pack routes were asked in run `run`, oldest first. */
 export async function packRequests(run: string): Promise<PackRequest[]> {

@@ -338,15 +338,26 @@ describe('a download', () => {
     expect(await packs.files('de')).toBeNull();
   });
 
-  it('from an address that is gone fails as the network, and the other files are not fetched', async () => {
+  it('from an address that is gone fails as gone, and the other files are not fetched', async () => {
     const model = GERMAN[0] as Made;
     const { hop, asked } = server((url) => (url === model.part.url ? { status: 404 } : {}));
     const packs = packsWith(hop);
     packs.download('de');
-    expect(await until(packs, 'de', kind('failed'))).toEqual({ kind: 'failed', reason: 'network' });
+    expect(await until(packs, 'de', kind('failed'))).toEqual({ kind: 'failed', reason: 'gone' });
     await pause();
     expect(asked).toEqual([model.part.url]);
-    expect(filesOf(packs, 'de')).toEqual({ kind: 'failed', reason: 'network' });
+    expect(filesOf(packs, 'de')).toEqual({ kind: 'failed', reason: 'gone' });
+  });
+
+  it('that the server refuses fails as refused after one request, and the other files are not fetched', async () => {
+    const model = GERMAN[0] as Made;
+    const { hop, asked } = server((url) => (url === model.part.url ? { status: 406 } : {}));
+    const packs = packsWith(hop);
+    packs.download('de');
+    expect(await until(packs, 'de', kind('failed'))).toEqual({ kind: 'failed', reason: 'refused' });
+    await pause();
+    expect(asked).toEqual([model.part.url]);
+    expect(filesOf(packs, 'de')).toEqual({ kind: 'failed', reason: 'refused' });
   });
 
   it('that is cancelled keeps what came, fetches no more, and goes on from there', async () => {

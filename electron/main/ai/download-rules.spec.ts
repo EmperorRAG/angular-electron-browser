@@ -438,14 +438,56 @@ describe('judge', () => {
     }
   });
 
-  it('tries again later after anything else', () => {
-    for (const status of [500, 502, 503, 504, 429, 418, 304, 300, 204, 100]) {
+  it('tries again later after a server’s error, an error of the request’s that may pass, and anything else', () => {
+    for (const status of [500, 501, 502, 503, 504, 599, 408, 421, 425, 429, 304, 300, 204, 100]) {
       expect(judge(answer(status), asked(), STRICT), String(status)).toEqual({ kind: 'retry' });
+      expect(
+        judge(answer(status), asked({ followed: 1, url: SIGNED }), STRICT),
+        `${status} after a redirect`,
+      ).toEqual({ kind: 'retry' });
     }
-    for (const status of [401, 404]) {
-      expect(judge(answer(status), asked({ followed: 1, url: SIGNED }), STRICT)).toEqual({
-        kind: 'retry',
-      });
+    // A CDN behind a redirect has answered 404 for a moment and then given the file.
+    expect(judge(answer(404), asked({ followed: 1, url: SIGNED }), STRICT)).toEqual({
+      kind: 'retry',
+    });
+  });
+
+  it('fails at once as refused on any other error of the request’s: asking again meets it again', () => {
+    const refused = { kind: 'fail', reason: 'refused' };
+    // Mozilla's server answers 406 to a client that names itself as Chrome does.
+    for (const status of [
+      400, 402, 405, 406, 407, 409, 411, 412, 413, 414, 415, 417, 418, 422, 426, 451, 499,
+    ]) {
+      expect(judge(answer(status), asked(), STRICT), String(status)).toEqual(refused);
+      expect(
+        judge(answer(status), asked({ followed: 2, url: SIGNED }), STRICT),
+        `${status} after a redirect`,
+      ).toEqual(refused);
+      // Also with part of the file on the disk.
+      expect(judge(answer(status), asked({ have: 600 }), STRICT), `${status} for the rest`).toEqual(
+        refused,
+      );
+    }
+    // After a redirect, only an expired signature is asked again and only a 404 tried again.
+    expect(judge(answer(401), asked({ followed: 1, url: SIGNED }), STRICT)).toEqual(refused);
+  });
+
+  it('judges every status from 100 to 599 one way, and none that is no error of the request’s as refused', () => {
+    for (let status = 100; status < 600; status++) {
+      for (const followed of [0, 1]) {
+        const verdict = judge(
+          answer(status, { location: SIGNED }),
+          asked({ followed, url: followed ? SIGNED : PINNED }),
+          STRICT,
+        );
+        const failed = verdict.kind === 'fail' ? verdict.reason : null;
+        if (status < 400 || status >= 500) {
+          expect(failed, `${status} ${followed}`).not.toBe('refused');
+        }
+        if (failed === 'refused') {
+          expect([408, 421, 425, 429], `${status} ${followed}`).not.toContain(status);
+        }
+      }
     }
   });
 });

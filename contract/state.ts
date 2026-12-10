@@ -272,13 +272,14 @@ export interface AiModel {
 
 /**
  * Why a download of the model stopped by itself:
- * - `network`: the connection failed, or the server answered with an error. What arrived is kept.
+ * - `network`: the connection failed, or the server answered with an error that may pass. What arrived is kept.
  * - `space`: the disk has too little room for the file.
  * - `disk`: the file could not be written.
  * - `gone`: the server no longer has the file, or wants an account for it.
  * - `mismatch`: the file that arrived is not the one Oriel's list names. It was deleted.
+ * - `refused`: the server would not give the file (an error of the request's own, a 4xx that does not pass).
  */
-export type AiDownloadFailure = 'network' | 'space' | 'disk' | 'gone' | 'mismatch';
+export type AiDownloadFailure = 'network' | 'space' | 'disk' | 'gone' | 'mismatch' | 'refused';
 
 /** Where a model stands. Pages can use it only while it is the model in use and `ready`. */
 export type AiStatus =
