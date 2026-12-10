@@ -59,16 +59,33 @@ export function copyIcons() {
 
 /**
  * Copies the views' files into `out`. ONNX Runtime's two are read from the package in `ort` and held to their
- * pins first: it throws, saying what is wrong, before anything is copied, and writes the bytes it checked.
+ * pins first (`read`): it throws, saying what is wrong, before anything is copied, and writes the bytes it
+ * checked, whatever the package's files hold by then.
  */
-export function copyEngines({ ort = ORT_FOLDER, out = ENGINES_OUT } = {}) {
-  const checked = readOrtFiles(ort);
+export function copyEngines({ ort = ORT_FOLDER, out = ENGINES_OUT, read = readOrtFiles } = {}) {
+  const checked = read(ort);
   mkdirSync(out, { recursive: true });
   for (const file of ENGINE_FILES) {
     copyFileSync(file, `${out}/${file.slice(file.lastIndexOf('/') + 1)}`);
   }
   for (const { pin, bytes } of checked) {
     writeFileSync(`${out}/${pin.as}`, bytes);
+  }
+}
+
+/**
+ * The build's copy of the views' files, which stops the build when it fails: it says why and calls `exit(1)`, so
+ * nothing is bundled beside files that are not the pinned ones.
+ */
+export function copyEnginesOrExit({
+  copy = copyEngines,
+  exit = (code) => process.exit(code),
+} = {}) {
+  try {
+    copy();
+  } catch (error) {
+    console.error(`electron-build: ${error instanceof Error ? error.message : String(error)}`);
+    exit(1);
   }
 }
 
@@ -174,11 +191,6 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     }
   }
   copyIcons();
-  try {
-    copyEngines();
-  } catch (error) {
-    console.error(`electron-build: ${error instanceof Error ? error.message : String(error)}`);
-    process.exit(1);
-  }
+  copyEnginesOrExit();
   await Promise.all(Object.values(targets(dev)).map((options) => build(options)));
 }
