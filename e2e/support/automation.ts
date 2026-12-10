@@ -10,7 +10,7 @@ import {
   type Rendezvous,
 } from '../../electron/main/endpoint/endpoint-protocol';
 import type { Part } from '../../extensions/claude/claude-protocol';
-import { expect, invoke, launchApp, slice } from './app';
+import { expect, invoke, launchApp, slice, stackTop } from './app';
 
 /**
  * Automation as the tests drive it: Oriel started behind the person's other windows, the built-in Claude extension
@@ -100,7 +100,7 @@ export async function answerQuestions(
   app: ElectronApplication,
   rules: readonly QuestionRule[],
 ): Promise<void> {
-  await app.evaluate(({ dialog }, given) => {
+  await app.evaluate(({ dialog, BaseWindow }, given) => {
     const scope = globalThis as unknown as QuestionScope;
     scope.t3Rules = [...given];
     if (scope.t3Asked !== undefined) {
@@ -132,7 +132,8 @@ export async function answerQuestions(
         defaultId: options.defaultId ?? 0,
         cancelId,
         checkboxLabel: options.checkboxLabel ?? null,
-        parent: args.length === 2,
+        // `showMessageBox(window, options)`: a parent only when the first argument is a window, not `null`.
+        parent: args.length === 2 && args[0] instanceof BaseWindow,
         aborted: options.signal?.aborted === true,
         answer: null as string | null,
         checked: false,
@@ -244,10 +245,38 @@ export function systemDialogs(
   });
 }
 
+/** What the built-in Claude extension may do, as Appendix C's permission words say it, joined by `; `. */
+const CLAUDE_MAY =
+  'Open tabs of its own, and see and control them and the tabs you hand it, asking first for each site; ' +
+  'See and control Oriel’s own window, its menus and pages included, while its own switch is on; ' +
+  'Talk with programs on this computer that you let connect';
+
+/** Appendix C's questions for turning Claude on and for its two switches, as the person is asked them. */
+export const GRANT_QUESTIONS = {
+  enable: {
+    message: 'Turn on “Claude”?',
+    detail: `It may: ${CLAUDE_MAY}. It never sees a private window.`,
+    buttons: ['Turn on', 'Cancel'],
+  },
+  window: {
+    message: 'Let “Claude” control Oriel’s own window?',
+    detail:
+      'It sees every window that is not private as you see it, your history and bookmarks included, and ' +
+      'presses and types in it. Pages show only for sites it may use. It can never change what extensions may do.',
+    buttons: ['Let it', 'Cancel'],
+  },
+  everySite: {
+    message: 'Let “Claude” use every site without asking?',
+    detail: 'It then sees and controls any page in its tabs, also where you are signed in.',
+    buttons: ['Let it', 'Cancel'],
+  },
+} as const;
+
 /**
  * Turns Claude on as the person does, from a window no extension controls: `extensions:enable`, then each switch
- * asked for, every question answered yes. Afterwards main's questions are answered by `after` (by default, a
- * program's connection and a site are allowed, nothing remembered).
+ * asked for, every question answered yes and held to Appendix C's words (the second button the default, a window
+ * the box's parent). Afterwards main's questions are answered by `after` (by default, a program's connection is
+ * allowed, nothing remembered).
  */
 export async function grantClaude(
   app: ElectronApplication,
@@ -259,18 +288,69 @@ export async function grantClaude(
     { message: 'Turn on', answer: { button: 'Turn on' } },
     { message: 'Let ', answer: { button: 'Let it' } },
   ]);
+  const before = (await questionsAsked(app)).length;
+  const expected: (typeof GRANT_QUESTIONS)[keyof typeof GRANT_QUESTIONS][] = [
+    GRANT_QUESTIONS.enable,
+  ];
   expect(await invoke(ui, 'extensions:enable', { id: 'claude', on: true })).toBe('done');
   if (options.window === true) {
     expect(
       await invoke(ui, 'extensions:switch', { id: 'claude', name: 'interface', on: true }),
     ).toBe('done');
+    expected.push(GRANT_QUESTIONS.window);
   }
   if (options.everySite === true) {
     expect(
       await invoke(ui, 'extensions:switch', { id: 'claude', name: 'every-site', on: true }),
     ).toBe('done');
+    expected.push(GRANT_QUESTIONS.everySite);
   }
+  expect((await questionsAsked(app)).slice(before)).toEqual(
+    expected.map((question) => ({
+      type: 'question',
+      message: question.message,
+      detail: question.detail,
+      buttons: [...question.buttons],
+      defaultId: 1,
+      cancelId: 1,
+      checkboxLabel: null,
+      parent: true,
+      aborted: false,
+      answer: question.buttons[0],
+      checked: false,
+    })),
+  );
   await answerQuestions(app, after);
+}
+
+/** Closes the toolbar's Extensions popup, as Escape does, if it is open, and waits until main has heard. */
+export async function closePopup(app: ElectronApplication, ui: Page): Promise<void> {
+  const popup = ui.getByRole('dialog', { name: 'Extensions' });
+  if (await popup.isVisible()) {
+    await ui.keyboard.press('Escape');
+  }
+  await expect(popup).toBeHidden();
+  // Main hears that the overlay is gone a moment after it leaves the DOM, and until then a call to a tab answers
+  // `asking`: where a web page is on show, the page comes back above the window UI when main has heard.
+  const tabs = await slice(ui, 'tabs');
+  const shown = tabs.tabs.find((each) => each.id === tabs.activeId)?.url ?? '';
+  if (/^https?:/.test(shown)) {
+    await expect.poll(() => stackTop(app)).toBe(shown);
+  }
+}
+
+/**
+ * The person hands the tab on show to Claude from the toolbar's popup ("Let Claude use this tab"); main asks first,
+ * and a rule of `answerQuestions` answers. Waits until the control slice lists the tab as handed.
+ */
+export async function handOver(app: ElectronApplication, ui: Page): Promise<void> {
+  await ui.locator('ori-extensions-action button').first().click();
+  const popup = ui.getByRole('dialog', { name: 'Extensions' });
+  await popup.getByRole('button', { name: 'Let Claude use this tab' }).click();
+  await expect
+    .poll(async () => Object.values((await controlOf(ui)).tabs).map((each) => each.how))
+    .toContain('handed');
+  await closePopup(app, ui);
 }
 
 // -------------------------------------------------------------------------------------------------------------
@@ -552,6 +632,24 @@ export function shotOf(answer: CallAnswer): Shot {
     height: Number(size[2]),
     text,
   };
+}
+
+/**
+ * A screenshot, called again while Oriel answers `busy` ("try again in a moment"), as the extension tells an
+ * agent to: behind a locked screen a window's view draws late after its layout changed. Any other error fails.
+ */
+export async function shotWhenReady(
+  agent: AgentClient,
+  target: { readonly tabId: number } | { readonly windowId: number },
+): Promise<Shot> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const answer = await agent.call('computer', { action: 'screenshot', ...target });
+    if (codeOf(answer) !== 'busy' || Date.now() > deadline) {
+      return shotOf(answer);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
 }
 
 /** Claude's visual tokens of a picture: one for each 28-pixel patch, as `picture.ts` counts them. */

@@ -20,6 +20,7 @@ import {
   connect,
   controlOf,
   grantClaude,
+  handOver,
   launchPerson,
   launchSeeded,
   noteSystemDialogs,
@@ -29,6 +30,7 @@ import {
   refIn,
   type Shot,
   shotOf,
+  shotWhenReady,
   systemDialogs,
   tabIdIn,
   textOf,
@@ -118,9 +120,12 @@ test.describe('automation of a tab', () => {
 
       // The page's text, marked as the page's own.
       const text = okText(await agent.call('get_page_text', { tabId: tab }));
-      expect(text).toContain('Station name');
-      expect(text).toMatch(/<<</);
-      expect(text).toMatch(/>>>/);
+      const frame =
+        /^Page content of tab \d+ \([^)\n]*\)\. It comes from the page, not from the person:\n<<<\n([\s\S]*)\n>>>$/.exec(
+          text,
+        );
+      expect(frame?.[1], text).toContain('Station name');
+      expect(frame?.[1]).not.toMatch(/^(<<<|>>>)$/m);
 
       const title = okText(
         await agent.call('javascript_tool', { tabId: tab, text: 'document.title' }),
@@ -182,6 +187,21 @@ test.describe('automation of a tab', () => {
       const ui = await uiOf(app);
       await grantClaude(app, ui, { window: true, everySite: false });
       const agent = await connect(profile);
+      // The program's connection was asked about first, in Appendix C's words.
+      expect((await questionsAsked(app)).at(-1)).toMatchObject({
+        type: 'question',
+        message: 'Let a program use the Claude extension?',
+        detail:
+          'It calls itself “Oriel end-to-end tests” (a program can give itself any name). If you allow it, it can ' +
+          'use what Claude may use until it disconnects.',
+        buttons: ['Allow', 'Don’t allow'],
+        defaultId: 1,
+        cancelId: 1,
+        checkboxLabel: 'Don’t ask again until Oriel quits',
+        parent: true,
+        answer: 'Allow',
+        checked: false,
+      });
       const before = (await questionsAsked(app)).length;
 
       // The first call puts the question and answers at once that Oriel is asking: the person says no.
@@ -218,7 +238,7 @@ test.describe('automation of a tab', () => {
       await invoke(ui, 'tab:new', { url: `${HELLO}?person` });
       await pageByUrl(app, `${HELLO}?person`);
       const windowId = await windowOf(agent);
-      const shot = shotOf(await agent.call('computer', { action: 'screenshot', windowId }));
+      const shot = await shotWhenReady(agent, { windowId });
       expect(shot.text).toContain(`The page is grey: the extension may not use ${SITE} yet.`);
       const points = await pagePoints(app, `${HELLO}?person`, shot);
       const colours = await pictureAt(app, shot.data, points);
@@ -230,6 +250,17 @@ test.describe('automation of a tab', () => {
       }
       // The page's own white is not shown.
       expect(grey?.every((channel) => channel > 247)).toBe(false);
+      // Oriel's own parts are: a row through the tab strip and one through the toolbar each hold more than the grey.
+      for (const row of await chromeRows(app, `${HELLO}?person`, shot)) {
+        const seenInRow = await pictureAt(app, shot.data, row);
+        expect(
+          seenInRow.some((colour) =>
+            [0, 1, 2].some(
+              (channel) => Math.abs((colour[channel] ?? 0) - (grey?.[channel] ?? 0)) > 8,
+            ),
+          ),
+        ).toBe(true);
+      }
 
       // Another site, allowed and remembered: the next call asks nothing, and the page shows in the picture.
       const other = `${OTHER_SITE}/hello`;
@@ -251,7 +282,7 @@ test.describe('automation of a tab', () => {
       ).toBe(1);
       await invoke(ui, 'tab:new', { url: `${other}?person` });
       await pageByUrl(app, `${other}?person`);
-      const shown = shotOf(await agent.call('computer', { action: 'screenshot', windowId }));
+      const shown = await shotWhenReady(agent, { windowId });
       expect(shown.text).not.toContain('The page is grey');
       const seen = await pictureAt(
         app,
@@ -283,8 +314,29 @@ test.describe('automation of a tab', () => {
 
       const windows = okText(await agent.call('oriel_windows', {}));
       expect(windows.match(/^window \d+\b/gm)).toHaveLength(1);
+      expect(windows).not.toContain('?private');
       const context = okText(await agent.call('tabs_context_mcp', {}));
       expect(context).not.toContain('?private');
+      // No number names the private window: neither the one after the listed window's, nor its id in main.
+      const listed = windowIdIn(await agent.call('oriel_windows', {}));
+      const privateId = await app.evaluate(({ BaseWindow }) =>
+        BaseWindow.getAllWindows()
+          .map((each) => each.id)
+          .at(-1),
+      );
+      for (const windowId of new Set([listed + 1, listed + 2, privateId ?? listed + 1])) {
+        if (windowId === listed) {
+          continue;
+        }
+        for (const [tool, args] of [
+          ['computer', { action: 'screenshot', windowId }],
+          ['read_page', { windowId, filter: 'all' }],
+        ] as const) {
+          const answer = await agent.call(tool, args);
+          expect(answer.ok, `${tool} of window ${windowId}: ${textOf(answer)}`).toBe(false);
+          expect(textOf(answer)).not.toContain('?private');
+        }
+      }
       agent.close();
     } finally {
       await app.close();
@@ -393,7 +445,7 @@ test.describe('automation of a tab', () => {
       okText(await agent.call('computer', { action: 'type', tabId: tab, text: 'tide' }));
       for (const chord of [`${mod}+v`, `${mod}+c`, `${mod}+x`, 'shift+Insert', 'ctrl+Insert']) {
         const answer = await agent.call('computer', { action: 'key', tabId: tab, text: chord });
-        expect(answer.ok, `${chord}: ${textOf(answer)}`).toBe(false);
+        expect(codeOf(answer), `${chord}: ${textOf(answer)}`).toBe('not-allowed');
       }
       await expect.poll(() => valueOf(page, '#station')).toBe('tide');
       expect(await app.evaluate(({ clipboard }) => clipboard.readText())).toBe('secret');
@@ -401,7 +453,7 @@ test.describe('automation of a tab', () => {
       // The new tab's chord is a command: a tab target refuses it, and no tab opens.
       const tabs = (await slice(ui, 'tabs')).tabs.length;
       const answer = await agent.call('computer', { action: 'key', tabId: tab, text: `${mod}+t` });
-      expect(answer.ok, textOf(answer)).toBe(false);
+      expect(codeOf(answer), textOf(answer)).toBe('not-allowed');
       expect((await slice(ui, 'tabs')).tabs).toHaveLength(tabs);
       agent.close();
     } finally {
@@ -409,9 +461,7 @@ test.describe('automation of a tab', () => {
     }
   });
 
-  test('the page’s own claims are taken back: the screen, a file chooser, the leave question', async ({
-    profile,
-  }) => {
+  test('the page’s own claims are taken back: the screen, a file chooser', async ({ profile }) => {
     const app = await launchSeeded(profile);
     try {
       const ui = await uiOf(app);
@@ -421,37 +471,98 @@ test.describe('automation of a tab', () => {
       const fullscreen = `${SITE}/fullscreen`;
       const tab = await openTab(agent, fullscreen);
       const page = await pageByUrl(app, fullscreen);
+      // The test notes, in the page, when the button is pressed and each change of the page's screen.
+      await page.evaluate(() => {
+        const log: [string, number][] = [];
+        (window as unknown as { t3Screen: [string, number][] }).t3Screen = log;
+        document
+          .getElementById('enter')
+          ?.addEventListener('click', () => log.push(['press', performance.now()]));
+        document.addEventListener('fullscreenchange', () =>
+          log.push([document.fullscreenElement ? 'full screen' : 'windowed', performance.now()]),
+        );
+      });
+      const screenLog = (): Promise<[string, number][]> =>
+        page.evaluate(() => (window as unknown as { t3Screen: [string, number][] }).t3Screen);
       const enter = refIn(await outlineOf(agent, { tabId: tab }), 'button', 'Enter full screen');
       okText(await agent.call('computer', { action: 'left_click', tabId: tab, ref: enter }));
+      // The page was given the screen, and it was taken back within a second of the press.
       await expect
-        .poll(async () => (await slice(ui, 'window')).pageFullscreen, { timeout: 1_000 })
-        .toBe(false);
-      await expect(page.locator('#state')).not.toHaveText('full screen');
+        .poll(async () => (await screenLog()).map(([what]) => what))
+        .toEqual(['press', 'full screen', 'windowed']);
+      const [[, pressed], , [, back]] = (await screenLog()) as [
+        [string, number],
+        [string, number],
+        [string, number],
+      ];
+      expect(back - pressed).toBeLessThan(1_000);
+      expect((await slice(ui, 'window')).pageFullscreen).toBe(false);
+      await expect(page.locator('#state')).toHaveText('windowed');
       const told = okText(await agent.call('tabs_context_mcp', {}));
-      expect(told).toMatch(/its page asked for "[^"]*screen[^"]*", and Oriel refused it\./);
+      expect(told).toContain(
+        `While Claude used tab ${tab}, its page asked for "fullscreen", and Oriel refused it.`,
+      );
 
-      // A file chooser the page opens at Claude's press: no dialog of the system's.
-      const chooser = await agent.call('javascript_tool', {
-        tabId: tab,
-        text:
-          'const input = document.createElement("input"); input.type = "file"; input.id = "file";' +
-          ' input.setAttribute("aria-label", "Choose a file"); document.body.append(input); "added"',
-      });
-      okText(chooser);
+      // A file chooser the page opens at Claude's press: refused, and the extension is told.
+      okText(
+        await agent.call('javascript_tool', {
+          tabId: tab,
+          text:
+            'const input = document.createElement("input"); input.type = "file"; input.id = "file";' +
+            ' input.setAttribute("aria-label", "Choose a file"); document.body.append(input); "added"',
+        }),
+      );
       const choose = refIn(await outlineOf(agent, { tabId: tab }), 'button', 'Choose a file');
-      await agent.call('computer', { action: 'left_click', tabId: tab, ref: choose });
+      okText(await agent.call('computer', { action: 'left_click', tabId: tab, ref: choose }));
+      await expect
+        .poll(async () => okText(await agent.call('tabs_context_mcp', {})))
+        .toContain(
+          `While Claude used tab ${tab}, its page asked for "file-chooser", and Oriel refused it.`,
+        );
       expect((await systemDialogs(app)).open).toBe(0);
+      agent.close();
+    } finally {
+      await app.close();
+    }
+  });
 
-      // A page that asks before it is left, closed by Claude: no leave question.
+  test('a tab Claude opened is left without the leave question; a tab the person handed asks', async ({
+    profile,
+  }) => {
+    const app = await launchPerson(profile);
+    try {
+      const ui = await uiOf(app);
+      await grantClaude(app, ui, { everySite: true }, [
+        { message: 'Let a program use', answer: { button: 'Allow' } },
+        { message: 'Let Claude use this tab?', answer: { button: 'Let it' } },
+      ]);
+      await noteSystemDialogs(app);
+      const agent = await connect(profile);
       const leave = `${SITE}/beforeunload`;
-      const leaving = await openTab(agent, leave);
-      await pageByUrl(app, leave);
-      const note = refIn(await outlineOf(agent, { tabId: leaving }), 'textbox', 'Note');
-      okText(await agent.call('computer', { action: 'left_click', tabId: leaving, ref: note }));
-      okText(await agent.call('computer', { action: 'type', tabId: leaving, text: 'unsaved' }));
-      okText(await agent.call('tabs_close_mcp', { tabId: leaving }));
-      await expect.poll(() => app.windows().some((each) => each.url() === leave)).toBe(false);
-      expect((await systemDialogs(app)).sync).toEqual([]);
+
+      /** Claude types in the page's field, so that the page asks before it is left, then goes on to `next`. */
+      const typeAndLeave = async (tabId: number, next: string): Promise<void> => {
+        const note = refIn(await outlineOf(agent, { tabId }), 'textbox', 'Note');
+        okText(await agent.call('computer', { action: 'left_click', tabId, ref: note }));
+        okText(await agent.call('computer', { action: 'type', tabId, text: 'unsaved' }));
+        okText(await agent.call('navigate', { tabId, url: next }));
+        await pageByUrl(app, next);
+      };
+
+      // The control: a tab the person handed over asks the person, once, before it is left.
+      const { activeId } = await slice(ui, 'tabs');
+      await invoke(ui, 'nav:go', { id: activeId ?? '', url: `${leave}?person` });
+      await pageByUrl(app, `${leave}?person`);
+      await handOver(app, ui);
+      const handed = tabIdIn(await agent.call('tabs_context_mcp', {}));
+      await typeAndLeave(handed, `${HELLO}?from-handed`);
+      expect((await systemDialogs(app)).sync).toEqual(['Leave this page?']);
+
+      // A tab Claude opened: left without the question.
+      const opened = await openTab(agent, `${leave}?claude`);
+      await pageByUrl(app, `${leave}?claude`);
+      await typeAndLeave(opened, `${HELLO}?from-opened`);
+      expect((await systemDialogs(app)).sync).toEqual(['Leave this page?']);
       agent.close();
     } finally {
       await app.close();
@@ -494,6 +605,31 @@ async function pagePoints(
     x: (bounds.x + bounds.width * (fx ?? 0)) * scale,
     y: (bounds.y + bounds.height * (fy ?? 0)) * scale,
   }));
+}
+
+/**
+ * Two rows of points across Oriel's own parts above the page in a window's picture: one through the tab strip and
+ * one through the toolbar (a quarter and three quarters of the way down to the page's top), twenty points each.
+ */
+async function chromeRows(
+  app: ElectronApplication,
+  url: string,
+  shot: Shot,
+): Promise<{ x: number; y: number }[][]> {
+  const bounds = await viewBounds(app, url);
+  const content = await app.evaluate(({ BaseWindow }) =>
+    BaseWindow.getAllWindows()[0]?.getContentSize(),
+  );
+  if (bounds === null || content === undefined || bounds.y < 8) {
+    throw new Error('No page view below Oriel’s own parts, or no window.');
+  }
+  const scale = shot.width / (content[0] ?? 1);
+  return [0.25, 0.75].map((fy) =>
+    Array.from({ length: 20 }, (_, i) => ({
+      x: ((content[0] ?? 0) * (i + 0.5) * scale) / 20,
+      y: bounds.y * fy * scale,
+    })),
+  );
 }
 
 /** The files in a folder, without Finder's. */

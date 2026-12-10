@@ -7,7 +7,6 @@ import {
   pressKey,
   SITE,
   slice,
-  stackTop,
   test,
   UI,
   uiOf,
@@ -15,6 +14,7 @@ import {
 import {
   type AgentClient,
   answerQuestions,
+  closePopup,
   codeOf,
   connect,
   controlOf,
@@ -26,6 +26,7 @@ import {
   questionsAsked,
   refIn,
   shotOf,
+  shotWhenReady,
   tabIdIn,
   textOf,
   windowIdIn,
@@ -79,22 +80,6 @@ async function letContinue(app: ElectronApplication, ui: Page): Promise<void> {
   });
   await expect.poll(async () => (await controlOf(ui)).stopped).toEqual([]);
   await closePopup(app, ui);
-}
-
-/** Closes the toolbar's Extensions popup, as Escape does, if it is open. */
-async function closePopup(app: ElectronApplication, ui: Page): Promise<void> {
-  const popup = ui.getByRole('dialog', { name: 'Extensions' });
-  if (await popup.isVisible()) {
-    await ui.keyboard.press('Escape');
-  }
-  await expect(popup).toBeHidden();
-  // Main hears that the overlay is gone a moment after it leaves the DOM, and until then a call to a tab answers
-  // `asking`: where a web page is on show, the page comes back above the window UI when main has heard.
-  const tabs = await slice(ui, 'tabs');
-  const shown = tabs.tabs.find((each) => each.id === tabs.activeId)?.url ?? '';
-  if (/^https?:/.test(shown)) {
-    await expect.poll(() => stackTop(app)).toBe(shown);
-  }
 }
 
 test.describe('Stop', () => {
@@ -155,10 +140,16 @@ test.describe('Stop', () => {
       shotOf(await agent.call('computer', { action: 'screenshot', tabId: tab }));
       await expect(band(ui)).toContainText('Claude is controlling this tab.');
 
+      // A control: an ordinary key pressed the same way reaches the page, which shows it.
+      await pressKey(app, KEYS, 'A');
+      await expect(page.locator('#key')).toHaveText('key:a');
+      expect(await controlOf(ui)).toMatchObject({ stopped: [] });
+
       await pressKey(app, KEYS, 'Escape', 'shift');
       await untilStopped(ui);
       expect(await debuggerAttached(app, KEYS)).toBe(false);
-      await expect(page.locator('#key')).not.toContainText('Escape');
+      // The page did not get Shift+Escape: it still shows the key before it.
+      await expect(page.locator('#key')).toHaveText('key:a');
       expect(codeOf(await agent.call('get_page_text', { tabId: tab }))).toBe('stopped');
       agent.close();
     } finally {
@@ -195,7 +186,7 @@ test.describe('Stop', () => {
       const ui = await uiOf(app);
       const agent = await connect(profile);
       const windowId = windowIdIn(await agent.call('oriel_windows', {}));
-      shotOf(await agent.call('computer', { action: 'screenshot', windowId }));
+      await shotWhenReady(agent, { windowId });
       okText(await agent.call('read_page', { windowId, filter: 'interactive' }));
       await expect.poll(async () => (await controlOf(ui)).window?.name).toBe('Claude');
       await expect(band(ui)).toContainText('Claude is controlling this window.');
@@ -210,7 +201,7 @@ test.describe('Stop', () => {
 
       // Claude pressing the band's Stop itself: not refused (`control:stop` is free), and it stops Claude.
       await letContinue(app, ui);
-      shotOf(await agent.call('computer', { action: 'screenshot', windowId }));
+      await shotWhenReady(agent, { windowId });
       await expect(band(ui)).toContainText('Claude is controlling this window.');
       const outline = okText(await agent.call('read_page', { windowId, filter: 'interactive' }));
       const stop = refIn(outline, 'button', 'Stop');
