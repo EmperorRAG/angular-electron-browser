@@ -6,9 +6,23 @@ const ROOT = path.resolve(__dirname, '../..');
 
 /**
  * The variables of the test's own environment that a bridge it starts is given: what a program needs to run on
- * each system, and nothing of Oriel's (`ORIEL_*`), so that what the test names is all the bridge is told.
+ * each system, and nothing of Oriel's (`ORIEL_*`), so that what the test names is all the bridge is told. On Linux
+ * that is also where the display is, which the bridge hands on to the Oriel it launches (`PASSED_ON_LINUX_DISPLAY`
+ * in `bridge/launch.ts`).
  */
-const BASE = ['PATH', 'HOME', 'LANG', 'SystemRoot', 'USERPROFILE', 'TEMP', 'TMP', 'APPDATA'];
+const BASE = [
+  'PATH',
+  'HOME',
+  'LANG',
+  'SystemRoot',
+  'USERPROFILE',
+  'TEMP',
+  'TMP',
+  'APPDATA',
+  ...(process.platform === 'linux'
+    ? ['DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']
+    : []),
+];
 
 function baseEnv(env: Readonly<Record<string, string>>): Record<string, string> {
   const out: Record<string, string> = {};

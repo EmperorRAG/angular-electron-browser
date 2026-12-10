@@ -5,7 +5,8 @@
  * bridge's own (`<tmp>/oriel-agent-<uid>/profile-XXXXXX`), so that a launch can never hand over to the person's
  * running Oriel through the single-instance lock, which is per profile folder. Its environment is an allow-list and
  * nothing else of the bridge's: `ORIEL_AUTOMATION_SEED=1` has the Claude extension on, asking nothing, and
- * `ORIEL_START_BEHIND=1` keeps its windows from taking the keyboard as they open. With `fixtures`, the tests'
+ * `ORIEL_START_BEHIND=1` keeps its windows from taking the keyboard as they open; on Linux it is also told where its
+ * display is (`PASSED_ON_LINUX_DISPLAY`), and on Windows what a program there needs (`PASSED_ON_WINDOWS`). With `fixtures`, the tests'
  * fixture site runs on a free port of 127.0.0.1, with the tests' catalogues and the engine that answers by rule.
  *
  * `quit` ends only what the bridge launched: the pid that `current.json` records, while the profile's endpoint.json
@@ -123,6 +124,19 @@ export const PASSED_ON_WINDOWS = [
   'TMP',
   'APPDATA',
   'LOCALAPPDATA',
+] as const;
+
+/**
+ * On Linux only, and to a launched Oriel only, the variables that say where its display is: an X server and the
+ * cookie that lets a program use it, or a Wayland compositor and the folder of its socket (the folder where Oriel
+ * puts its endpoint there, too). Without them Electron opens no window and quits ("Missing X server or $DISPLAY").
+ * None of them loads code into Electron or Node.
+ */
+export const PASSED_ON_LINUX_DISPLAY = [
+  'DISPLAY',
+  'XAUTHORITY',
+  'WAYLAND_DISPLAY',
+  'XDG_RUNTIME_DIR',
 ] as const;
 
 /** The allow-listed variables of `env` that are set, on `platform`. */
@@ -258,6 +272,14 @@ export function orielEnvironment(
   platform: NodeJS.Platform = 'darwin',
 ): Record<string, string> {
   const out = passedOn(env, platform);
+  if (platform === 'linux') {
+    for (const name of PASSED_ON_LINUX_DISPLAY) {
+      const value = env[name];
+      if (value !== undefined) {
+        out[name] = value;
+      }
+    }
+  }
   out['ORIEL_USER_DATA_DIR'] = path.join(profile, 'data');
   out['ORIEL_DOWNLOADS_DIR'] = path.join(profile, 'downloads');
   out['ORIEL_AUTOMATION_SEED'] = '1';
