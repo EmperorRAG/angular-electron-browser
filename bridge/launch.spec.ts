@@ -198,6 +198,8 @@ function world(
     readonly logLines?: number;
     /** Aborts the launch's signal at the first wait, as a client's cancel would. */
     readonly abortAtWait?: AbortController;
+    /** The system the launcher believes it runs on; Linux unless a test says otherwise. */
+    readonly platform?: NodeJS.Platform;
   } = {},
 ) {
   const repo = temporary();
@@ -256,7 +258,7 @@ function world(
   };
   const deps: LaunchDeps = {
     repo,
-    platform: 'linux',
+    platform: options.platform ?? 'linux',
     fs: {
       ...fs,
       openSync: (file: string, flags: string, mode: number) => {
@@ -463,6 +465,23 @@ describe.skipIf(!POSIX)('launch', () => {
       ok: true,
       value: { fixtures: { pid: 5000, port: 61_234 } },
     });
+  });
+
+  it('hides no window of the launched Oriel on Windows, only the fixture site’s console', async () => {
+    // Node's `windowsHide` gives a child `SW_HIDE` for its first `ShowWindow`: Oriel's first window would stay unseen.
+    for (const platform of ['win32', 'linux', 'darwin'] as const) {
+      const w = world({ platform });
+      const outcome = await w.launcher.launch({ fixtures: true }, connected, NO_SIGNAL);
+      expect(outcome.failed, platform).toBeNull();
+      const [fixture, oriel] = w.spawned;
+      expect(fixture?.command, platform).toBe('/usr/bin/node');
+      expect(fixture?.options.windowsHide, platform).toBe(true);
+      expect(oriel?.command, platform).toBe(
+        path.join(w.repo, 'node_modules', 'electron', 'dist', 'Electron'),
+      );
+      expect(oriel?.options.windowsHide, platform).toBe(false);
+      expect(oriel?.options.detached, platform).toBe(true);
+    }
   });
 
   it('writes the catalogues as the end-to-end helpers do, and refuses an answer it does not read', () => {

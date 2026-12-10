@@ -13,12 +13,18 @@
  *   renamed), read with the same guards, in a folder of this user's of mode 0700.
  *
  * On Windows the owner and mode checks do not apply: a named pipe has no folder, and the file system gives no
- * POSIX owner or mode. There the profile's own folder's rights are what stand (CI proves the pipe).
+ * POSIX owner or mode. There the profile's own folder's rights are what stand (CI proves the pipe), and the path
+ * must be a pipe of this computer named as Oriel names its own (`ORIEL_PIPE`): anything else in a document the
+ * bridge cannot hold to an owner (a share's `\\host\pipe\…`, which Windows would reach over SMB with the
+ * person's credentials, another program's pipe, a file) is refused before anything connects to it.
  */
 import path from 'node:path';
 import type { Rendezvous } from '../electron/main/endpoint/endpoint-protocol';
 import { SAY } from './answers';
 import { readRendezvous } from './protocol-read';
+
+/** The only path endpoint.json may name on Windows: a pipe of this computer, `\\.\pipe\oriel-<32 hex>` (plan A.8). */
+export const ORIEL_PIPE = /^\\\\\.\\pipe\\oriel-[0-9a-f]{32}$/;
 
 /** The most bytes endpoint.json and current.json may hold. */
 export const DOCUMENT_BYTES = 4_096;
@@ -287,6 +293,9 @@ export function createRendezvous(deps: RendezvousDeps): Rendezvousing {
     }
     if (!deps.alive(doc.pid)) {
       return { ok: false, missing: true, text: SAY.dead };
+    }
+    if (!posix && !ORIEL_PIPE.test(doc.path)) {
+      return { ok: false, missing: false, text: SAY.pipeNotOriels };
     }
     if (posix) {
       let socketIsOurs = false;

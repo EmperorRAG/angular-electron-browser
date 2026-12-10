@@ -46,6 +46,12 @@ export interface SpawnOptions {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
   readonly detached: true;
+  /**
+   * Node's `windowsHide`. True for the fixture site, a console program, false for Electron: on Windows it hands the
+   * child `SW_HIDE` in its `STARTUPINFO`, which a program with windows takes for its first `ShowWindow`, so the
+   * launched Oriel's first window would stay unseen (and unpainted). A detached child gets no console either way.
+   */
+  readonly windowsHide: boolean;
   /** The log's open descriptor, for the child's stdout and stderr. */
   readonly log: number;
 }
@@ -400,6 +406,7 @@ export function createLauncher(deps: LaunchDeps): Launcher {
         cwd: deps.repo,
         env,
         detached: true,
+        windowsHide: true,
         log,
       });
     } catch (error) {
@@ -545,6 +552,7 @@ export function createLauncher(deps: LaunchDeps): Launcher {
         cwd: deps.repo,
         env: orielEnvironment(deps.env, profile, catalogues, deps.platform),
         detached: true,
+        windowsHide: false,
         log,
       });
     } catch (error) {

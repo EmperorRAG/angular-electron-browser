@@ -3,9 +3,11 @@ import { createServer, type Server } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { chooseSocketPlace } from '../electron/main/endpoint/socket-place';
 import { SAY } from './answers';
 import {
   DOCUMENT_BYTES,
+  ORIEL_PIPE,
   agentFolderOf,
   chooseProfile,
   createRendezvous,
@@ -300,6 +302,60 @@ describe.skipIf(!POSIX)('endpoint.json', () => {
       ok: false,
       text: SAY.socketNotYours,
     });
+  });
+});
+
+describe('endpoint.json on Windows', () => {
+  const PIPE = `\\\\.\\pipe\\oriel-${'0123456789abcdef'.repeat(2)}`;
+  const windows = (): RendezvousDeps => deps({ platform: 'win32', uid: null });
+
+  it('takes a pipe of this computer named as Oriel names its own', () => {
+    expect(PIPE).toBe('\\\\.\\pipe\\oriel-0123456789abcdef0123456789abcdef');
+    expect(ORIEL_PIPE.test(PIPE)).toBe(true);
+    // The very name Oriel's endpoint gives its pipe on Windows (electron/main/endpoint/socket-place.ts).
+    expect(
+      chooseSocketPlace({
+        platform: 'win32',
+        uid: null,
+        tmpdir: 'C:\\Users\\p\\AppData\\Local\\Temp',
+        xdgRuntimeDir: null,
+        xdgRuntimeDirStat: null,
+        random32Hex: '0123456789abcdef'.repeat(2),
+      }),
+    ).toEqual({ kind: 'pipe', path: PIPE });
+    const userData = profileWith(docFor(PIPE));
+    expect(createRendezvous(windows()).readEndpoint(userData)).toMatchObject({
+      ok: true,
+      doc: { path: PIPE },
+    });
+  });
+
+  it('refuses any other path before anything connects to it: a share, another pipe, a file', () => {
+    // Windows reaches `\\host\pipe\…` over SMB, with the person's credentials: a stranger's document must not.
+    for (const named of [
+      `\\\\host\\pipe\\oriel-${'0'.repeat(32)}`,
+      `\\\\?\\pipe\\oriel-${'0'.repeat(32)}`,
+      '\\\\.\\pipe\\docker_engine',
+      `\\\\.\\pipe\\oriel-${'A'.repeat(32)}`,
+      `\\\\.\\pipe\\oriel-${'0'.repeat(31)}`,
+      `\\\\.\\pipe\\oriel-${'0'.repeat(32)}\\x`,
+      'C:\\Users\\p\\e.sock',
+      '/tmp/oriel-endpoint-abcdef/e.sock',
+    ]) {
+      const userData = profileWith(docFor(named));
+      expect(createRendezvous(windows()).readEndpoint(userData), named).toEqual({
+        ok: false,
+        missing: false,
+        text: SAY.pipeNotOriels,
+      });
+    }
+  });
+
+  it('holds a dead Oriel to its pid before its pipe', () => {
+    const userData = profileWith(docFor('\\\\host\\pipe\\x'));
+    expect(
+      createRendezvous({ ...windows(), alive: () => false }).readEndpoint(userData),
+    ).toMatchObject({ ok: false, missing: true, text: SAY.dead });
   });
 });
 
