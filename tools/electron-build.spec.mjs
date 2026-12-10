@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   builtInIndex,
+  builtInsAfterBuild,
   builtInTargets,
   copyEngines,
   copyEnginesOrExit,
@@ -350,6 +351,23 @@ describe('writeBuiltIns', () => {
     expect(index.extensions.map((entry) => entry.id)).toEqual(['kept']);
   });
 
+  it('removes every other entry at the top, files too, and keeps only the index and the built-ins', () => {
+    const { source, out } = lay({ kept: ['background.js'] });
+    fs.writeFileSync(path.join(out, 'notes.txt'), 'left by hand');
+    fs.writeFileSync(path.join(out, 'index.json'), 'old');
+    fs.writeFileSync(path.join(out, 'protocol-only'), 'a file where no built-in is');
+    writeBuiltIns({ source, out });
+    expect(
+      fs
+        .readdirSync(out)
+        .filter((name) => name !== '.DS_Store')
+        .sort(),
+    ).toEqual(['index.json', 'kept']);
+    expect(JSON.parse(fs.readFileSync(path.join(out, 'index.json'), 'utf8'))).toEqual(
+      builtInIndex(out),
+    );
+  });
+
   it('writes an index of no extension when there is no built-in', () => {
     const { source, out } = lay({});
     writeBuiltIns({ source, out });
@@ -395,6 +413,38 @@ describe('writeBuiltIns', () => {
     expect(said).toHaveBeenCalledWith(
       expect.stringMatching(/^electron-build: .*not named extra\.js/),
     );
+  });
+});
+
+describe('builtInsAfterBuild', () => {
+  const ok = { errors: [] };
+  const broken = { errors: [{ text: 'no' }] };
+
+  it('writes the built-ins once every built-in’s first build has ended, then after each good rebuild', () => {
+    const writes = vi.fn();
+    const after = builtInsAfterBuild(
+      ['enginePage', 'builtIn:one', 'builtIn:two', 'pageScript'],
+      writes,
+    );
+    after('builtIn:one', ok);
+    after('enginePage', ok);
+    expect(writes).not.toHaveBeenCalled();
+    after('builtIn:two', ok);
+    expect(writes).toHaveBeenCalledTimes(1);
+    after('builtIn:one', ok);
+    expect(writes).toHaveBeenCalledTimes(2);
+    after('pageScript', ok);
+    after('builtIn:two', broken);
+    expect(writes).toHaveBeenCalledTimes(2);
+  });
+
+  it('writes nothing after a first round whose last built-in failed, and writes at its next good build', () => {
+    const writes = vi.fn();
+    const after = builtInsAfterBuild(['builtIn:one'], writes);
+    after('builtIn:one', broken);
+    expect(writes).not.toHaveBeenCalled();
+    after('builtIn:one', ok);
+    expect(writes).toHaveBeenCalledTimes(1);
   });
 });
 

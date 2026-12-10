@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { API_TABLE, EVENT_TABLE } from './api-table';
-import type { FromHost, HostStart } from './ext-protocol';
+import { HOST_LIMITS, type FromHost, type HostStart } from './ext-protocol';
 
 // The worker's own wiring runs when the module loads: it gets a stand-in `self` of its own.
 const booted = vi.hoisted(() => {
@@ -16,37 +16,45 @@ const booted = vi.hoisted(() => {
   return { heard, posted };
 });
 
-// The lead commit's `measureJson` answers null until P3 writes it: the spec measures plain JSON itself.
+// The lead commit's `measureJson` answers null until P3 writes it: the spec measures plain JSON itself, by P3's
+// rules (8 for any value but a string or a key, containers counted as depth from the top, entries of the whole
+// value together), so that the runtime is held to the limits the host's page applies.
 vi.mock('./json-value', () => ({
-  measureJson: (value: unknown, limits: { units: number }): number | null => {
-    const seen = new Set<object>();
-    const cost = (item: unknown): number | null => {
+  measureJson: (
+    value: unknown,
+    limits: { units: number; depth: number; entries: number },
+  ): number | null => {
+    let units = 0;
+    let entries = 0;
+    const walk = (item: unknown, level: number): boolean => {
       if (item === null || typeof item === 'boolean') {
-        return 8;
-      }
-      if (typeof item === 'number') {
-        return Number.isFinite(item) ? 8 : null;
-      }
-      if (typeof item === 'string') {
-        return item.length;
-      }
-      if (typeof item !== 'object' || seen.has(item)) {
-        return null;
-      }
-      seen.add(item);
-      let sum = 0;
-      for (const [key, inner] of Object.entries(item)) {
-        const part = cost(inner);
-        if (part === null) {
-          return null;
+        units += 8;
+      } else if (typeof item === 'number') {
+        if (!Number.isFinite(item)) {
+          return false;
         }
-        sum += key.length + part;
+        units += 8;
+      } else if (typeof item === 'string') {
+        units += item.length;
+      } else if (typeof item !== 'object' || level + 1 > limits.depth) {
+        return false;
+      } else {
+        units += 8;
+        const pairs = Object.entries(item);
+        entries += pairs.length;
+        if (entries > limits.entries) {
+          return false;
+        }
+        for (const [key, inner] of pairs) {
+          units += Array.isArray(item) ? 0 : key.length;
+          if (!walk(inner, level + 1)) {
+            return false;
+          }
+        }
       }
-      seen.delete(item);
-      return sum;
+      return units <= limits.units;
     };
-    const total = cost(value);
-    return total === null || total > limits.units ? null : total;
+    return walk(value, 0) ? units : null;
   },
 }));
 
@@ -247,6 +255,35 @@ describe('calls', () => {
     void oriel['endpoint']?.['end']?.({ client: 'a' });
     expect(posted).toEqual([
       { type: 'call', n: 1, api: 'endpoint', op: 'end', args: { client: 'a' } },
+    ]);
+  });
+
+  it('measure the whole message, as the host’s page does, and number only a call that passes', async () => {
+    const { oriel, posted } = started();
+    /** `levels` containers, one inside the other. */
+    const nested = (levels: number): unknown => {
+      let inner: unknown = 'core';
+      for (let i = 0; i < levels; i += 1) {
+        inner = { in: inner };
+      }
+      return inner;
+    };
+    const depth = HOST_LIMITS.message.depth;
+    // Within the depth alone, but the message that carries it is one deeper.
+    const deep: unknown = await oriel['endpoint']
+      ?.['send']?.(nested(depth))
+      .catch((e: unknown) => e);
+    expect(deep).toMatchObject({ message: 'arguments', error: 'arguments' });
+    // Within the entries alone, but the message adds five of its own.
+    const wide = Object.fromEntries(
+      Array.from({ length: HOST_LIMITS.message.entries - 2 }, (_, i) => [`k${i}`, 0]),
+    );
+    const many: unknown = await oriel['endpoint']?.['send']?.(wide).catch((e: unknown) => e);
+    expect(many).toMatchObject({ message: 'arguments', error: 'arguments' });
+    expect(posted).toEqual([]);
+    void oriel['endpoint']?.['send']?.(nested(depth - 1));
+    expect(posted).toEqual([
+      { type: 'call', n: 1, api: 'endpoint', op: 'send', args: nested(depth - 1) },
     ]);
   });
 });

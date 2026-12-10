@@ -205,8 +205,12 @@ function filesOf(folder) {
 export function writeBuiltIns({ source = BUILT_INS_SOURCE, out = BUILT_INS_OUT } = {}) {
   const ids = builtInIds(source);
   mkdirSync(out, { recursive: true });
+  // Only the index and the built-ins' folders stay: a folder whose source is gone, and any other file left by
+  // hand or by an older build, would be a file that the index does not pin.
   for (const name of filesOf(out)) {
-    if (!ids.includes(name) && statSync(`${out}/${name}`).isDirectory()) {
+    const kept =
+      name === 'index.json' || (ids.includes(name) && statSync(`${out}/${name}`).isDirectory());
+    if (!kept) {
       rmSync(`${out}/${name}`, { recursive: true, force: true, maxRetries: 5 });
     }
   }
@@ -346,13 +350,36 @@ export function targets(dev = false) {
   };
 }
 
+/**
+ * In a watch, what writes the built-ins after a build of target `name` ends. The first builds of all targets run
+ * together, so the built-ins are written once every built-in's first build has ended (before that, another's
+ * bundle may not be written yet), and then after each good rebuild of one.
+ */
+export function builtInsAfterBuild(
+  names,
+  write = () => writeBuiltInsOrExit({ exit: () => undefined }),
+) {
+  const waiting = new Set(names.filter((name) => name.startsWith('builtIn:')));
+  return (name, result) => {
+    if (!name.startsWith('builtIn:')) {
+      return;
+    }
+    waiting.delete(name);
+    if (waiting.size === 0 && result.errors.length === 0) {
+      write();
+    }
+  };
+}
+
 /** Rebuilds on every change. `onEnd(name, result)` runs after each build, the first one included. */
 export async function watch(onEnd) {
   copyExtensionHost();
   copyIcons();
   copyEngines();
+  const all = targets(true);
+  const afterBuild = builtInsAfterBuild(Object.keys(all));
   const contexts = await Promise.all(
-    Object.entries(targets(true)).map(([name, options]) =>
+    Object.entries(all).map(([name, options]) =>
       context({
         ...options,
         plugins: [
@@ -360,9 +387,7 @@ export async function watch(onEnd) {
             name: 'notify',
             setup: (b) =>
               b.onEnd((result) => {
-                if (name.startsWith('builtIn:') && result.errors.length === 0) {
-                  writeBuiltInsOrExit({ exit: () => undefined });
-                }
+                afterBuild(name, result);
                 onEnd(name, result);
               }),
           },

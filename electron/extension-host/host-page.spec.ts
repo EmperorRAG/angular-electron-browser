@@ -294,6 +294,38 @@ describe('from the worker', () => {
     expect(host.toMain).toEqual([{ type: 'failed', what: 'size' }]);
   });
 
+  describe('checks in their order: ports, rate, shape, size', () => {
+    /** A worker that has spent the bucket on good messages, with no time passed. */
+    function emptied() {
+      const host = started();
+      for (let i = 0; i < HOST_LIMITS.burst; i += 1) {
+        host.say(CALL);
+      }
+      expect(host.toMain).toHaveLength(HOST_LIMITS.burst);
+      return host;
+    }
+
+    it('names `ports` for a message with a port while the bucket is empty', () => {
+      const host = emptied();
+      host.say({ type: 'nonsense', text: 'x'.repeat(2_000) }, 1);
+      expect(host.toMain.at(-1)).toEqual({ type: 'failed', what: 'ports' });
+      expect(host.toMain).toHaveLength(HOST_LIMITS.burst + 1);
+    });
+
+    it('names `rate` for a bad shape while the bucket is empty', () => {
+      const host = emptied();
+      host.say({ type: 'nonsense', text: 'x'.repeat(2_000) });
+      expect(host.toMain.at(-1)).toEqual({ type: 'failed', what: 'rate' });
+      expect(host.toMain).toHaveLength(HOST_LIMITS.burst + 1);
+    });
+
+    it('names `shape` for a bad shape that is also too large', () => {
+      const host = started();
+      host.say({ type: 'nonsense', text: 'x'.repeat(2_000) });
+      expect(host.toMain).toEqual([{ type: 'failed', what: 'shape' }]);
+    });
+  });
+
   it('ends at a message it cannot read, and at the worker’s own error', () => {
     const unread = started();
     unread.worker().on?.messageerror();

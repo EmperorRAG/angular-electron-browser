@@ -90,15 +90,19 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
     if (over) {
       return Promise.reject(failure('stopped'));
     }
-    if (measureJson(args, HOST_LIMITS.message) === null) {
+    // The whole message is measured, as the host's page measures it: `args` alone could keep to the limits while
+    // the message that carries it passes them, and the page would end the host where the call should be refused.
+    // The call is numbered only once it passes.
+    const n = last + 1;
+    const message: FromHost = { type: 'call', n, api, op, args: args as JsonValue };
+    if (measureJson(message, HOST_LIMITS.message) === null) {
       return Promise.reject(failure('arguments'));
     }
-    last += 1;
-    const n = last;
+    last = n;
     const answer = new Promise<JsonValue>((resolve, reject) => {
       waiting.set(n, { resolve, reject });
     });
-    post({ type: 'call', n, api, op, args: args as JsonValue });
+    post(message);
     return answer;
   }
 
