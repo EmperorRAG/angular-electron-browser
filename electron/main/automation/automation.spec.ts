@@ -66,6 +66,20 @@ function hangPresses(door: FakeTabDoor): void {
 }
 
 /**
+ * A press held in flight as `hangPresses` holds it, until the test lets the tab's `fit` end: the page's late answer,
+ * which comes after the call has been answered, so that the test can see it press nothing.
+ */
+function stallPresses(door: FakeTabDoor): () => void {
+  door.state.onShow = false;
+  let release = (): void => undefined;
+  door.fit = () => {
+    door.calls.push('fit');
+    return new Promise<void>((resolve) => (release = resolve));
+  };
+  return () => release();
+}
+
+/**
  * The view refuses the first event `when` picks by throwing, as Electron's `sendInputEvent` may: what went down
  * before it stays held (`input.ts` notes an event once it is sent), for Stop, a time limit or the next holder to
  * let go of.
@@ -661,7 +675,7 @@ describe('time limits', () => {
     const door = await handed(rig);
     await holdKey(rig, door);
     await holdButton(rig, door);
-    hangPresses(door);
+    const late = stallPresses(door);
     const press = rig.call('pointer', {
       target: { tab: 't1' },
       action: 'click',
@@ -677,7 +691,10 @@ describe('time limits', () => {
       { kind: 'up', x: 1, y: 1, button: 'left', clicks: 1, modifiers: [] },
       { kind: 'keyUp', keyCode: 'A', modifiers: [] },
     ]);
-    // Nothing more is held, and nothing of the press that timed out was sent.
+    // Nothing more is held, and nothing of the press that timed out was sent, even once the page answers late.
+    expect(door.calls).toContain('fit');
+    late();
+    await settleMicrotasks();
     await rig.clock.advance(10_000);
     expect(door.inputs.map((event) => event.kind)).toEqual([
       'keyDown',
@@ -708,7 +725,7 @@ describe('time limits', () => {
   it("ends an operation when the caller's signal aborts", async () => {
     const rig = rigged();
     const door = await handed(rig);
-    hangPresses(door);
+    const late = stallPresses(door);
     const caller = new AbortController();
     const press = rig.call(
       'pointer',
@@ -719,6 +736,9 @@ describe('time limits', () => {
     caller.abort();
     expect(await press).toEqual({ ok: false, error: 'timeout', detail: 'timeout' });
     // The page's late answer presses nothing.
+    expect(door.calls).toContain('fit');
+    late();
+    await settleMicrotasks();
     await rig.clock.advance(10_000);
     expect(door.inputs).toEqual([]);
   });

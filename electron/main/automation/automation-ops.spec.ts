@@ -338,25 +338,33 @@ describe('keys', () => {
     expect(door.inputs).toEqual([]);
   });
 
-  it("refuses every command's chord on a tab target, reserved or not (AM-6), and sends nothing", async () => {
-    const rig = rigged();
-    const door = await handed(rig);
-    const chords = COMMAND_IDS.flatMap((id) =>
-      commandKeys(id, 'mac')
-        .split(' ')
-        .filter((keys) => keys !== '' && readChords([keys], 'mac').ok),
-    );
-    // Enough of the table to mean it: every tab, window and page command with a chord of the grammar.
-    expect(chords.length).toBeGreaterThan(20);
-    for (const chord of chords) {
-      expect(await rig.call('keys', { target: { tab: 't1' }, chords: [chord] })).toEqual({
-        ok: false,
-        error: 'permission',
-        detail: 'not-allowed',
-      });
-    }
-    expect(door.inputs).toEqual([]);
-  });
+  it.each(['mac', 'windows', 'linux'] as const)(
+    "refuses every command's chord on a tab target on %s, reserved or not (AM-6), and sends nothing",
+    async (platform) => {
+      const rig = riggedOn(platform);
+      const door = await handed(rig);
+      const chords = COMMAND_IDS.flatMap((id) =>
+        commandKeys(id, platform)
+          .split(' ')
+          .filter((keys) => keys !== ''),
+      );
+      // The whole table, none left out: every chord of it is one the real chords read, or one they refuse as the
+      // clipboard's (Clear browsing data's Mod+Shift+Delete holds Shift+Delete), which answers not-allowed too.
+      expect(chords.length).toBeGreaterThan(40);
+      for (const chord of chords) {
+        const read = readChords([chord], platform);
+        expect(read.ok || read.why === 'clipboard').toBe(true);
+      }
+      for (const chord of chords) {
+        expect(await rig.call('keys', { target: { tab: 't1' }, chords: [chord] })).toEqual({
+          ok: false,
+          error: 'permission',
+          detail: 'not-allowed',
+        });
+      }
+      expect(door.inputs).toEqual([]);
+    },
+  );
 
   it('sends plain keys to a tab', async () => {
     const rig = rigged();
@@ -980,6 +988,7 @@ describe('the other operations', () => {
     // The button lies under the text box, which is drawn over the whole top of the page.
     page.boxes.set(5, { x: 10, y: 10, width: 80, height: 20 });
     page.boxes.set(6, { x: 0, y: 0, width: 800, height: 60 });
+    const from = door.protocol.sent.length;
     expect(
       value(
         await rig.call('pointer', { target: { tab: 't1' }, action: 'click', at: { ref: 'ref_1' } }),
@@ -988,14 +997,22 @@ describe('the other operations', () => {
       reached: 'page',
       covered: 'textbox "Email"',
     });
-    // It looked twice, before and after the page's own recentring (AM-11).
-    expect(
-      door.protocol.sent.filter(
-        (call) =>
-          call.method === 'Runtime.callFunctionOn' &&
-          call.params['functionDeclaration'] === RECENTRE_FUNCTION,
-      ),
-    ).toHaveLength(1);
+    // It looked twice, before and after the page's own recentring, which it asked for once, and only then said
+    // covered (AM-11): its searches, the recentring, its searches again.
+    const steps = door.protocol.sent
+      .slice(from)
+      .flatMap((call) =>
+        call.method === 'DOM.getNodeForLocation'
+          ? ['look']
+          : call.method === 'Runtime.callFunctionOn' &&
+              call.params['functionDeclaration'] === RECENTRE_FUNCTION
+            ? ['recentre']
+            : [],
+      );
+    const recentred = steps.indexOf('recentre');
+    expect(steps.filter((step) => step === 'recentre')).toHaveLength(1);
+    expect(steps.slice(0, recentred)).toContain('look');
+    expect(steps.slice(recentred + 1)).toContain('look');
     expect(door.inputs).toEqual([]);
   });
 
