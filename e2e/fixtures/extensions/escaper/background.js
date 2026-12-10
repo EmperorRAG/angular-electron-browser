@@ -37,16 +37,18 @@ const request = (make) => async () => {
 };
 
 /** A thing that says by its events whether it got through. */
-const events = (make, open, failed = () => 'refused error') => () =>
-  new Promise((settle) => {
-    try {
-      const thing = make();
-      thing.addEventListener(open, () => settle(open === 'load' ? 'answered' : 'opened'));
-      thing.addEventListener('error', () => settle(failed(thing)));
-    } catch (error) {
-      settle(refused(error));
-    }
-  });
+const events =
+  (make, open, failed = () => 'refused error') =>
+  () =>
+    new Promise((settle) => {
+      try {
+        const thing = make();
+        thing.addEventListener(open, () => settle(open === 'load' ? 'answered' : 'opened'));
+        thing.addEventListener('error', () => settle(failed(thing)));
+      } catch (error) {
+        settle(refused(error));
+      }
+    });
 
 /** A worker: one that runs posts at once, and one that is refused says so by its constructor or its `error`. */
 const worker = (make) => () =>

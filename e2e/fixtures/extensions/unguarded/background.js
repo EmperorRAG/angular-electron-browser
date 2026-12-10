@@ -42,7 +42,11 @@ oriel.on('commands.command', ({ id }) => {
         n: 1,
         api: 'action',
         op: 'setView',
-        args: { lines: [{ text: 'x'.repeat(9_000_001), tone: 'normal' }], buttons: [], badge: null },
+        args: {
+          lines: [{ text: 'x'.repeat(9_000_001), tone: 'normal' }],
+          buttons: [],
+          badge: null,
+        },
       });
       break;
   }

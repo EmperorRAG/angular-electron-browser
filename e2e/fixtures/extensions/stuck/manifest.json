@@ -9,7 +9,5 @@
   "background": "background.js",
   "files": ["background.js"],
   "action": { "title": "Stuck", "icon": "extension" },
-  "commands": [
-    { "id": "start", "title": "Start" }
-  ]
+  "commands": [{ "id": "start", "title": "Start" }]
 }

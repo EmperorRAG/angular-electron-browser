@@ -18,6 +18,7 @@ import {
   statusOf,
   test,
   toggleOf,
+  turnOn,
   viewLines,
   watchStatuses,
 } from '../support/extensions';
@@ -149,8 +150,10 @@ test.describe('the extension platform', () => {
       sectionOf(ui, 'sample').getByRole('heading', { level: 3, name: 'Sample' }),
     ).toBeVisible();
     expect(await hostViews(app)).toBe(0);
-    // Before its first view, the section offers none of the manifest's commands (a finding for the popup, not
-    // asserted as right): the first event is sent as its button would send it.
+    // Before its first view the section is its heading alone: it shows no status and offers none of the
+    // manifest's commands. The plan puts the status words on the Extensions page (asserted above), and P7's popup
+    // holds a view and Oriel's control rows only, so this is not asserted as right: it is a finding for the keeper
+    // (HO/reviews/t2.md, finding 2). The first event is sent as its button would send it.
     await expect(sectionOf(ui, 'sample').getByRole('button')).toHaveCount(0);
 
     await watchStatuses(ui, 'sample');
@@ -172,6 +175,13 @@ test.describe('the extension platform', () => {
     ]);
     await expect(section.locator('b')).toHaveCount(0);
     expect(await viewLines(ui, 'sample')).toEqual(['Hello from the sample.', '<b>not bold</b>']);
+    // The second line in the tone it asked for, muted, which Oriel draws; the first in the normal one.
+    expect((await itemOf(ui, 'sample')).action?.view?.lines.map((line) => line.tone)).toEqual([
+      'normal',
+      'muted',
+    ]);
+    await expect(section.locator('.action-view__line--muted')).toHaveText(['<b>not bold</b>']);
+    await expect(section.locator('.action-view__line--warning')).toHaveCount(0);
     await expect(section.locator('.extensions__badge')).toHaveText('1');
     // Its buttons carry the manifest's titles, never words of the view's.
     await expect(section.getByRole('button')).toHaveText(['Say hello', 'Count']);
@@ -206,9 +216,12 @@ test.describe('the extension platform', () => {
   });
 
   test('a private window changes nothing', async ({ app, ui }) => {
-    // On in the normal window, so that the normal window's toolbar offers it.
-    await enable(app, ui, 'sample');
+    // On in the normal window, as a person turns it on there, so that the normal window's toolbar offers it.
+    await turnOn(app, ui, 'sample');
     await expect(extensionsButton(ui)).toBeVisible();
+    // Sample's question: every question after it would be the private window's doing.
+    const asked = (await questionsAsked(app)).length;
+    expect(asked).toBe(1);
 
     await invoke(ui, 'command:run', { id: 'window.newPrivate' });
     const windowUis = (): Page[] => app.windows().filter((each) => UI.test(each.url()));
@@ -225,13 +238,14 @@ test.describe('the extension platform', () => {
     for (const { name } of [{ name: 'Claude' }, ...FIXTURES]) {
       await expect(toggleOf(privateUi, name)).toBeDisabled();
     }
-    // A press on a disabled switch sends nothing.
+    // A press on a disabled switch sends nothing, and so asks nothing.
     await toggleOf(privateUi, 'Flooder').click({ force: true });
+    await expect(toggleOf(privateUi, 'Flooder')).not.toBeChecked();
+    expect(await questionsAsked(app)).toHaveLength(asked);
     // The private window's toolbar shows no Extensions button, though one is on.
     await expect(extensionsButton(privateUi)).toHaveCount(0);
 
     // Main refuses the window's requests to change one, and asks nothing.
-    const asked = (await questionsAsked(app)).length;
     await expect(
       invoke(privateUi, 'extensions:enable', { id: 'flooder', on: true }),
     ).rejects.toThrow(/refused/);
@@ -284,12 +298,21 @@ test.describe('the extension platform', () => {
 
   test('a hang at start ends the host after 30 seconds', async ({ app, ui }) => {
     test.setTimeout(90_000);
+    await enable(app, ui, 'stuck');
+    await openExtensionsPage(ui);
+    await expect(statusLineOf(ui, 'stuck')).toHaveText(IDLE);
+    // The 30 seconds run from the first event, which starts the host: measured from just before it is sent.
     const started = Date.now();
-    await startWith(app, ui, 'stuck', 'start');
+    await command(ui, 'stuck', 'start');
     await expect(statusLineOf(ui, 'stuck')).toHaveText(STARTING);
     expect(await statusOf(ui, 'stuck')).toEqual({ kind: 'starting' });
-    // `HOST_LIMITS.startMs`: no variable shortens it.
-    await brokenWith(app, ui, 'stuck', 'start', START, 45_000);
+    // Still starting a moment before the limit (`HOST_LIMITS.startMs`: no variable shortens it)...
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, started + 29_000 - Date.now())));
+    expect(await statusOf(ui, 'stuck')).toEqual({ kind: 'starting' });
+    await expect(statusLineOf(ui, 'stuck')).toHaveText(STARTING);
+    expect(await hostViews(app)).toBe(1);
+    // ...and broken soon after it.
+    await brokenWith(app, ui, 'stuck', 'start', START, 15_000);
     expect(Date.now() - started).toBeGreaterThanOrEqual(30_000);
     await mainLives(app, ui);
   });
@@ -321,16 +344,27 @@ test.describe('the extension platform', () => {
     app,
     ui,
   }) => {
-    // Delays of 1, 5 and 30 seconds between the deaths.
+    // Delays of 1, 5 and 30 seconds between the deaths (`restartDelay` in `ai-policy.ts`).
     test.setTimeout(120_000);
+    const DELAYS = [1_000, 5_000, 30_000];
     await enable(app, ui, 'crasher');
     await openExtensionsPage(ui);
+    let diedAt = 0;
     for (let death = 1; death <= 4; death += 1) {
       await expect
-        .poll(() => statusOf(ui, 'crasher'), { timeout: 40_000 })
+        .poll(() => statusOf(ui, 'crasher'), { timeout: 40_000, intervals: [100] })
         .toEqual({ kind: 'idle' });
+      const delay = DELAYS[death - 2];
+      if (delay !== undefined) {
+        // The delay ran its length from the death, and not much longer: main's timer starts once it has seen the
+        // renderer go, after the crash was asked for.
+        const waited = Date.now() - diedAt;
+        expect(waited, `the delay after death ${death - 1}`).toBeGreaterThanOrEqual(delay);
+        expect(waited, `the delay after death ${death - 1}`).toBeLessThan(delay + 5_000);
+      }
       await command(ui, 'crasher', 'ping');
       await expect.poll(() => statusOf(ui, 'crasher')).toEqual({ kind: 'running' });
+      diedAt = Date.now();
       await app.evaluate(({ webContents }, pattern) => {
         for (const each of webContents.getAllWebContents()) {
           if (!each.isDestroyed() && new RegExp(pattern).test(each.getURL())) {
@@ -339,8 +373,18 @@ test.describe('the extension platform', () => {
         }
       }, HOST_VIEW.source);
       if (death < 4) {
-        await expect.poll(() => statusOf(ui, 'crasher')).toEqual({ kind: 'waiting' });
+        await expect
+          .poll(() => statusOf(ui, 'crasher'), { intervals: [50] })
+          .toEqual({ kind: 'waiting' });
         await expect(statusLineOf(ui, 'crasher')).toHaveText(WAITING);
+        await expect.poll(() => hostViews(app)).toBe(0);
+        if (death > 1) {
+          // An event inside the delay (here 5 or 30 seconds) starts no host: main answers it busy.
+          await command(ui, 'crasher', 'ping');
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          expect(await hostViews(app)).toBe(0);
+          expect(await statusOf(ui, 'crasher')).toEqual({ kind: 'waiting' });
+        }
       }
       await expect.poll(() => hostViews(app)).toBe(0);
     }

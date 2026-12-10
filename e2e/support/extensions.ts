@@ -150,7 +150,7 @@ interface QuestionScope {
  * until the app ends or another call replaces it.
  */
 export async function answerQuestions(app: ElectronApplication, answer: Answer): Promise<void> {
-  await app.evaluate(({ dialog }, choice) => {
+  await app.evaluate(({ BaseWindow, dialog }, choice) => {
     const scope = globalThis as unknown as QuestionScope;
     const asked = (scope.extensionsAsked ??= []);
     const held = (scope.extensionsHeld ??= []);
@@ -166,6 +166,7 @@ export async function answerQuestions(app: ElectronApplication, answer: Answer):
         readonly cancelId?: number;
         readonly checkboxLabel?: string;
       };
+      const owner = args.length === 2 ? args[0] : null;
       asked.push({
         type: options.type ?? '',
         message: options.message ?? '',
@@ -174,7 +175,8 @@ export async function answerQuestions(app: ElectronApplication, answer: Answer):
         defaultId: options.defaultId ?? -1,
         cancelId: options.cancelId ?? -1,
         checkboxLabel: options.checkboxLabel ?? null,
-        parent: args.length === 2,
+        // A window of Electron's that still lives, given before the options: `undefined` or `null` there is none.
+        parent: owner instanceof BaseWindow && !owner.isDestroyed(),
       });
       return choice === 'later'
         ? new Promise((resolve) => held.push(resolve))
@@ -301,21 +303,19 @@ export const statusLineOf = (ui: Page, id: string): Locator =>
   rowOf(ui, id).locator('.extension__status');
 
 /**
- * Turns extension `id` on as a person does: the Extensions page, its switch, and a yes to main's question (the
- * next question main puts is answered yes). Waits until main says it is on.
+ * Turns extension `id` on as a person does: the Extensions page, the switch the page labels with its name (as the
+ * slice gives it), and a yes to main's question (the next question main puts is answered yes). Waits until main
+ * says it is on.
  */
-export async function turnOn(
-  app: ElectronApplication,
-  ui: Page,
-  id: string,
-  name: string,
-): Promise<void> {
+export async function turnOn(app: ElectronApplication, ui: Page, id: string): Promise<void> {
+  const { name } = await itemOf(ui, id);
   await answerQuestions(app, 'yes');
   if ((await ui.getByRole('heading', { level: 1, name: 'Extensions' }).count()) === 0) {
     await openExtensionsPage(ui);
   }
   await toggleOf(ui, name).click();
   await expect.poll(async () => (await itemOf(ui, id)).enabled).toBe(true);
+  await expect(toggleOf(ui, name)).toBeChecked();
 }
 
 /**
