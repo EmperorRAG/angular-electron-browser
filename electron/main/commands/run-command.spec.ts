@@ -28,6 +28,8 @@ function setUp(
     asking?: boolean;
     homepage?: string;
     mayOpen?: (url: string) => boolean;
+    /** The tabs of the window; only the active one when not given. */
+    tabIds?: readonly string[];
   } = {},
 ) {
   const translation = { showOriginal: vi.fn() };
@@ -63,6 +65,10 @@ function setUp(
     print: vi.fn(),
     open: vi.fn(),
     navigate: vi.fn(),
+    close: vi.fn(),
+    state: () => ({
+      tabs: (control.tabIds ?? (active === null ? [] : [active])).map((id) => ({ id })),
+    }),
   };
   const window = {
     tabs,
@@ -257,5 +263,41 @@ describe('Home in a window an extension controls (final review, F2)', () => {
     const { run, window, fake } = setUp('tab-1', { homepage: 'https://home.test/' });
     run('nav.home', window, 'ui');
     expect(fake.tabs.navigate).toHaveBeenCalledWith('tab-1', 'https://home.test/');
+  });
+});
+
+describe('closing the last tab of a window an extension controls (final review, F4)', () => {
+  it('asks as "Close window" does, and closes nothing on a no', async () => {
+    const { run, window, fake, questions } = setUp('tab-1', {
+      holder: CLAUDE,
+      answer: { yes: false, checked: false },
+    });
+    run('tab.close', window, 'ui');
+    await settle();
+    expect(questions).toEqual([vouchedQuestion(
+      'Claude',
+      commandWords('window.close').what,
+      commandWords('window.close').action,
+    )]);
+    expect(fake.tabs.close).not.toHaveBeenCalled();
+  });
+
+  it('closes the tab on a yes', async () => {
+    const { run, window, fake, questions } = setUp('tab-1', { holder: CLAUDE });
+    run('tab.close', window, 'ui');
+    await settle();
+    expect(questions).toHaveLength(1);
+    expect(fake.tabs.close).toHaveBeenCalledWith('tab-1');
+  });
+
+  it('asks nothing for a tab that is not the last, nor in a window nobody controls', () => {
+    const many = setUp('tab-1', { holder: CLAUDE, tabIds: ['tab-1', 'tab-2'] });
+    many.run('tab.close', many.window, 'ui');
+    expect(many.questions).toEqual([]);
+    expect(many.fake.tabs.close).toHaveBeenCalledWith('tab-1');
+    const free = setUp('tab-1');
+    free.run('tab.close', free.window, 'ui');
+    expect(free.questions).toEqual([]);
+    expect(free.fake.tabs.close).toHaveBeenCalledWith('tab-1');
   });
 });

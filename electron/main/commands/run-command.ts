@@ -9,6 +9,7 @@ import { askPerson, verdictOf } from '../ipc/register';
 import { commandWords } from '../ipc/vouch-words';
 import type { Services } from '../services';
 import type { OrielWindow } from '../windows/window';
+import { closesWindow } from '../windows/window-door';
 import type { WindowManager } from '../windows/window-manager';
 
 export interface CommandRunnerDeps {
@@ -42,8 +43,12 @@ const KEEPS_PAGE_FULLSCREEN: ReadonlySet<CommandId> = new Set([
 export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
   const carryOut = createCarryOut(deps);
   return (id, window, from) => {
+    // Closing the window's last tab closes the window, and is classed (and asked about) as "Close window" is.
+    const active = window.tabs.activeId();
+    const classed: CommandId =
+      id === 'tab.close' && active !== null && closesWindow(window.tabs, active) ? 'window.close' : id;
     // Stop is free whatever the table says: it is never asked about and never refused.
-    const reach = id === 'control.stop' ? 'free' : reachOfCommand(id);
+    const reach = id === 'control.stop' ? 'free' : reachOfCommand(classed);
     if (reach === 'free') {
       carryOut(id, window, from);
       return;
@@ -61,7 +66,7 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
       case 'refused':
         return;
       case 'ask':
-        void askPerson(window.gate, verdict.holder, commandWords(id))
+        void askPerson(window.gate, verdict.holder, commandWords(classed))
           .then((yes) => {
             if (yes) {
               carryOut(id, window, from);

@@ -22,6 +22,18 @@ export type WindowControl = Pick<
   readonly seeded: boolean;
 };
 
+/**
+ * Whether closing tab `id` leaves the window without a tab, which closes the window (the tab controller's
+ * `onEmpty`): while an extension controls the window, that close is vouched as the command "Close window" is.
+ */
+export function closesWindow(
+  tabs: { state(): { readonly tabs: readonly { readonly id: string }[] } },
+  id: string,
+): boolean {
+  const list = tabs.state().tabs;
+  return list.length === 1 && list[0]?.id === id;
+}
+
 /** Controls nothing: what a window manager that is given no automation service uses. */
 export const NO_WINDOW_CONTROL: WindowControl = {
   seeded: false,

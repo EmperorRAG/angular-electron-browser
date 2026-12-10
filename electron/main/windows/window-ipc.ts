@@ -3,7 +3,7 @@ import type { CommandId, Snapshot } from '@oriel/contract';
 import { clearBrowsingData } from '../browsing-data/clear-data';
 import { allowAgainQuestion, handOverQuestion } from '../extensions/questions';
 import { type InvokeHandlers, vouch } from '../ipc/register';
-import { vouchWords } from '../ipc/vouch-words';
+import { commandWords, vouchWords } from '../ipc/vouch-words';
 import type { Ask } from '../extensions/types';
 import type { AddAsk, ConfirmOpen, Services } from '../services';
 import type { Pictures } from '../translation/pictures/types';
@@ -12,6 +12,7 @@ import { canChangeLanguages } from './languages-slice';
 import { scaleInsets } from './layout';
 import type { PageArea } from './page-area';
 import type { OrielWindow } from './window';
+import { closesWindow } from './window-door';
 
 export interface WindowHandlerDeps {
   readonly window: OrielWindow;
@@ -125,7 +126,20 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
         background: request?.background,
         afterId: request?.afterId,
       }),
-    'tab:close': ({ id }) => tabs.close(id),
+    // Closing the window's last tab closes the window: while an extension controls it, that is asked about as the
+    // command "Close window" is (vouched), whoever pressed.
+    'tab:close': ({ id }) => {
+      if (!closesWindow(tabs, id)) {
+        tabs.close(id);
+        return;
+      }
+      return vouch(window.gate, commandWords('window.close')).then((yes) => {
+        if (!yes) {
+          throw new Error('tab:close: cancelled, the person did not say yes');
+        }
+        tabs.close(id);
+      });
+    },
     'tab:activate': ({ id }) => tabs.activate(id),
     'tab:move': (move) => tabs.move(move),
     'tab:pin': ({ id, pinned }) => tabs.pin(id, pinned),
