@@ -90,7 +90,21 @@ export function createFolderExtensions(deps: FolderExtensionsDeps): FolderExtens
       return refused('disk');
     }
     // Off, nothing granted, no switch and no site, whether new or replacing one: the grants were for other code.
-    deps.keep({ id, version, files: checked.pins });
+    try {
+      deps.keep({ id, version, files: checked.pins });
+    } catch {
+      // The copy stays without a record, and the next sweep takes it.
+      return refused('disk');
+    }
+    if (previous !== null) {
+      // While its files were written, its old record was still on, with its grants, and its host may have started
+      // again from the old copy: end it now that the record is off. Ending none is at once.
+      try {
+        await deps.end(id);
+      } catch {
+        throw new Error('extensions:load: the extension it replaced could not be stopped');
+      }
+    }
     return { kind: 'loaded', id, replaced: previous !== null };
   };
 

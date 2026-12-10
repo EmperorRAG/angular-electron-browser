@@ -75,6 +75,11 @@ interface Options {
   readonly builtIns?: readonly string[];
   readonly loaded?: readonly LoadedRecord[];
   readonly addFails?: boolean;
+  /** The old record's host starts again while the new files are written. */
+  readonly startsDuringAdd?: boolean;
+  readonly keepFails?: boolean;
+  /** What the store's `remove` answers: `false` when something could not be deleted. */
+  readonly storeRemoves?: boolean;
   readonly dropFails?: boolean;
   readonly endFails?: boolean;
   readonly ending?: () => Promise<void>;
@@ -89,6 +94,8 @@ function setUp(options: Options = {}) {
   const added: CheckedFiles[] = [];
   const kept: LoadedRecord[] = [];
   const records: LoadedRecord[] = [...(options.loaded ?? [])];
+  /** The ids whose host runs now. */
+  const running = new Set<string>();
   const checked = checkedOf(manifestOf('notes', '2.0.0', ['storage']));
   const read = options.read ?? { ok: true, checked };
 
@@ -96,6 +103,9 @@ function setUp(options: Options = {}) {
     add: (files) => {
       calls.push(`add ${files.manifest.id}`);
       added.push(files);
+      if (options.startsDuringAdd === true) {
+        running.add(files.manifest.id);
+      }
       return options.addFails === true
         ? Promise.reject(new Error(`EACCES: permission denied, open '${FOLDER}/main.js'`))
         : Promise.resolve('added');
@@ -110,7 +120,7 @@ function setUp(options: Options = {}) {
     },
     remove: (id) => {
       calls.push(`store.remove ${id}`);
-      return Promise.resolve(true);
+      return Promise.resolve(options.storeRemoves ?? true);
     },
     sweep: (listed) => {
       calls.push(`sweep ${listed.join(',')}`);
@@ -128,10 +138,16 @@ function setUp(options: Options = {}) {
     loaded: () => records,
     keep: (record) => {
       calls.push(`keep ${record.id}`);
+      if (options.keepFails === true) {
+        throw new Error(`EACCES: permission denied, open '${FOLDER}/../extensions.json'`);
+      }
       kept.push(record);
     },
     end: (id) => {
       calls.push(`end ${id}`);
+      if (options.endFails !== true) {
+        running.delete(id);
+      }
       if (options.ending !== undefined) {
         return options.ending();
       }
@@ -163,7 +179,7 @@ function setUp(options: Options = {}) {
     },
   };
 
-  return { folders, ask, calls, questions, added, kept, checked };
+  return { folders, ask, calls, questions, added, kept, checked, running };
 }
 
 const record = (id: string, version = '1.0.0'): LoadedRecord => ({
@@ -308,8 +324,27 @@ describe('loading an extension from a folder', () => {
       'end notes',
       'add notes',
       'keep notes',
+      'end notes',
     ]);
     expect(kept).toStrictEqual([{ id: 'notes', version: '2.0.0', files: checked.pins }]);
+  });
+
+  it('ends a host that started again from the old copy while the new files were written', async () => {
+    const { folders, ask, calls, running } = setUp({
+      loaded: [record('notes', '1.0.0')],
+      startsDuringAdd: true,
+    });
+    await expect(folders.load(ask)).resolves.toMatchObject({ kind: 'loaded', replaced: true });
+    expect(running.has('notes')).toBe(false);
+    expect(calls.slice(-2)).toStrictEqual(['keep notes', 'end notes']);
+  });
+
+  it('answers disk when the record cannot be kept, in words of its own', async () => {
+    const { folders, ask, calls } = setUp({ keepFails: true });
+    const result = await folders.load(ask);
+    expect(result).toStrictEqual({ kind: 'refused', reason: 'disk' });
+    expect(JSON.stringify(result)).not.toContain(FOLDER);
+    expect(calls).toStrictEqual(['pick', 'readFolder', 'confirm', 'add notes', 'keep notes']);
   });
 
   it('writes nothing when the host it replaces cannot be stopped', async () => {
@@ -346,6 +381,7 @@ describe('loading an extension from a folder', () => {
       {},
       { pick: () => Promise.resolve(null) },
       { addFails: true },
+      { keepFails: true },
       { yes: false },
       { loaded: [record('notes')] },
       { builtIns: ['notes'] },
@@ -425,6 +461,24 @@ describe('removing an extension loaded from a folder', () => {
       'extensions:remove: it could not be removed whole',
     );
     expect(calls).toContain('forget notes');
+  });
+
+  it('goes on to its data when the store could not delete the whole copy, and leaves that to the sweep', async () => {
+    const { folders, ask, calls } = setUp({ loaded: [record('notes')], storeRemoves: false });
+    await expect(folders.remove('notes', ask)).resolves.toBeUndefined();
+    expect(calls.slice(-2)).toStrictEqual(['store.remove notes', 'dropData notes']);
+  });
+
+  it('keeps the record when its host cannot be stopped, and deletes nothing', async () => {
+    const { folders, ask, calls } = setUp({ loaded: [record('notes')], endFails: true });
+    await expect(folders.remove('notes', ask)).rejects.toThrow(
+      'extensions:remove: it could not be removed whole',
+    );
+    expect(calls).toStrictEqual([
+      'manifestOf notes notes-manifest,notes-main',
+      'confirm',
+      'end notes',
+    ]);
   });
 
   it('names it by its id when Oriel keeps nothing on disk', async () => {
