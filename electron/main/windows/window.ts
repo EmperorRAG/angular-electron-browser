@@ -44,6 +44,7 @@ import { createTabController, type TabController, type TabRecord } from '../tabs
 import { permissionOrigin } from '../permissions/origin';
 import { createFullscreenNotice, isEscapeDown, isPointerPress, isPress } from './fullscreen-notice';
 import type { Ask } from '../extensions/types';
+import type { LoadAsk } from '../extensions/folder-types';
 import { extensionsOf } from './extensions-slice';
 import { languagesOf } from './languages-slice';
 import { MIN_WINDOW } from './layout';
@@ -372,6 +373,38 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
           .then(({ response }) => response === ADD_BUTTON),
       ),
   };
+  /**
+   * The two questions of "Load from folder…", in dialogs of the system's own on this window: which folder, and
+   * whether the extension Oriel read there is to be loaded. The folder's path stays in main: the window UI never
+   * sees it. Cancel is what Enter and Escape choose.
+   */
+  const loadAsk: LoadAsk = {
+    pick: () =>
+      asked(null, () =>
+        dialog
+          .showOpenDialog(base, {
+            title: 'Load an extension',
+            message: 'Choose the folder of an extension',
+            buttonLabel: 'Load',
+            properties: ['openDirectory', 'dontAddToRecent'],
+          })
+          .then(({ canceled, filePaths }) => (canceled ? null : (filePaths[0] ?? null))),
+      ),
+    confirm: ({ message, detail, yes, no }) =>
+      asked(false, () =>
+        dialog
+          .showMessageBox(base, {
+            type: 'warning',
+            message,
+            detail,
+            buttons: [yes, no],
+            defaultId: 1,
+            cancelId: 1,
+            noLink: true,
+          })
+          .then(({ response }) => response === 0),
+      ),
+  };
   const reserved = createReservedMatcher(deps.platform);
   /**
    * Carries out a reserved shortcut before the page, or the window UI, sees the key. `true`: the key is used up.
@@ -616,6 +649,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       runCommand: (id) => deps.runCommand(id, window, 'ui'),
       confirmOpen,
       addAsk,
+      loadAsk,
       ask,
       onDrawn(change) {
         area.setDrawn(change);

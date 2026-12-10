@@ -3,6 +3,7 @@ import type { CommandId, Snapshot } from '@oriel/contract';
 import { clearBrowsingData } from '../browsing-data/clear-data';
 import type { InvokeHandlers } from '../ipc/register';
 import type { Ask } from '../extensions/types';
+import type { LoadAsk } from '../extensions/folder-types';
 import type { AddAsk, ConfirmOpen, Services } from '../services';
 import { canChangeLanguages } from './languages-slice';
 import { scaleInsets } from './layout';
@@ -19,6 +20,8 @@ export interface WindowHandlerDeps {
   readonly confirmOpen: ConfirmOpen;
   /** Asks, on this window, for a model file to add, and whether the one that was picked is to be added. */
   readonly addAsk: AddAsk;
+  /** Asks, on this window, for an extension's folder, whether to load it, and whether to remove one. */
+  readonly loadAsk: LoadAsk;
   /** Asks the person a question about extensions, in a box of the system's on this window. */
   readonly ask: Ask;
   /** The window UI has drawn itself for this change of its view's size (`WindowState.viewChange`). */
@@ -215,12 +218,18 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     'extensions:forget-sites': ({ id }) => services.extensions.forgetSites(id),
     'extensions:restart': ({ id }) => services.extensions.restart(id),
     'extensions:command': ({ id, command }) => services.extensions.command(id, command),
-    // Stand-ins of part C's lead commit: C2 writes them.
+    // A private window changes no extension; a window an extension controls never gets here (`person-only`).
     'extensions:load': () => {
-      throw new Error('extensions:load: not built yet');
+      if (profile.private) {
+        throw new Error('extensions:load: refused, a private window changes no extension');
+      }
+      return services.extensions.load(deps.loadAsk);
     },
-    'extensions:remove': () => {
-      throw new Error('extensions:remove: not built yet');
+    'extensions:remove': ({ id }) => {
+      if (profile.private) {
+        throw new Error('extensions:remove: refused, a private window changes no extension');
+      }
+      return services.extensions.remove(id, deps.loadAsk);
     },
 
     'control:stop': (request) => services.automation.stop(request?.extensionId),
