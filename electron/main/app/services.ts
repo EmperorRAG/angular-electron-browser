@@ -1,9 +1,11 @@
 import { app, type Session, shell, type WebContents } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { totalmem } from 'node:os';
 import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
+import { API_TABLE } from '../../extension-host/api-table';
 import { type AiService, createAi, type OwnModelParts } from '../ai/ai';
 import { addedRecords } from '../ai/ai-document';
 import {
@@ -30,10 +32,35 @@ import { createNoHistory } from '../history/history-store';
 import { openHistory } from '../history/open-history';
 import { GLOBAL_TIMERS } from '../ipc/throttle';
 import { createAutomation } from '../automation/automation';
-import { createExtensions } from '../extensions/extensions';
+import { createActionApi } from '../extensions/api-action';
+import {
+  type BuiltIn,
+  type BuiltInsDeps,
+  readBuiltIns,
+  readBuiltInFiles,
+} from '../extensions/built-ins';
+import {
+  createExtensions,
+  type ExtensionRun,
+  type ExtensionsDeps,
+  type ExtensionsInside,
+} from '../extensions/extensions';
+import {
+  changeExtensionsDocument,
+  readExtensionsDocument,
+} from '../extensions/extensions-document';
+import { createHostClient } from '../extensions/host-client';
+import { openExtensionHost } from '../extensions/host-view';
+import type { Answer, ExtensionsService, NamespaceHandlers } from '../extensions/types';
 import { createCredits } from '../licences/credits';
 import { createLicences } from '../licences/licences';
-import { isPackaged, licenceFilesFor, SHIPPED_MODELS_LIST, shippedModelsFolder } from '../paths';
+import {
+  BUILT_IN_EXTENSIONS_ROOT,
+  isPackaged,
+  licenceFilesFor,
+  SHIPPED_MODELS_LIST,
+  shippedModelsFolder,
+} from '../paths';
 import { createPermissions } from '../permissions/permissions';
 import { createExternalOpener } from '../prompts/external';
 import { createPromptQueue } from '../prompts/prompt-queue';
@@ -64,6 +91,40 @@ export interface ServicesDeps {
   readonly ownerOf: (contents: WebContents) => TabOwner | undefined;
   /** Tells the person something. With `isPrivate`, only in a window of that profile. */
   readonly notify: (notice: NoticeEvent, isPrivate?: boolean) => void;
+  /**
+   * The extensions of this run: what the three variables only an unpackaged Oriel takes say
+   * (`extensionRun`, read once in `main.ts`), and the built-ins, read before the services
+   * (`builtInExtensions`).
+   */
+  readonly extensions: { readonly run: ExtensionRun; readonly builtIns: readonly BuiltIn[] };
+}
+
+/** Reads a built-in extension's files, which in a package lie inside the archive (Electron's `fs` reads it). */
+export const BUILT_IN_FILES: BuiltInsDeps = { read: (file) => readFile(file) };
+
+/**
+ * The built-in extensions of this run, each held to the index the build wrote: the archive's own, then, only
+ * in an unpackaged Oriel that names one (`ORIEL_EXTENSION_FIXTURES`), the tests' folder, read by the same rules.
+ * An index that cannot be read gives none of its extensions.
+ */
+export function builtInExtensions(run: ExtensionRun): Promise<readonly BuiltIn[]> {
+  const folders = [BUILT_IN_EXTENSIONS_ROOT, ...(run.fixtures === null ? [] : [run.fixtures])];
+  return readBuiltIns(BUILT_IN_FILES, folders).catch(() => []);
+}
+
+/**
+ * The handlers of a namespace whose service is not joined here yet: every operation answers `unknown`.
+ *
+ * The seam: the wiring agent replaces `automation` with U7's `automationHandlers(automation)` and `endpoint` with
+ * E1's `createEndpointApi({ endpoint })`.
+ */
+function unjoined<T extends object>(namespace: T): { readonly [O in keyof T]: () => Answer } {
+  const unknown = (): Answer => ({ ok: false, error: 'unknown' });
+  const handlers = {} as { [O in keyof T]: () => Answer };
+  for (const op of Object.keys(namespace) as (keyof T)[]) {
+    handlers[op] = unknown;
+  }
+  return handlers;
 }
 
 /**
@@ -386,8 +447,44 @@ export function createServices(deps: ServicesDeps): Services {
     };
   }
 
-  // Extensions and what they control. Lead commit: stand-ins that hold nothing (P5 and U7 make them).
-  const extensions = createExtensions();
+  // Extensions. What the person allowed each is kept in `extensions.json`, but in a seeded run, which reads and
+  // writes nothing. A host is given the very bytes its index pins, read anew at each start.
+  const { run, builtIns } = deps.extensions;
+  const extensionsFile = storage.file('extensions');
+  const openHost: ExtensionsDeps['open'] = async (id) => {
+    const builtIn = builtIns.find(({ manifest }) => manifest.id === id);
+    const files = builtIn === undefined ? null : await readBuiltInFiles(BUILT_IN_FILES, builtIn);
+    if (files === null) {
+      throw new Error(`The files of the extension ${id} are not as its index pins them.`);
+    }
+    return openExtensionHost(id, files);
+  };
+  // The action API and the service need each other: the service is made first, and looked up late.
+  const action = createActionApi({
+    manifestOf: (id) => extensions.manifestOf(id),
+    setView: (id, view) => extensions.setView(id, view),
+    timers: GLOBAL_TIMERS,
+  });
+  const automationApi: NamespaceHandlers<'automation'> = unjoined(API_TABLE.automation);
+  const endpointApi: NamespaceHandlers<'endpoint'> = unjoined(API_TABLE.endpoint);
+  const extensions: ExtensionsService & ExtensionsInside = createExtensions({
+    builtIns,
+    record: run.seeded
+      ? null
+      : {
+          load: () => readExtensionsDocument(extensionsFile.read()),
+          save: (document) => changeExtensionsDocument(extensionsFile, () => document),
+        },
+    seeded: run.seeded,
+    open: openHost,
+    client: createHostClient,
+    handlers: () => ({ action, automation: automationApi, endpoint: endpointApi }),
+    // The seam: the wiring agent passes this on to `automation.ended(id)` and to the endpoint.
+    ended: () => undefined,
+    timers: GLOBAL_TIMERS,
+    now: GLOBAL_TIMERS.now,
+  });
+  // What extensions control. Lead commit: a stand-in that holds nothing (U7 makes it).
   const automation = createAutomation();
 
   const services: Services = {
