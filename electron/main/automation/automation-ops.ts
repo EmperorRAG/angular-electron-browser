@@ -351,6 +351,18 @@ const SETTLE_POINT_MS = 500;
  */
 export const OPENING_MS = 300;
 /**
+ * While the window is raised and automation's last input to its interface is this recent, a picture of the window
+ * goes out only once the interface's picture rests: an overlay still moving on a machine that paints slowly is past
+ * any fixed time (CI's macOS runner: the menu still growing in 300 ms after the press). After this long from the
+ * input the last picture goes out as it is.
+ */
+export const REST_MS = 1_500;
+/**
+ * How far apart two pictures of the interface must be, and the same, for it to rest: long enough that two looks at
+ * one frame of a slow machine's moving overlay are not taken for rest.
+ */
+export const REST_GAP_MS = 150;
+/**
  * How long a picture of a tab waits, keeping its window's interface drawing, for the page area the interface has
  * not measured yet: a window that opened behind the others may have drawn nothing, and its tabs have no size.
  */
@@ -1228,6 +1240,51 @@ function sameAccount(a: AreaAccount, b: AreaAccount): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** Two pictures of the same size, scale and pixels. */
+function samePicture(a: Picture, b: Picture): boolean {
+  if (a.width !== b.width || a.height !== b.height || a.scale !== b.scale) {
+    return false;
+  }
+  if (a.bitmap.length !== b.bitmap.length) {
+    return false;
+  }
+  for (let i = 0; i < a.bitmap.length; i += 1) {
+    if (a.bitmap[i] !== b.bitmap[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The window interface's picture once it rests: taken again `REST_GAP_MS` apart until two are the same, and no
+ * later than `REST_MS` after automation's last input to it, when the last one goes out. `null`: the call was
+ * stopped, or the interface gave no picture.
+ */
+async function restingUi(
+  w: World,
+  ctx: CallContext,
+  win: WindowEntry,
+  first: Picture,
+): Promise<Picture | null> {
+  let last = first;
+  while (w.timers.now() + REST_GAP_MS <= win.uiInputAt + REST_MS) {
+    await w.sleep(REST_GAP_MS, ctx.signal);
+    if (ctx.signal.aborted) {
+      return null;
+    }
+    const next = await win.door.ui.capture();
+    if (next === null || ctx.signal.aborted) {
+      return null;
+    }
+    if (samePicture(last, next)) {
+      return next;
+    }
+    last = next;
+  }
+  return last;
+}
+
 /** The window as a person sees it (AM-4), the page grey when it may not be shown. */
 async function windowPicture(
   w: World,
@@ -1283,11 +1340,20 @@ async function windowPicture(
     if (page !== null) {
       await fitIfHidden(page, ctx);
     }
-    const [ui, pagePicture] = await Promise.all([
+    const [taken, pagePicture] = await Promise.all([
       win.door.ui.capture(),
       page === null ? Promise.resolve(null) : page.door.capture(),
     ]);
-    if (ui === null || (page !== null && pagePicture === null)) {
+    if (taken === null || (page !== null && pagePicture === null)) {
+      return 'busy';
+    }
+    // An overlay that automation's recent input opened may still be moving: the interface's picture goes out
+    // once it rests. Never for a window that is not raised, or long after the input.
+    const ui =
+      account.raised && w.timers.now() < win.uiInputAt + REST_MS
+        ? await restingUi(w, ctx, win, taken)
+        : taken;
+    if (ui === null) {
       return 'busy';
     }
     if (!sameAccount(account, win.door.account())) {

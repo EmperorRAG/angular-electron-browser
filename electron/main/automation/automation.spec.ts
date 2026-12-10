@@ -15,8 +15,8 @@ import {
 } from '../../testing/automation-fakes';
 import { siteQuestion } from '../extensions/questions';
 import { createAutomation } from './automation';
-import { OPENING_MS } from './automation-ops';
-import type { ViewInput } from './doors';
+import { OPENING_MS, REST_GAP_MS, REST_MS } from './automation-ops';
+import type { Picture, ViewInput } from './doors';
 
 const SITE = 'https://example.com';
 /** A tab's first settle, with a poll to spare. */
@@ -1315,10 +1315,11 @@ describe("a picture of the window right after automation's input opened an overl
     });
     await rig.clock.advance(OPENING_MS - 100);
     expect(answered).toBe(false);
-    await rig.clock.advance(100);
+    // Then the interface rests: a second picture REST_GAP_MS later is the same.
+    await rig.clock.advance(100 + REST_GAP_MS);
     expect(await picture).toMatchObject({ ok: true });
-    // Long after the input the picture is taken at once (a second later: two pictures a second at most).
-    await rig.clock.advance(1_000);
+    // Long after the input the picture is taken at once.
+    await rig.clock.advance(REST_MS);
     expect(await rig.call('capture', shot({ window: 'w1' }))).toMatchObject({ ok: true });
   });
 
@@ -1341,8 +1342,115 @@ describe("a picture of the window right after automation's input opened an overl
     rig.window.state.account = { ...rig.window.state.account, raised: true };
     await rig.clock.advance(OPENING_MS - 100);
     expect(answered).toBe(false);
-    await rig.clock.advance(150);
+    await rig.clock.advance(150 + REST_GAP_MS);
     expect(await picture).toMatchObject({ ok: true });
+  });
+});
+
+describe("a picture of the window while an overlay automation's input opened may still be moving", () => {
+  /** The rig's window picture with its first byte set to `mark`: a picture that differs from the others. */
+  function frame(rig: Rig, mark: number): Picture {
+    const base = rig.window.state.picture;
+    if (base === null) {
+      throw new Error('The rig has no window picture.');
+    }
+    const bitmap = new Uint8Array(base.bitmap);
+    bitmap[0] = mark;
+    return { ...base, bitmap };
+  }
+
+  /** The UI's pictures from `frames` in turn (the last again once they run out), counted. */
+  function framed(rig: Rig, frames: readonly Picture[]): { taken: number } {
+    const counter = { taken: 0 };
+    Object.assign(rig.window.ui, {
+      capture: () => {
+        const picture = frames[Math.min(counter.taken, frames.length - 1)] ?? null;
+        counter.taken += 1;
+        return Promise.resolve(picture);
+      },
+    });
+    return counter;
+  }
+
+  async function pressed(rig: Rig): Promise<void> {
+    expect(await rig.call('capture', shot({ window: 'w1' }))).toMatchObject({ ok: true });
+    await rig.clock.advance(1_000);
+    expect(await rig.call('keys', { target: { window: 'w1' }, chords: ['Enter'] })).toMatchObject({
+      ok: true,
+    });
+    rig.window.state.account = { ...rig.window.state.account, raised: true };
+  }
+
+  it('goes out once two pictures REST_GAP_MS apart are the same: one that changes twice, then rests', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    await pressed(rig);
+    const counter = framed(rig, [frame(rig, 1), frame(rig, 2), frame(rig, 3), frame(rig, 3)]);
+    let answered = false;
+    const picture = rig.call('capture', shot({ window: 'w1' })).then((answer) => {
+      answered = true;
+      return answer;
+    });
+    await rig.clock.advance(OPENING_MS + 2 * REST_GAP_MS);
+    expect(answered).toBe(false);
+    await rig.clock.advance(REST_GAP_MS);
+    expect(await picture).toMatchObject({ ok: true });
+    expect(counter.taken).toBe(4);
+  });
+
+  it('goes out at REST_MS after the input when the picture never rests', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    await pressed(rig);
+    const counter = framed(
+      rig,
+      Array.from({ length: 40 }, (_, i) => frame(rig, i + 1)),
+    );
+    let answered = false;
+    const picture = rig.call('capture', shot({ window: 'w1' })).then((answer) => {
+      answered = true;
+      return answer;
+    });
+    await rig.clock.advance(REST_MS - 100);
+    expect(answered).toBe(false);
+    await rig.clock.advance(100);
+    expect(await picture).toMatchObject({ ok: true });
+    // The first at OPENING_MS, then one every REST_GAP_MS up to REST_MS.
+    expect(counter.taken).toBe(1 + Math.floor((REST_MS - OPENING_MS) / REST_GAP_MS));
+  });
+
+  it('takes no second picture when nothing is raised, or the input is old', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    await pressed(rig);
+    rig.window.state.account = { ...rig.window.state.account, raised: false };
+    const counter = framed(
+      rig,
+      Array.from({ length: 40 }, (_, i) => frame(rig, i + 1)),
+    );
+    const notRaised = rig.call('capture', shot({ window: 'w1' }));
+    await rig.clock.advance(OPENING_MS);
+    expect(await notRaised).toMatchObject({ ok: true });
+    expect(counter.taken).toBe(1);
+    // Raised, and the input long past.
+    rig.window.state.account = { ...rig.window.state.account, raised: true };
+    await rig.clock.advance(REST_MS);
+    expect(await rig.call('capture', shot({ window: 'w1' }))).toMatchObject({ ok: true });
+    expect(counter.taken).toBe(2);
+  });
+
+  it('answers at once when the call is stopped while the picture waits to rest', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    await pressed(rig);
+    const counter = framed(
+      rig,
+      Array.from({ length: 40 }, (_, i) => frame(rig, i + 1)),
+    );
+    const picture = rig.call('capture', shot({ window: 'w1' }));
+    await rig.clock.advance(OPENING_MS + REST_GAP_MS);
+    rig.automation.stop();
+    const answer = await picture;
+    expect(answer.ok).toBe(false);
+    const taken = counter.taken;
+    await rig.clock.advance(REST_MS);
+    expect(counter.taken).toBe(taken);
   });
 });
 
