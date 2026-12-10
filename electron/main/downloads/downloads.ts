@@ -52,7 +52,12 @@ export interface DownloadItemLike {
 export interface DownloadSessionLike {
   on(
     event: 'will-download',
-    listener: (event: { preventDefault(): void }, item: DownloadItemLike) => void,
+    listener: (
+      event: { preventDefault(): void },
+      item: DownloadItemLike,
+      /** The page that started the download, as Electron hands it over. Absent for none. */
+      contents?: unknown,
+    ) => void,
   ): unknown;
   downloadURL(url: string): void;
 }
@@ -83,6 +88,16 @@ export interface DownloadsDeps {
   readonly timers?: Timers;
   /** Makes an id no other download has. Tests pass a counter. */
   readonly newId?: () => string;
+  /**
+   * Who controls the page that started a download (Electron's `webContents` of `will-download`, as it is):
+   * an extension holds its tab (`tab`), or controls the window that shows it (`window`); `null` when nobody
+   * does or the download came from no page. Absent: nobody controls anything.
+   */
+  readonly controlledBy?: (
+    contents: unknown,
+  ) => { readonly name: string; readonly what: 'tab' | 'window' } | null;
+  /** A development Oriel the bridge started (`ORIEL_AUTOMATION_SEED`): a controlled tab's downloads are kept. */
+  readonly seeded?: boolean;
 }
 
 export interface ProfileDownloads extends Downloads {
@@ -104,6 +119,10 @@ const MAX_NAME_IN_NOTICE = 48;
 /** With less room than this left, a download that stopped is put down to the disk. */
 const LOW_DISK_BYTES = 1024 * 1024;
 const FALLBACK_NAME = 'download';
+/** The most of an extension's name that a notice gives. */
+const MAX_HOLDER_IN_NOTICE = 40;
+/** Characters that could change how a notice reads, or break its line: controls, format marks, separators. */
+const UNSHOWN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 const SHOW_DOWNLOADS = { label: 'Show downloads', command: 'open.downloads' } as const;
 
@@ -226,6 +245,18 @@ function sameAddress(one: string, other: string): boolean {
  */
 function quoted(name: string): string {
   return `“${quotableFileName(name, MAX_NAME_IN_NOTICE)}”`;
+}
+
+/**
+ * An extension's name as a notice gives it: without control, format or separator characters, and 40 characters
+ * at most. It comes from a manifest main has read, and the notice is the last place to be careful.
+ */
+function holderName(name: string): string {
+  const shown = Array.from(name.replace(UNSHOWN, '').trim())
+    .slice(0, MAX_HOLDER_IN_NOTICE)
+    .join('')
+    .trim();
+  return shown || 'An extension';
 }
 
 const isActive = (entry: Entry): boolean =>
@@ -577,11 +608,44 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
     return undefined;
   }
 
+  /**
+   * Refuses a download that a page under an extension's control started, unless the run is seeded. Asked
+   * before anything else: no entry, no place, no file. `true` when it was refused.
+   */
+  function refusedUnderControl(
+    event: { preventDefault(): void },
+    item: DownloadItemLike,
+    contents: unknown,
+  ): boolean {
+    // A download that came from no page (one the person starts again from the list) is nobody's to control.
+    if (deps.seeded === true || contents === undefined || contents === null) {
+      return false;
+    }
+    const holder = deps.controlledBy?.(contents);
+    if (!holder) {
+      return false;
+    }
+    event.preventDefault();
+    const name = holderName(holder.name);
+    const file = quoted(safeFileName(item.getFilename(), FALLBACK_NAME));
+    deps.notify({
+      message:
+        holder.what === 'tab'
+          ? `${name} controls this tab, so ${file} was not downloaded. Take the tab back to download it.`
+          : `${name} controls this window, so ${file} was not downloaded.`,
+    });
+    return true;
+  }
+
   function accept(
     session: DownloadSessionLike,
     event: { preventDefault(): void },
     item: DownloadItemLike,
+    contents: unknown,
   ): void {
+    if (refusedUnderControl(event, item, contents)) {
+      return;
+    }
     const asked = item.getURLChain()[0] ?? item.getURL();
     const retried = claim(asked);
     if (retried === 'dropped') {
@@ -677,9 +741,9 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
         return;
       }
       watched.add(session);
-      session.on('will-download', (event, item) => {
+      session.on('will-download', (event, item, contents) => {
         try {
-          accept(session, event, item);
+          accept(session, event, item, contents);
         } catch (error) {
           // Whatever went wrong, the download must not fall through to Electron's own handling: a save dialog.
           event.preventDefault();
