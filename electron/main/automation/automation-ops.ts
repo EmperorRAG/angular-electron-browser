@@ -890,10 +890,12 @@ const targets: Operation<TargetsArgs> = async (w, ctx) => {
     const origin = door.shows() === 'web' ? siteOf(door.url()) : null;
     const site = origin === null ? 'block' : w.siteState(ctx.ext, origin);
     const size = door.size();
+    // A site the extension may not use is told by its origin alone, and a page that is no web page not at all:
+    // its address is a read of the page as much as its title is (a sign-in code, a reset link, a file's path).
     tabs.push({
       tab: door.tabId,
       window: door.windowId,
-      url: cap(door.url(), AUTOMATION_LIMITS.url),
+      url: site === 'allow' ? cap(door.url(), AUTOMATION_LIMITS.url) : (origin ?? ''),
       title: site === 'allow' ? cap(door.title(), TITLE_MAX) : '',
       how: tab.how ?? 'opened',
       onShow: door.onShow(),

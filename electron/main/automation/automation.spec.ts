@@ -790,6 +790,37 @@ describe("the window's five idle minutes", () => {
   });
 });
 
+describe('what targets tells of a tab', () => {
+  it('tells the whole address only of a site the extension may use; else its origin, or nothing', async () => {
+    const rig = rigged();
+    const door = await handed(rig, 't1', 'claude', `${SITE}/start?q=1#top`);
+    const urlOf = async (): Promise<unknown> => {
+      const answer = (await rig.call('targets', {})) as unknown as {
+        value: { tabs: { url: string; title: string; site: string }[] };
+      };
+      const tab = answer.value.tabs[0];
+      return tab && { url: tab.url, title: tab.title === '' ? '' : 'titled', site: tab.site };
+    };
+    door.state.title = 'Start';
+    expect(await urlOf()).toEqual({ url: `${SITE}/start?q=1#top`, title: 'titled', site: 'allow' });
+
+    // The site sends the tab on to one the extension may not use, with a code in its address.
+    door.state.url = 'https://idp.example/callback?code=secret#token=also';
+    expect(await urlOf()).toEqual({ url: 'https://idp.example', title: '', site: 'ask' });
+    rig.extensions.sites.set('claude https://idp.example', 'block');
+    expect(await urlOf()).toEqual({ url: 'https://idp.example', title: '', site: 'block' });
+
+    // A page on this computer, handed over by the person: not even its path.
+    door.state.url = 'file:///Users/someone/.ssh/id_ed25519';
+    door.state.shows = 'web';
+    expect(await urlOf()).toEqual({ url: '', title: '', site: 'block' });
+    // One of Oriel's own pages.
+    door.state.url = 'oriel://settings/';
+    door.state.shows = 'internal';
+    expect(await urlOf()).toEqual({ url: '', title: '', site: 'block' });
+  });
+});
+
 describe('the list of what was refused', () => {
   it('lists a file chooser, the whole screen and a dialog once, and empties at the next targets', async () => {
     const rig = rigged();
