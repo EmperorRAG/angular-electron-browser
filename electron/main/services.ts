@@ -52,6 +52,11 @@ export interface Storage {
   readonly folder: string | null;
   /** Writes whatever is still waiting. Resolves once it is on disk. */
   flush(): Promise<void>;
+  /**
+   * Deletes the document called `name` and every file of it (its backup, its temporary and its damaged copy). A
+   * later `file(name).read()` answers undefined.
+   */
+  remove(name: string): Promise<void>;
 }
 
 export interface SettingsStore extends Store<Settings> {

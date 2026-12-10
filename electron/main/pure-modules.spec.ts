@@ -215,6 +215,13 @@ describe('module boundaries', () => {
       'electron/main/extensions/types.ts',
       'electron/main/sessions/extension-files.ts',
       'electron/main/windows/extensions-slice.ts',
+      // Part C: loading extensions from a folder
+      'electron/main/extensions/api-storage.ts',
+      'electron/main/extensions/folder-extensions.ts',
+      'electron/main/extensions/folder-read.ts',
+      'electron/main/extensions/folder-types.ts',
+      'electron/main/extensions/installed-store.ts',
+      'electron/main/extensions/load-questions.ts',
     ];
     for (const file of pure) {
       expect(asksForElectron(readFileSync(path.join(ROOT, file), 'utf8')), file).toBe(false);

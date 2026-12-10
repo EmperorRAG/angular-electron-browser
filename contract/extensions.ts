@@ -10,7 +10,7 @@ export const EXTENSION_ID = /^[a-z][a-z0-9-]{1,31}$/;
 export const EXTENSION_COMMAND = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** `electron/extension-host/api-types.ts` holds the same list (a spec holds the two equal). C adds 'storage'. */
-export const EXTENSION_PERMISSIONS = ['automation', 'interface', 'endpoint'] as const;
+export const EXTENSION_PERMISSIONS = ['automation', 'interface', 'endpoint', 'storage'] as const;
 export type ExtensionPermission = (typeof EXTENSION_PERMISSIONS)[number];
 
 /**
@@ -74,8 +74,9 @@ export type ExtensionStatus =
   /** Its host died; the next event after the delay starts another. */
   | { readonly kind: 'waiting' }
   | { readonly kind: 'stopped'; readonly deaths: number }
-  /** C adds { kind: 'damaged' }. */
-  | { readonly kind: 'broken'; readonly why: ExtensionBreach };
+  | { readonly kind: 'broken'; readonly why: ExtensionBreach }
+  /** Its files are not as Oriel pinned them when it copied them: it is never started. */
+  | { readonly kind: 'damaged' };
 
 export interface ExtensionItem {
   readonly id: string;
@@ -83,8 +84,8 @@ export interface ExtensionItem {
   readonly version: string;
   readonly author: string;
   readonly description: string;
-  /** C adds 'folder'. */
-  readonly origin: 'built-in';
+  /** Built into Oriel, or loaded by the person from a folder ("Load from folder…"). */
+  readonly origin: 'built-in' | 'folder';
   readonly permissions: readonly ExtensionPermission[];
   readonly enabled: boolean;
   readonly switches: readonly { readonly name: ExtensionSwitch; readonly on: boolean }[];
@@ -116,3 +117,41 @@ export function isExtensionId(value: unknown): value is string {
 export function isExtensionCommand(value: unknown): value is string {
   return typeof value === 'string' && EXTENSION_COMMAND.test(value);
 }
+
+// Part C: extensions the person loads from a folder.
+
+/** How many extensions loaded from a folder Oriel keeps at once. */
+export const LOADED_EXTENSIONS_MAX = 16;
+
+/** The permission `storage` in words, for main's questions and the Extensions page alike. */
+export const STORAGE_PERMISSION_WORDS = 'Keep data of its own on this computer, 1 MB at most';
+
+/**
+ * Why "Load from folder…" loaded nothing:
+ * - `busy`: another load is under way, in any window;
+ * - `no-manifest`: the folder holds no manifest.json, or what was picked is no folder;
+ * - `manifest`: manifest.json is empty, not UTF-8, not JSON, or refused by the manifest's reader;
+ * - `files`: a file the manifest names (or manifest.json itself) is missing, a link, not a regular file, a file
+ *   with a second name (a hard link), empty, or not UTF-8;
+ * - `too-large`: manifest.json over 64 KiB, a file over 1 MiB, or all of them together over 4 MiB;
+ * - `built-in`: its id is a built-in extension's;
+ * - `full`: `LOADED_EXTENSIONS_MAX` are loaded, and this one is not one of them;
+ * - `disk`: Oriel keeps nothing on disk now, or its copy could not be written.
+ */
+export const EXTENSION_LOAD_REFUSALS = [
+  'busy',
+  'no-manifest',
+  'manifest',
+  'files',
+  'too-large',
+  'built-in',
+  'full',
+  'disk',
+] as const;
+export type ExtensionLoadRefusal = (typeof EXTENSION_LOAD_REFUSALS)[number];
+
+/** What became of "Load from folder…". The folder's path never crosses to the window UI. */
+export type ExtensionLoadResult =
+  | { readonly kind: 'loaded'; readonly id: string; readonly replaced: boolean }
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'refused'; readonly reason: ExtensionLoadRefusal };

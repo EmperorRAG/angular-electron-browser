@@ -247,6 +247,8 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
   'extensions:forget-sites': shape({ id: isExtensionId }),
   'extensions:restart': shape({ id: isExtensionId }),
   'extensions:command': shape({ id: isExtensionId, command: isExtensionCommand }),
+  'extensions:load': nothing,
+  'extensions:remove': shape({ id: isExtensionId }),
 
   'control:stop': optional(shape({ extensionId: optional(isExtensionId) })),
   'control:take-back': shape({ tabId: id }),

@@ -122,6 +122,8 @@ const SAMPLES: { readonly [K in InvokeChannel]: readonly InvokeArg<K>[] } = {
   'extensions:forget-sites': [{ id: 'claude' }],
   'extensions:restart': [{ id: 'claude' }],
   'extensions:command': [{ id: 'claude', command: 'open' }],
+  'extensions:load': [undefined],
+  'extensions:remove': [{ id: 'notes' }],
   'control:stop': [undefined, {}, { extensionId: 'claude' }],
   'control:take-back': [{ tabId: 'tab-1' }],
   'control:hand-over': [{ tabId: 'tab-1', extensionId: 'claude' }],
@@ -285,6 +287,21 @@ describe('INVOKE_GUARDS', () => {
     ];
     for (const [channel, value] of refused) {
       expect(INVOKE_GUARDS[channel](value), `${channel} ${JSON.stringify(value)}`).toBe(false);
+    }
+  });
+});
+
+describe('part C', () => {
+  it('takes "Load from folder…" with no argument', () => {
+    expect(INVOKE_GUARDS['extensions:load'](undefined)).toBe(true);
+    expect(INVOKE_GUARDS['extensions:load']({})).toBe(false);
+    expect(INVOKE_GUARDS['extensions:load'](null)).toBe(false);
+  });
+
+  it('takes Remove for an extension id alone', () => {
+    expect(INVOKE_GUARDS['extensions:remove']({ id: 'notes' })).toBe(true);
+    for (const value of [{ id: 'Notes' }, { id: 'a' }, { id: 'notes', extra: 1 }, {}, 'notes']) {
+      expect(INVOKE_GUARDS['extensions:remove'](value), JSON.stringify(value)).toBe(false);
     }
   });
 });

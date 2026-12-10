@@ -7,6 +7,7 @@ import type {
   ExtensionAnswer,
   ExtensionBreach,
   ExtensionItem,
+  ExtensionLoadResult,
   ExtensionPermission,
   ExtensionSwitch,
 } from '@oriel/contract';
@@ -16,6 +17,7 @@ import type { Answer, HostStart, ToHost } from '../../extension-host/ext-protoco
 import type { JsonLimits, JsonValue } from '../../extension-host/json-value';
 import type { Timers } from '../ipc/throttle';
 import type { Store } from '../store';
+import type { LoadAsk } from './folder-types';
 
 export type {
   Answer,
@@ -65,6 +67,13 @@ export interface ExtensionsService extends Store<readonly ExtensionItem[]> {
   /** Which extensions listen at the endpoint now: on, and holding `endpoint`. */
   listening(): readonly string[];
   close(): void;
+  /** "Load from folder…": the folder dialog, the checks, main's question, Oriel's copy. Never says the path. */
+  load(ask: LoadAsk): Promise<ExtensionLoadResult>;
+  /**
+   * Asks in a box of the system's, then removes an extension loaded from a folder, its copy and the data it kept.
+   * Rejects for any other id.
+   */
+  remove(id: string, ask: LoadAsk): Promise<void>;
 }
 
 /** Main's end of one host's message port. */

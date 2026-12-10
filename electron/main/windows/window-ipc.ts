@@ -215,6 +215,13 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     'extensions:forget-sites': ({ id }) => services.extensions.forgetSites(id),
     'extensions:restart': ({ id }) => services.extensions.restart(id),
     'extensions:command': ({ id, command }) => services.extensions.command(id, command),
+    // Stand-ins of part C's lead commit: C2 writes them.
+    'extensions:load': () => {
+      throw new Error('extensions:load: not built yet');
+    },
+    'extensions:remove': () => {
+      throw new Error('extensions:remove: not built yet');
+    },
 
     'control:stop': (request) => services.automation.stop(request?.extensionId),
     // A window hands over and takes back its own tabs, and no others.

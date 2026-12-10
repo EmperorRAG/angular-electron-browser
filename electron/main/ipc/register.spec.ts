@@ -96,6 +96,8 @@ const VALID: { readonly [K in InvokeChannel]: InvokeArg<K> } = {
   'extensions:forget-sites': { id: 'claude' },
   'extensions:restart': { id: 'claude' },
   'extensions:command': { id: 'claude', command: 'open' },
+  'extensions:load': undefined,
+  'extensions:remove': { id: 'notes' },
   'control:stop': undefined,
   'control:take-back': { tabId: 'tab-1' },
   'control:hand-over': { tabId: 'tab-1', extensionId: 'claude' },

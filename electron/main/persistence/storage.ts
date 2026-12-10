@@ -150,5 +150,7 @@ export function createFileStorage(folder: string, options: FileStorageOptions = 
         throw new Error(`Not saved: ${failed.join(', ')}.`);
       }
     },
+    // Stand-in of part C's lead commit: C3 writes it.
+    remove: () => Promise.reject(new Error('Not built yet: C3')),
   };
 }

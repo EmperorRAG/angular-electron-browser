@@ -2,6 +2,7 @@
  * The operations every extension has, whatever it was granted: its toolbar action's view, and the event of a
  * command its manifest declares. C adds `storage.get`, `storage.set` and `storage.remove`.
  */
+import { STORAGE } from './api-storage';
 import type { EventSpec, Operation } from './ext-protocol';
 
 export interface ViewLineRequest {
@@ -39,6 +40,7 @@ export const CORE = {
   action: {
     setView: { permission: null, args: isViewRequest, ms: 1_000 },
   },
+  storage: STORAGE,
 } as const satisfies Readonly<Record<string, Readonly<Record<string, Operation<unknown>>>>>;
 
 export const CORE_EVENTS = {

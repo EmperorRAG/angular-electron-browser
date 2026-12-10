@@ -21,6 +21,7 @@ import {
   type DownloadState,
   type EventChannel,
   type Events,
+  type ExtensionLoadResult,
   HISTORY_INDEX_SIZE,
   type HistoryEntry,
   type HistoryIndexEntry,
@@ -1279,6 +1280,11 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     'extensions:forget-sites': () => undefined,
     'extensions:restart': () => undefined,
     'extensions:command': () => undefined,
+    // Stand-ins of part C's lead commit: C2 writes them.
+    'extensions:load': (): ExtensionLoadResult => ({ kind: 'cancelled' }),
+    'extensions:remove': () => {
+      throw new Error('extensions:remove: not built yet');
+    },
     'control:stop': () => undefined,
     'control:take-back': () => undefined,
     'control:hand-over': () => undefined,

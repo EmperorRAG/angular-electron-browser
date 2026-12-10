@@ -103,6 +103,8 @@ export const REACH: ReachTable = {
   'extensions:forget-sites': 'person-only',
   'extensions:restart': 'person-only',
   'extensions:command': 'free',
+  'extensions:load': 'person-only',
+  'extensions:remove': 'person-only',
   'control:stop': 'free',
   'control:take-back': 'free',
   'control:hand-over': 'person-only',

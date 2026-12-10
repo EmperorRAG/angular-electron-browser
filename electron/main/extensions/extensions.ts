@@ -32,5 +32,8 @@ export function createExtensions(deps: ExtensionsDeps = {}): ExtensionsService {
     keepSite: () => undefined,
     listening: () => [],
     close: () => undefined,
+    // Stand-ins of part C's lead commit: C2 writes them.
+    load: () => Promise.resolve({ kind: 'refused', reason: 'disk' }),
+    remove: () => Promise.reject(new Error('extensions:remove: not built yet')),
   };
 }

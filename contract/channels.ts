@@ -8,7 +8,7 @@ import type {
   OriTabMove,
 } from '../projects/oriel-ui/src/lib/models';
 import type { CommandId } from './commands';
-import type { ExtensionAnswer, ExtensionSwitch } from './extensions';
+import type { ExtensionAnswer, ExtensionLoadResult, ExtensionSwitch } from './extensions';
 import type { HistoryIndexEntry, HistoryPage, HistoryQuery } from './history';
 import type { LicenceList } from './licences';
 import type { Settings } from './settings';
@@ -324,6 +324,13 @@ export interface Invokes {
   'extensions:restart': [{ readonly id: string }, void];
   /** Runs a command the extension's manifest declares: its action's button was pressed. */
   'extensions:command': [{ readonly id: string; readonly command: string }, void];
+  /**
+   * "Load from folder…": main shows the system's folder dialog, checks what it picked, asks the person in a box of
+   * the system's, and keeps a copy of its own. The folder's path stays in main.
+   */
+  'extensions:load': [undefined, ExtensionLoadResult];
+  /** Removes an extension loaded from a folder, with its copy and the data it kept, after main's question. */
+  'extensions:remove': [{ readonly id: string }, void];
 
   /** Stops one extension's control, or every extension's: their operations end and they are refused until allowed again. */
   'control:stop': [{ readonly extensionId?: string } | undefined, void];
@@ -480,6 +487,8 @@ export const INVOKE_CHANNELS = [
   'extensions:forget-sites',
   'extensions:restart',
   'extensions:command',
+  'extensions:load',
+  'extensions:remove',
   'control:stop',
   'control:take-back',
   'control:hand-over',

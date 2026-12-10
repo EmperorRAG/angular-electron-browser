@@ -23,5 +23,7 @@ export function createMemoryStorage(initial: Readonly<Record<string, unknown>> =
       return file;
     },
     flush: () => Promise.resolve(),
+    // Stand-in of part C's lead commit: C3 writes it.
+    remove: () => Promise.reject(new Error('Not built yet: C3')),
   };
 }
