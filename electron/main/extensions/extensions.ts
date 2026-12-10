@@ -301,7 +301,8 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
   }
 
   const folderParts = deps.folders ?? NO_FOLDERS;
-  const builtInIds = deps.builtIns.map(({ manifest }) => manifest.id);
+  const builtInManifests = deps.builtIns.map(({ manifest }) => manifest);
+  const builtInIds = builtInManifests.map(({ id }) => id);
 
   /**
    * The entry of an extension loaded from a folder, from its copy's manifest read against its record's pin: one
@@ -608,6 +609,7 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
   const folders = createFolderExtensions({
     ...folderParts,
     builtInIds: () => builtInIds,
+    builtIns: () => builtInManifests,
     loaded,
     // Off, nothing granted, no switch and no site: what it held was for other code.
     keep(kept) {

@@ -22,6 +22,10 @@ import type {
   PinnedFile,
 } from './folder-types';
 import { loadQuestion, removeQuestion } from './load-questions';
+import { readsAs, type ExtensionManifest } from './manifest';
+
+/** The shortest built-in name or title, as `readsAs` folds it, that a folder's may not hold. */
+const MIN_LOOKS = 3;
 
 const refused = (reason: ExtensionLoadRefusal): ExtensionLoadResult => ({
   kind: 'refused',
@@ -38,20 +42,59 @@ export function createFolderExtensions(deps: FolderExtensionsDeps): FolderExtens
 
   const recordOf = (id: string) => deps.loaded().find((each) => each.id === id);
 
-  /** The name its copy's manifest gives, or its id when the copy cannot say (damaged, or no store). */
-  const nameOf = (id: string, pins: readonly PinnedFile[]): string => {
-    try {
-      return deps.store?.manifestOf(id, pins)?.name ?? id;
-    } catch {
-      return id;
-    }
-  };
-
   /** Reads the folder; a read that fails in a way of its own is a file that could not be read. */
   const read = (folder: string): Promise<FolderRead> =>
     Promise.resolve(folder)
       .then((path) => deps.readFolder(path))
       .catch(() => ({ ok: false, reason: 'files' }) as const);
+
+  /** The copy's manifest of a loaded extension, read against its record's pins; null when it cannot say. */
+  const copyManifestOf = (id: string, pins: readonly PinnedFile[]): ExtensionManifest | null => {
+    try {
+      return deps.store?.manifestOf(id, pins) ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * A folder's extension that wears a built-in's looks: its name or action title reads as (holds, as `readsAs`
+   * folds it) a built-in's name or action title, or its action shows a built-in's icon (the rule-breaker's finding
+   * F2). The person would take it, on the toolbar and in the questions, for the extension that Oriel ships.
+   */
+  const posesAsBuiltIn = (manifest: ExtensionManifest): boolean => {
+    const own = [manifest.name, manifest.action?.title ?? ''].map(readsAs);
+    return deps.builtIns().some((builtIn) => {
+      if (manifest.action !== null && builtIn.action?.icon === manifest.action.icon) {
+        return true;
+      }
+      const theirs = [builtIn.name, builtIn.action?.title ?? '']
+        .map(readsAs)
+        .filter((words) => words.length >= MIN_LOOKS);
+      return theirs.some((words) => own.some((mine) => mine.includes(words)));
+    });
+  };
+
+  /**
+   * After a load: the data kept under its id goes, unless the extension it replaced was the same one (`same`). The
+   * record is then off with nothing granted, and the old host is ended, so nothing writes that data meanwhile. When
+   * it cannot be deleted, the new record and its copy go again: no extension holds an id whose data it may not
+   * have, and the next load of the id deletes that data first.
+   */
+  const clearData = async (id: string): Promise<boolean> => {
+    try {
+      await deps.dropData(id);
+      return true;
+    } catch {
+      try {
+        deps.forget(id);
+        await deps.store?.remove(id);
+      } catch {
+        // The record or the copy stayed: the record is off with nothing granted, and Remove or the sweep takes it.
+      }
+      return false;
+    }
+  };
 
   /** From the folder's checked files on: the checks against what is loaded, the question, the copy, the record. */
   const admit = async (
@@ -64,19 +107,37 @@ export function createFolderExtensions(deps: FolderExtensionsDeps): FolderExtens
     if (deps.builtInIds().includes(id)) {
       return refused('built-in');
     }
+    if (posesAsBuiltIn(manifest)) {
+      // Not a manifest Oriel reads from a folder: it wears a built-in's name or icon.
+      return refused('manifest');
+    }
     if (removing.has(id)) {
       // Its removal is under way: the two would race over its copy and its record.
       return refused('busy');
     }
     const loaded = deps.loaded();
-    const previous = loaded.find((each) => each.id === id)?.version ?? null;
-    if (previous === null && loaded.length >= LOADED_EXTENSIONS_MAX) {
+    const record = loaded.find((each) => each.id === id);
+    const previous = record?.version ?? null;
+    if (record === undefined && loaded.length >= LOADED_EXTENSIONS_MAX) {
       return refused('full');
     }
-    if (!(await ask.confirm(loadQuestion(manifest, previous)))) {
+    // The one it replaces, as its copy says: the same extension only when the copy names the same name and author.
+    // Anyone can write any id, so data passes on only to what calls itself by the same name and author, and the
+    // question names the extension whose place it takes (the rule-breaker's finding F1).
+    const was = record === undefined ? null : copyManifestOf(id, record.files);
+    const same = was !== null && was.name === manifest.name && was.author === manifest.author;
+    const replacing = record === undefined ? null : (was?.name ?? id);
+    if (!(await ask.confirm(loadQuestion(manifest, previous, replacing)))) {
       return { kind: 'cancelled' };
     }
-    if (previous !== null) {
+    if (record === undefined) {
+      // Data a removal could not delete never passes on to the next extension of that id. Nothing runs under the id.
+      try {
+        await deps.dropData(id);
+      } catch {
+        return refused('disk');
+      }
+    } else {
       // Its host goes before its files change.
       try {
         await deps.end(id);
@@ -96,7 +157,7 @@ export function createFolderExtensions(deps: FolderExtensionsDeps): FolderExtens
       // The copy stays without a record, and the next sweep takes it.
       return refused('disk');
     }
-    if (previous !== null) {
+    if (record !== undefined) {
       // While its files were written, its old record was still on, with its grants, and its host may have started
       // again from the old copy: end it now that the record is off. Ending none is at once.
       try {
@@ -104,8 +165,11 @@ export function createFolderExtensions(deps: FolderExtensionsDeps): FolderExtens
       } catch {
         throw new Error('extensions:load: the extension it replaced could not be stopped');
       }
+      if (!same && !(await clearData(id))) {
+        return refused('disk');
+      }
     }
-    return { kind: 'loaded', id, replaced: previous !== null };
+    return { kind: 'loaded', id, replaced: record !== undefined };
   };
 
   return {
@@ -143,7 +207,7 @@ export function createFolderExtensions(deps: FolderExtensionsDeps): FolderExtens
       if (loadingId === id) {
         throw new Error('extensions:remove: it is being loaded');
       }
-      if (!(await ask.confirm(removeQuestion(nameOf(id, record.files))))) {
+      if (!(await ask.confirm(removeQuestion(copyManifestOf(id, record.files)?.name ?? id)))) {
         return;
       }
       // While the question was open, a load of the same id may have begun, or another removal of it.

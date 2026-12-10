@@ -2,8 +2,10 @@
  * The questions main puts about extensions loaded from a folder, in boxes of the system's, in the plan's
  * Appendix C words to the letter. The second button, `no`, is the default. Pure.
  *
- * The name, the author and the version come from a manifest that the manifest's reader let through: printable
- * ASCII, without "oriel" in the name. A box of the system's shows plain text, so nothing is escaped or marked up.
+ * The name, the author and the version come from a manifest that the manifest's reader let through from a folder:
+ * letters, digits, spaces and `-'&()` alone, with nothing that reads as "oriel" (`isFolderWords` in `manifest.ts`),
+ * so neither can end the sentence it stands in, write one of its own or close its quotation marks. A box of the
+ * system's shows plain text, so nothing is escaped or marked up.
  */
 import type { ExtensionPermission } from '@oriel/contract';
 import type { ExtensionManifest } from './manifest';
@@ -20,8 +22,17 @@ function mayWords(permissions: readonly ExtensionPermission[]): string {
     : `It may: ${permissionWords(permissions)}.`;
 }
 
-/** Before a loaded extension is kept. `previous`: the version it replaces, or null for a new one. */
-export function loadQuestion(manifest: ExtensionManifest, previous: string | null): Question {
+/**
+ * Before a loaded extension is kept. `previous`: the version it replaces, or null for a new one. `replacing`: the
+ * name of the extension it replaces, as that one's copy says (its id when the copy cannot say); the message names
+ * the extension whose place it takes, which a stranger's folder may claim under another name (the rule-breaker's
+ * finding F1). Left out, the new manifest's name.
+ */
+export function loadQuestion(
+  manifest: ExtensionManifest,
+  previous: string | null,
+  replacing: string | null = null,
+): Question {
   const { name, version, author, permissions } = manifest;
   const may = mayWords(permissions);
   if (previous === null) {
@@ -35,7 +46,7 @@ export function loadQuestion(manifest: ExtensionManifest, previous: string | nul
     };
   }
   return {
-    message: `Replace “${name}” ${previous} with ${version}?`,
+    message: `Replace “${replacing ?? name}” ${previous} with ${version}?`,
     detail:
       `It says it is by ${author}. ${may} Oriel keeps a copy of its new files and turns it off until you turn ` +
       'it on again. Nobody but its author has checked its code.',

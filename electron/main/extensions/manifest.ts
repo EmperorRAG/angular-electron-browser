@@ -95,6 +95,45 @@ function isAsciiName(text: unknown, limit: number): text is string {
 }
 
 /**
+ * The words of a folder's extension that Oriel shows as a label of its own, or pastes into its own questions (its
+ * name, its author, its action's title): letters, digits, spaces, `-`, `'`, `&`, `(` and `)`. No full stop, colon,
+ * comma, question or exclamation mark and no quotation mark, so that none of them can end the sentence of main's
+ * question it stands in, write one of its own there, or close the quotation marks it stands between.
+ */
+const FOLDER_WORDS = /^[A-Za-z0-9 '&()-]+$/;
+
+/**
+ * `text` folded to how it reads: lower case, letters and digits alone, and the ASCII characters that pass for one
+ * another as one (`i`, `l`, `1`; `o`, `0`; `e`, `3`). "OrieI", "0riel", "Ori el" and "O-r-i-e-l" all fold to one.
+ */
+export function readsAs(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/[il1]/g, 'l')
+    .replace(/0/g, 'o')
+    .replace(/3/g, 'e');
+}
+
+/** Oriel's own name, as `readsAs` folds it. */
+const ORIEL_READS_AS = readsAs('oriel');
+
+/**
+ * A folder's label (see `FOLDER_WORDS`) within `limit`, with no space at either end, that does not read as Oriel's
+ * name anywhere in it: no stranger's extension poses as Oriel or as a part of it.
+ */
+function isFolderWords(text: unknown, limit: number): text is string {
+  return (
+    isAsciiName(text, limit) && FOLDER_WORDS.test(text) && !readsAs(text).includes(ORIEL_READS_AS)
+  );
+}
+
+/** A name or an author: `isAsciiName`, and for a folder's extension `isFolderWords` too. */
+function isLabel(text: unknown, limit: number, folder: boolean): text is string {
+  return isAsciiName(text, limit) && (!folder || isFolderWords(text, limit));
+}
+
+/**
  * The values of exactly `keys`, each an own data property of a plain object (its prototype `Object.prototype`
  * or `null`), copied into a fresh object; `null` for anything else. No proxy is asked anything, no getter runs,
  * and no array is read as a record.
@@ -176,12 +215,17 @@ const isActionIcon = (value: unknown): value is ActionIcon =>
 const isFileName = (value: unknown): value is string =>
   typeof value === 'string' && FILE_NAME.test(value);
 
-function readAction(value: unknown): ExtensionManifest['action'] | undefined {
+function readAction(value: unknown, folder: boolean): ExtensionManifest['action'] | undefined {
   if (value === null) {
     return null;
   }
   const action = ownFields(value, ['title', 'icon']);
-  if (!action || !isPlainText(action.title, ACTION_LIMITS.title) || !isActionIcon(action.icon)) {
+  if (
+    !action ||
+    !isPlainText(action.title, ACTION_LIMITS.title) ||
+    (folder && !isFolderWords(action.title, ACTION_LIMITS.title)) ||
+    !isActionIcon(action.icon)
+  ) {
     return undefined;
   }
   return Object.freeze({ title: action.title, icon: action.icon });
@@ -210,8 +254,10 @@ function readCommands(value: unknown): ExtensionManifest['commands'] | undefined
 
 /**
  * Refuses: anything but a plain object; a key it does not name or a missing one (`Reflect.ownKeys`); `oriel`
- * other than 1; an id off EXTENSION_ID; a name or author that is not printable ASCII, or a name that holds
- * "oriel" in any case (a built-in is exempt); a text over its limit, empty where required, or holding a
+ * other than 1; an id off EXTENSION_ID; a name or author that is not printable ASCII; for an extension from a
+ * folder (a built-in is exempt), a name, author or action title that is not `isFolderWords`: a character other
+ * than a letter, a digit, a space, `-`, `'`, `&`, `(` or `)`, or anything that `readsAs` "oriel", in any case and
+ * any ASCII look-alike (the rule-breaker's finding F2); a text over its limit, empty where required, or holding a
  * character of Cc, Cf, Zl or Zp; a version off VERSION; a permission not in the list, or twice; a file name
  * off FILE_NAME or twice; a background not among the files; an icon not in ACTION_ICONS; a command id off
  * EXTENSION_COMMAND or twice.
@@ -252,8 +298,11 @@ export function readManifest(value: unknown, origin: 'built-in' | 'folder'): Man
   if (!isExtensionId(id)) {
     return refused('id');
   }
+  // A folder's name, author and action title are a stranger's words in Oriel's own labels and questions: held to
+  // `isFolderWords`. A built-in's are Oriel's own.
+  const folder = origin === 'folder';
   const name = fields.name;
-  if (!isAsciiName(name, MANIFEST_LIMITS.name) || (origin === 'folder' && /oriel/i.test(name))) {
+  if (!isLabel(name, MANIFEST_LIMITS.name, folder)) {
     return refused('name');
   }
   const version = fields.version;
@@ -261,7 +310,7 @@ export function readManifest(value: unknown, origin: 'built-in' | 'folder'): Man
     return refused('version');
   }
   const author = fields.author;
-  if (!isAsciiName(author, MANIFEST_LIMITS.author)) {
+  if (!isLabel(author, MANIFEST_LIMITS.author, folder)) {
     return refused('author');
   }
   const description = fields.description;
@@ -280,7 +329,7 @@ export function readManifest(value: unknown, origin: 'built-in' | 'folder'): Man
   if (typeof background !== 'string' || !files.includes(background)) {
     return refused('background');
   }
-  const action = readAction(fields.action);
+  const action = readAction(fields.action, folder);
   if (action === undefined) {
     return refused('action');
   }

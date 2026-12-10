@@ -73,6 +73,10 @@ interface Options {
   readonly store?: boolean;
   readonly read?: FolderRead | (() => Promise<FolderRead>);
   readonly builtIns?: readonly string[];
+  /** The built-ins' manifests, for their looks (F2). */
+  readonly builtInManifests?: readonly ExtensionManifest[];
+  /** What the copy's manifest of a loaded extension says: by default `manifestOf(id)`; null when unreadable. */
+  readonly copy?: (id: string) => ExtensionManifest | null;
   readonly loaded?: readonly LoadedRecord[];
   readonly addFails?: boolean;
   /** The old record's host starts again while the new files are written. */
@@ -116,7 +120,7 @@ function setUp(options: Options = {}) {
     },
     manifestOf: (id, pins) => {
       calls.push(`manifestOf ${id} ${pins.map((each) => each.sha256).join(',')}`);
-      return manifestOf(id);
+      return options.copy === undefined ? manifestOf(id) : options.copy(id);
     },
     remove: (id) => {
       calls.push(`store.remove ${id}`);
@@ -135,6 +139,7 @@ function setUp(options: Options = {}) {
       return typeof read === 'function' ? read() : Promise.resolve(read);
     },
     builtInIds: () => options.builtIns ?? ['example-built-in'],
+    builtIns: () => options.builtInManifests ?? [],
     loaded: () => records,
     keep: (record) => {
       calls.push(`keep ${record.id}`);
@@ -289,7 +294,12 @@ describe('loading an extension from a folder', () => {
   it('a no at the question: cancelled, and nothing is written, ended or kept', async () => {
     const { folders, ask, calls } = setUp({ yes: false, loaded: [record('notes')] });
     await expect(folders.load(ask)).resolves.toStrictEqual({ kind: 'cancelled' });
-    expect(calls).toStrictEqual(['pick', 'readFolder', 'confirm']);
+    expect(calls).toStrictEqual([
+      'pick',
+      'readFolder',
+      'manifestOf notes notes-manifest,notes-main',
+      'confirm',
+    ]);
   });
 
   it('a yes to a new one: keeps the very files it read, and the record off with their pins', async () => {
@@ -303,7 +313,15 @@ describe('loading an extension from a folder', () => {
     expect(added).toHaveLength(1);
     expect(added[0]).toBe(checked);
     expect(kept).toStrictEqual([{ id: 'notes', version: '2.0.0', files: checked.pins }]);
-    expect(calls).toStrictEqual(['pick', 'readFolder', 'confirm', 'add notes', 'keep notes']);
+    // Data that a removal could not delete goes before the new one takes the id (F1).
+    expect(calls).toStrictEqual([
+      'pick',
+      'readFolder',
+      'confirm',
+      'dropData notes',
+      'add notes',
+      'keep notes',
+    ]);
   });
 
   it('a yes to a replacement: the replace question, its host ended before its files change', async () => {
@@ -317,9 +335,11 @@ describe('loading an extension from a folder', () => {
     });
     expect(questions[0]?.message).toBe('Replace “Name of notes” 1.0.0 with 2.0.0?');
     expect(questions[0]?.yes).toBe('Replace');
+    // The same name and author as its copy's: the same extension, whose data stays.
     expect(calls).toStrictEqual([
       'pick',
       'readFolder',
+      'manifestOf notes notes-manifest,notes-main',
       'confirm',
       'end notes',
       'add notes',
@@ -344,7 +364,14 @@ describe('loading an extension from a folder', () => {
     const result = await folders.load(ask);
     expect(result).toStrictEqual({ kind: 'refused', reason: 'disk' });
     expect(JSON.stringify(result)).not.toContain(FOLDER);
-    expect(calls).toStrictEqual(['pick', 'readFolder', 'confirm', 'add notes', 'keep notes']);
+    expect(calls).toStrictEqual([
+      'pick',
+      'readFolder',
+      'confirm',
+      'dropData notes',
+      'add notes',
+      'keep notes',
+    ]);
   });
 
   it('writes nothing when the host it replaces cannot be stopped', async () => {
@@ -352,7 +379,13 @@ describe('loading an extension from a folder', () => {
     await expect(folders.load(ask)).rejects.toThrow(
       'extensions:load: the extension it replaces could not be stopped',
     );
-    expect(calls).toStrictEqual(['pick', 'readFolder', 'confirm', 'end notes']);
+    expect(calls).toStrictEqual([
+      'pick',
+      'readFolder',
+      'manifestOf notes notes-manifest,notes-main',
+      'confirm',
+      'end notes',
+    ]);
   });
 
   it('refuses busy for an id whose removal is under way, and asks nothing', async () => {
@@ -530,5 +563,142 @@ describe('a loaded extension’s copy', () => {
     const { folders, calls } = setUp({ loaded: [record('notes'), record('clock')] });
     folders.sweep();
     expect(calls).toStrictEqual(['sweep notes,clock']);
+  });
+});
+
+/** The rule-breaker's findings against part C: each was an attack that worked, and is refused now. */
+describe('a stranger’s folder against what is loaded and what is built in', () => {
+  const M = 'manifestOf notes notes-manifest,notes-main';
+  const other = (patch: Partial<ExtensionManifest>) => () => ({
+    ...manifestOf('notes'),
+    ...patch,
+  });
+
+  it.each<readonly [string, Partial<ExtensionManifest>]>([
+    ['another name', { name: 'Wallpapers' }],
+    ['another author', { author: 'Someone else' }],
+  ])(
+    'F1: a replacement whose copy says %s: the question names the one replaced, and its data goes once its host is gone',
+    async (_, patch) => {
+      const { folders, ask, calls, questions, kept } = setUp({
+        loaded: [record('notes', '1.0.0')],
+        copy: other(patch),
+      });
+      await expect(folders.load(ask)).resolves.toStrictEqual({
+        kind: 'loaded',
+        id: 'notes',
+        replaced: true,
+      });
+      const replaced = patch.name ?? 'Name of notes';
+      expect(questions[0]?.message).toBe(`Replace “${replaced}” 1.0.0 with 2.0.0?`);
+      expect(calls).toStrictEqual([
+        'pick',
+        'readFolder',
+        M,
+        'confirm',
+        'end notes',
+        'add notes',
+        'keep notes',
+        'end notes',
+        'dropData notes',
+      ]);
+      expect(kept).toHaveLength(1);
+    },
+  );
+
+  it('F1: a replacement whose copy cannot say who it was: named by its id, and its data goes', async () => {
+    const { folders, ask, calls, questions } = setUp({
+      loaded: [record('notes', '1.0.0')],
+      copy: () => null,
+    });
+    await expect(folders.load(ask)).resolves.toMatchObject({ kind: 'loaded', replaced: true });
+    expect(questions[0]?.message).toBe('Replace “notes” 1.0.0 with 2.0.0?');
+    expect(calls.at(-1)).toBe('dropData notes');
+  });
+
+  it('F1: a replacement whose copy throws as it is read: named by its id, and its data goes', async () => {
+    const { folders, ask, calls, questions } = setUp({
+      loaded: [record('notes', '1.0.0')],
+      copy: () => {
+        throw new Error(`EIO: i/o error, read '${FOLDER}/manifest.json'`);
+      },
+    });
+    await expect(folders.load(ask)).resolves.toMatchObject({ kind: 'loaded', replaced: true });
+    expect(questions[0]?.message).toBe('Replace “notes” 1.0.0 with 2.0.0?');
+    expect(calls.at(-1)).toBe('dropData notes');
+  });
+
+  it('F1: when the data of the one replaced cannot be deleted, the new one goes again: disk', async () => {
+    const { folders, ask, calls } = setUp({
+      loaded: [record('notes', '1.0.0')],
+      copy: other({ name: 'Wallpapers' }),
+      dropFails: true,
+    });
+    const result = await folders.load(ask);
+    expect(result).toStrictEqual({ kind: 'refused', reason: 'disk' });
+    expect(JSON.stringify(result)).not.toContain(FOLDER);
+    expect(calls.slice(-4)).toStrictEqual([
+      'end notes',
+      'dropData notes',
+      'forget notes',
+      'store.remove notes',
+    ]);
+  });
+
+  it('F1: a new id whose old data cannot be deleted is not loaded: disk, nothing written', async () => {
+    const { folders, ask, calls, added, kept } = setUp({ dropFails: true });
+    await expect(folders.load(ask)).resolves.toStrictEqual({ kind: 'refused', reason: 'disk' });
+    expect(calls).toStrictEqual(['pick', 'readFolder', 'confirm', 'dropData notes']);
+    expect(added).toHaveLength(0);
+    expect(kept).toHaveLength(0);
+  });
+
+  const CLAUDE: ExtensionManifest = {
+    ...manifestOf('claude'),
+    name: 'Claude',
+    author: 'Oriel',
+    action: { title: 'Claude', icon: 'neurology' },
+  };
+
+  it.each([
+    ['its name', { name: 'Claude' }],
+    ['its name in another case', { name: 'CLAUDE' }],
+    ['its name with a look-alike', { name: 'C1aude' }],
+    ['its name inside another', { name: 'Claude Helper' }],
+    ['its name, spaced', { name: 'C l a u d e' }],
+    ['its action title', { action: { title: 'Claude', icon: 'star' } }],
+    [
+      'its name as an action title',
+      { name: 'Helper', action: { title: 'Ask Claude', icon: 'star' } },
+    ],
+    ['its icon', { name: 'Helper', action: { title: 'Helper', icon: 'neurology' } }],
+  ] as const)(
+    'F2: refuses a folder’s extension that wears a built-in’s looks (%s), and asks nothing',
+    async (_, patch) => {
+      const { folders, ask, calls } = setUp({
+        builtInManifests: [CLAUDE],
+        read: { ok: true, checked: checkedOf({ ...manifestOf('claude-helper'), ...patch }) },
+      });
+      await expect(folders.load(ask)).resolves.toStrictEqual({
+        kind: 'refused',
+        reason: 'manifest',
+      });
+      expect(calls).toStrictEqual(['pick', 'readFolder']);
+    },
+  );
+
+  it('takes a folder’s extension that looks like no built-in', async () => {
+    const { folders, ask } = setUp({
+      builtInManifests: [CLAUDE],
+      read: {
+        ok: true,
+        checked: checkedOf({
+          ...manifestOf('helper'),
+          name: 'Helper',
+          action: { title: 'Help', icon: 'star' },
+        }),
+      },
+    });
+    await expect(folders.load(ask)).resolves.toMatchObject({ kind: 'loaded', id: 'helper' });
   });
 });
