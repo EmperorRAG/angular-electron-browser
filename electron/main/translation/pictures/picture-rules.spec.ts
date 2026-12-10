@@ -8,6 +8,7 @@ import { MAX_ADDRESS_LENGTH } from '../../ai/download-rules';
 import {
   addressesAllowed,
   allowedPicture,
+  FETCH_METADATA,
   isGlobalAddress,
   isLoopbackAddress,
   judgeAnswer,
@@ -409,6 +410,49 @@ describe('judgeAnswer', () => {
         why: 'status',
       });
     }
+  });
+
+  it('refuses any answer whose resource policy is not cross-origin, a redirect too', () => {
+    for (const policy of [
+      'same-origin',
+      'same-site',
+      'SAME-ORIGIN',
+      'unknown',
+      '',
+      'cross-origin, same-origin',
+    ]) {
+      for (const status of [200, 302]) {
+        const answer = headers({ 'cross-origin-resource-policy': policy, location: '/c.png' });
+        expect(judgeAnswer(url, 0, status, answer, REAL), `${status} ${policy}`).toEqual({
+          kind: 'refuse',
+          why: 'status',
+        });
+      }
+    }
+    for (const policy of ['cross-origin', ' Cross-Origin ']) {
+      expect(
+        judgeAnswer(url, 0, 200, headers({ 'cross-origin-resource-policy': policy }), REAL),
+      ).toEqual({
+        kind: 'body',
+      });
+      expect(
+        judgeAnswer(
+          url,
+          0,
+          302,
+          headers({ 'cross-origin-resource-policy': policy, location: '/c.png' }),
+          REAL,
+        ),
+      ).toEqual({ kind: 'redirect', url: 'https://pictures.example.org/c.png' });
+    }
+  });
+
+  it('says on every hop what a picture of another site says', () => {
+    expect(FETCH_METADATA).toEqual({
+      'Sec-Fetch-Site': 'cross-site',
+      'Sec-Fetch-Mode': 'no-cors',
+      'Sec-Fetch-Dest': 'image',
+    });
   });
 
   it('refuses any content-encoding, since none was asked for', () => {

@@ -245,6 +245,17 @@ export function refererHeader(referrer: string | null): string | null {
 /** The statuses that redirect a GET. */
 const REDIRECTS: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
+/**
+ * What every hop of the fetch says it is, as Chromium says it for an `<img>` of another site: main fetches a
+ * picture only for a page that may not read it, so always `cross-site`. A server that keeps other sites'
+ * pictures out by these headers keeps main out too.
+ */
+export const FETCH_METADATA: Readonly<Record<string, string>> = {
+  'Sec-Fetch-Site': 'cross-site',
+  'Sec-Fetch-Mode': 'no-cors',
+  'Sec-Fetch-Dest': 'image',
+};
+
 export type AnswerVerdict =
   /** Ask this address next. */
   | { readonly kind: 'redirect'; readonly url: string }
@@ -254,8 +265,11 @@ export type AnswerVerdict =
 
 /**
  * What an answer's status and headers mean. `header` gives a header's value by its lower-case name, or `null`.
- * A redirect is followed only where the address rule allows; only a 200 has a body that is read, never one
- * with a `content-encoding` (none was asked for), and never one whose `content-length` is over the limit.
+ * Any answer, a redirect's too, with a `Cross-Origin-Resource-Policy` other than `cross-origin` is refused as
+ * `status`, the server's refusal of this use: `same-origin` and `same-site` would keep the picture from a page of
+ * another site, which is the only page main fetches for, and a value Oriel does not know is taken as a no. A
+ * redirect is followed only where the address rule allows; only a 200 has a body that is read, never one with
+ * a `content-encoding` (none was asked for), and never one whose `content-length` is over the limit.
  */
 export function judgeAnswer(
   url: string,
@@ -264,6 +278,10 @@ export function judgeAnswer(
   header: (name: string) => string | null,
   rule: AddressRule,
 ): AnswerVerdict {
+  const policy = header('cross-origin-resource-policy');
+  if (policy !== null && policy.trim().toLowerCase() !== 'cross-origin') {
+    return { kind: 'refuse', why: 'status' };
+  }
   if (REDIRECTS.has(status)) {
     const next = nextHop(url, header('location'), followed, rule);
     return next ? { kind: 'redirect', url: next } : { kind: 'refuse', why: 'address' };
