@@ -435,7 +435,7 @@ describe('the extensions service with extensions loaded from a folder', () => {
 
 /**
  * The rule-breaker's tries (final review of part C): a stranger's folder against the extensions the person has.
- * Each was an attack that worked (kept then as `it.fails`); its finding's number is in its name.
+ * Each was an attack that worked, and is refused now; its finding's number is in its name.
  */
 describe('what the person answered for other code (final security review of part C)', () => {
   it('tells automation and the endpoint that the code under an id changed, at a load, a replace and a Remove', async () => {

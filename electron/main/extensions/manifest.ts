@@ -84,59 +84,6 @@ export function isPlainText(text: unknown, limit: number): text is string {
   return typeof text === 'string' && text.length > 0 && text.length <= limit && !HIDDEN.test(text);
 }
 
-/**
- * The words a folder's extension may name itself and its author with: letters, digits, spaces and `- ' & ( ) + _`.
- * No `.`, `!`, `?`, `:`, `;`, `,` or quote: main's questions put the name and the author into sentences of their
- * own ("It says it is by {author}. It may: …"), and a stranger's words must not end one and write the next.
- */
-const FOLDER_WORDS = /^[A-Za-z0-9 '&()+_-]+$/;
-
-/**
- * A name as the eye reads it, for comparing names: lower case, the letters and digits that look alike in a box of
- * the system's made one (`I`, `l`, `1` and `i` as `l`, `0` as `o`), and every space and sign left out. Pure.
- */
-export function nameKey(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[il1|]/g, 'l')
-    .replace(/0/g, 'o')
-    .replace(/[^a-z0-9]/g, '');
-}
-
-const ORIEL_KEY = nameKey('oriel');
-
-/** Whether a text of a folder's extension says "Oriel", in any case, spacing or look-alike. */
-function saysOriel(text: string): boolean {
-  return nameKey(text).includes(ORIEL_KEY);
-}
-
-/** A folder's extension's name or author: words alone (`FOLDER_WORDS`), and never "Oriel". */
-function isStrangersWords(text: string): boolean {
-  return FOLDER_WORDS.test(text) && !saysOriel(text);
-}
-
-/**
- * Whether a folder's extension would pass for one of Oriel's own built-ins: its name, or its button's title, reads
- * as a built-in's name or button title (`nameKey`). Main's boxes and the toolbar show the name alone, so such an
- * extension is refused before it is asked about. Pure.
- */
-export function posesAsBuiltIn(
-  manifest: ExtensionManifest,
-  builtIns: readonly ExtensionManifest[],
-): boolean {
-  const own = [manifest.name, manifest.action?.title].filter(
-    (text): text is string => text !== undefined,
-  );
-  const theirs = new Set(
-    builtIns.flatMap((builtIn) =>
-      [builtIn.name, builtIn.action?.title]
-        .filter((text): text is string => text !== undefined)
-        .map(nameKey),
-    ),
-  );
-  return own.some((text) => theirs.has(nameKey(text)));
-}
-
 /** A name: printable ASCII, not empty, `limit` units at most, with no space at either end. */
 function isAsciiName(text: unknown, limit: number): text is string {
   return (
@@ -145,6 +92,45 @@ function isAsciiName(text: unknown, limit: number): text is string {
     PRINTABLE_ASCII.test(text) &&
     text.trim() === text
   );
+}
+
+/**
+ * The words of a folder's extension that Oriel shows as a label of its own, or pastes into its own questions (its
+ * name, its author, its action's title): letters, digits, spaces, `-`, `'`, `&`, `(` and `)`. No full stop, colon,
+ * comma, question or exclamation mark and no quotation mark, so that none of them can end the sentence of main's
+ * question it stands in, write one of its own there, or close the quotation marks it stands between.
+ */
+const FOLDER_WORDS = /^[A-Za-z0-9 '&()-]+$/;
+
+/**
+ * `text` folded to how it reads: lower case, letters and digits alone, and the ASCII characters that pass for one
+ * another as one (`i`, `l`, `1`; `o`, `0`; `e`, `3`). "OrieI", "0riel", "Ori el" and "O-r-i-e-l" all fold to one.
+ */
+export function readsAs(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/[il1]/g, 'l')
+    .replace(/0/g, 'o')
+    .replace(/3/g, 'e');
+}
+
+/** Oriel's own name, as `readsAs` folds it. */
+const ORIEL_READS_AS = readsAs('oriel');
+
+/**
+ * A folder's label (see `FOLDER_WORDS`) within `limit`, with no space at either end, that does not read as Oriel's
+ * name anywhere in it: no stranger's extension poses as Oriel or as a part of it.
+ */
+function isFolderWords(text: unknown, limit: number): text is string {
+  return (
+    isAsciiName(text, limit) && FOLDER_WORDS.test(text) && !readsAs(text).includes(ORIEL_READS_AS)
+  );
+}
+
+/** A name or an author: `isAsciiName`, and for a folder's extension `isFolderWords` too. */
+function isLabel(text: unknown, limit: number, folder: boolean): text is string {
+  return isAsciiName(text, limit) && (!folder || isFolderWords(text, limit));
 }
 
 /**
@@ -229,12 +215,17 @@ const isActionIcon = (value: unknown): value is ActionIcon =>
 const isFileName = (value: unknown): value is string =>
   typeof value === 'string' && FILE_NAME.test(value);
 
-function readAction(value: unknown): ExtensionManifest['action'] | undefined {
+function readAction(value: unknown, folder: boolean): ExtensionManifest['action'] | undefined {
   if (value === null) {
     return null;
   }
   const action = ownFields(value, ['title', 'icon']);
-  if (!action || !isPlainText(action.title, ACTION_LIMITS.title) || !isActionIcon(action.icon)) {
+  if (
+    !action ||
+    !isPlainText(action.title, ACTION_LIMITS.title) ||
+    (folder && !isFolderWords(action.title, ACTION_LIMITS.title)) ||
+    !isActionIcon(action.icon)
+  ) {
     return undefined;
   }
   return Object.freeze({ title: action.title, icon: action.icon });
@@ -263,10 +254,10 @@ function readCommands(value: unknown): ExtensionManifest['commands'] | undefined
 
 /**
  * Refuses: anything but a plain object; a key it does not name or a missing one (`Reflect.ownKeys`); `oriel`
- * other than 1; an id off EXTENSION_ID; a name or author that is not printable ASCII, and for a folder's
- * extension (a built-in is exempt) a name or author of other than `FOLDER_WORDS`, or a name, author or button
- * title that says "oriel" in any case, spacing or look-alike (`nameKey`); a text over its limit, empty where
- * required, or holding a
+ * other than 1; an id off EXTENSION_ID; a name or author that is not printable ASCII; for an extension from a
+ * folder (a built-in is exempt), a name, author or action title that is not `isFolderWords`: a character other
+ * than a letter, a digit, a space, `-`, `'`, `&`, `(` or `)`, or anything that `readsAs` "oriel", in any case and
+ * any ASCII look-alike (the rule-breaker's finding F2); a text over its limit, empty where required, or holding a
  * character of Cc, Cf, Zl or Zp; a version off VERSION; a permission not in the list, or twice; a file name
  * off FILE_NAME or twice; a background not among the files; an icon not in ACTION_ICONS; a command id off
  * EXTENSION_COMMAND or twice.
@@ -307,11 +298,11 @@ export function readManifest(value: unknown, origin: 'built-in' | 'folder'): Man
   if (!isExtensionId(id)) {
     return refused('id');
   }
+  // A folder's name, author and action title are a stranger's words in Oriel's own labels and questions: held to
+  // `isFolderWords`. A built-in's are Oriel's own.
+  const folder = origin === 'folder';
   const name = fields.name;
-  if (
-    !isAsciiName(name, MANIFEST_LIMITS.name) ||
-    (origin === 'folder' && !isStrangersWords(name))
-  ) {
+  if (!isLabel(name, MANIFEST_LIMITS.name, folder)) {
     return refused('name');
   }
   const version = fields.version;
@@ -319,10 +310,7 @@ export function readManifest(value: unknown, origin: 'built-in' | 'folder'): Man
     return refused('version');
   }
   const author = fields.author;
-  if (
-    !isAsciiName(author, MANIFEST_LIMITS.author) ||
-    (origin === 'folder' && !isStrangersWords(author))
-  ) {
+  if (!isLabel(author, MANIFEST_LIMITS.author, folder)) {
     return refused('author');
   }
   const description = fields.description;
@@ -341,8 +329,8 @@ export function readManifest(value: unknown, origin: 'built-in' | 'folder'): Man
   if (typeof background !== 'string' || !files.includes(background)) {
     return refused('background');
   }
-  const action = readAction(fields.action);
-  if (action === undefined || (origin === 'folder' && action !== null && saysOriel(action.title))) {
+  const action = readAction(fields.action, folder);
+  if (action === undefined) {
     return refused('action');
   }
   const commands = readCommands(fields.commands);

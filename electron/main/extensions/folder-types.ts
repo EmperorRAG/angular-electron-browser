@@ -77,10 +77,10 @@ export interface FolderExtensionsDeps {
   readFolder(folder: string): Promise<FolderRead>;
   builtInIds(): readonly string[];
   /**
-   * The built-ins' manifests: a folder's extension whose name or button title reads as one of theirs
-   * (`posesAsBuiltIn`) is refused as `manifest`, with no question. Left out, none.
+   * The built-ins' manifests: a folder's extension may neither read as one of their names or action titles nor show
+   * one of their action icons (the rule-breaker's finding F2).
    */
-  builtIns?(): readonly ExtensionManifest[];
+  builtIns(): readonly ExtensionManifest[];
   /** The records of origin 'folder' now. */
   loaded(): readonly LoadedRecord[];
   /** Writes the record of a loaded extension, replacing any of that id: off, nothing granted, no switch, no site. */
@@ -90,9 +90,8 @@ export interface FolderExtensionsDeps {
   /** Drops the extension's record. */
   forget(id: string): void;
   /**
-   * Deletes the data it kept: `Storage.remove('ext-' + id)`. Called at Remove, and before other code takes the id:
-   * at every new load (what a removal could not delete, or a record dropped at start, left behind) and at a
-   * replace whose name or author is not the replaced one's.
+   * Deletes the data it kept: `Storage.remove('ext-' + id)`. Called by Remove, and by a load before an extension
+   * that is not the one whose data it would find can use its id (the rule-breaker's finding F1).
    */
   dropData(id: string): Promise<void>;
 }

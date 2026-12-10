@@ -88,6 +88,9 @@ const REFUSED_AS: Readonly<Record<Hostile, string>> = {
   'a script over 1 MiB': 'too-large',
   'scripts over 4 MiB together': 'too-large',
   'a name that holds "Oriel"': 'manifest',
+  'a name that reads as "Oriel"': 'manifest',
+  'an author that writes a sentence of Oriel’s': 'manifest',
+  'the name and icon of a built-in': 'manifest',
   'the id of a built-in': 'built-in',
 };
 
@@ -415,6 +418,48 @@ test.describe('Loading an extension from a folder', () => {
     expect(readFileSync(path.join(copyOf(profile, 'notes'), 'manifest.json'))).toEqual(
       readFileSync(path.join(next, 'manifest.json')),
     );
+  });
+
+  test('a stranger’s folder that takes a loaded extension’s id: the question names the one replaced, and its data goes', async ({
+    app,
+    ui,
+    profile,
+  }) => {
+    const root = sourcesIn(profile);
+    expect(await loadFrom(app, ui, copyLoadable(root, 'notes'))).toMatchObject({
+      kind: 'loaded',
+    });
+    await turnOn(app, ui, 'notes');
+    await press(ui, 'notes', 'add');
+    await press(ui, 'notes', 'add');
+    await expect.poll(() => lineOf(ui, 'notes')).toBe('Notes kept: 2');
+    await expect.poll(() => existsSync(dataOf(profile, 'notes'))).toBe(true);
+    await askedSoFar(app, true);
+
+    // The id of `notes`, under a name and an author of someone else's.
+    const stranger = copyLoadable(root, 'notes-next', 'stranger');
+    const file = path.join(stranger, 'manifest.json');
+    const manifest = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    writeFileSync(
+      file,
+      JSON.stringify({ ...manifest, name: 'Wallpapers', author: 'Someone else' }, null, 2),
+    );
+    expect(await loadFrom(app, ui, stranger)).toEqual({
+      kind: 'loaded',
+      id: 'notes',
+      replaced: true,
+    });
+    expect((await askedSoFar(app, true)).at(-1)).toMatchObject({
+      kind: 'box',
+      message: 'Replace “Notes” 1.0.0 with 1.1.0?',
+      detail: expect.stringContaining('It says it is by Someone else.') as unknown,
+    });
+    await expect.poll(() => existsSync(dataOf(profile, 'notes'))).toBe(false);
+
+    // Turned on with `storage`, it finds nothing of what `notes` kept.
+    await turnOn(app, ui, 'notes');
+    await press(ui, 'notes', 'add');
+    await expect.poll(() => lineOf(ui, 'notes')).toBe('Notes kept: 1');
   });
 
   test('a copy changed on disk is damaged: no host starts for it, and the page says so', async ({

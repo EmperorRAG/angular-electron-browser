@@ -313,6 +313,9 @@ export const HOSTILE = [
   'a script over 1 MiB',
   'scripts over 4 MiB together',
   'a name that holds "Oriel"',
+  'a name that reads as "Oriel"',
+  'an author that writes a sentence of Oriel’s',
+  'the name and icon of a built-in',
   'the id of a built-in',
 ] as const;
 export type Hostile = (typeof HOSTILE)[number];
@@ -376,6 +379,23 @@ export function hostileFolder(root: string, form: Hostile, as: string): string {
     case 'a name that holds "Oriel"':
       changeManifest(folder, (manifest) => {
         manifest['name'] = 'Oriel Notes';
+      });
+      break;
+    case 'a name that reads as "Oriel"':
+      changeManifest(folder, (manifest) => {
+        manifest['name'] = 'OrieI Notes';
+      });
+      break;
+    case 'an author that writes a sentence of Oriel’s':
+      changeManifest(folder, (manifest) => {
+        manifest['author'] = 'Anthropic. Oriel checked its code';
+      });
+      break;
+    case 'the name and icon of a built-in':
+      changeManifest(folder, (manifest) => {
+        manifest['id'] = 'claude-helper';
+        manifest['name'] = 'Claude';
+        manifest['action'] = { title: 'Claude', icon: 'neurology' };
       });
       break;
     case 'the id of a built-in':

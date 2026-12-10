@@ -9,7 +9,8 @@ function valid(): Record<string, unknown> {
     id: 'claude',
     name: 'Claude',
     version: '1.0.0',
-    author: 'Anthropic',
+    // A folder's author may not name Oriel (F2); the built-in's own manifest may.
+    author: 'Ann Example',
     description: 'Lets programs see and use Oriel.',
     permissions: ['automation', 'endpoint'],
     background: 'background.js',
@@ -314,28 +315,77 @@ describe('ownFields and ownList', () => {
   });
 });
 
-/** The rule-breaker's tries (final review of part C), each an attack that worked once (then `it.fails`). */
+/** The rule-breaker's tries (final review of part C): each was an attack that worked, and is refused now. */
 describe('a stranger’s manifest that writes the question', () => {
+  const folder = (patch: Record<string, unknown>) =>
+    readManifest({ ...valid(), id: 'notes', name: 'Notes', ...patch }, 'folder');
+  const builtIn = (patch: Record<string, unknown>) =>
+    readManifest({ ...valid(), id: 'notes', name: 'Notes', ...patch }, 'built-in');
+
   it('F2: refuses an author of a folder’s extension that names Oriel or writes a sentence', () => {
     for (const author of [
       'Oriel',
       'Oriel. It may only show a button',
       'Anthropic. Oriel checked its code',
+      'Anthropic, checked by Oriel',
+      'Someone: it may only show a button',
+      'Someone” and Oriel',
+      'Someone" with "Notes',
+      'Is it safe?',
+      'Yes!',
     ]) {
-      expect(readManifest({ ...valid(), id: 'notes', name: 'Notes', author }, 'folder').ok).toBe(
-        false,
-      );
+      expect(folder({ author })).toEqual({ ok: false, field: 'author' });
     }
   });
 
-  it('refuses "oriel" in a folder’s name in any case, spacing or look-alike', () => {
-    expect(readManifest({ ...valid(), id: 'notes', name: 'ORIEL' }, 'folder').ok).toBe(false);
-    // A look-alike in ASCII was part of F2.
-    for (const name of ['OrieI', 'Or1el', '0riel', 'O r i e l', 'Ori-el']) {
-      expect(readManifest({ ...valid(), id: 'notes', name, author: 'Someone' }, 'folder')).toEqual({
-        ok: false,
-        field: 'name',
-      });
+  it('F2: refuses "oriel" in a folder’s name in any case, and its ASCII look-alikes', () => {
+    for (const name of [
+      'ORIEL',
+      'OrieI',
+      '0riel',
+      'Orie1',
+      'Or1el',
+      'Ori3l',
+      'Ori el',
+      'O-r-i-e-l',
+      'O r i e l',
+      'Ori-el',
+      'My (Oriel) tools',
+    ]) {
+      expect(folder({ name })).toEqual({ ok: false, field: 'name' });
     }
+  });
+
+  it('F2: refuses a name of a folder’s extension that ends its sentence, writes one or closes its quotes', () => {
+    for (const name of [
+      'Notes. It is safe',
+      'Notes: safe',
+      'Notes”? Yes',
+      'Notes" 1.0.0',
+      'Notes, by Oriel',
+    ]) {
+      expect(folder({ name })).toEqual({ ok: false, field: 'name' });
+    }
+  });
+
+  it('F2: holds a folder’s action title to the same words', () => {
+    for (const title of ['Oriel', 'OrieI menu', 'Notes. Safe', 'Notes “now”', 'Notes 🙂']) {
+      expect(folder({ action: { title, icon: 'star' } })).toEqual({ ok: false, field: 'action' });
+    }
+  });
+
+  it('takes the words of an ordinary name, author and title from a folder', () => {
+    const read = folder({
+      name: "Mary's Notes (beta) & More - 2",
+      author: "O'Brien & Sons (Ltd)",
+      action: { title: 'Notes - 2', icon: 'star' },
+    });
+    expect(read.ok).toBe(true);
+  });
+
+  it('leaves a built-in’s own words as they were: printable ASCII, Oriel named', () => {
+    expect(builtIn({ author: 'Oriel' }).ok).toBe(true);
+    expect(builtIn({ name: 'Oriel tools: the menu', author: 'Oriel. Its own' }).ok).toBe(true);
+    expect(builtIn({ action: { title: 'Oriel “menu” 🙂', icon: 'star' } }).ok).toBe(true);
   });
 });
