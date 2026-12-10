@@ -917,18 +917,25 @@ export function createTools(deps: ToolsDeps): Tools {
     const resolved = resolveTab(session, n);
     const tab = resolved.id;
     const handed = sessions.howOf(session, tab) === 'handed';
+    let answer: unknown;
     try {
-      await attempt(call, session, handed ? 'release' : 'close', resolved, () =>
+      answer = await attempt(call, session, handed ? 'release' : 'close', resolved, () =>
         handed ? oriel.automation.release({ tab }) : oriel.automation.close({ tab }),
       );
     } finally {
       sessions.leave(session, tab);
       changed();
     }
+    if (handed) {
+      return [
+        text(`Tab ${n} was handed back to the person; Claude closes only the tabs it opened.`),
+      ];
+    }
+    // Main leaves a window's last tab open, as the person's: closing it would close the window.
     return [
       text(
-        handed
-          ? `Tab ${n} was handed back to the person; Claude closes only the tabs it opened.`
+        own(answer, 'closed') === false
+          ? `Tab ${n} was the last tab of its window, so Oriel left it open and gave it to the person; only the person closes a window.`
           : `Closed tab ${n}.`,
       ),
     ];

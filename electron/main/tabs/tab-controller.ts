@@ -52,6 +52,7 @@ import {
 } from './certificate-rules';
 import {
   dialogPreferences,
+  emptiedWindow,
   fullscreenVerdict,
   getsDoor,
   givingBack,
@@ -623,14 +624,22 @@ export function createTabController(deps: TabControllerDeps): TabController {
     }
   }
 
-  function forget(tab: Tab): void {
+  /**
+   * The tab has left the strip. After the last one the window closes (`onEmpty`), or, when `emptiedWindow` keeps it,
+   * stays with a new tab of the person's.
+   */
+  function forget(tab: Tab, emptied: 'close' | 'keep'): void {
     const ids = tabs.map((each) => each.id);
     tabs = tabs.filter((each) => each !== tab);
     activeId = activeAfterClose(ids, tab.id, activeId);
     deps.onPageLeft(tab.id);
     sync();
     if (!tabs.length && !disposed) {
-      deps.onEmpty();
+      if (emptied === 'keep') {
+        open();
+      } else {
+        deps.onEmpty();
+      }
     }
   }
 
@@ -967,6 +976,12 @@ export function createTabController(deps: TabControllerDeps): TabController {
     });
     // The tab was closed, its page closed itself (`window.close()`), or the contents went away under us.
     contents.on('destroyed', () => {
+      // A page that closed itself (`window.close()`, which a caller's script can run too) while an extension
+      // held its tab or controlled its window: asked before its door goes, which ends the tab's hold.
+      const emptied = emptiedWindow({
+        closing: tab.closing !== null,
+        underControl: deps.automation?.controlled(tab.id) ?? false,
+      });
       pageGone(tab);
       doorGone(tab);
       if (!tabs.includes(tab)) {
@@ -977,7 +992,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       }
       tab.fullscreen = false;
       deps.area.detach(tab.view);
-      forget(tab);
+      forget(tab, emptied);
     });
 
     contents.on('context-menu', (_event, params) => {

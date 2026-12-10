@@ -298,6 +298,8 @@ export interface World {
   window(windowId: string): WindowEntry | undefined;
   windows(): Iterable<WindowEntry>;
   ownTabs(ext: string): Iterable<TabEntry>;
+  /** No other tab is in the tab's window: closing it would close the window. */
+  lastInWindow(tab: TabEntry): boolean;
   isStopped(ext: string): boolean;
   /** The verdict on a site, asking the person in `windowId` once when nothing says yet. */
   site(ext: string, origin: string, windowId: string | null): 'allow' | Code;
@@ -1044,6 +1046,11 @@ const close: Operation<TabArgs> = async (w, ctx, args) => {
   await w.release(tab);
   if (ctx.signal.aborted) {
     return failure('stopped');
+  }
+  // The window's last tab is left open, and the person's now: closing it would close the window, which no
+  // extension does without the person's yes (the command `window.close` is vouched).
+  if (w.lastInWindow(tab)) {
+    return done({ closed: false });
   }
   tab.door.close();
   return done({ closed: true });

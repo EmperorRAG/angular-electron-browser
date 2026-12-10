@@ -767,6 +767,10 @@ export function createAutomation(deps: AutomationDeps): Automation {
     window: (windowId) => windows.get(windowId),
     windows: () => windows.values(),
     ownTabs: (ext) => [...tabs.values()].filter((tab) => tab.holder === ext),
+    lastInWindow: (tab) =>
+      ![...tabs.values()].some(
+        (other) => other !== tab && other.door.windowId === tab.door.windowId,
+      ),
     isStopped: (ext) => stopped.includes(ext),
     site,
     siteState,

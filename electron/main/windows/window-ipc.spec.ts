@@ -68,6 +68,7 @@ function setUp({
     controlled: () => holder,
     seeded,
     asking: () => false,
+    lastTab: () => null,
     ask,
   };
   const window = {

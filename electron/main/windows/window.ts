@@ -678,6 +678,10 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       },
       asking: () => questions.size > 0,
       ask,
+      lastTab: () => {
+        const shown = tabs.state().tabs;
+        return shown.length === 1 ? (shown[0]?.id ?? null) : null;
+      },
     },
     door: () => windowDoor,
     stopControl: () => deps.control().stop(),
