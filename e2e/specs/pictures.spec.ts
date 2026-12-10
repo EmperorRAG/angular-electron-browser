@@ -756,10 +756,12 @@ test.describe('picture translation', () => {
     await expect
       .poll(() => picturesOf(ui), FETCH)
       .toEqual({ ...NO_PICTURES, phase: 'failed', from: 'ja', problem: 'site' });
+    // The popup says it once, in the text's part; the pictures' part adds nothing to it (U1's `3052bda`).
     const popup = await showPopup(ui);
     await expect(popup).toContainText(
-      'Translating pictures stopped twice on this site. It stays off here until Oriel is started again.',
+      'Translation stopped twice on this site. It stays off here until Oriel is started again.',
     );
+    await expect(popup).not.toContainText('Translating pictures stopped twice');
     await expect(popup.getByRole('button')).toHaveCount(0);
     await expect(overlayHosts(page)).toHaveCount(0);
     // No picture reached a reader: no reader view was ever made.
