@@ -142,6 +142,9 @@ function pixelsOf(shot: Shot, tag: string): number[][] {
   return out;
 }
 
+const capture = (time: ReturnType<typeof clock>, kit: ImageKit = fakeKit()) =>
+  createCapture({ images: kit, ...time });
+
 describe('createCaptureLimiter', () => {
   it('lets two captures of one key through within a second, and a third only after it', () => {
     let t = 0;
@@ -237,6 +240,22 @@ describe('createCapture: the window', () => {
     const capture = createCapture({ images: fakeKit(), ...time });
     const shot = await capture.window(door, page, null, JPEG);
     expect(typeof shot).toBe('object');
+    expect(door.ui.capture).toHaveBeenCalledTimes(2);
+    expect(page.capture).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['ui', settledAccount({ ui: { x: 1, y: 0, width: 3, height: 1 } })],
+    ['notice', settledAccount({ notice: true })],
+    ['raised', settledAccount({ raised: true })],
+    ['top', settledAccount({ top: 'ui' })],
+    ['size', settledAccount({ size: { width: 5, height: 3 } })],
+    ['page', settledAccount({ page: { x: 0, y: 2, width: 4, height: 1 } })],
+  ] as const)('captures anew when only the account’s %s changed', async (_field, changed) => {
+    const time = clock();
+    const door = windowDoor(sequence([settledAccount(), changed]), () => solid(4, 3, UI));
+    const page = viewDoor<PageMethod>(() => solid(4, 2, PAGE));
+    await capture(time).window(door, page, null, JPEG);
     expect(door.ui.capture).toHaveBeenCalledTimes(2);
     expect(page.capture).toHaveBeenCalledTimes(2);
   });
@@ -376,7 +395,12 @@ describe('createCapture: the window', () => {
       () => solid(1920, 1080, UI),
     );
     const shot = await createCapture({ images: kit, ...time }).window(door, null, null, JPEG);
-    expect(shot).toMatchObject({ width: 1456, height: 819, scale: 1456 / 1920 });
+    expect(shot).toMatchObject({
+      width: 1456,
+      height: 819,
+      scale: 1456 / 1920,
+      origin: { x: 0, y: 0 },
+    });
     expect(kit.resized).toEqual([{ width: 1456, height: 819 }]);
   });
 
@@ -394,7 +418,7 @@ describe('createCapture: the window', () => {
     });
     if (typeof shot === 'string') throw new Error(shot);
     // Device rows 1 and 2 of columns 2 to 5: the UI's row, then the page's.
-    expect(shot).toMatchObject({ width: 4, height: 2, scale: 2 });
+    expect(shot).toMatchObject({ width: 4, height: 2, scale: 2, origin: { x: 1, y: 0.5 } });
     expect(pixelsOf(shot, 'JPEG80:')).toEqual([
       ...Array.from({ length: 4 }, () => [...UI]),
       ...Array.from({ length: 4 }, () => [...PAGE]),
@@ -406,6 +430,48 @@ describe('createCapture: the window', () => {
         region: { x: 9, y: 0, width: 2, height: 2 },
       }),
     ).rejects.toThrow(RangeError);
+  });
+
+  it('refuses a region not wholly inside the window, before anything is captured', async () => {
+    const time = clock();
+    const door = windowDoor(
+      () => settledAccount({ page: null }),
+      () => solid(4, 3, UI),
+    );
+    for (const region of [
+      { x: -1, y: 0, width: 2, height: 2 },
+      { x: 0, y: -0.5, width: 2, height: 2 },
+      { x: 3, y: 0, width: 2, height: 2 },
+      { x: 0, y: 2, width: 2, height: 2 },
+      { x: 1, y: 1, width: 0.2, height: 0.2 },
+    ]) {
+      time.advance(1_000);
+      await expect(capture(time).window(door, null, null, { ...JPEG, region })).rejects.toThrow(
+        RangeError,
+      );
+    }
+  });
+
+  it('says the corner of the device pixels a region kept, and the scale from them (1.25)', async () => {
+    const time = clock();
+    const door = windowDoor(
+      () =>
+        settledAccount({
+          size: { width: 8, height: 4 },
+          ui: { x: 0, y: 0, width: 8, height: 4 },
+          page: null,
+        }),
+      () => solid(10, 5, UI, 1.25),
+    );
+    const shot = await capture(time).window(door, null, null, {
+      ...JPEG,
+      region: { x: 1, y: 1, width: 2, height: 2 },
+    });
+    // Device columns and rows 1 to 3 (1.25 → 1, 3.75 → 4): DIP 0.8 to 3.2, so a point x of the picture is
+    // 0.8 + x / 1.25, never 1 + x / 1.5.
+    expect(shot).toMatchObject({ width: 3, height: 3, origin: { x: 0.8, y: 0.8 } });
+    if (typeof shot === 'string') throw new Error(shot);
+    expect(shot.scale).toBeCloseTo(1.25, 12);
   });
 
   it('encodes JPEG at 80 by default, at the quality given, or PNG', async () => {
@@ -518,6 +584,24 @@ describe('createCapture: a tab', () => {
     expect(shot).toMatchObject({ width: 4, height: 3 });
   });
 
+  it('captures a tab on show once more on an empty picture, without fitting it', async () => {
+    const calls: string[] = [];
+    const shot = await capture(clock()).tab(
+      tabDoor(true, sequence([solid(0, 0, PAGE), solid(4, 3, PAGE)]), calls),
+      JPEG,
+    );
+    expect(calls).toEqual(['capture', 'capture']);
+    expect(shot).toMatchObject({ width: 4, height: 3 });
+    const still: string[] = [];
+    expect(
+      await capture(clock()).tab(
+        tabDoor(true, () => null, still),
+        JPEG,
+      ),
+    ).toBe('busy');
+    expect(still).toEqual(['capture', 'capture']);
+  });
+
   it('answers busy when the picture is still empty, gone when the tab is', async () => {
     const calls: string[] = [];
     const capture = createCapture({ images: fakeKit(), ...clock() });
@@ -545,8 +629,29 @@ describe('createCapture: a tab', () => {
       { ...JPEG, format: 'png', region: { x: 1, y: 1, width: 1, height: 1 } },
     );
     if (typeof shot === 'string') throw new Error(shot);
-    expect(shot).toMatchObject({ width: 2, height: 2, scale: 2 });
+    expect(shot).toMatchObject({ width: 2, height: 2, scale: 2, origin: { x: 1, y: 1 } });
     expect(pixelsOf(shot, 'PNG:')).toEqual([[...UI], [...PAGE], [...PAGE], [...PAGE]]);
+  });
+
+  it('refuses a region of the page not wholly inside it, and says the kept corner of one that is', async () => {
+    const time = clock();
+    const door = tabDoor(true, () => solid(8, 6, PAGE, 2), []);
+    await expect(
+      capture(time).tab(door, { ...JPEG, region: { x: -1, y: 0, width: 2, height: 2 } }),
+    ).rejects.toThrow(RangeError);
+    time.advance(1_000);
+    await expect(
+      capture(time).tab(door, { ...JPEG, region: { x: 3, y: 2, width: 2, height: 2 } }),
+    ).rejects.toThrow(RangeError);
+    time.advance(1_000);
+    // 0.3 × 2 = 0.6 → device pixel 1, so the picture starts at DIP 0.5.
+    const shot = await capture(time).tab(door, {
+      ...JPEG,
+      region: { x: 0.3, y: 0.3, width: 1.7, height: 1.7 },
+    });
+    expect(shot).toMatchObject({ width: 3, height: 3, origin: { x: 0.5, y: 0.5 } });
+    if (typeof shot === 'string') throw new Error(shot);
+    expect(shot.scale).toBeCloseTo(2, 12);
   });
 
   it('answers busy for a third capture of one tab within a second, before fitting or capturing', async () => {

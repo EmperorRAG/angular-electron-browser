@@ -48,8 +48,10 @@ export interface CaptureRequest {
 }
 
 /**
- * A picture made. A point `(x, y)` of it is `(x / scale, y / scale)` in the target's DIP, plus the region's
- * origin when a region was asked. `masked`: why the page's rectangle is grey, or `null`.
+ * A picture made. A point `(x, y)` of it is `(origin.x + x / scale, origin.y + y / scale)` in the target's DIP.
+ * `origin` is where the picture's top left corner lies in the target: `(0, 0)` for the whole, and for a region the
+ * corner of the device pixels it kept, which can differ from the region asked by less than one device pixel (a
+ * region's edges are rounded to device pixels). `masked`: why the page's rectangle is grey, or `null`.
  */
 export interface Shot {
   readonly data: Uint8Array;
@@ -57,6 +59,7 @@ export interface Shot {
   readonly width: number;
   readonly height: number;
   readonly scale: number;
+  readonly origin: { readonly x: number; readonly y: number };
   readonly masked: Mask | null;
 }
 
@@ -203,14 +206,43 @@ function checkRequest(request: CaptureRequest): void {
   }
 }
 
-/** The region inside `size` (DIP), or `null` when nothing of it is. */
-function within(region: Rect, size: Size): Rect | null {
-  const x0 = Math.max(0, region.x);
-  const y0 = Math.max(0, region.y);
-  const x1 = Math.min(size.width, region.x + region.width);
-  const y1 = Math.min(size.height, region.y + region.height);
-  return x1 > x0 && y1 > y0 ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : null;
+/**
+ * The device pixels a region keeps: `region` (DIP) must lie wholly inside `dip`, the target's DIP size; its edges
+ * times `scale` are rounded to device pixels and held inside `device`, the target's picture. Throws for a region
+ * that is not wholly inside (a clipped region would move every point of its picture) or that keeps no pixel.
+ */
+function keptPixels(region: Rect, dip: Size, scale: number, device: Size): Rect {
+  if (
+    region.x < 0 ||
+    region.y < 0 ||
+    region.x + region.width > dip.width ||
+    region.y + region.height > dip.height
+  ) {
+    throw new RangeError('A region must lie wholly inside its target.');
+  }
+  const x0 = Math.min(device.width, Math.round(region.x * scale));
+  const y0 = Math.min(device.height, Math.round(region.y * scale));
+  const x1 = Math.min(device.width, Math.round((region.x + region.width) * scale));
+  const y1 = Math.min(device.height, Math.round((region.y + region.height) * scale));
+  if (x1 <= x0 || y1 <= y0) throw new RangeError('A region must keep at least one device pixel.');
+  return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
 }
+
+/** Where a picture lies in its target, in DIP: its top left corner and its width. */
+interface Placed {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+}
+
+const WHOLE = (width: number): Placed => ({ x: 0, y: 0, width });
+
+/** The DIP place of `kept` device pixels of a picture at `scale`. */
+const placedOf = (kept: Rect, scale: number): Placed => ({
+  x: kept.x / scale,
+  y: kept.y / scale,
+  width: kept.width / scale,
+});
 
 function sameRect(a: Rect | null, b: Rect | null): boolean {
   if (a === null || b === null) return a === b;
@@ -262,15 +294,15 @@ export function createCapture(deps: CaptureDeps): Capture {
     return { ...out, scale };
   };
 
-  /** Fits the picture by the vision rule and encodes it; `dipWidth` is the width it shows, in the target's DIP. */
+  /** Fits the picture by the vision rule and encodes it; `placed` is where it lies in the target, in DIP. */
   const finish = (
     picture: Picture,
-    dipWidth: number,
+    placed: Placed,
     request: CaptureRequest,
     masked: Mask | null,
   ): Shot => {
     const fitted = fitSize({ width: picture.width, height: picture.height }, request.fit);
-    const out = sized(picture, fitted, fitted.width / dipWidth);
+    const out = sized(picture, fitted, fitted.width / placed.width);
     const data =
       request.format === 'png'
         ? images.png(out)
@@ -281,6 +313,7 @@ export function createCapture(deps: CaptureDeps): Capture {
       width: out.width,
       height: out.height,
       scale: out.scale,
+      origin: { x: placed.x, y: placed.y },
       masked,
     };
   };
@@ -327,12 +360,21 @@ export function createCapture(deps: CaptureDeps): Capture {
         shown === null || pageRect === null ? null : sized(shown, roundedSize(pageRect), 1);
       const composed = composeWindow(account, uiAt, pageAt, grey);
       if (composed === null || isEmptyPicture(composed)) return 'busy';
-      return finish(composed, composed.width, request, masked);
+      return finish(composed, WHOLE(composed.width), request, masked);
     }
     // `zoom`: at device scale, only the region composed.
-    const region = within(request.region, account.size);
-    if (region === null) throw new RangeError('The region lies outside the window.');
     const scale = ui.scale;
+    const kept = keptPixels(
+      request.region,
+      account.size,
+      scale,
+      roundedSize({
+        x: 0,
+        y: 0,
+        width: account.size.width * scale,
+        height: account.size.height * scale,
+      }),
+    );
     const scaledSize = (rect: Rect): Size =>
       roundedSize({
         x: rect.x * scale,
@@ -348,19 +390,11 @@ export function createCapture(deps: CaptureDeps): Capture {
       bitmapOf(uiAt),
       pageAt === null ? null : bitmapOf(pageAt),
       grey,
-      {
-        scale,
-        region: {
-          x: region.x * scale,
-          y: region.y * scale,
-          width: region.width * scale,
-          height: region.height * scale,
-        },
-      },
+      { scale, region: kept },
     );
     return finish(
       { bitmap: out.data, width: out.width, height: out.height, scale },
-      region.width,
+      placedOf(kept, scale),
       request,
       masked,
     );
@@ -374,7 +408,9 @@ export function createCapture(deps: CaptureDeps): Capture {
     let picture = await door.capture();
     if (picture === null || isEmptyPicture(picture)) {
       if (door.size() === null) return 'gone';
-      await door.fit();
+      // `fit` is for a page not on show (AM-3): a tab on show is captured once more as it is, never given the
+      // metrics override, which only its coming on show would clear.
+      if (!door.onShow()) await door.fit();
       picture = await door.capture();
       if (picture === null || isEmptyPicture(picture))
         return door.size() === null ? 'gone' : 'busy';
@@ -385,12 +421,19 @@ export function createCapture(deps: CaptureDeps): Capture {
       height: Math.max(1, Math.round(picture.height / picture.scale)),
     };
     if (request.region === undefined) {
-      return finish(sized(picture, dip, 1), dip.width, request, null);
+      return finish(sized(picture, dip, 1), WHOLE(dip.width), request, null);
     }
-    const region = within(request.region, dip);
-    const part = region === null ? null : cropPicture(picture, region);
-    if (region === null || part === null) throw new RangeError('The region lies outside the page.');
-    return finish(part, region.width, request, null);
+    const kept = keptPixels(request.region, dip, picture.scale, {
+      width: picture.width,
+      height: picture.height,
+    });
+    const part = crop(bitmapOf(picture), kept);
+    return finish(
+      { bitmap: part.data, width: part.width, height: part.height, scale: picture.scale },
+      placedOf(kept, picture.scale),
+      request,
+      null,
+    );
   };
 
   return {
