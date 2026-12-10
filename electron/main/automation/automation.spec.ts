@@ -790,6 +790,110 @@ describe("the window's five idle minutes", () => {
   });
 });
 
+describe('what a call sends reaches only the page its site was checked on', () => {
+  const OTHER = 'https://other.test';
+
+  /** The page moves to `url` (another document) while the press asks what lies under its point. */
+  function moveWhilePressing(door: FakeTabDoor, url: string): void {
+    door.protocol.answers.set('Page.getLayoutMetrics', () => {
+      door.moveDocument(url);
+      return {};
+    });
+  }
+
+  /** The page moves to `url` while a tab not on show is given the page area's size, before any key or text. */
+  function moveWhileFitting(door: FakeTabDoor, url: string): void {
+    door.state.onShow = false;
+    door.fit = () => {
+      door.calls.push('fit');
+      door.moveDocument(url);
+      return Promise.resolve();
+    };
+  }
+
+  it('sends no press into a site the extension may not use, reached during the press’s awaits', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    moveWhilePressing(door, `${OTHER}/`);
+    const answer = await rig.call('pointer', {
+      target: { tab: 't1' },
+      action: 'click',
+      at: { x: 5, y: 5 },
+    });
+    expect(answer).toEqual({ ok: false, error: 'permission', detail: 'site-refused' });
+    expect(door.inputs).toEqual([]);
+    // Nobody was asked about the other site for it: the check right before a send never asks.
+    expect(rig.window.asks).toEqual([]);
+  });
+
+  it('sends no press into another document of the same site either: the page changed under it', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    moveWhilePressing(door, `${SITE}/next`);
+    const answer = await rig.call('pointer', {
+      target: { tab: 't1' },
+      action: 'click',
+      at: { x: 5, y: 5 },
+    });
+    expect(answer).toEqual({ ok: false, error: 'failed', detail: 'stale-ref' });
+    expect(door.inputs).toEqual([]);
+  });
+
+  it('presses as before when the page stays', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    const answer = await rig.call('pointer', {
+      target: { tab: 't1' },
+      action: 'click',
+      at: { x: 5, y: 5 },
+    });
+    expect(answer).toMatchObject({ ok: true });
+    expect(door.inputs.map((event) => event.kind)).toEqual(['move', 'down', 'up']);
+  });
+
+  it('sends no key, scroll or text after the page moved to a refused site', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    moveWhileFitting(door, `${OTHER}/a`);
+    expect(await rig.call('keys', { target: { tab: 't1' }, chords: ['a'] })).toEqual({
+      ok: false,
+      error: 'permission',
+      detail: 'site-refused',
+    });
+    expect(door.inputs).toEqual([]);
+
+    door.moveDocument(`${SITE}/`);
+    moveWhileFitting(door, `${OTHER}/b`);
+    expect(
+      await rig.call('scroll', { target: { tab: 't1' }, at: { x: 5, y: 5 }, dx: 0, dy: 100 }),
+    ).toEqual({ ok: false, error: 'permission', detail: 'site-refused' });
+    expect(door.inputs).toEqual([]);
+
+    door.moveDocument(`${SITE}/`);
+    moveWhileFitting(door, `${OTHER}/c`);
+    expect(await rig.call('text', { target: { tab: 't1' }, text: 'secret' })).toEqual({
+      ok: false,
+      error: 'permission',
+      detail: 'site-refused',
+    });
+    expect(door.protocol.sent.map((call) => call.method)).not.toContain('Input.insertText');
+  });
+
+  it('runs no caller’s script in a document other than the one checked', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'scripting'] } });
+    const door = await handed(rig);
+    // The page moves on while the call is attached again (the debugger came off meanwhile).
+    door.protocol.detach();
+    door.protocol.answers.set('Page.enable', () => {
+      door.moveDocument(`${OTHER}/`);
+      return {};
+    });
+    const answer = await rig.call('evaluate', { tab: 't1', code: '1', timeoutMs: 1_000 });
+    expect(answer).toMatchObject({ ok: false, error: 'permission' });
+    expect(door.protocol.sent.map((call) => call.method)).not.toContain('Runtime.evaluate');
+  });
+});
+
 describe('what targets tells of a tab', () => {
   it('tells the whole address only of a site the extension may use; else its origin, or nothing', async () => {
     const rig = rigged();

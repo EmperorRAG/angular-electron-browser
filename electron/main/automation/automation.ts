@@ -1083,6 +1083,7 @@ export function createAutomation(deps: AutomationDeps): Automation {
       signal: controller.signal,
       deadline: timers.now() + ms,
       reads: [],
+      seen: new Map(),
     };
     try {
       const work = (async (): Promise<OpResult> => {
@@ -1099,6 +1100,16 @@ export function createAutomation(deps: AutomationDeps): Automation {
         if (controller.signal.aborted) {
           // The call has answered meanwhile (its deadline, Stop, its caller): the operation never starts.
           return failure('stopped');
+        }
+        if (tab && SHOWN_SITE_OPS.has(op)) {
+          // The site before, again after the settle and the attach, and the document it was found in: what the
+          // operation sends reaches only that document (`stillSeen`).
+          const verdict = tabSite(ext, tab);
+          const origin = shownSite(tab.door.shows(), tab.door.url());
+          if (verdict !== 'allow' || origin === null) {
+            return failure(verdict === 'allow' ? 'not-allowed' : verdict);
+          }
+          ctx.seen.set(tab.door.tabId, { origin, document: tab.door.document() });
         }
         return OPERATIONS[op](world, ctx, args as never);
       })().catch((): OpResult => {
@@ -1238,6 +1249,7 @@ export function createAutomation(deps: AutomationDeps): Automation {
       signal: controller.signal,
       deadline: timers.now() + ARRIVAL_MS,
       reads: [],
+      seen: new Map(),
     };
     void (async () => {
       if (await firstSettle(world, tab, ctx)) {
