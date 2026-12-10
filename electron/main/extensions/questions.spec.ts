@@ -1,0 +1,121 @@
+import { EXTENSION_PERMISSIONS } from '@oriel/contract';
+import { describe, expect, it } from 'vitest';
+import {
+  enableQuestion,
+  permissionWords,
+  PERMISSION_WORDS,
+  programQuestion,
+  siteQuestion,
+  switchQuestion,
+  vouchedQuestion,
+} from './questions';
+
+// Every text is written out in full here, so that a change of the words fails a test.
+describe('the questions about extensions', () => {
+  it('asks to turn one on, with the words of each permission it asks for', () => {
+    expect(enableQuestion('Claude', ['endpoint', 'automation', 'interface'])).toEqual({
+      message: 'Turn on “Claude”?',
+      detail:
+        'It may: Open tabs of its own, and see and control them and the tabs you hand it, asking first for ' +
+        'each site; See and control Oriel’s own window, its menus and pages included, while its own switch ' +
+        'is on; Talk with programs on this computer that you let connect. It never sees a private window.',
+      yes: 'Turn on',
+      no: 'Cancel',
+    });
+    expect(enableQuestion('Notes', ['endpoint'])).toEqual({
+      message: 'Turn on “Notes”?',
+      detail:
+        'It may: Talk with programs on this computer that you let connect. It never sees a private window.',
+      yes: 'Turn on',
+      no: 'Cancel',
+    });
+  });
+
+  it('says what one that asks for nothing may do', () => {
+    expect(enableQuestion('Clock', [])).toEqual({
+      message: 'Turn on “Clock”?',
+      detail: 'It may only show a button. It never sees a private window.',
+      yes: 'Turn on',
+      no: 'Cancel',
+    });
+  });
+
+  it('asks for the window switch', () => {
+    expect(switchQuestion('Claude', 'interface')).toEqual({
+      message: 'Let “Claude” control Oriel’s own window?',
+      detail:
+        'It sees every window that is not private as you see it, your history and bookmarks included, and ' +
+        'presses and types in it. Pages show only for sites it may use. It can never change what extensions ' +
+        'may do.',
+      yes: 'Let it',
+      no: 'Cancel',
+    });
+  });
+
+  it('asks for every site', () => {
+    expect(switchQuestion('Claude', 'every-site')).toEqual({
+      message: 'Let “Claude” use every site without asking?',
+      detail: 'It then sees and controls any page in its tabs, also where you are signed in.',
+      yes: 'Let it',
+      no: 'Cancel',
+    });
+  });
+
+  it('asks for a site, by its host, with the port only when it is not the default', () => {
+    expect(siteQuestion('Claude', 'https://example.com')).toEqual({
+      message: 'Let Claude use example.com?',
+      detail: 'It can then see this site’s pages in its tabs and press and type in them.',
+      yes: 'Allow',
+      no: 'Don’t allow',
+      checkbox: 'Remember for this site',
+    });
+    expect(siteQuestion('Claude', 'http://localhost:4310').message).toBe(
+      'Let Claude use localhost:4310?',
+    );
+    expect(siteQuestion('Claude', 'https://xn--bcher-kva.example').message).toBe(
+      'Let Claude use xn--bcher-kva.example?',
+    );
+  });
+
+  it('asks for a program', () => {
+    expect(programQuestion('Claude', 'claude-code 2.1')).toEqual({
+      message: 'Let a program use the Claude extension?',
+      detail:
+        'It calls itself “claude-code 2.1” (a program can give itself any name). If you allow it, it can use ' +
+        'what Claude may use until it disconnects.',
+      yes: 'Allow',
+      no: 'Don’t allow',
+      checkbox: 'Don’t ask again until Oriel quits',
+    });
+  });
+
+  it('asks for a vouched press', () => {
+    expect(vouchedQuestion('Claude', 'Clear browsing data', 'Clear')).toEqual({
+      message: 'Claude controls this window. Clear browsing data?',
+      detail: 'An extension may have pressed this. It happens only if you say so.',
+      yes: 'Clear',
+      no: 'Cancel',
+    });
+  });
+});
+
+describe('the permission words', () => {
+  it('are Appendix C’s, one for each permission of the contract', () => {
+    expect(PERMISSION_WORDS).toEqual({
+      automation:
+        'Open tabs of its own, and see and control them and the tabs you hand it, asking first for each site',
+      interface:
+        'See and control Oriel’s own window, its menus and pages included, while its own switch is on',
+      endpoint: 'Talk with programs on this computer that you let connect',
+    });
+    expect(Object.keys(PERMISSION_WORDS).sort()).toEqual([...EXTENSION_PERMISSIONS].sort());
+  });
+
+  it('are joined by "; " in the contract’s order, each once', () => {
+    expect(permissionWords(['interface', 'automation'])).toBe(
+      `${PERMISSION_WORDS.automation}; ${PERMISSION_WORDS.interface}`,
+    );
+    expect(permissionWords(['endpoint', 'endpoint'])).toBe(PERMISSION_WORDS.endpoint);
+    expect(permissionWords([])).toBe('');
+  });
+});
