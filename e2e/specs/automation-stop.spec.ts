@@ -50,6 +50,35 @@ async function openTab(agent: AgentClient, url: string): Promise<number> {
   return tabIdIn(opened);
 }
 
+/**
+ * Where no application menu is shown (Windows, Linux), Stop's item is in the menu unseen, for its shortcut alone
+ * (`unseen('control.stop')` in `electron/main/commands/menu-template.ts`): finds the one unseen item of that label,
+ * holds it to Shift+Escape, and chooses it as its shortcut does.
+ */
+async function chooseUnseenStop(app: ElectronApplication): Promise<void> {
+  const found = await app.evaluate(({ BaseWindow, Menu }) => {
+    const items: Electron.MenuItem[] = [];
+    const walk = (menu: Electron.Menu | null | undefined): void => {
+      for (const item of menu?.items ?? []) {
+        if (item.label === 'Stop extensions’ control') {
+          items.push(item);
+        }
+        walk(item.submenu);
+      }
+    };
+    walk(Menu.getApplicationMenu());
+    const [item] = items;
+    if (items.length === 1 && item && !item.visible) {
+      (item.click as (event: object, window: unknown) => void)(
+        { triggeredByAccelerator: true },
+        BaseWindow.getAllWindows()[0],
+      );
+    }
+    return items.map((each) => ({ visible: each.visible, accelerator: each.accelerator }));
+  });
+  expect(found).toEqual([{ visible: false, accelerator: 'Shift+Escape' }]);
+}
+
 /** Holds the test until Claude is on the window's stopped list, and holds nothing else. */
 async function untilStopped(ui: Page): Promise<void> {
   await expect
@@ -165,12 +194,17 @@ test.describe('Stop', () => {
       const tab = await openTab(agent, HELLO);
       await pageByUrl(app, HELLO);
       await expect(band(ui)).toContainText('Claude is controlling this tab.');
-      const label = await app.evaluate(
-        ({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById('control.stop')?.label,
-      );
-      expect(label).toBe('Stop extensions’ control');
-
-      await chooseMenuItem(app, 'control.stop');
+      if (process.platform === 'darwin') {
+        // On the Mac, an item on show in the application menu.
+        const label = await app.evaluate(
+          ({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById('control.stop')?.label,
+        );
+        expect(label).toBe('Stop extensions’ control');
+        await chooseMenuItem(app, 'control.stop');
+      } else {
+        // Windows and Linux show no application menu: the item is there unseen, for Shift+Escape alone.
+        await chooseUnseenStop(app);
+      }
       await untilStopped(ui);
       expect(await debuggerAttached(app, HELLO)).toBe(false);
       expect(codeOf(await agent.call('get_page_text', { tabId: tab }))).toBe('stopped');

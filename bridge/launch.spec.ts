@@ -9,6 +9,7 @@ import {
   createLauncher,
   languageCatalogue,
   orielEnvironment,
+  passedOn,
   readerCatalogue,
   type Child,
   type LaunchDeps,
@@ -652,6 +653,13 @@ describe('the launched Oriel’s environment on each system', () => {
     LOCALAPPDATA: 'C:\\l',
     NODE_OPTIONS: '--inspect',
     ELECTRON_RUN_AS_NODE: '1',
+    DISPLAY: ':99',
+    XAUTHORITY: '/tmp/xvfb-run.x/Xauthority',
+    WAYLAND_DISPLAY: 'wayland-0',
+    XDG_RUNTIME_DIR: '/run/user/1000',
+    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
+    LD_PRELOAD: '/x.so',
+    GTK_MODULES: 'x',
   };
   it('passes the Windows variables a program needs there, and only on Windows', () => {
     const windows = orielEnvironment(env, '/p', null, 'win32');
@@ -670,17 +678,35 @@ describe('the launched Oriel’s environment on each system', () => {
         'USERPROFILE',
       ].sort(),
     );
-    for (const platform of ['darwin', 'linux'] as const) {
-      expect(Object.keys(orielEnvironment(env, '/p', null, platform)).sort()).toEqual(
-        [
-          'ORIEL_AUTOMATION_SEED',
-          'ORIEL_DOWNLOADS_DIR',
-          'ORIEL_START_BEHIND',
-          'ORIEL_USER_DATA_DIR',
-          'PATH',
-        ].sort(),
-      );
-    }
+    expect(Object.keys(orielEnvironment(env, '/p', null, 'darwin')).sort()).toEqual(
+      [
+        'ORIEL_AUTOMATION_SEED',
+        'ORIEL_DOWNLOADS_DIR',
+        'ORIEL_START_BEHIND',
+        'ORIEL_USER_DATA_DIR',
+        'PATH',
+      ].sort(),
+    );
+  });
+  it('tells a launched Oriel where its display is on Linux, and only there', () => {
+    const linux = orielEnvironment(env, '/p', null, 'linux');
+    expect(Object.keys(linux).sort()).toEqual(
+      [
+        'DISPLAY',
+        'ORIEL_AUTOMATION_SEED',
+        'ORIEL_DOWNLOADS_DIR',
+        'ORIEL_START_BEHIND',
+        'ORIEL_USER_DATA_DIR',
+        'PATH',
+        'WAYLAND_DISPLAY',
+        'XAUTHORITY',
+        'XDG_RUNTIME_DIR',
+      ].sort(),
+    );
+    expect(linux['DISPLAY']).toBe(':99');
+    expect(linux['XAUTHORITY']).toBe('/tmp/xvfb-run.x/Xauthority');
+    // The fixture site is no program of the display's: it is given the allow-list alone.
+    expect(Object.keys(passedOn(env, 'linux'))).toEqual(['PATH']);
   });
 });
 
