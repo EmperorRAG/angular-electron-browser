@@ -91,6 +91,15 @@ const VALID: { readonly [K in InvokeChannel]: InvokeArg<K> } = {
   'licences:text': { id: 'engine-12' },
   'licences:credits': undefined,
   'command:run': { id: 'tab.new' },
+  'extensions:enable': { id: 'claude', on: true },
+  'extensions:switch': { id: 'claude', name: 'interface', on: true },
+  'extensions:forget-sites': { id: 'claude' },
+  'extensions:restart': { id: 'claude' },
+  'extensions:command': { id: 'claude', command: 'open' },
+  'control:stop': undefined,
+  'control:take-back': { tabId: 'tab-1' },
+  'control:hand-over': { tabId: 'tab-1', extensionId: 'claude' },
+  'control:allow-again': { extensionId: 'claude' },
 };
 
 /** Text that must never come back in an error: whatever a caller sent stays out of the message. */

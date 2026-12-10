@@ -18,7 +18,13 @@ export default defineConfig({
   test: {
     name: 'node',
     environment: 'node',
-    include: ['contract/**/*.spec.ts', 'electron/**/*.spec.ts', 'tools/**/*.spec.mjs'],
+    include: [
+      'contract/**/*.spec.ts',
+      'electron/**/*.spec.ts',
+      'extensions/**/*.spec.ts',
+      'bridge/**/*.spec.ts',
+      'tools/**/*.spec.mjs',
+    ],
     restoreMocks: true,
   },
 });

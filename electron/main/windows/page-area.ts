@@ -20,6 +20,20 @@ export interface AreaContainer {
   removeChildView(view: AreaView): void;
 }
 
+/**
+ * The page area's own account of what is on top where (plan A.7), for automation's picture of the window and for
+ * `viewAt`. Pure: the page area answers it from what it already knows.
+ */
+export interface AreaAccount {
+  readonly size: Size;
+  readonly ui: Rect;
+  readonly page: Rect | null;
+  readonly top: 'ui' | 'page' | 'cover';
+  readonly raised: boolean;
+  readonly notice: boolean;
+  readonly owed: boolean;
+}
+
 export interface PageArea {
   /** Adds a tab's view to the window, hidden and at the bottom of the stack. */
   attach(view: AreaView): void;

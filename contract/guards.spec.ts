@@ -111,6 +111,21 @@ const SAMPLES: { readonly [K in InvokeChannel]: readonly InvokeArg<K>[] } = {
   'licences:text': [{ id: 'engine-12' }],
   'licences:credits': [undefined],
   'command:run': [{ id: 'tab.new' }],
+  'extensions:enable': [
+    { id: 'claude', on: true },
+    { id: 'claude', on: false },
+  ],
+  'extensions:switch': [
+    { id: 'claude', name: 'interface', on: true },
+    { id: 'claude', name: 'every-site', on: false },
+  ],
+  'extensions:forget-sites': [{ id: 'claude' }],
+  'extensions:restart': [{ id: 'claude' }],
+  'extensions:command': [{ id: 'claude', command: 'open' }],
+  'control:stop': [undefined, {}, { extensionId: 'claude' }],
+  'control:take-back': [{ tabId: 'tab-1' }],
+  'control:hand-over': [{ tabId: 'tab-1', extensionId: 'claude' }],
+  'control:allow-again': [{ extensionId: 'claude' }],
 };
 
 describe('INVOKE_GUARDS', () => {
@@ -258,6 +273,15 @@ describe('INVOKE_GUARDS', () => {
       ['readers:remove', { from: 'ja', part: 'detector' }],
       ['command:run', { id: 'format.disk' }],
       ['command:run', { id: 'toString' }],
+      ['extensions:enable', { id: 'Claude', on: true }],
+      ['extensions:enable', { id: 'c', on: true }],
+      ['extensions:enable', { id: 'claude', on: 'yes' }],
+      ['extensions:switch', { id: 'claude', name: 'storage', on: true }],
+      ['extensions:command', { id: 'claude', command: 'Open' }],
+      ['extensions:command', { id: 'claude', command: 'open', label: 'Open' }],
+      ['control:stop', { extensionId: '' }],
+      ['control:hand-over', { tabId: 'tab-1' }],
+      ['control:allow-again', undefined],
     ];
     for (const [channel, value] of refused) {
       expect(INVOKE_GUARDS[channel](value), `${channel} ${JSON.stringify(value)}`).toBe(false);

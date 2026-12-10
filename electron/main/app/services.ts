@@ -29,6 +29,8 @@ import { createFavicons, type Favicons } from '../favicons/favicons';
 import { createNoHistory } from '../history/history-store';
 import { openHistory } from '../history/open-history';
 import { GLOBAL_TIMERS } from '../ipc/throttle';
+import { createAutomation } from '../automation/automation';
+import { createExtensions } from '../extensions/extensions';
 import { createCredits } from '../licences/credits';
 import { createLicences } from '../licences/licences';
 import { isPackaged, licenceFilesFor, SHIPPED_MODELS_LIST, shippedModelsFolder } from '../paths';
@@ -384,6 +386,10 @@ export function createServices(deps: ServicesDeps): Services {
     };
   }
 
+  // Extensions and what they control. Lead commit: stand-ins that hold nothing (P5 and U7 make them).
+  const extensions = createExtensions();
+  const automation = createAutomation();
+
   const services: Services = {
     settings,
     bookmarks,
@@ -393,6 +399,8 @@ export function createServices(deps: ServicesDeps): Services {
     pictures,
     favicons,
     licences,
+    extensions,
+    automation,
     storage,
     uiSession,
     notify: deps.notify,
@@ -423,6 +431,9 @@ export function createServices(deps: ServicesDeps): Services {
       }
     },
     close() {
+      // Extensions' control ends first, and their hosts with it.
+      automation.close();
+      extensions.close();
       // Every translation stops first, so that none asks the model or the engine for anything more: the
       // pictures' before the pages', since a run of theirs reaches its page and the engine through page
       // translation. Then the views end, and the downloads of files stop.

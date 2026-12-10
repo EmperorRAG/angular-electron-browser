@@ -38,6 +38,8 @@ import {
   moveBookmark,
   moveItem,
   NEW_TAB_URL,
+  NO_CONTROL,
+  NO_EXTENSIONS,
   NO_PICTURES,
   NO_TRANSLATION,
   type OrielBridge,
@@ -127,6 +129,7 @@ const MOCK_WINDOW: WindowState = {
   viewChange: 0,
   titleBar: { start: 0, end: 0 },
   backdrop: 'transparent',
+  control: NO_CONTROL,
 };
 
 /** The model a computer with plenty of memory is offered, as the main process describes it. */
@@ -297,6 +300,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     sitePermissions: { sites: [] },
     ai: mockAi({ kind: 'absent' }),
     languages: MOCK_LANGUAGES,
+    extensions: NO_EXTENSIONS,
     ...options.slices,
     tabs: { tabs: first, activeId: first[0]?.id ?? null, canReopenClosed: false },
   };
@@ -763,6 +767,9 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         break;
       case 'open.settings':
         openInternal('settings');
+        break;
+      case 'open.extensions':
+        openInternal('extensions');
         break;
       case 'zoom.in':
       case 'zoom.out':
@@ -1264,6 +1271,17 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     },
 
     'command:run': ({ id }) => runCommand(id),
+
+    // Lead commit: the mock has no extension, and answers as main's stand-in does. P6 gives it the extensions.
+    'extensions:enable': () => 'cancelled',
+    'extensions:switch': () => 'cancelled',
+    'extensions:forget-sites': () => undefined,
+    'extensions:restart': () => undefined,
+    'extensions:command': () => undefined,
+    'control:stop': () => undefined,
+    'control:take-back': () => undefined,
+    'control:hand-over': () => undefined,
+    'control:allow-again': () => undefined,
   };
 
   return {

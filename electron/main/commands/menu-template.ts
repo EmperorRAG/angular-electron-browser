@@ -153,8 +153,11 @@ export function menuGroups(platform: OrielPlatform, state: MenuState): readonly 
         ...command('bookmarks.toggleBar', { checked: state.bookmarksBarShown }),
         SEPARATOR,
         ...command('open.downloads'),
+        ...command('open.extensions'),
         ...command('view.devtools'),
         ...unseen('pane.next', 'pane.previous', 'menu.open'),
+        // macOS shows it in the app's own menu; elsewhere it is here for its shortcut.
+        ...(mac ? [] : unseen('control.stop')),
       ],
     },
     {
@@ -203,6 +206,8 @@ export function menuGroups(platform: OrielPlatform, state: MenuState): readonly 
         role('about'),
         SEPARATOR,
         ...command('open.settings'),
+        SEPARATOR,
+        ...command('control.stop'),
         SEPARATOR,
         role('services'),
         SEPARATOR,

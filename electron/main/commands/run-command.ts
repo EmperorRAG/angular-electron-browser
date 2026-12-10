@@ -150,6 +150,13 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
       case 'open.settings':
         window.openInternal('settings');
         break;
+      case 'open.extensions':
+        window.openInternal('extensions');
+        break;
+      case 'control.stop':
+        // Every extension's control ends, whoever pressed and in whichever window.
+        services.automation.stop();
+        break;
       default:
         // Every `handler: 'main'` command has a case above; the compiler checks it in `MainCommand` below.
         assertHandled(id);

@@ -1,5 +1,6 @@
 import {
   DEFAULT_SETTINGS,
+  NO_CONTROL,
   SLICE_NAMES,
   type SliceName,
   type Slices,
@@ -21,6 +22,7 @@ const INITIAL: Slices = {
     viewChange: 0,
     titleBar: { start: 0, end: 0 },
     backdrop: 'transparent',
+    control: NO_CONTROL,
   },
   tabs: { tabs: [], activeId: null, canReopenClosed: false },
   bookmarks: { items: [] },
@@ -30,6 +32,7 @@ const INITIAL: Slices = {
   sitePermissions: { sites: [] },
   ai: { models: [], chosen: null, picked: null, active: null, canAdd: false },
   languages: { pairs: [], readers: [], canChange: false },
+  extensions: { items: [], locked: null },
 };
 
 /** Another value for every slice. */
@@ -60,6 +63,7 @@ const CHANGED: Slices = {
     readers: [{ from: 'ja', sizeBytes: 160_458_632, files: { kind: 'absent' } }],
     canChange: true,
   },
+  extensions: { items: [], locked: 'private' },
 };
 
 function setUp(initial: Slices = { ...INITIAL }) {

@@ -2,6 +2,7 @@ import { app } from 'electron';
 import type { CommandId, Snapshot } from '@oriel/contract';
 import { clearBrowsingData } from '../browsing-data/clear-data';
 import type { InvokeHandlers } from '../ipc/register';
+import type { Ask } from '../extensions/types';
 import type { AddAsk, ConfirmOpen, Services } from '../services';
 import { canChangeLanguages } from './languages-slice';
 import { scaleInsets } from './layout';
@@ -18,6 +19,8 @@ export interface WindowHandlerDeps {
   readonly confirmOpen: ConfirmOpen;
   /** Asks, on this window, for a model file to add, and whether the one that was picked is to be added. */
   readonly addAsk: AddAsk;
+  /** Asks the person a question about extensions, in a box of the system's on this window. */
+  readonly ask: Ask;
   /** The window UI has drawn itself for this change of its view's size (`WindowState.viewChange`). */
   readonly onDrawn: (change: number) => void;
   /** The window UI draws over the page area, or has stopped. `modal`: what it shows has the keyboard. */
@@ -204,6 +207,28 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     },
 
     'command:run': ({ id }) => deps.runCommand(id),
+
+    // Every grant is a question in a box of the system's, which the service puts through `ask`.
+    'extensions:enable': ({ id, on }) => services.extensions.enable(id, on, deps.ask),
+    'extensions:switch': ({ id, name, on }) =>
+      services.extensions.setSwitch(id, name, on, deps.ask),
+    'extensions:forget-sites': ({ id }) => services.extensions.forgetSites(id),
+    'extensions:restart': ({ id }) => services.extensions.restart(id),
+    'extensions:command': ({ id, command }) => services.extensions.command(id, command),
+
+    'control:stop': (request) => services.automation.stop(request?.extensionId),
+    // A window hands over and takes back its own tabs, and no others.
+    'control:take-back': ({ tabId }) => {
+      if (tabs.has(tabId)) {
+        services.automation.takeBack(tabId);
+      }
+    },
+    'control:hand-over': ({ tabId, extensionId }) => {
+      if (tabs.has(tabId) && !profile.private) {
+        services.automation.handOver(tabId, extensionId);
+      }
+    },
+    'control:allow-again': ({ extensionId }) => services.automation.allowAgain(extensionId),
   };
 }
 

@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import type { HistoryEntry, OriBookmark } from '@oriel/contract';
+import { type HistoryEntry, NO_CONTROL, type OriBookmark } from '@oriel/contract';
 import { mockBridge } from '../../../testing/mock';
 import { type MockOptions, provideMockBridge } from '../../mock/mock-bridge';
 import { BrowserState } from '../../state/browser-state';
@@ -182,6 +182,7 @@ describe('NewTabPage', () => {
           viewChange: 0,
           titleBar: { start: 0, end: 0 },
           backdrop: 'transparent',
+          control: NO_CONTROL,
         },
         bookmarks: { items: BOOKMARKS },
       },

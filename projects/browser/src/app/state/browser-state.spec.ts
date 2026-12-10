@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import {
   DEFAULT_SETTINGS,
+  NO_CONTROL,
   type EventChannel,
   type InvokeChannel,
   type OrielBridge,
@@ -47,6 +48,7 @@ const WINDOW_WITH_EVERYTHING: MockOptions = {
       viewChange: 0,
       titleBar: { start: 72, end: 0 },
       backdrop: 'snapshot',
+      control: NO_CONTROL,
     },
     bookmarks: { items: [{ id: 'b1', title: 'Tide times', url: TIDES }] },
     prompts: { prompts: [ask('p1', 'mock-2'), ask('p2', 'mock-1')] },
@@ -60,6 +62,7 @@ const WINDOW_WITH_EVERYTHING: MockOptions = {
       readers: MOCK_LANGUAGES.readers,
       canChange: true,
     },
+    extensions: { items: [], locked: 'private' },
   },
 };
 
@@ -86,6 +89,7 @@ function readAll(state: BrowserState) {
     sitePermissions: state.sitePermissions(),
     ai: state.ai(),
     languages: state.languages(),
+    extensions: state.extensions(),
     prompts: state.prompts(),
     activePrompt: state.activePrompt(),
   };

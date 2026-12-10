@@ -27,6 +27,8 @@ import type {
   SitePermissionsState,
 } from '@oriel/contract';
 import type { AddAsk } from './ai/ai';
+import type { Automation } from './automation/automation';
+import type { ExtensionsService } from './extensions/types';
 import type { Favicons } from './favicons/favicons';
 import type { Store } from './store';
 import type { Pictures } from './translation/pictures/types';
@@ -289,6 +291,10 @@ export interface Services {
   /** The normal profile's site icons. Bookmarks show them in every window, a private one too. */
   readonly favicons: Favicons;
   readonly licences: Licences;
+  /** The extensions, built in and loaded, and their hosts: one for the whole browser. */
+  readonly extensions: ExtensionsService;
+  /** What extensions control of tabs and windows: one for the whole browser. */
+  readonly automation: Automation;
   readonly storage: Storage;
   /** The window UI's own session. */
   readonly uiSession: Session;

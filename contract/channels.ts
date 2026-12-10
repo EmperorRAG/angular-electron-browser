@@ -8,6 +8,7 @@ import type {
   OriTabMove,
 } from '../projects/oriel-ui/src/lib/models';
 import type { CommandId } from './commands';
+import type { ExtensionAnswer, ExtensionSwitch } from './extensions';
 import type { HistoryIndexEntry, HistoryPage, HistoryQuery } from './history';
 import type { LicenceList } from './licences';
 import type { Settings } from './settings';
@@ -306,6 +307,32 @@ export interface Invokes {
 
   /** Runs a command from the table in `commands.ts`, as if its shortcut had been pressed. */
   'command:run': [{ readonly id: CommandId }, void];
+
+  /**
+   * Turns an extension on or off. Before it is turned on main asks the person, in a box of the system's, with
+   * what it may do in words: `cancelled` when they said no. Turning one off asks nothing.
+   */
+  'extensions:enable': [{ readonly id: string; readonly on: boolean }, ExtensionAnswer];
+  /** Turns one of an extension's switches on (main asks first) or off. */
+  'extensions:switch': [
+    { readonly id: string; readonly name: ExtensionSwitch; readonly on: boolean },
+    ExtensionAnswer,
+  ];
+  /** Forgets every site the person allowed or refused for the extension. */
+  'extensions:forget-sites': [{ readonly id: string }, void];
+  /** Starts an extension again that is `stopped` or `broken`. */
+  'extensions:restart': [{ readonly id: string }, void];
+  /** Runs a command the extension's manifest declares: its action's button was pressed. */
+  'extensions:command': [{ readonly id: string; readonly command: string }, void];
+
+  /** Stops one extension's control, or every extension's: their operations end and they are refused until allowed again. */
+  'control:stop': [{ readonly extensionId?: string } | undefined, void];
+  /** Takes a tab the person handed to an extension back. */
+  'control:take-back': [{ readonly tabId: string }, void];
+  /** Hands a tab of this window to an extension ("Let Claude use this tab"). */
+  'control:hand-over': [{ readonly tabId: string; readonly extensionId: string }, void];
+  /** Lets a stopped extension control tabs and windows again. */
+  'control:allow-again': [{ readonly extensionId: string }, void];
 }
 
 /** Everything main may tell the window UI. */
@@ -448,6 +475,15 @@ export const INVOKE_CHANNELS = [
   'licences:text',
   'licences:credits',
   'command:run',
+  'extensions:enable',
+  'extensions:switch',
+  'extensions:forget-sites',
+  'extensions:restart',
+  'extensions:command',
+  'control:stop',
+  'control:take-back',
+  'control:hand-over',
+  'control:allow-again',
 ] as const satisfies readonly InvokeChannel[];
 
 export const EVENT_CHANNELS = [

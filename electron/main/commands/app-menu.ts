@@ -40,6 +40,7 @@ const PAGES: Partial<Record<CommandId, InternalPage>> = {
   'open.downloads': 'downloads',
   'open.bookmarks': 'bookmarks',
   'open.settings': 'settings',
+  'open.extensions': 'extensions',
 };
 
 /** Builds the application menu and keeps its tick marks true. Returns what stops the upkeep. */

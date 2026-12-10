@@ -17,6 +17,7 @@ import {
   NO_PICTURES,
   type NoticeEvent,
   type OrielPlatform,
+  type ExtensionsState,
   type PromptsState,
   SHELL_URL,
   type TabsState,
@@ -42,6 +43,8 @@ import { keptOfTabs } from '../session-restore/kept-tabs';
 import { createTabController, type TabController, type TabRecord } from '../tabs/tab-controller';
 import { permissionOrigin } from '../permissions/origin';
 import { createFullscreenNotice, isEscapeDown, isPointerPress, isPress } from './fullscreen-notice';
+import type { Ask } from '../extensions/types';
+import { extensionsOf } from './extensions-slice';
 import { languagesOf } from './languages-slice';
 import { MIN_WINDOW } from './layout';
 import { createPageArea } from './page-area';
@@ -223,6 +226,11 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
    */
   let maximized = false;
 
+  /** How automation names this window (`WindowDoor.windowId`). */
+  const windowId = String(base.id);
+  const extensionsShown = (): ExtensionsState =>
+    extensionsOf(services.extensions.get(), profile.private, services.automation.control(windowId));
+
   const windowState = (): WindowState => {
     const fullscreen = base.isFullScreen();
     return {
@@ -239,6 +247,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
           ? { start: MAC_BUTTONS_WIDTH, end: 0 }
           : { start: 0, end: CAPTION_BUTTONS_WIDTH },
       backdrop: 'transparent',
+      control: services.automation.control(windowId),
     };
   };
 
@@ -262,6 +271,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       sitePermissions: profile.permissions.get(),
       ai: services.ai.get(),
       languages: languagesOf(services.translation, services.pictures, profile.private),
+      extensions: extensionsShown(),
     },
     (event) => emit('state', event),
   );
@@ -326,6 +336,11 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
    * which file, and whether the one Oriel has looked into is to be added. The file's path goes to the main
    * process's own code and nowhere else: the window UI never sees it. Cancel is what Enter and Escape choose.
    */
+  /**
+   * A question about extensions, in a box of the system's on this window. Lead commit: a stand-in that nobody
+   * answers; P5 puts the questions.
+   */
+  const ask: Ask = () => Promise.resolve(null);
   const addAsk: AddAsk = {
     pick: () =>
       asked(null, () =>
@@ -498,6 +513,13 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     profile.downloads.subscribe((value) => publisher.set('downloads', value)),
     profile.permissions.subscribe((value) => publisher.set('sitePermissions', value)),
     services.ai.subscribe((value) => publisher.set('ai', value)),
+    services.extensions.subscribe(() => publisher.set('extensions', extensionsShown())),
+    services.automation.subscribe((changed) => {
+      if (changed === windowId) {
+        publishWindow();
+        publisher.set('extensions', extensionsShown());
+      }
+    }),
     services.translation.languages.subscribe(publishLanguages),
     services.pictures.readers.subscribe(publishLanguages),
     profile.history.subscribe(() => emit('invalidate', { topic: 'history' })),
@@ -594,6 +616,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       runCommand: (id) => deps.runCommand(id, window, 'ui'),
       confirmOpen,
       addAsk,
+      ask,
       onDrawn(change) {
         area.setDrawn(change);
         uiWait.sync();

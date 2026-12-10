@@ -11,6 +11,8 @@
   "include": [
     "contract/**/*.spec.ts",
     "electron/**/*.spec.ts",
+    "extensions/**/*.spec.ts",
+    "bridge/**/*.spec.ts",
     "electron/main/globals.d.ts",
     "e2e/**/*.ts",
     "vitest.config.mts",

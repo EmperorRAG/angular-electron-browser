@@ -14,6 +14,20 @@ export const AI_HOST_PATH = path.join(__dirname, 'ai-host.js');
 export const ENGINES_ROOT = path.join(__dirname, '..', 'engines');
 /** The engine view's preload, which passes the port main hands it to the page. */
 export const ENGINE_PRELOAD_PATH = path.join(__dirname, 'engine-preload.js');
+/**
+ * Folder an extension's host is served from at `oriel://ext-host/`, beside the UI build: Oriel's `host.html`,
+ * `host.js` and `runtime.js` (`tools/electron-build.mjs`). The extension's own files are served from the bytes main
+ * checked when the host started, never from here.
+ */
+export const EXTENSION_HOST_ROOT = path.join(__dirname, '..', 'extension-host');
+/** The extensions built into Oriel, each in a folder of its own: `<id>/manifest.json` and its scripts. */
+export const BUILT_IN_EXTENSIONS_ROOT = path.join(__dirname, '..', 'extensions');
+/**
+ * The build's index of the built-in extensions, with each file's pin (`dist/extensions/index.json`). A package
+ * keeps it inside its archive, where Electron's check of the archive covers it; built-ins are never hashed at
+ * first use.
+ */
+export const BUILT_IN_INDEX = path.join(BUILT_IN_EXTENSIONS_ROOT, 'index.json');
 /** The script main runs in a web page's isolated world to translate it: main reads its text. */
 export const PAGE_SCRIPT_PATH = path.join(__dirname, 'page-script.js');
 /** Bergamot's binary. It is never served: main reads it, checks its pin and sends its bytes to the view. */

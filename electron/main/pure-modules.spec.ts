@@ -190,6 +190,16 @@ describe('module boundaries', () => {
       'electron/main/translation/translation.ts',
       'electron/main/translation/types.ts',
       'electron/main/translation/unpack.ts',
+      // The extensions run's lead commit: its pure modules, and the stand-ins its builders replace.
+      'electron/main/automation/automation.ts',
+      'electron/main/automation/doors.ts',
+      'electron/main/automation/hit.ts',
+      'electron/main/endpoint/endpoint-protocol.ts',
+      'electron/main/extensions/extensions.ts',
+      'electron/main/extensions/host-client.ts',
+      'electron/main/extensions/manifest.ts',
+      'electron/main/extensions/types.ts',
+      'electron/main/windows/extensions-slice.ts',
     ];
     for (const file of pure) {
       expect(asksForElectron(readFileSync(path.join(ROOT, file), 'utf8')), file).toBe(false);

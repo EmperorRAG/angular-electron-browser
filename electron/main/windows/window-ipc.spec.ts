@@ -49,6 +49,7 @@ function setUp({ isPrivate = false, writable = true } = {}) {
     runCommand: vi.fn(),
     confirmOpen: vi.fn(),
     addAsk: { pick: vi.fn(), confirm: vi.fn() },
+    ask: vi.fn(),
     onDrawn: vi.fn(),
     onOverlay: vi.fn(),
     onUiReady: vi.fn(),

@@ -1,6 +1,8 @@
 import { computed, inject, Service, signal, type WritableSignal } from '@angular/core';
 import {
   DEFAULT_SETTINGS,
+  NO_CONTROL,
+  NO_EXTENSIONS,
   type Prompt,
   type Revisioned,
   searchTemplateOf,
@@ -24,6 +26,7 @@ const EMPTY: Slices = {
     viewChange: 0,
     titleBar: { start: 0, end: 0 },
     backdrop: 'transparent',
+    control: NO_CONTROL,
   },
   tabs: { tabs: [], activeId: null, canReopenClosed: false },
   bookmarks: { items: [] },
@@ -33,6 +36,7 @@ const EMPTY: Slices = {
   sitePermissions: { sites: [] },
   ai: { models: [], chosen: null, picked: null, active: null, canAdd: false },
   languages: { pairs: [], readers: [], canChange: false },
+  extensions: NO_EXTENSIONS,
 };
 
 type SliceSignals = { readonly [K in SliceName]: WritableSignal<Revisioned<Slices[K]>> };
@@ -68,6 +72,10 @@ export class BrowserState {
   readonly ai = computed(() => this.slices.ai().value);
   /** The languages Oriel translates, where their files stand, and whether this window may change them. */
   readonly languages = computed(() => this.slices.languages().value);
+  /** The extensions, where each stands, and whether this window may change them. */
+  readonly extensions = computed(() => this.slices.extensions().value);
+  /** What extensions control of this window: its tabs, its own interface, and who was stopped. */
+  readonly control = computed(() => this.slices.window().value.control);
   readonly prompts = computed(() => this.slices.prompts().value.prompts);
   /** The oldest question the active tab's page is waiting on. */
   readonly activePrompt = computed<Prompt | undefined>(() => {
