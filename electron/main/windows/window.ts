@@ -715,6 +715,11 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     door: () => windowDoor,
     stopControl: () => deps.control().stop(),
     publishControl() {
+      // A window that is closing disposes of its tabs, and the control's change that brings is published to every
+      // window, this one too: its base is gone by then, and reading it would throw out of the close.
+      if (base.isDestroyed()) {
+        return;
+      }
       publishWindow();
       publisher.set('extensions', extensionsShown());
     },
