@@ -1,0 +1,20 @@
+{
+  "oriel": 1,
+  "id": "unguarded",
+  "name": "Unguarded",
+  "version": "1.0.0",
+  "author": "The end-to-end tests",
+  "description": "A test extension: it sends its host messages no extension may send.",
+  "permissions": [],
+  "background": "background.js",
+  "files": ["background.js"],
+  "action": { "title": "Unguarded", "icon": "extension" },
+  "commands": [
+    { "id": "minus", "title": "A call numbered -1" },
+    { "id": "extra", "title": "A call with a key of its own" },
+    { "id": "port", "title": "A message with a port" },
+    { "id": "twice", "title": "One number twice" },
+    { "id": "done", "title": "Done for no event" },
+    { "id": "huge", "title": "A message too large" }
+  ]
+}

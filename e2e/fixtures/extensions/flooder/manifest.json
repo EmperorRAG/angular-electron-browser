@@ -1,0 +1,13 @@
+{
+  "oriel": 1,
+  "id": "flooder",
+  "name": "Flooder",
+  "version": "1.0.0",
+  "author": "The end-to-end tests",
+  "description": "A test extension: it sends its host more messages than it may.",
+  "permissions": [],
+  "background": "background.js",
+  "files": ["background.js"],
+  "action": { "title": "Flooder", "icon": "extension" },
+  "commands": [{ "id": "flood", "title": "Flood" }]
+}
