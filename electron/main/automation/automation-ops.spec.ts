@@ -668,6 +668,69 @@ describe('captures', () => {
     });
   });
 
+  it('crops a region of the picture, its scale to the region; a region not wholly inside answers out-of-reach', async () => {
+    const rig = rigged();
+    await handed(rig);
+    const answer = value(
+      await rig.call('capture', {
+        target: { tab: 't1' },
+        region: { x: 100, y: 100, width: 200, height: 100 },
+        fit: { maxEdge: 1_568, maxTokens: 1_568 },
+        format: 'png',
+      }),
+    );
+    expect(answer).toMatchObject({ width: 200, height: 100, scale: 1 });
+    expect(answer['data']).toBe(Buffer.from('PNG:200x100').toString('base64'));
+    // Captures are held to two a second for each target.
+    await rig.clock.advance(1_000);
+    expect(
+      await rig.call('capture', {
+        target: { tab: 't1' },
+        region: { x: 700, y: 500, width: 200, height: 200 },
+        fit: { maxEdge: 1_568, maxTokens: 1_568 },
+        format: 'png',
+      }),
+    ).toEqual({ ok: false, error: 'failed', detail: 'out-of-reach' });
+    // Partly outside is refused too: its scale would be the region's, not the picture's.
+    // Captures are held to two a second for each target.
+    await rig.clock.advance(1_000);
+    expect(
+      await rig.call('capture', {
+        target: { tab: 't1' },
+        region: { x: 0, y: 0, width: 801, height: 600 },
+        fit: { maxEdge: 1_568, maxTokens: 1_568 },
+        format: 'png',
+      }),
+    ).toEqual({ ok: false, error: 'failed', detail: 'out-of-reach' });
+  });
+
+  it('captures a window again when its account changed between the two reads, and answers the new one', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    await handed(rig);
+    const wider = { ...rig.window.state.account, size: { width: 1_100, height: 700 } };
+    let taken = 0;
+    const first = rig.window.ui.capture.bind(rig.window.ui);
+    Object.assign(rig.window.ui, {
+      capture: () => {
+        taken += 1;
+        if (taken === 1) {
+          // The window changed while its pictures were taken: the first pair is not one account's.
+          rig.window.state.account = wider;
+        }
+        return first();
+      },
+    });
+    const answer = value(
+      await rig.call('capture', {
+        target: WINDOW,
+        fit: { maxEdge: 1_568, maxTokens: 1_568 },
+        format: 'png',
+      }),
+    );
+    expect(taken).toBe(2);
+    expect(answer['viewport']).toEqual({ width: 1_100, height: 700 });
+  });
+
   it('fits again once and answers busy for a picture that stays empty', async () => {
     const rig = rigged();
     const door = await handed(rig);
@@ -853,6 +916,31 @@ describe('the other operations', () => {
       /^page "Example" "https:\/\/example\.com\/"\n- button "Go" \[ref_1\]\n- textbox "Email" \[ref_2\]\n- Iframe[^\n]*\n {2}- link "In frame" \[ref_\d+\]$/,
     );
     expect(answer['outline']).not.toContain('out of reach');
+  });
+
+  it('tree: a child frame whose owner cannot be read stays out, and its Iframe is out of reach (AM-11)', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    door.protocol.answers.set('Page.getFrameTree', {
+      frameTree: { frame: { id: 'main' }, childFrames: [{ frame: { id: 'child' } }] },
+    });
+    door.protocol.answers.set('Accessibility.getFullAXTree', (params: { frameId?: string }) =>
+      params.frameId === 'child'
+        ? axTree(['link', 'In frame', 9])
+        : axTree(['button', 'Go', 5], ['Iframe', '', 8]),
+    );
+    door.protocol.answers.set('DOM.getFrameOwner', () => ({ backendNodeId: 'eight' }));
+    const answer = value(
+      await rig.call('tree', { target: { tab: 't1' }, filter: 'all', depth: 5, maxChars: 1_000 }),
+    );
+    expect(answer['outline']).toContain('out of reach');
+    expect(answer['outline']).not.toContain('In frame');
+    expect(
+      door.protocol.sent.some(
+        (call) =>
+          call.method === 'Accessibility.getFullAXTree' && call.params['frameId'] === 'child',
+      ),
+    ).toBe(false);
   });
 
   it('tree: a reference to press, stale once the document moves; too large answers failed with invalid', async () => {

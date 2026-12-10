@@ -54,7 +54,14 @@ import type {
 import { setFormValue } from './form-value';
 import { viewAt } from './hit';
 import { type Held, inside, pointerInputs, sendAll, wheelInputs } from './input';
-import { type AxNode, buildOutline, type OutlineSource, quoted, readAxTree } from './outline';
+import {
+  type AxNode,
+  buildOutline,
+  type OutlineFrame,
+  type OutlineSource,
+  quoted,
+  readAxTree,
+} from './outline';
 import { pageTextScript, readPageText } from './page-text';
 import { fitSize } from './picture';
 import { nodeAt, pointOf, type RefEntry, type RefTable, reveal } from './refs';
@@ -397,9 +404,8 @@ export function callProtocol<M extends PageMethod>(
 }
 
 /**
- * A limiter keyed by target: at most `perSecond` within any 1,000 ms, the rule of `capture.ts`'s
- * `createCaptureLimiter`. Kept here because this service assembles its captures itself, and its specs replace
- * `capture.ts` whole.
+ * A limiter keyed by target: at most `perSecond` within any 1,000 ms. The one limiter of the captures, kept here
+ * because this service assembles its captures itself.
  */
 export function createRateLimit(now: () => number, perSecond: number): (key: string) => boolean {
   const times = new Map<string, number[]>();
@@ -1212,7 +1218,13 @@ const capture: Operation<CaptureArgs> = async (w, ctx, args) => {
   let width = picture.width;
   if (args.region) {
     const region: Rect = args.region;
-    const cropped = cropPicture(picture, region);
+    // A region lies wholly inside the picture (its DIP), or the scale it answers would not be the picture's.
+    const inside =
+      region.x >= 0 &&
+      region.y >= 0 &&
+      region.x + region.width <= picture.width / picture.scale &&
+      region.y + region.height <= picture.height / picture.scale;
+    const cropped = inside ? cropPicture(picture, region) : null;
     if (cropped === null) {
       return failure('out-of-reach');
     }
@@ -1532,16 +1544,31 @@ export function childFrames(value: unknown): {
   return { main: main !== null && main.length <= 128 ? main : null, children };
 }
 
-/** A page's nodes, frame by frame (AM-11): `too-large` past `treeNodes` in all. */
+/** A page's nodes, read frame by frame (AM-11): the main frame's, and each child frame's under its owner. */
+interface PageNodes {
+  readonly nodes: readonly AxNode[];
+  readonly frames: readonly OutlineFrame[];
+}
+
+/** The `backendNodeId` of `DOM.getFrameOwner`'s answer, or `null`. */
+function frameOwner(value: unknown): number | null {
+  const id = record(value)?.['backendNodeId'];
+  return typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/**
+ * A page's nodes, frame by frame (AM-11): `too-large` past `treeNodes` in all. A child frame whose owner cannot be
+ * read is left out, so the `Iframe` that holds it prints out of reach.
+ */
 async function pageNodes(
   w: World,
   ctx: CallContext,
   tab: TabEntry,
-): Promise<readonly AxNode[] | 'too-large' | Code> {
+): Promise<PageNodes | 'too-large' | Code> {
   const ms = (): number => remaining(ctx, w.timers);
   const protocol = callProtocol(tab.door.protocol, ctx.signal);
   try {
-    const frames = childFrames(await protocol.send('Page.getFrameTree', {}, ms()));
+    const children = childFrames(await protocol.send('Page.getFrameTree', {}, ms()));
     const main = readAxTree(
       await protocol.send('Accessibility.getFullAXTree', {}, ms()),
       AUTOMATION_LIMITS.treeNodes,
@@ -1552,26 +1579,41 @@ async function pageNodes(
     if (main === 'too-large') {
       return 'too-large';
     }
-    const nodes: AxNode[] = [...main];
-    for (const frameId of frames.children) {
-      // The owner of each frame is read as AM-11 says; the outline's stub takes no owners yet (report).
-      await protocol.send('DOM.getFrameOwner', { frameId }, ms()).catch(() => null);
+    let count = main.length;
+    const frames: OutlineFrame[] = [];
+    for (const frameId of children.children) {
+      const owner = frameOwner(
+        await protocol.send('DOM.getFrameOwner', { frameId }, ms()).catch(() => null),
+      );
+      if (owner === null) {
+        continue;
+      }
       const read = readAxTree(
         await protocol.send('Accessibility.getFullAXTree', { frameId }, ms()),
-        AUTOMATION_LIMITS.treeNodes - nodes.length,
+        AUTOMATION_LIMITS.treeNodes - count,
       );
       if (read === 'too-large') {
         return 'too-large';
       }
-      for (const node of read ?? []) {
-        nodes.push(node.frameId === null ? { ...node, frameId } : node);
+      if (read === null) {
+        continue;
       }
+      count += read.length;
+      frames.push({
+        owner,
+        nodes: read.map((node) => (node.frameId === null ? { ...node, frameId } : node)),
+      });
     }
-    return nodes;
+    return { nodes: main, frames };
   } catch {
     const result = failed(tab);
     return result.ok ? 'gone' : result.code;
   }
+}
+
+/** Every node of a page's read, its frames' too. */
+function allNodes(read: PageNodes): readonly AxNode[] {
+  return [...read.nodes, ...read.frames.flatMap((frame) => frame.nodes)];
 }
 
 function noteNames(names: Map<number, string>, nodes: readonly AxNode[]): void {
@@ -1610,9 +1652,9 @@ const tree: Operation<TreeArgs> = async (w, ctx, args) => {
     if (typeof nodes === 'string') {
       return failure(nodes);
     }
-    noteNames(tab.names, nodes);
+    noteNames(tab.names, allNodes(nodes));
     const made = buildOutline(
-      { page: { view: 'page', nodes, header: pageHeader(tab) } },
+      { page: { view: 'page', nodes: nodes.nodes, frames: nodes.frames, header: pageHeader(tab) } },
       tab.refs,
       from === undefined ? options : { ...options, from },
     );
@@ -1667,12 +1709,17 @@ const tree: Operation<TreeArgs> = async (w, ctx, args) => {
         return failure('invalid', 'failed');
       }
       if (typeof nodes !== 'string') {
-        page = { view: 'page', nodes, header: pageHeader(tab) };
+        page = { view: 'page', nodes: nodes.nodes, frames: nodes.frames, header: pageHeader(tab) };
         ctx.reads.push({ tabId: tab.door.tabId, origin });
       }
     }
   }
-  noteNames(win.names, page === undefined ? uiNodes : [...uiNodes, ...page.nodes]);
+  noteNames(
+    win.names,
+    page === undefined
+      ? uiNodes
+      : [...uiNodes, ...page.nodes, ...(page.frames ?? []).flatMap((frame) => frame.nodes)],
+  );
   const made = buildOutline(
     page === undefined ? { ui } : { ui, page },
     win.refs,

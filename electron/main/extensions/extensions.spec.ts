@@ -178,7 +178,6 @@ function setUp(
     },
     ended,
     timers: clock.timers,
-    now: clock.timers.now,
   };
   const service = createExtensions(deps);
   const item = (id: string): ExtensionItem => {

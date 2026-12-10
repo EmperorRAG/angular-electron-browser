@@ -69,11 +69,6 @@ export interface ExtensionsDeps {
   ended(id: string): void;
   /** The hosts' watches read their clock here too (`timers.now`). */
   readonly timers: Timers;
-  /**
-   * Read nowhere: the watches take their clock from `timers`. Kept only until `app/services.ts` stops passing it;
-   * drop it there, here and in the spec's set-up in one change.
-   */
-  readonly now: () => number;
 }
 
 /** What only `app/services.ts` uses: the action API's two needs. */

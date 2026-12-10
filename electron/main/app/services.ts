@@ -618,7 +618,6 @@ export function createServices(deps: ServicesDeps): Services {
       endpoint.ended(id);
     },
     timers: GLOBAL_TIMERS,
-    now: GLOBAL_TIMERS.now,
   });
   // What extensions control: one service for every normal window, which hands it its doors.
   const automation = createAutomation({
