@@ -157,6 +157,36 @@ describe('extensionsRows', () => {
       expect(section.handOver).toBe(false);
     });
 
+    it('draws no box for a view with no lines and no buttons, and keeps its badge', () => {
+      // Main publishes this view for an extension whose host has set none: Claude's, until a program connects.
+      const empty: ActionView = { lines: [], buttons: [], badge: null };
+      const claudeOn = only(
+        rowsOf({ items: [claude({ action: { title: 'Claude', icon: 'neurology', view: empty } })] })
+          .sections,
+      );
+      expect(claudeOn).toMatchObject({ view: null, badge: null, handOver: true });
+      const badged = only(
+        rowsOf({
+          items: [notes({ action: { title: 'N', icon: 'star', view: { ...empty, badge: '3' } } })],
+        }).sections,
+      );
+      expect(badged).toMatchObject({ view: null, badge: '3' });
+      const linesOnly = { lines: VIEW.lines, buttons: [], badge: null };
+      expect(
+        only(
+          rowsOf({ items: [notes({ action: { title: 'N', icon: 'star', view: linesOnly } })] })
+            .sections,
+        ).view,
+      ).toEqual(linesOnly);
+      const buttonsOnly = { lines: [], buttons: VIEW.buttons, badge: null };
+      expect(
+        only(
+          rowsOf({ items: [notes({ action: { title: 'N', icon: 'star', view: buttonsOnly } })] })
+            .sections,
+        ).view,
+      ).toEqual(buttonsOnly);
+    });
+
     it('holds the badge to four characters, and an empty one is none', () => {
       const long = { ...VIEW, badge: '12345' };
       expect(

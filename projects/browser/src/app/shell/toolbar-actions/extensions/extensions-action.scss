@@ -57,6 +57,18 @@
   margin: 0;
   overflow-wrap: anywhere;
   font: var(--mat-sys-title-small);
+
+  // Focus lands here only when a button of the section went away under it (`ListFocus`): the same ring as every
+  // other part of Oriel, which a keyboard user sees and a pointer user, who did not ask for it, does not.
+  &:focus {
+    outline: none;
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--mat-sys-primary);
+    outline-offset: 2px;
+    border-radius: var(--mat-sys-corner-extra-small, 4px);
+  }
 }
 
 // The extension's badge, as text in a chip of Oriel's.

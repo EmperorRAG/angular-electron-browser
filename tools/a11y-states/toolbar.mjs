@@ -788,6 +788,26 @@ export const STATES = [
     proof: `${EXTENSIONS_POPUP} >> role=button[name="Let Claude use this tab"]`,
   },
   {
+    // Claude as main publishes it between turning on and the first program: its view has no lines and no
+    // buttons, and the popup draws no box for it.
+    name: 'extensions: popup, Claude on before a program connects',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      extensionsPopup(page, mock, [
+        {
+          ...CLAUDE_ITEM,
+          action: {
+            title: 'Claude',
+            icon: 'neurology',
+            view: { lines: [], buttons: [], badge: null },
+          },
+        },
+      ]),
+    proof:
+      `${EXTENSIONS_POPUP} >> section[data-ori-entry="claude"]:not(:has(.extensions__view))` +
+      ' >> role=button[name="Let Claude use this tab"]',
+  },
+  {
     name: 'extensions: popup, Claude using two tabs and the window',
     skip: OVER_WEB_PAGE,
     steps: async (page, mock) =>
@@ -845,6 +865,6 @@ export const STATES = [
       });
       await action(page, 'Oriel menu').click();
     },
-    proof: `role=menu[name="Oriel menu"] >> role=menuitem[name="Stop extensions' control"]`,
+    proof: `role=menu[name="Oriel menu"] >> role=menuitem[name="Stop extensions’ control"]`,
   },
 ];

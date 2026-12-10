@@ -1,6 +1,6 @@
 import type { ControlHolder, ControlState, ExtensionItem } from '@oriel/contract';
 import { NO_CONTROL, NO_EXTENSIONS } from '@oriel/contract';
-import { createMockBridge, type MockBridge } from './mock-bridge';
+import { createMockBridge, MOCK_CLAUDE, type MockBridge } from './mock-bridge';
 
 const CLAUDE: ControlHolder = { extensionId: 'claude', name: 'Claude' };
 const HELPER: ControlHolder = { extensionId: 'helper', name: 'Helper' };
@@ -56,6 +56,35 @@ describe('the mock’s control of extensions', () => {
     });
     await bridge.invoke('command:run', { id: 'control.stop' });
     expect(control(bridge)).toEqual({ window: null, tabs: {}, stopped: [CLAUDE, HELPER] });
+  });
+
+  it('stops, with no one named, every extension turned on that holds automation, though it holds nothing', async () => {
+    // As main's `everyExtension`: Claude on and holding nothing is stopped too; one turned off, and one on
+    // without `automation`, are not.
+    const NOTES = {
+      ...MOCK_CLAUDE,
+      id: 'notes',
+      name: 'Notes',
+      enabled: true,
+      permissions: ['interface'],
+    } as const satisfies ExtensionItem;
+    const OFF = { ...MOCK_CLAUDE, id: 'off', name: 'Off' } as const satisfies ExtensionItem;
+    for (const stop of [
+      (bridge: MockBridge) => bridge.invoke('control:stop', undefined),
+      (bridge: MockBridge) => bridge.invoke('command:run', { id: 'control.stop' }),
+    ]) {
+      const bridge = createMockBridge({
+        slices: {
+          extensions: {
+            ...NO_EXTENSIONS,
+            items: [{ ...MOCK_CLAUDE, enabled: true, status: { kind: 'idle' } }, NOTES, OFF],
+          },
+        },
+      });
+      withControl(bridge, { tabs: { 'mock-1': { holder: HELPER, how: 'opened', acting: false } } });
+      await stop(bridge);
+      expect(control(bridge)).toEqual({ window: null, tabs: {}, stopped: [HELPER, CLAUDE] });
+    }
   });
 
   it('takes a handed tab back', async () => {

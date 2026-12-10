@@ -25,6 +25,7 @@ import {
   type Events,
   type ExtensionAnswer,
   type ExtensionItem,
+  type ExtensionStatus,
   type ExtensionsState,
   HISTORY_INDEX_SIZE,
   type HistoryEntry,
@@ -794,6 +795,9 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
   /** How the person answers the main process's questions about extensions (`answerGrant`). */
   let grantAnswer: ExtensionAnswer = 'done';
 
+  /** What each extension's host came to when it was turned off, kept for when it is turned on again. */
+  const keptStatus = new Map<string, ExtensionStatus>();
+
   /**
    * Refuses a request to change an extension where the main process refuses it: in a private window, which
    * extensions never see, and in a window an extension controls, where only the person may change them.
@@ -916,6 +920,15 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     }
     for (const { holder } of Object.values(control.tabs)) {
       holders.set(holder.extensionId, holder);
+    }
+    if (extensionId === undefined) {
+      // As main's `everyExtension`: each that holds `automation` (every one turned on that asks for it) is
+      // stopped too, though it holds nothing here and has not called, so that none goes on at its next call.
+      for (const item of slices.extensions.items) {
+        if (item.enabled && item.permissions.includes('automation') && !holders.has(item.id)) {
+          holders.set(item.id, { extensionId: item.id, name: item.name });
+        }
+      }
     }
     const stopping =
       extensionId === undefined
@@ -1452,6 +1465,10 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         return 'done';
       }
       if (!on) {
+        // As main's watch: a stopped or broken host stays so through off and on, until "Start again".
+        if (item.status.kind === 'stopped' || item.status.kind === 'broken') {
+          keptStatus.set(id, item.status);
+        }
         patchExtension(id, {
           enabled: false,
           status: { kind: 'off' },
@@ -1460,7 +1477,8 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         return 'done';
       }
       if (grantAnswer === 'done') {
-        patchExtension(id, { enabled: true, status: { kind: 'idle' } });
+        patchExtension(id, { enabled: true, status: keptStatus.get(id) ?? { kind: 'idle' } });
+        keptStatus.delete(id);
       }
       return grantAnswer;
     },
