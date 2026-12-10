@@ -10,6 +10,8 @@ import type {
   OriSecurityState,
   OriTabData,
 } from '../projects/oriel-ui/src/lib/models';
+import type { ControlState } from './control';
+import type { ExtensionsState } from './extensions';
 import type { InternalPage } from './internal-pages';
 import type { TabPictures } from './pictures';
 import type { Settings } from './settings';
@@ -146,6 +148,8 @@ export interface WindowState {
    * page view is hidden while the UI is raised and the UI paints the still that `layout:overlay` returns.
    */
   readonly backdrop: 'transparent' | 'snapshot';
+  /** What extensions control of this window: its tabs, its own interface, and who was stopped. */
+  readonly control: ControlState;
 }
 
 export interface BookmarksState {
@@ -381,6 +385,7 @@ export interface Slices {
   readonly sitePermissions: SitePermissionsState;
   readonly ai: AiState;
   readonly languages: LanguagesState;
+  readonly extensions: ExtensionsState;
 }
 
 export type SliceName = keyof Slices;
@@ -396,6 +401,7 @@ export const SLICE_NAMES = [
   'sitePermissions',
   'ai',
   'languages',
+  'extensions',
 ] as const satisfies readonly SliceName[];
 
 export const SLICE_NAMES_ARE_COMPLETE: Exclude<

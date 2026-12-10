@@ -35,6 +35,7 @@ export const PAGES = [
   'ori-downloads-page',
   'ori-settings-page',
   'ori-licences-page',
+  'ori-extensions-page',
 ];
 const SCRIPT_FILE = /\.m?js$/;
 

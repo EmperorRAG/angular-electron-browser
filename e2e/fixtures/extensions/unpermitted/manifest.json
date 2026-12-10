@@ -1,0 +1,13 @@
+{
+  "oriel": 1,
+  "id": "unpermitted",
+  "name": "Unpermitted",
+  "version": "1.0.0",
+  "author": "The end-to-end tests",
+  "description": "A test extension: it calls what it was not granted.",
+  "permissions": [],
+  "background": "background.js",
+  "files": ["background.js"],
+  "action": { "title": "Unpermitted", "icon": "extension" },
+  "commands": [{ "id": "try", "title": "Try" }]
+}

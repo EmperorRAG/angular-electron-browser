@@ -40,13 +40,17 @@ const PAGES: Partial<Record<CommandId, InternalPage>> = {
   'open.downloads': 'downloads',
   'open.bookmarks': 'bookmarks',
   'open.settings': 'settings',
+  'open.extensions': 'extensions',
 };
 
 /** Builds the application menu and keeps its tick marks true. Returns what stops the upkeep. */
 export function installAppMenu(deps: AppMenuDeps): () => void {
   const { windows, settings } = deps;
 
-  /** macOS keeps the menu bar when the last window has closed: these commands open one. */
+  /**
+   * macOS keeps the menu bar when the last window has closed: these commands open one. Any other command does
+   * nothing then, `control.stop` included: with no window, no extension controls one.
+   */
   function runWithoutWindow(id: CommandId): void {
     const page = PAGES[id];
     if (page) {
@@ -61,6 +65,8 @@ export function installAppMenu(deps: AppMenuDeps): () => void {
   function run(id: CommandId, focused: BaseWindow | undefined, event: KeyboardEvent): void {
     if (id === 'app.quit') {
       // Whatever has the keyboard, and with no window at all: nothing stands between a person and the way out.
+      // The application menu is the person's alone: automation sends input to web contents only, and a key it
+      // sends never fires an accelerator of this menu (spike S1).
       deps.quit();
       return;
     }
@@ -79,8 +85,9 @@ export function installAppMenu(deps: AppMenuDeps): () => void {
       runWithoutWindow(id);
       return;
     }
-    if (event.triggeredByAccelerator && window.isModal()) {
-      return; // a menu or a dialog of the window UI has the keyboard
+    // A menu or a dialog of the window UI has the keyboard: its shortcuts wait. Stopping extensions never does.
+    if (event.triggeredByAccelerator && window.isModal() && id !== 'control.stop') {
+      return;
     }
     if (window.base.isMinimized()) {
       window.base.restore();

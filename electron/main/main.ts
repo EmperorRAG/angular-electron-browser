@@ -8,9 +8,14 @@ import { mkdirSync, watch } from 'node:fs';
 import path from 'node:path';
 import { type AiModelState, type AiState, ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
 import { createQuitHold } from './app/quit-hold';
-import { createServices, shippedModels } from './app/services';
+import { BUILT_IN_FILES, builtInExtensions, createServices, shippedModels } from './app/services';
 import { installAppMenu } from './commands/app-menu';
 import { createCommandRunner } from './commands/run-command';
+import { isAutomationUrl } from './automation/tab-door';
+import { readBuiltInFiles } from './extensions/built-ins';
+import { SMOKE_EXTENSION, smokeExtension } from './extensions/extension-smoke';
+import { extensionRun, hostStartOf } from './extensions/extensions';
+import { openExtensionHost } from './extensions/host-view';
 import { GLOBAL_TIMERS } from './ipc/throttle';
 import { ICONS_FOLDER, isPackaged, UI_ROOT } from './paths';
 import { openStorage } from './persistence/storage';
@@ -30,7 +35,8 @@ import {
   type TranslationSmoke,
 } from './translation/translation-smoke';
 import { appIcons } from './windows/app-icon';
-import { createWindowManager, type WindowManager } from './windows/window-manager';
+import type { OrielWindow } from './windows/window';
+import { controlOf, createWindowManager, type WindowManager } from './windows/window-manager';
 
 const platform: OrielPlatform =
   process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux';
@@ -44,9 +50,15 @@ const platform: OrielPlatform =
  * the engine reads from where the package keeps it. After that, the translation engine starts once in a view
  * of its own from the files inside the archive, and main reads the page script there; then, once the engine's
  * view has ended, the picture reader starts once in a view of its own from there, on ONNX Runtime's binary and
- * its self-test (`translation/translation-smoke.ts`).
+ * its self-test (`translation/translation-smoke.ts`). Last, the built-in extension `claude`'s host starts once in
+ * a view of its own from its files inside the archive, to its `ready` (`extensions/extension-smoke.ts`).
  */
 const smoke = process.env['ORIEL_SMOKE'] === '1';
+/**
+ * The three variables only an unpackaged Oriel takes, read once: a seeded run (`ORIEL_AUTOMATION_SEED`), windows
+ * that open behind at the start (`ORIEL_START_BEHIND`) and the tests' built-ins (`ORIEL_EXTENSION_FIXTURES`).
+ */
+const run = extensionRun(isPackaged(app.isPackaged), process.env);
 /**
  * The whole smoke start's limit: three minutes. Its parts run one after another, and on a slow runner the AI
  * part and the licences alone have taken half a minute; then translation may take its own limit of half a
@@ -76,9 +88,11 @@ for (const [name, variable] of [
   }
 }
 
-// Nobody drives a packaged browser from outside. Chromium's own debugging switches would hand any program that
-// can start Oriel its pages, cookies and all, and no fuse covers them (the fuses cover Node's `--inspect`), so
-// they are dropped before Chromium reads them. Unpackaged, the end-to-end tests start the app with them.
+// A packaged Oriel takes no debugging switch. Chromium's own would hand any program that can start Oriel its
+// pages, cookies and all, and no fuse covers them (the fuses cover Node's `--inspect`), so they are dropped before
+// Chromium reads them. What drives a packaged Oriel is an extension the person turned on, through the named
+// operations of the automation service, and a program on this computer only through the endpoint, for such an
+// extension and after the person's yes. Unpackaged, the end-to-end tests start the app with the switches.
 if (isPackaged(app.isPackaged)) {
   for (const name of [
     'remote-debugging-port',
@@ -105,6 +119,11 @@ function reloadUiWhenRebuilt(windows: WindowManager): void {
       }
     }, 250);
   });
+}
+
+/** The normal window the person used last: what automation and the endpoint reach. Never a private one. */
+function lastNormal(windows: WindowManager): OrielWindow | undefined {
+  return windows.all().findLast((window) => !window.profile.private && !window.base.isDestroyed());
 }
 
 /** The model in use and where it stands, once nothing is hashing its file any more. `null`: there is none. */
@@ -236,6 +255,9 @@ async function start(): Promise<void> {
     app.dock?.setIcon(icon.image);
   }
 
+  // The built-in extensions, each held to the index the build wrote, before anything can ask for one.
+  const builtIns = await builtInExtensions(run);
+
   // The services, the saved session and the windows need each other: the windows are made first, and look the
   // others up late.
   const windows: WindowManager = createWindowManager({
@@ -245,6 +267,10 @@ async function start(): Promise<void> {
     session: () => session,
     workAreas: () => screen.getAllDisplays().map((display) => display.workArea),
     runCommand: (id, window, from) => runCommand(id, window, from),
+    // The automation service, as every window reads it: one source for the gate, Stop and what each window shows.
+    control: () => controlOf(services.automation, run.seeded),
+    // `ORIEL_START_BEHIND`, read only by an unpackaged Oriel (`extensionRun`): no window takes the keyboard.
+    startBehind: run.behind,
     onUiReady() {
       if (smoke) {
         console.log('oriel:smoke:ok');
@@ -276,6 +302,19 @@ async function start(): Promise<void> {
             }),
           )
           .then(say)
+          .then(() => {
+            // From the files inside the archive alone: a packaged run reads no tests' folder.
+            const claude = builtIns.find(({ manifest }) => manifest.id === SMOKE_EXTENSION) ?? null;
+            return smokeExtension({
+              start: claude === null ? null : hostStartOf(claude.manifest, []),
+              files: () =>
+                claude === null ? Promise.resolve(null) : readBuiltInFiles(BUILT_IN_FILES, claude),
+              open: (files) => openExtensionHost(SMOKE_EXTENSION, files),
+              now: GLOBAL_TIMERS.now,
+              timers: GLOBAL_TIMERS,
+            });
+          })
+          .then(say)
           .then(() => app.quit());
       }
     },
@@ -285,6 +324,42 @@ async function start(): Promise<void> {
     storage,
     ownerOf: (contents) => windows.ownerOf(contents),
     notify: (notice, isPrivate) => windows.notify(notice, isPrivate),
+    extensions: { run, builtIns },
+    platform,
+    windows: {
+      openTab(windowId, url, background) {
+        // `http:` and `https:` alone; the tab controller then holds the address to the one address policy.
+        const window = windowId === null ? lastNormal(windows) : windows.byId(windowId);
+        if (!isAutomationUrl(url) || !window || window.profile.private) {
+          return null;
+        }
+        return window.tabs.open(url, {
+          background,
+          afterId: window.tabs.activeId() ?? undefined,
+        });
+      },
+      openEmpty(windowId, background) {
+        // The tab controller's own new tab, as the person's new-tab command opens it: never an address of the caller's.
+        const window = windowId === null ? lastNormal(windows) : windows.byId(windowId);
+        if (!window || window.profile.private) {
+          return null;
+        }
+        return window.tabs.open(undefined, {
+          background,
+          afterId: window.tabs.activeId() ?? undefined,
+        });
+      },
+      lastWindow() {
+        const window = lastNormal(windows);
+        return window ? String(window.base.id) : null;
+      },
+      ask: (question, signal) =>
+        lastNormal(windows)?.ask(question, signal) ?? Promise.resolve(null),
+      windowIdOf(contents) {
+        const window = windows.windowOf(contents);
+        return window && !window.base.isDestroyed() ? String(window.base.id) : undefined;
+      },
+    },
   });
   // What the last run left is read here, before this run has a window to write about.
   const session: SessionKeeper = createSessionKeeper({
@@ -317,11 +392,12 @@ async function start(): Promise<void> {
   });
 
   // "Continue where you left off": each window of the last run, where it was, with its tabs. The one used last
-  // is the last of them, and the only one that takes the keyboard.
+  // is the last of them, and the only one that takes the keyboard. In a run that starts behind
+  // (`ORIEL_START_BEHIND`), none of the windows it opens at its start takes the keyboard.
   const left = session.saved?.windows ?? [];
   for (const [at, { tabs, ...place }] of left.entries()) {
     try {
-      windows.open({ place, tabs, behind: at < left.length - 1 });
+      windows.open({ place, tabs, behind: run.behind || at < left.length - 1 });
     } catch (error) {
       // One window that cannot be made keeps neither the others nor the browser from opening.
       console.error('Oriel: a window of the last session could not be opened.', error);
@@ -329,7 +405,7 @@ async function start(): Promise<void> {
   }
   if (!windows.all().length) {
     // One window, where the last one was.
-    windows.open();
+    windows.open(run.behind ? { behind: true } : undefined);
   }
   app.on('activate', () => {
     if (!windows.all().length) {
@@ -350,10 +426,11 @@ async function start(): Promise<void> {
 
   // Quitting waits for whatever is still to be written, however often it is asked for meanwhile.
   const holdsQuit = createQuitHold({
-    save: () => {
+    save: async () => {
       // The windows are still open: as they are now is how the next run finds them.
       session.quitting();
-      return storage.flush();
+      // Meanwhile programs at the endpoint hear `quitting`, and its socket, folder and document go.
+      await Promise.all([storage.flush(), services.endpoint.close().catch(() => undefined)]);
     },
     quit,
     failed: (error) => console.error('Oriel: the last changes were not saved.', error),

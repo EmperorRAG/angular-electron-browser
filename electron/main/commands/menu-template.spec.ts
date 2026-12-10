@@ -149,6 +149,61 @@ describe('menuGroups', () => {
     },
   );
 
+  it.each(PLATFORMS)('lists Extensions in View, right after Downloads, on %s', (platform) => {
+    const view = menuGroups(platform, STATE).find((group) => group.label === 'View');
+    const shown = (view?.entries ?? []).flatMap((entry) =>
+      entry.kind === 'command' && !entry.hidden ? [entry.id] : [],
+    );
+    const at = shown.indexOf('open.downloads');
+    expect(shown.slice(at, at + 2)).toEqual(['open.downloads', 'open.extensions']);
+    const item = view?.entries.find(
+      (entry): entry is CommandEntry => entry.kind === 'command' && entry.id === 'open.extensions',
+    );
+    expect(item).toEqual({
+      kind: 'command',
+      id: 'open.extensions',
+      label: 'Extensions',
+      accelerator: null,
+    });
+  });
+
+  it('shows Stop in the app’s own menu on macOS, after the settings, where no extension reaches', () => {
+    const groups = menuGroups('mac', STATE);
+    const own = groups[0]?.entries ?? [];
+    const ids = own.flatMap((entry) => (entry.kind === 'command' ? [entry.id] : []));
+    expect(ids.indexOf('control.stop')).toBeGreaterThan(ids.indexOf('open.settings'));
+    expect(own.find((e) => e.kind === 'command' && e.id === 'control.stop')).toEqual({
+      kind: 'command',
+      id: 'control.stop',
+      label: 'Stop extensions’ control',
+      accelerator: 'Shift+Escape',
+    });
+    // Nowhere else on macOS.
+    const elsewhere = groups
+      .slice(1)
+      .flatMap((group) => group.entries)
+      .filter((e) => e.kind === 'command' && e.id === 'control.stop');
+    expect(elsewhere).toEqual([]);
+  });
+
+  it('keeps Stop as an unseen item at the end of View on Windows and Linux, for its key', () => {
+    for (const platform of ['windows', 'linux'] as const) {
+      const groups = menuGroups(platform, STATE);
+      const view = groups.find((group) => group.label === 'View');
+      expect(view?.entries.at(-1)).toEqual({
+        kind: 'command',
+        id: 'control.stop',
+        label: 'Stop extensions’ control',
+        accelerator: 'Shift+Escape',
+        hidden: true,
+      });
+      const all = groups
+        .flatMap((group) => group.entries)
+        .filter((e) => e.kind === 'command' && e.id === 'control.stop');
+      expect(all).toHaveLength(1);
+    }
+  });
+
   it('ticks the bookmarks bar item while the bar is shown', () => {
     const item = (shown: boolean): CommandEntry | undefined =>
       menuGroups('mac', { appName: 'Oriel', bookmarksBarShown: shown })

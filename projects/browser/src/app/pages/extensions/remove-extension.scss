@@ -1,0 +1,26 @@
+// The button, and under it why the last press removed nothing.
+:host {
+  display: block;
+}
+
+// A live region stays in the page while it says nothing, so it takes no room then instead of going away.
+.remove__failed {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 0;
+  font: var(--mat-sys-body-medium);
+  color: var(--mat-sys-error);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+
+  &:not(:empty) {
+    margin-block-start: 8px;
+  }
+
+  mat-icon {
+    flex: none;
+    width: 20px;
+    height: 20px;
+  }
+}

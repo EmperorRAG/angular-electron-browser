@@ -3,7 +3,7 @@ import type { OriPermissionKind, PermissionSetting, SitePermissionsState } from 
 import type { JsonFile, Permissions, PromptQueue, TabOwner } from '../services';
 import { createStore } from '../store';
 import { permissionOrigin } from './origin';
-import { isTrustworthyOrigin, planCheck, planRequest } from './policy';
+import { isTrustworthyOrigin, planCheck, planRequest, refusedUnderControl } from './policy';
 import {
   keepsAnswersFor,
   NO_SITE_PERMISSIONS,
@@ -19,6 +19,18 @@ export interface PermissionsDeps {
   readonly file: JsonFile | null;
   /** A private profile: it remembers no answer, reads and writes no file, and its prompts do not offer to. */
   readonly private: boolean;
+  /**
+   * Whether an extension holds this tab, or controls the window that shows it (`Automation.controlled`). In such a
+   * tab a kept `allow` is not used: the request asks the person again, and that answer is not kept; a check
+   * answers no. The whole screen and the pointer lock are refused there, asked or checked. Absent: no tab is
+   * under control.
+   */
+  readonly controlled?: (tabId: string) => boolean;
+  /**
+   * Told when a page under control was refused the whole screen by its request (`Automation.pageFullscreen`, which
+   * puts it on the tab's refused list). A throw in it changes nothing: the request stays refused.
+   */
+  readonly screenRefused?: (tabId: string) => void;
 }
 
 type Owner = (contents: WebContents) => TabOwner | undefined;
@@ -64,8 +76,23 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
   const store = createStore<SitePermissionsState>(
     file ? readSitePermissions(file.read()) : NO_SITE_PERMISSIONS,
   );
-  /** The questions that are open, by tab, origin and kind. Asking the same thing again waits for the same answer. */
+  /**
+   * The questions that are open, by tab, origin, kind and whether the answer may be kept. Asking the same thing
+   * again waits for the same answer; a question asked under control is never shared with one that offers to keep.
+   */
   const open = new Map<string, Promise<PermissionSetting | null>>();
+
+  /**
+   * Whether an extension holds the tab, or controls the window that shows it. A question that cannot be answered
+   * counts as yes: then nothing kept is used and nothing is kept, which is the careful side.
+   */
+  function held(tabId: string): boolean {
+    try {
+      return deps.controlled?.(tabId) === true;
+    } catch {
+      return true;
+    }
+  }
 
   function replace(next: SitePermissionsState): void {
     if (next !== store.get()) {
@@ -76,20 +103,22 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
 
   /**
    * Asks the person about one kind, and keeps the answer when they ask for that. The question offers that only
-   * where an answer can be kept: not in a private profile, and not for a page opened from a file, which is
-   * asked each time. `null`: the question was cancelled, which is a no that nobody keeps.
+   * where an answer can be kept: not in a private profile, not for a page opened from a file, which is asked
+   * each time, and not in a tab under control (`mayKeep` false), whose answers are for that one request.
+   * `null`: the question was cancelled, which is a no that nobody keeps.
    */
   function ask(
     tabId: string,
     origin: string,
     permission: OriPermissionKind,
+    mayKeep: boolean,
   ): Promise<PermissionSetting | null> {
-    const key = JSON.stringify([tabId, origin, permission]);
+    const keeps = remembers && keepsAnswersFor(origin) && mayKeep;
+    const key = JSON.stringify([tabId, origin, permission, keeps]);
     const waiting = open.get(key);
     if (waiting) {
       return waiting;
     }
-    const keeps = remembers && keepsAnswersFor(origin);
     const asked = deps.prompts
       .ask<'permission'>({ kind: 'permission', tabId, origin, permission, rememberable: keeps })
       .then((answer) => {
@@ -97,7 +126,8 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
           return null;
         }
         const setting: PermissionSetting = answer.allow ? 'allow' : 'block';
-        if (keeps && answer.remember) {
+        // A tab taken over while the question was open keeps nothing either, whatever the answer says.
+        if (keeps && answer.remember && !held(tabId)) {
           replace(withSetting(store.get(), origin, permission, setting));
         }
         return setting;
@@ -127,18 +157,34 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
       tabUrl: tab?.url,
       frameOrigins: askingOrigins(contents, details),
     });
+    // Under control the whole screen and the pointer lock are refused before anything else is weighed.
+    if (tab && refusedUnderControl(permission) && held(tab.tabId)) {
+      if (permission === 'fullscreen') {
+        try {
+          deps.screenRefused?.(tab.tabId);
+        } catch {
+          // Only the report is lost; the page is refused all the same.
+        }
+      }
+      return false;
+    }
     if (plan.action !== 'ask' || !tab) {
       return plan.action === 'allow';
     }
     const { origin, kinds } = plan;
+    // In a tab under control a kept yes is not used and no answer is kept. Once under control, the whole
+    // request stays so, even if the tab is given back while a question is open.
+    let controlled = held(tab.tabId);
     // One remembered no settles it before anybody is asked about the rest.
     if (kinds.some((kind) => settingOf(store.get(), origin, kind) === 'block')) {
       return false;
     }
     for (const kind of kinds) {
+      // Asked again before each question: the tab may have been taken over while an earlier one was open.
+      controlled ||= held(tab.tabId);
       // Looked up again each time: an answer may have been kept while an earlier question was open.
       const remembered = settingOf(store.get(), origin, kind);
-      if (remembered === 'allow') {
+      if (remembered === 'allow' && !controlled) {
         continue;
       }
       const now = owner(contents);
@@ -146,7 +192,7 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
       if (
         remembered === 'block' ||
         !stillThere ||
-        (await ask(tab.tabId, origin, kind)) !== 'allow'
+        (await ask(tab.tabId, origin, kind, !controlled)) !== 'allow'
       ) {
         return false;
       }
@@ -174,21 +220,27 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
       // A check is answered at once and never asks: yes only for what needs no question, and for a yes the
       // person asked to keep. So a check from a private window, or from a page opened from a file, never
       // passes for what a person decides: no answer is kept for either. Chromium also checks on behalf of no
-      // page at all (a worker, a notification about to show); then the origin is all there is to go by.
+      // page at all (a worker, a notification about to show); then the origin is all there is to go by. A page in
+      // a tab under control gets no yes that was kept: its requests ask the person again.
       session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
         try {
+          const tab = contents ? owner(contents) : undefined;
+          if (tab && refusedUnderControl(permission) && held(tab.tabId)) {
+            return false;
+          }
           const plan = planCheck({
             permission,
             mediaType: details.mediaType,
             requestingOrigin,
             embeddingOrigin: details.embeddingOrigin,
             securityOrigin: details.securityOrigin,
-            tabUrl: contents ? owner(contents)?.url : null,
+            tabUrl: contents ? tab?.url : null,
             frameOrigins: contents ? askingOrigins(contents, details) : [],
           });
           return (
             plan.action === 'allow' ||
             (plan.action === 'remembered' &&
+              !(tab && held(tab.tabId)) &&
               settingOf(store.get(), plan.origin, plan.kind) === 'allow')
           );
         } catch {
@@ -231,7 +283,8 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
       if (permissionOrigin(origin) !== origin || !isTrustworthyOrigin(origin)) {
         return Promise.resolve(null);
       }
-      return ask(tabId, origin, permission);
+      // In a tab under control the question offers nothing to keep, whatever was kept before.
+      return ask(tabId, origin, permission, !held(tabId));
     },
     set({ origin, permission, setting }) {
       if (remembers) {

@@ -27,6 +27,9 @@ import type {
   SitePermissionsState,
 } from '@oriel/contract';
 import type { AddAsk } from './ai/ai';
+import type { Automation } from './automation/automation';
+import type { Endpoint } from './endpoint/endpoint';
+import type { ExtensionsService } from './extensions/types';
 import type { Favicons } from './favicons/favicons';
 import type { Store } from './store';
 import type { Pictures } from './translation/pictures/types';
@@ -50,6 +53,11 @@ export interface Storage {
   readonly folder: string | null;
   /** Writes whatever is still waiting. Resolves once it is on disk. */
   flush(): Promise<void>;
+  /**
+   * Deletes the document called `name` and every file of it (its backup, its temporary and its damaged copy). A
+   * later `file(name).read()` answers undefined.
+   */
+  remove(name: string): Promise<void>;
 }
 
 export interface SettingsStore extends Store<Settings> {
@@ -289,6 +297,12 @@ export interface Services {
   /** The normal profile's site icons. Bookmarks show them in every window, a private one too. */
   readonly favicons: Favicons;
   readonly licences: Licences;
+  /** The extensions, built in and loaded, and their hosts: one for the whole browser. */
+  readonly extensions: ExtensionsService;
+  /** What extensions control of tabs and windows: one for the whole browser. */
+  readonly automation: Automation;
+  /** Where programs on this computer reach the extensions that hold `endpoint`. Closed at quit, before `close`. */
+  readonly endpoint: Pick<Endpoint, 'close'>;
   readonly storage: Storage;
   /** The window UI's own session. */
   readonly uiSession: Session;

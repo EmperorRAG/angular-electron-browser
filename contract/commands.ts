@@ -121,6 +121,14 @@ export const COMMANDS = {
     handler: 'main',
   },
   'open.settings': { label: 'Settings', keys: 'Mod+,', handler: 'main' },
+  'open.extensions': { label: 'Extensions', handler: 'main' },
+  // Reserved, so that no page and no part of the window UI can keep the person from stopping an extension.
+  'control.stop': {
+    label: 'Stop extensions’ control',
+    keys: 'Shift+Escape',
+    reserved: true,
+    handler: 'main',
+  },
   'data.clear': {
     label: 'Clear browsing data',
     keys: 'Mod+Shift+Delete',

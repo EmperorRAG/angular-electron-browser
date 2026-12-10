@@ -17,6 +17,9 @@
 @if (fit().downloads) {
   <ori-downloads-action [(showing)]="downloadsShowing" />
 }
+@if (fit().extensions) {
+  <ori-extensions-action [(showing)]="extensionsShowing" />
+}
 @if (state.window().private) {
   <ori-private-label [compact]="!fit().privateWord" />
 }

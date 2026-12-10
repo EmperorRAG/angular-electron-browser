@@ -23,5 +23,9 @@ export function createMemoryStorage(initial: Readonly<Record<string, unknown>> =
       return file;
     },
     flush: () => Promise.resolve(),
+    remove(name) {
+      values.delete(name);
+      return Promise.resolve();
+    },
   };
 }

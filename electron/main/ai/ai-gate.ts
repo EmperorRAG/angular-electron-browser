@@ -118,6 +118,12 @@ export interface GateDeps<K> {
    * Whatever waits to be checked for the site is to be taken back.
    */
   readonly blocked?: (profile: K, origin: string) => void;
+  /**
+   * An extension holds the tab, or controls the window that shows it (`Automation.controlled`). There a kept allow
+   * for the model is not used: the person is asked, as if nothing were kept. A kept block still refuses. Left out:
+   * no tab is controlled.
+   */
+  readonly controlled?: (tabId: string) => boolean;
 }
 
 export interface AiGate<K> {
@@ -197,6 +203,16 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
    */
   let unanswered = 0;
 
+  /** The site's kept answer for the model, but a kept allow in a tab under an extension's control (A.7). */
+  function kept(
+    permissions: GatePermissions,
+    origin: string,
+    tabId: string,
+  ): PermissionSetting | undefined {
+    const setting = settingOf(permissions.get(), origin, AI_PERMISSION);
+    return setting === 'allow' && deps.controlled?.(tabId) === true ? undefined : setting;
+  }
+
   function keep(document: string, answer: Once<K>): void {
     // Set anew, so that the answer given last is the last to go.
     once.delete(document);
@@ -239,7 +255,7 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
       callerOrigin: origin,
       frameOrigin: page.frameOrigin,
       tabUrl: page.tabUrl,
-      remembered: settingOf(profile.permissions.get(), origin, AI_PERMISSION),
+      remembered: kept(profile.permissions, origin, page.tabId),
       answered: once.get(document)?.setting,
       struck: deps.struck(origin),
     });
@@ -292,8 +308,7 @@ export function createAiGate<K>(deps: GateDeps<K>): AiGate<K> {
       tabUrl: tab.url,
       private: tab.private,
       struck: origin !== null && deps.struck(origin),
-      remembered:
-        origin === null ? undefined : settingOf(profile.permissions.get(), origin, AI_PERMISSION),
+      remembered: origin === null ? undefined : kept(profile.permissions, origin, tab.tabId),
       blockedOnce: origin !== null && blockedOnce(tab.profile, origin),
     });
   }

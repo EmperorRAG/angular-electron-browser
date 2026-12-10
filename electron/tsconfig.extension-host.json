@@ -1,0 +1,15 @@
+/* The extension host's page (oriel://ext-host/host.html, host-page.ts built to host.js) and the files it shares */
+/* with main and the worker. It runs in a browser without Node. Type-check only: tools/electron-build.mjs bundles it. */
+/* The worker's side is checked by tsconfig.extension-runtime.json: lib.dom and lib.webworker cannot be one program. */
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "importHelpers": false,
+    "experimentalDecorators": false,
+    "lib": ["ES2023", "DOM"],
+    "types": []
+  },
+  "include": ["extension-host/**/*.ts"],
+  "exclude": ["**/*.spec.ts", "extension-host/runtime.ts", "extension-host/oriel.d.ts"]
+}

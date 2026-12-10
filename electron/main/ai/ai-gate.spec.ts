@@ -98,6 +98,8 @@ function setup(): {
   /** The sites the gate said were blocked, as `[profile, origin]`, oldest first. */
   readonly blocks: (readonly [Profile, string])[];
   readonly struck: Set<string>;
+  /** The tabs an extension holds, or whose window it controls. */
+  readonly controlled: Set<string>;
   /** The page main finds for a tab's web contents. */
   readonly pages: Map<number, CallingPage<Profile>>;
   readonly contents: Map<Profile, number[]>;
@@ -109,6 +111,7 @@ function setup(): {
   const flags = { enabled: true, ready: true, readyAsked: 0, checking: true, checkModel: true };
   const blocks: (readonly [Profile, string])[] = [];
   const struck = new Set<string>();
+  const controlled = new Set<string>();
   const pages = new Map<number, CallingPage<Profile>>([
     [7, page('normal', 'tab-7')],
     [9, page('private', 'tab-9')],
@@ -135,6 +138,7 @@ function setup(): {
     checking: () => flags.checking,
     checkModel: () => flags.checkModel,
     blocked: (profile, origin) => blocks.push([profile, origin]),
+    controlled: (tabId) => controlled.has(tabId),
   });
   gate.attach({ key: 'normal', permissions: normal });
   gate.attach({ key: 'private', permissions: hidden });
@@ -148,6 +152,7 @@ function setup(): {
     flags,
     blocks,
     struck,
+    controlled,
     pages,
     contents,
     normal,
@@ -276,6 +281,41 @@ describe('the gate', () => {
       [2, false],
       [3, false],
     ]);
+    expect(made.normal.questions).toEqual([]);
+  });
+
+  it('uses no kept yes in a tab under an extension’s control: the person is asked, as if nothing were kept', async () => {
+    const made = setup();
+    made.normal.set(kept(TIDES, 'allow'));
+    made.controlled.add('tab-7');
+    made.ask(1, 'create');
+    expect(made.answers()).toEqual([]);
+    expect(made.normal.questions).toHaveLength(1);
+    expect(made.normal.questions[0]).toMatchObject({ tabId: 'tab-7', origin: TIDES });
+    made.normal.questions[0]?.answer('allow');
+    await settle();
+    expect(made.answers()).toEqual([[1, true]]);
+  });
+
+  it('still refuses a site kept blocked in a tab under an extension’s control, asking nobody', () => {
+    const made = setup();
+    made.normal.set(kept(TIDES, 'block'));
+    made.controlled.add('tab-7');
+    made.ask(1, 'create');
+    made.ask(2, 'availability');
+    expect(made.answers()).toEqual([
+      [1, false],
+      [2, false],
+    ]);
+    expect(made.normal.questions).toEqual([]);
+  });
+
+  it('follows a kept yes in a tab nobody controls, while another tab is controlled', () => {
+    const made = setup();
+    made.normal.set(kept(TIDES, 'allow'));
+    made.controlled.add('tab-8');
+    made.ask(1, 'create');
+    expect(made.answers()).toEqual([[1, true]]);
     expect(made.normal.questions).toEqual([]);
   });
 
@@ -946,6 +986,15 @@ describe('the gate’s word on a check', () => {
     expect(made.gate.mayCheck(tab())).toBeNull();
     made.hidden.set(kept(TIDES, 'allow'));
     expect(made.gate.mayCheck(tab({ profile: 'private', private: false }))).toBe(TIDES);
+  });
+
+  it('refuses a site kept blocked in a tab under an extension’s control too', () => {
+    const made = setup();
+    made.normal.set(kept(TIDES, 'block'));
+    made.controlled.add('tab-7');
+    expect(made.gate.mayCheck(tab())).toBeNull();
+    made.normal.set(kept(TIDES, 'allow'));
+    expect(made.gate.mayCheck(tab())).toBe(TIDES);
   });
 
   it('refuses a site the person blocked once in this run, in that profile alone', async () => {

@@ -34,6 +34,16 @@ export const FILE_ORIGIN = 'file://';
 // A page on this computer is as safe from the network as one that came over `https:`.
 const LOCAL_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+// What a page in a tab under an extension's control never gets (the plan: "take the whole screen"): an agent's
+// press gives the page a user gesture, and the screen or the person's pointer is not the agent's to take. Refused
+// before Electron begins to take the window into full screen, not given back afterwards.
+const REFUSED_UNDER_CONTROL: ReadonlySet<string> = new Set(['fullscreen', 'pointerLock']);
+
+/** Whether a page under an extension's control is refused this permission, whatever it would get otherwise. */
+export function refusedUnderControl(permission: string): boolean {
+  return REFUSED_UNDER_CONTROL.has(permission);
+}
+
 /**
  * What to do with a permission a page asks for. Everything Oriel has no prompt for is refused, new Chromium
  * permissions included: screen capture, HID, serial, USB, MIDI, idle detection, storage access and the rest.

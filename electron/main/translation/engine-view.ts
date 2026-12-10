@@ -1,13 +1,17 @@
 /**
- * The hidden views: Electron's parts of them. Two kinds, made by one function: the translation engine's view
- * and the picture reader's. Each is one `WebContentsView` that is never added to a window, sandboxed, without
- * Node, with the engine's preload, in a session of its own kind (`createEngineSession`, `createReaderSession`):
- * the engine's loads `oriel://engines/engine.html`, the reader's `oriel://reader/reader.html`, and neither goes
- * anywhere else or opens anything. Main hands the view one end of a message port, and from then on the port is
- * all there is between them: what the view says goes, unread, to its client (`engine-client.ts`,
- * `pictures/reader-client.ts`), which reads it through its guard.
+ * The hidden views: Electron's parts of them. Three kinds, made by one function (`openHiddenView`): the
+ * translation engine's view and the picture reader's, here, and an extension's host, whose kind is
+ * `extensions/host-view.ts`'s. Each is one `WebContentsView` that is never added to a window, sandboxed, without
+ * Node, with the engine's preload, in a session of its own kind (`createEngineSession`, `createReaderSession`,
+ * `createExtensionSession`): the engine's loads `oriel://engines/engine.html`, the reader's
+ * `oriel://reader/reader.html`, a host `oriel://ext-host/host.html`, and none goes anywhere else or opens
+ * anything. Main hands the view one end of a message port, and from then on the port is all there is between
+ * them: what the view says goes, unread, to its client (`engine-client.ts`, `pictures/reader-client.ts`,
+ * `extensions/host-client.ts`), which reads it through its guard. None of them is a view without network: what
+ * is left open to a script of its page, and to a renderer taken over whole, is said in `CLAUDE.md`.
  *
- * The rules (which names are served, the policy, the channel) are in `sessions/engine-files.ts`.
+ * The rules (which names are served, the policy, the channel) are in `sessions/engine-files.ts` and
+ * `sessions/extension-files.ts`.
  *
  * Nothing of Electron's holds a view that no window holds: unheld, a collection destroys its web contents
  * under the link. So each view is held here, with its contents and main's end of the port, from the moment it
@@ -29,23 +33,26 @@ import type { ReaderLink } from './pictures/types';
 import type { EngineLink } from './types';
 
 /** What one hidden view needs kept alive. Its session is held by the function that made it. */
-interface HeldView {
+export interface HeldView {
   readonly view: WebContentsView;
   readonly contents: WebContents;
   readonly port: MessagePortMain;
 }
 
 /** One kind of hidden view: its session, its page, and the views of it open now. */
-interface ViewKind {
+export interface ViewKind {
   session(): Session;
   readonly url: string;
   readonly held: Set<HeldView>;
 }
 
-/** A link to a hidden view, whose messages are `M`. */
-interface Link<M> {
+/**
+ * A link to a hidden view, whose messages are `M`. `listen` hands on each message's data and the number of
+ * ports it carried; main closes those ports, and keeps none.
+ */
+export interface Link<M> {
   post(message: M): void;
-  listen(heard: (data: unknown) => void): void;
+  listen(heard: (data: unknown, ports: number) => void): void;
   readonly gone: Promise<void>;
   end(): void;
 }
@@ -61,7 +68,7 @@ export const heldReaderViews = (): number => READER.held.size;
 
 /** Opens a new engine view and its port. Rejects when the page does not load; the view is then closed. */
 export function openEngineView(): Promise<EngineLink> {
-  return openView<ToEngine>(ENGINE);
+  return openHiddenView<ToEngine>(ENGINE);
 }
 
 /**
@@ -69,11 +76,14 @@ export function openEngineView(): Promise<EngineLink> {
  * and at its own page. Rejects when the page does not load; the view is then closed.
  */
 export function openReaderView(): Promise<ReaderLink> {
-  return openView<ToReader>(READER);
+  return openHiddenView<ToReader>(READER);
 }
 
-/** Opens a hidden view of `kind` and its port. Rejects when the page does not load; the view is then closed. */
-async function openView<M>(kind: ViewKind): Promise<Link<M>> {
+/**
+ * Opens a hidden view of `kind` and its port: the one maker of the hidden views. Rejects when the page does not
+ * load; the view is then closed.
+ */
+export async function openHiddenView<M>(kind: ViewKind): Promise<Link<M>> {
   const view = new WebContentsView({
     webPreferences: {
       session: kind.session(),
@@ -170,7 +180,11 @@ async function openView<M>(kind: ViewKind): Promise<Link<M>> {
       }
       listening = true;
       port.on('message', (event) => {
-        heard(event.data);
+        // A port that a page sent is never kept by main: each is closed, and only their number is told.
+        for (const sent of event.ports) {
+          sent.close();
+        }
+        heard(event.data, event.ports.length);
       });
       port.start();
     },

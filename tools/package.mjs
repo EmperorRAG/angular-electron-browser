@@ -9,8 +9,10 @@
 //   1. Stages dist/app/: the five Electron bundles, the window UI, the translation engine's view and the picture
 //      reader's (dist/engines/: each view's page and Oriel's script for it, Mozilla's two files of Bergamot, held
 //      to the pins of BERGAMOT in tools/licences.mjs, and ONNX Runtime's two, held to the pins of ORT in
-//      tools/ort-files.mjs) and a generated package.json. main.js and the two preloads require only `electron`;
-//      page-script.js is a text that main reads and runs in a page. The AI host loads one library,
+//      tools/ort-files.mjs), the extension host (dist/extension-host/: its page, its script and the runtime its
+//      page starts as a module worker), the built-in extensions with the build's index that pins each of their
+//      files (dist/extensions/), and a generated package.json. main.js and the two preloads require only
+//      `electron`; page-script.js is a text that main reads and runs in a page. The AI host loads one library,
 //      `node-llama-cpp` (llama.cpp), so the packages that library needs to run are staged under node_modules,
 //      as package-lock.json names them, with the native files of this system only. Each must be a folder of its
 //      own in node_modules that came from the npm registry under a hash: a link, or a package from anywhere
@@ -24,7 +26,12 @@
 //      not the engine's, if one of Oriel's own files links a source map, if a bundle or a file of the two
 //      views is missing or their folder has one more, and if Mozilla's two files or ONNX Runtime's two are not
 //      the ones BERGAMOT and ORT pin. ONNX Runtime's script names a source map on its last line, which is not
-//      shipped: it is a vendor's file, held to its pin, not one of Oriel's own.
+//      shipped: it is a vendor's file, held to its pin, not one of Oriel's own. The extension host's three files
+//      and the built-ins are Oriel's own, held to every rule above: the host's folder holds its files and nothing
+//      else, the index must be one the app reads and name exactly the built-ins whose sources are in extensions/
+//      (none of the tests'), and each built-in's folder holds exactly the files the index names, as the bytes it
+//      pins by size and SHA-256. Nothing of the bridge (dist/bridge/) is staged: it runs beside the browser, in
+//      Node, from the repository.
 //   3. Packages dist/app/ as an asar archive with @electron/packager, from the Electron zip that
 //      `npx install-electron` cached. The engine's native files are kept beside the archive
 //      (app.asar.unpacked): nothing native can be loaded from inside one. Checks that the archive holds the
@@ -41,9 +48,11 @@
 //      the archive. Then it hears that the translation engine started from the archive (its binary held to
 //      its pin, its view's preload, page and scripts), and how large the page script was that main read there;
 //      last, that the picture reader started from there too (ONNX Runtime's binary held to its pin, the
-//      reader's view, page and both scripts, and ONNX Runtime's self-test). A start that failed says at which
-//      step and how long each step took until then. The app gives up after 180 seconds, and this script ends
-//      it after 210.
+//      reader's view, page and both scripts, and ONNX Runtime's self-test); and last, that the built-in Claude
+//      extension's host started from there (its files held to the index's pins, the host's view in its own
+//      session, its page, its runtime and the extension's script, and the worker's `ready`). A start that failed
+//      says at which step and how long each step took until then. The app gives up after 180 seconds, and this
+//      script ends it after 210.
 //
 // Models. `--models <folder>` names a folder with the .gguf files and a `models.json` that lists them: for each,
 // `id`, `name`, `publisher`, `licence`, `file`, `minMemoryBytes`, `format` (how its conversations are written:
@@ -123,6 +132,57 @@ const ENGINE_VIEW_FILES = [
  * Oriel's own bundles do not read them. ONNX Runtime's script ends by naming a source map that is not shipped.
  */
 const VENDOR_FILES = new Set(ORT.files.map((pin) => `${ENGINES_STAGED}/${pin.as}`));
+/**
+ * The extension host, which the app serves at oriel://ext-host/ from EXTENSION_HOST_ROOT (electron/main/paths.ts),
+ * beside the UI build: exactly these three files, inside the archive, where Electron's check covers them. Its
+ * page, the one classic script of that page, and the runtime its page starts as a module worker, which builds
+ * `oriel` and imports the extension's script. An extension's own files are never served from here: the app serves
+ * them from the bytes it held to their pins when the host started.
+ */
+const EXTENSION_HOST_BUILD = 'dist/extension-host';
+const EXTENSION_HOST_STAGED = 'extension-host';
+const EXTENSION_HOST_FILES = ['host.html', 'host.js', 'runtime.js'];
+/**
+ * The extensions built into Oriel (BUILT_IN_EXTENSIONS_ROOT), each in a folder of its own with its manifest and
+ * the scripts it names, and the build's index of them (BUILT_IN_INDEX), which pins every file of every built-in by
+ * its size and SHA-256 (`writeBuiltIns` in tools/electron-build.mjs). All of it lies inside the archive: the app
+ * holds each file to the index's pin before a host is given it, and never hashes a built-in at first use.
+ */
+const BUILT_INS_BUILD = 'dist/extensions';
+const BUILT_INS_STAGED = 'extensions';
+const BUILT_IN_INDEX = 'index.json';
+/**
+ * Where the built-ins' sources lie: a folder of it that holds a `manifest.json` is one. The index must name these
+ * and no other, so that no extension of the tests (e2e/fixtures/extensions/) can ever ride into a package.
+ */
+const BUILT_INS_SOURCE = 'extensions';
+/**
+ * The index as the app reads it (`readBuiltInIndex` in electron/main/extensions/built-ins.ts, `readPinnedFiles`
+ * in extensions-document.ts): its bytes, its extensions, each one's files (its manifest and 32 scripts at most),
+ * the bytes of a manifest and of a script, and the bytes of an extension's scripts together, to which its
+ * manifest's limit is added. An id and a file's name are the app's patterns too. These are copies, and nothing
+ * but these words ties them to the app: a change to any of the three sources changes them here in the same
+ * commit. `INDEX_BYTES` and `MAX_BUILT_INS` are built-ins.ts's; `files`, `manifestBytes`, `fileBytes` and
+ * `totalBytes` are MANIFEST_LIMITS in electron/main/extensions/manifest.ts (`files` there is 32, the scripts,
+ * and here 33, with the manifest); EXTENSION_FILE is its FILE_NAME; EXTENSION_ID is contract/extensions.ts's.
+ */
+const BUILT_IN_LIMITS = {
+  indexBytes: 64 * 1024,
+  extensions: 16,
+  files: 33,
+  manifestBytes: 64 * 1024,
+  fileBytes: 1024 * 1024,
+  totalBytes: 4 * 1024 * 1024,
+};
+const EXTENSION_ID = /^[a-z][a-z0-9-]{1,31}$/;
+const EXTENSION_FILE = /^[a-z0-9][a-z0-9_-]{0,58}\.js$/;
+const MANIFEST_FILE = 'manifest.json';
+/**
+ * The bridge: two programs for Node that an agent starts beside the browser (dist/bridge/). They are never
+ * packaged: they need Node, and they run from the repository.
+ */
+const BRIDGE_STAGED = 'bridge/';
+const BRIDGE_PROGRAMS = ['oriel-mcp.mjs', 'oriel-agent.mjs'];
 const STAGE = 'dist/app';
 const OUT = 'release';
 
@@ -340,6 +400,20 @@ const SMOKE_READER_FAILED =
   /^oriel:smoke:reader-failed ([a-z]+)((?: (?:binary|view|ready) \d{1,9})*)$/;
 const SMOKE_READER_TIMES =
   /^oriel:smoke:reader-times binary (\d{1,9}) view (\d{1,9}) ready (\d{1,9})$/;
+/**
+ * The built-in extension `claude`'s host started from the archive, after the picture reader's view had ended:
+ * main read its files there and found them the ones the index pins, a host view in its own session served
+ * host.html, host.js and runtime.js from extension-host/ and the extension's checked files, took `start`, and its
+ * worker said `ready` once it had imported the extension's script; then the host was ended
+ * (electron/main/extensions/extension-smoke.ts). Otherwise the step that failed and the times, in the translation
+ * engine's manner: `oriel:smoke:extension-failed timeout files 3 view 640`. On stderr, its times
+ * (`oriel:smoke:extension-times files 3 view 640 ready 310`), which the summary names.
+ */
+const SMOKE_EXTENSION_OK = 'oriel:smoke:extension-ok';
+const SMOKE_EXTENSION_FAILED =
+  /^oriel:smoke:extension-failed ([a-z]+)((?: (?:files|view|ready) \d{1,9})*)$/;
+const SMOKE_EXTENSION_TIMES =
+  /^oriel:smoke:extension-times files (\d{1,9}) view (\d{1,9}) ready (\d{1,9})$/;
 /** What the app says of its smoke start on stderr: a failure prints these lines after stdout's. */
 const SMOKE_NOTE = /^oriel:smoke:/;
 /** The most of each stream that a failure prints: its end. */
@@ -404,6 +478,8 @@ function checkBuild() {
     `${UI_BUILD}/index.html`,
     ...BUNDLES.map((name) => `${ELECTRON_BUILD}/${name}`),
     ...ENGINE_VIEW_FILES.map((name) => `${ENGINES_BUILD}/${name}`),
+    ...EXTENSION_HOST_FILES.map((name) => `${EXTENSION_HOST_BUILD}/${name}`),
+    `${BUILT_INS_BUILD}/${BUILT_IN_INDEX}`,
     ...(LINUX ? [`dist/${WINDOW_ICON}`] : []),
   ];
   const missing = needed.filter((file) => !fs.existsSync(file));
@@ -424,6 +500,21 @@ function checkBuild() {
         `Delete ${ENGINES_BUILD} and run \`npm run build\`.`,
     );
   }
+  // The host's folder likewise: its three files and nothing else. A source map there is a development build's.
+  const hostStrangers = fs
+    .readdirSync(EXTENSION_HOST_BUILD, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        !isClutter(entry) && !(entry.isFile() && EXTENSION_HOST_FILES.includes(entry.name)),
+    )
+    .map((entry) => entry.name);
+  if (hostStrangers.length) {
+    fail(
+      `${EXTENSION_HOST_BUILD} holds ${hostStrangers.join(', ')}, which is not the extension host's ` +
+        `(${EXTENSION_HOST_FILES.join(', ')}). Delete ${EXTENSION_HOST_BUILD} and run \`npm run build\`.`,
+    );
+  }
+  checkBuiltInsBuild();
   if (!fs.existsSync(`${LICENCES.folder}/${LICENCES.list}`)) {
     fail(`${LICENCES.folder}/${LICENCES.list} not found. Run \`npm run build\` first.`);
   }
@@ -444,6 +535,141 @@ function checkBuild() {
     fail(
       `${ELECTRON_BUILD} holds source maps (${maps.join(', ')}): it is a development build, or one left ` +
         `them behind. Delete ${ELECTRON_BUILD} and run \`npm run build\`.`,
+    );
+  }
+}
+
+/**
+ * The built-ins' index as the app reads it, from its bytes: `{ oriel: 1, extensions: [{ id, files: [{ name, size,
+ * sha256 }] }] }` and nothing more, each count and length held to BUILT_IN_LIMITS, each id and file name the app's,
+ * each once, and every extension with its manifest among its files. Returns the index, or the words that say what
+ * is wrong with it. It is read as a stranger's file: the build wrote it, and anything may have changed it since.
+ */
+function readBuiltInIndex(bytes) {
+  if (bytes.length > BUILT_IN_LIMITS.indexBytes) {
+    return { problem: `it is larger than ${BUILT_IN_LIMITS.indexBytes} bytes` };
+  }
+  let index;
+  try {
+    index = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch (error) {
+    return { problem: `it is not JSON in UTF-8 (${reason(error)})` };
+  }
+  const isRecord = (value, keys) =>
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === keys.length &&
+    keys.every((key) => Object.hasOwn(value, key));
+  if (!isRecord(index, ['oriel', 'extensions']) || index.oriel !== 1) {
+    return { problem: 'it is not `{ oriel: 1, extensions }`' };
+  }
+  const { extensions } = index;
+  if (!Array.isArray(extensions) || extensions.length > BUILT_IN_LIMITS.extensions) {
+    return { problem: `its extensions are not a list of ${BUILT_IN_LIMITS.extensions} at most` };
+  }
+  const ids = [];
+  for (const [at, entry] of extensions.entries()) {
+    const which = `extension ${at + 1}`;
+    if (!isRecord(entry, ['id', 'files'])) {
+      return { problem: `${which} is not \`{ id, files }\`` };
+    }
+    if (typeof entry.id !== 'string' || !EXTENSION_ID.test(entry.id) || ids.includes(entry.id)) {
+      return { problem: `${which} has no id of its own that the app takes for an extension's` };
+    }
+    ids.push(entry.id);
+    const { files } = entry;
+    if (!Array.isArray(files) || files.length < 2 || files.length > BUILT_IN_LIMITS.files) {
+      return {
+        problem: `${entry.id}'s files are not a list of 2 to ${BUILT_IN_LIMITS.files}`,
+      };
+    }
+    const names = [];
+    let total = 0;
+    for (const file of files) {
+      const manifest = file?.name === MANIFEST_FILE;
+      const most = manifest ? BUILT_IN_LIMITS.manifestBytes : BUILT_IN_LIMITS.fileBytes;
+      if (
+        !isRecord(file, ['name', 'size', 'sha256']) ||
+        typeof file.name !== 'string' ||
+        !(manifest || EXTENSION_FILE.test(file.name)) ||
+        names.includes(file.name) ||
+        !Number.isSafeInteger(file.size) ||
+        file.size < 1 ||
+        file.size > most ||
+        typeof file.sha256 !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(file.sha256)
+      ) {
+        return {
+          problem: `${entry.id} has a file that is not \`{ name, size, sha256 }\` as the app reads one`,
+        };
+      }
+      names.push(file.name);
+      total += file.size;
+    }
+    if (!names.includes(MANIFEST_FILE)) {
+      return { problem: `${entry.id}'s files do not hold its ${MANIFEST_FILE}` };
+    }
+    if (total > BUILT_IN_LIMITS.totalBytes + BUILT_IN_LIMITS.manifestBytes) {
+      return {
+        problem: `${entry.id}'s files together are larger than ${BUILT_IN_LIMITS.totalBytes + BUILT_IN_LIMITS.manifestBytes} bytes`,
+      };
+    }
+  }
+  return { index };
+}
+
+/** The ids of the built-ins whose sources are in the repository: each folder of BUILT_INS_SOURCE with a manifest. */
+function builtInSources() {
+  return fs
+    .readdirSync(BUILT_INS_SOURCE, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() && fs.existsSync(`${BUILT_INS_SOURCE}/${entry.name}/${MANIFEST_FILE}`),
+    )
+    .map((entry) => entry.name)
+    .sort();
+}
+
+/**
+ * The built-ins' folder must hold the index and one folder for each extension it names, each holding exactly the
+ * files the index names for it, and nothing else. Their bytes are held to the index's pins once they are staged.
+ */
+function checkBuiltInsBuild() {
+  const file = `${BUILT_INS_BUILD}/${BUILT_IN_INDEX}`;
+  const { index, problem } = readBuiltInIndex(fs.readFileSync(file));
+  if (problem) {
+    fail(`${file} is not an index of built-in extensions: ${problem}. Run \`npm run build\`.`);
+  }
+  const problems = [];
+  const ids = index.extensions.map((entry) => entry.id);
+  for (const entry of fs.readdirSync(BUILT_INS_BUILD, { withFileTypes: true })) {
+    const known =
+      entry.name === BUILT_IN_INDEX || (entry.isDirectory() && ids.includes(entry.name));
+    if (!isClutter(entry) && !known) {
+      problems.push(`${BUILT_INS_BUILD}/${entry.name} is not named by the index`);
+    }
+  }
+  for (const { id, files } of index.extensions) {
+    const folder = `${BUILT_INS_BUILD}/${id}`;
+    const named = files.map((pin) => pin.name);
+    const found = fs.existsSync(folder)
+      ? fs
+          .readdirSync(folder, { withFileTypes: true })
+          .filter((entry) => !isClutter(entry))
+          .map((entry) => (entry.isFile() ? entry.name : `${entry.name}/`))
+      : [];
+    for (const name of named.filter((name) => !found.includes(name))) {
+      problems.push(`${folder}/${name} is missing`);
+    }
+    for (const name of found.filter((name) => !named.includes(name))) {
+      problems.push(`${folder}/${name} is not one of the files the index names for ${id}`);
+    }
+  }
+  if (problems.length) {
+    fail(
+      `${BUILT_INS_BUILD} does not hold exactly the built-ins its index names.${list(problems)}\n` +
+        `Delete ${BUILT_INS_BUILD} and run \`npm run build\`.`,
     );
   }
 }
@@ -698,7 +924,8 @@ function listNativeFiles() {
 
 /**
  * Builds dist/app/ in the shape electron/main/paths.ts expects: electron/main.js finds the UI at ../browser, the
- * translation engine's view and the picture reader's at ../engines, and the preloads, the AI host, the page
+ * translation engine's view and the picture reader's at ../engines, the extension host at ../extension-host, the
+ * built-in extensions and their index at ../extensions, and the preloads, the AI host, the page
  * script and the list of the models that come with the app (`shipped`, when there are any) beside itself; the
  * host finds its library in node_modules. Returns the staged files, the engine's packages and whether the
  * library was patched.
@@ -714,6 +941,16 @@ function stage(manifest, shipped) {
   for (const name of ENGINE_VIEW_FILES) {
     fs.copyFileSync(`${ENGINES_BUILD}/${name}`, `${STAGE}/${ENGINES_STAGED}/${name}`);
   }
+  fs.mkdirSync(`${STAGE}/${EXTENSION_HOST_STAGED}`);
+  for (const name of EXTENSION_HOST_FILES) {
+    fs.copyFileSync(`${EXTENSION_HOST_BUILD}/${name}`, `${STAGE}/${EXTENSION_HOST_STAGED}/${name}`);
+  }
+  // The index and each built-in's folder as the build wrote them, which checkBuild found to be exactly what the
+  // index names; their bytes are held to its pins in bundleProblems.
+  fs.cpSync(BUILT_INS_BUILD, `${STAGE}/${BUILT_INS_STAGED}`, {
+    recursive: true,
+    filter: (source) => !OS_CLUTTER.has(path.basename(source)),
+  });
   fs.cpSync(UI_BUILD, `${STAGE}/browser`, {
     recursive: true,
     filter: (source) => !OS_CLUTTER.has(path.basename(source)),
@@ -867,10 +1104,11 @@ function checkStaged(staged) {
 }
 
 /**
- * What is wrong with the bundles and the two views as staged, in words. Every bundle must be beside main.js, and
- * the views' eight files in their folder with nothing else. Mozilla's script and binary must be as BERGAMOT pins
- * them, and ONNX Runtime's as ORT pins them: the build's list of licences was written for those bytes, and
- * neither script is a bundle of Oriel's that a build may change.
+ * What is wrong with the bundles, the two views, the extension host and the built-ins as staged, in words. Every
+ * bundle must be beside main.js, and the views' eight files in their folder with nothing else. Mozilla's script and
+ * binary must be as BERGAMOT pins them, and ONNX Runtime's as ORT pins them: the build's list of licences was
+ * written for those bytes, and neither script is a bundle of Oriel's that a build may change. The rest is in
+ * `extensionProblems`.
  */
 function bundleProblems(staged) {
   const problems = [];
@@ -903,6 +1141,76 @@ function bundleProblems(staged) {
       problems.push(
         `${engines}${pin.as} is not ${ORT.package} ${ORT.version}'s ${pin.from} as ORT ` +
           '(tools/ort-files.mjs) pins it',
+      );
+    }
+  }
+  return [...problems, ...extensionProblems(staged)];
+}
+
+/**
+ * What is wrong with the extension host and the built-ins as staged, in words. The host's three files must be in
+ * their folder with nothing else. The staged index must be one the app reads, name exactly the built-ins whose
+ * sources are in the repository, and every file it names must be staged, as the bytes it pins by size and SHA-256,
+ * with nothing else beside them. All of it is Oriel's own, held to every rule of checkStaged, and none of it a
+ * vendor's. Nothing of the bridge may be staged at all.
+ */
+function extensionProblems(staged) {
+  const problems = [];
+  const host = `${EXTENSION_HOST_STAGED}/`;
+  const builtIns = `${BUILT_INS_STAGED}/`;
+  for (const name of EXTENSION_HOST_FILES) {
+    if (!staged.has(`${host}${name}`)) {
+      problems.push(`${host}${name} is not staged`);
+    }
+  }
+  const indexFile = `${builtIns}${BUILT_IN_INDEX}`;
+  const indexBytes = staged.get(indexFile);
+  const { index, problem } = indexBytes
+    ? readBuiltInIndex(indexBytes)
+    : { problem: 'it is not staged' };
+  const expected = new Set([indexFile]);
+  if (problem) {
+    problems.push(`${indexFile} is not an index of built-in extensions: ${problem}`);
+  } else {
+    const ids = index.extensions.map((entry) => entry.id).sort();
+    const sources = builtInSources();
+    if (ids.join() !== sources.join()) {
+      problems.push(
+        `${indexFile} names the built-ins ${ids.join(', ') || 'none'}, and the repository's ` +
+          `${BUILT_INS_SOURCE}/ holds the sources of ${sources.join(', ') || 'none'}: a package carries ` +
+          "Oriel's own built-ins, and no other extension",
+      );
+    }
+    for (const { id, files } of index.extensions) {
+      for (const pin of files) {
+        const file = `${builtIns}${id}/${pin.name}`;
+        const bytes = staged.get(file);
+        expected.add(file);
+        if (!bytes) {
+          problems.push(`${file} is not staged`);
+        } else if (bytes.length !== pin.size || sha256(bytes) !== pin.sha256) {
+          problems.push(
+            `${file} is not the file ${indexFile} pins (${pin.size} bytes, SHA-256 ${pin.sha256})`,
+          );
+        }
+      }
+    }
+  }
+  for (const file of staged.keys()) {
+    if (file.startsWith(host) && !EXTENSION_HOST_FILES.includes(file.slice(host.length))) {
+      problems.push(`${file} is staged with the extension host and is not one of its files`);
+    }
+    if (file.startsWith(builtIns) && !problem && !expected.has(file)) {
+      problems.push(
+        `${file} is staged with the built-in extensions and the index names no such file`,
+      );
+    }
+    if ((file.startsWith(host) || file.startsWith(builtIns)) && VENDOR_FILES.has(file)) {
+      problems.push(`${file} is taken for a vendor's file, and it is Oriel's own`);
+    }
+    if (file.startsWith(BRIDGE_STAGED) || BRIDGE_PROGRAMS.includes(path.posix.basename(file))) {
+      problems.push(
+        `${file} is the bridge's: it runs beside the browser, from the repository, and never ships`,
       );
     }
   }
@@ -1288,9 +1596,10 @@ function checkSignature(app) {
  * the one this computer is offered and says `oriel:smoke:model-ok` for it, and quits. On Linux it also says with
  * `oriel:smoke:icon` that it read the picture it gives its windows. After all that it starts the translation
  * engine once from the archive (`oriel:smoke:translation-ok`) and reads the page script there
- * (`oriel:smoke:page-script <bytes>`, which must be `pageScriptBytes`, the staged file's size), and then the
- * picture reader (`oriel:smoke:reader-ok`). On stderr it says how long each start took, and why a view did not
- * open when it did not.
+ * (`oriel:smoke:page-script <bytes>`, which must be `pageScriptBytes`, the staged file's size), then the
+ * picture reader (`oriel:smoke:reader-ok`), and last the built-in Claude extension's host
+ * (`oriel:smoke:extension-ok`). On stderr it says how long each start took, and why a view did not open when it
+ * did not.
  */
 function smokeStart(binary, shipped, licences, pageScriptBytes) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oriel-package-'));
@@ -1328,7 +1637,8 @@ function smokeStart(binary, shipped, licences, pageScriptBytes) {
       modelsProblem(models, loaded, shipped) ??
       licencesProblem(Number(parts), licences, lines) ??
       translationProblem(lines, pageScriptBytes) ??
-      startProblem(lines, READER_START))
+      startProblem(lines, READER_START) ??
+      startProblem(lines, EXTENSION_START))
     : smokeFailure(run, seconds);
   if (!problem) {
     const model = models[2] ? `, the model ${models[2]} ${models[3]} and loaded by the host` : '';
@@ -1341,8 +1651,8 @@ function smokeStart(binary, shipped, licences, pageScriptBytes) {
       `${SMOKE_OK}${windows}, the engine on ${engine}${model}, ${parts} licences and Chromium's ` +
       `credits loaded in a tab from beside the archive, the translation engine started` +
       `${took(SMOKE_TRANSLATION_TIMES)} and the page script read (${pageScriptBytes} bytes) from inside ` +
-      `it, the picture reader started${took(SMOKE_READER_TIMES)} with ONNX Runtime's self-test, after ` +
-      `${seconds} s`
+      `it, the picture reader started${took(SMOKE_READER_TIMES)} with ONNX Runtime's self-test, and the ` +
+      `Claude extension's host started${took(SMOKE_EXTENSION_TIMES)} from inside it, after ${seconds} s`
     );
   }
   // What the app said on stdout, then what it said of its smoke start on stderr, then the rest of stderr.
@@ -1489,7 +1799,31 @@ const READER_STEPS = {
     "of its scripts or ONNX Runtime's self-test did not finish",
 };
 
-/** The translation engine's start and the picture reader's, as `startProblem` reads them. */
+/**
+ * What each step of the Claude extension host's start means when the app says it failed (`ExtensionSmokeFailure`
+ * in electron/main/extensions/extension-smoke.ts). Each word is Oriel's own, never what the host said. One limit
+ * lies over the whole start, HOST_LIMITS.startMs in electron/extension-host/ext-protocol.ts, 30 seconds.
+ */
+const EXTENSION_STEPS = {
+  files:
+    `the built-in claude is not in ${BUILT_INS_STAGED}/${BUILT_IN_INDEX} in the archive, or main could not ` +
+    'read its files there within the limit, or they are not the ones the index pins ' +
+    '(electron/main/extensions/built-ins.ts)',
+  view:
+    `the extension host's view did not open: its page did not load from ${EXTENSION_HOST_STAGED}/ in the ` +
+    'archive (the error is on stderr: oriel:smoke:extension view <errno> <code>)',
+  slow: "the extension host's view had not opened within 30 seconds",
+  start: "the extension host view's port took no message",
+  refused:
+    'the extension host answered its start with something other than `ready`: its runtime did not start ' +
+    "in a worker, or the extension's script did not load or threw",
+  gone: "the extension host view's process ended before it answered",
+  timeout:
+    "the extension host did not answer within the protocol's limit for a start, 30 seconds: its preload, its " +
+    "page, its runtime or the extension's script did not run",
+};
+
+/** The translation engine's start, the picture reader's and the extension host's, as `startProblem` reads them. */
 const TRANSLATION_START = {
   what: 'the translation engine',
   ok: SMOKE_TRANSLATION_OK,
@@ -1501,6 +1835,12 @@ const READER_START = {
   ok: SMOKE_READER_OK,
   failed: SMOKE_READER_FAILED,
   steps: READER_STEPS,
+};
+const EXTENSION_START = {
+  what: "the Claude extension's host",
+  ok: SMOKE_EXTENSION_OK,
+  failed: SMOKE_EXTENSION_FAILED,
+  steps: EXTENSION_STEPS,
 };
 
 /** The times a failure's line gives, in words: `binary 12 ms, view 640 ms`. */
@@ -1615,8 +1955,9 @@ console.log(
   `Staged ${staged.size} files in ${STAGE}: ${own} of Oriel's own and ${staged.size - own} of the ` +
     `${packages.length} packages the engine needs` +
     `${patched ? ', one of them patched' : ''}, and the list of ${licences.parts} licences. ` +
-    "No zone.js, no mock bridge, no source maps of Oriel's, and Bergamot's two files and ONNX " +
-    "Runtime's two as they are pinned.",
+    "No zone.js, no mock bridge, no source maps of Oriel's, Bergamot's two files and ONNX " +
+    "Runtime's two as they are pinned, the extension host's three files, the built-in extensions as " +
+    'their index pins them, and nothing of the bridge.',
 );
 
 const target = layout(await pack(manifest, electronVersion));

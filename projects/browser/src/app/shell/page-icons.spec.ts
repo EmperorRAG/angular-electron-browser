@@ -66,6 +66,12 @@ describe("the icons of Oriel's own pages", () => {
     },
   );
 
+  it('draws the Extensions page with the icon "extension" of the set', () => {
+    expect(drawingOf(PAGE_ICONS.extensions).replace('#6f7975', 'currentColor')).toBe(
+      ORI_ICONS['extension'],
+    );
+  });
+
   it("puts the icon on a tab that shows one of Oriel's pages, whatever the tab carried before", () => {
     const tabs = [
       tab('a', { kind: 'internal', page: 'newtab', path: '/' }),

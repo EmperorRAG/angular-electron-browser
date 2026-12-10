@@ -1,4 +1,13 @@
-import { type CommandId, commandSpec, NEW_TAB_URL, TAB_SELECT_COMMANDS } from '@oriel/contract';
+import {
+  type CommandId,
+  commandSpec,
+  NEW_TAB_URL,
+  reachOfCommand,
+  TAB_SELECT_COMMANDS,
+} from '@oriel/contract';
+import { askPerson, verdictOf } from '../ipc/register';
+import { commandWords } from '../ipc/vouch-words';
+import type { CommandOutcome } from '../automation/doors';
 import type { Services } from '../services';
 import type { OrielWindow } from '../windows/window';
 import type { WindowManager } from '../windows/window-manager';
@@ -10,7 +19,14 @@ export interface CommandRunnerDeps {
   readonly quit: () => void;
 }
 
-export type CommandRunner = (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
+export type CommandRunner = (
+  id: CommandId,
+  window: OrielWindow,
+  from: 'page' | 'ui',
+) => CommandOutcome;
+
+/** The command itself, once its class has let it by. */
+type CarryOut = (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
 
 /** Commands that act on the page alone: a page that has the whole screen keeps it. */
 const KEEPS_PAGE_FULLSCREEN: ReadonlySet<CommandId> = new Set([
@@ -23,10 +39,54 @@ const KEEPS_PAGE_FULLSCREEN: ReadonlySet<CommandId> = new Set([
 ]);
 
 /**
- * Carries out a command from the table in the contract, whoever asked: a shortcut, the application menu, or
- * the window UI. Commands marked `handler: 'ui'` are passed to the window UI; the rest happen here.
+ * Carries out a command from the table in the contract, whoever asked: a shortcut, the application menu, the
+ * window UI, or an extension through the window's door. Commands marked `handler: 'ui'` are passed to the window
+ * UI; the rest happen here.
+ *
+ * First of all, the command's class (`reachOfCommand`) while an extension controls the window, whoever pressed:
+ * nobody can tell a person's press from one an extension made in the window's own interface. This is the one place
+ * that asks for a command; the automation service never asks a second time.
  */
 export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
+  const carryOut = createCarryOut(deps);
+  return (id, window, from) => {
+    // Stop is free whatever the table says: it is never asked about and never refused. Closing the window's last
+    // tab closes the window, so it is classed and worded as `window.close` (`closesWindow` in `register.ts`).
+    const asked: CommandId =
+      id === 'tab.close' && window.gate.lastTab() !== null ? 'window.close' : id;
+    const reach = id === 'control.stop' ? 'free' : reachOfCommand(asked);
+    if (reach === 'free') {
+      carryOut(id, window, from);
+      return 'ran';
+    }
+    const verdict = verdictOf(
+      reach,
+      window.gate.controlled(),
+      window.gate.seeded,
+      window.gate.asking(),
+    );
+    switch (verdict.kind) {
+      case 'go':
+        carryOut(id, window, from);
+        return 'ran';
+      case 'refused':
+        return 'refused';
+      case 'ask':
+        void askPerson(window.gate, verdict.holder, commandWords(asked))
+          .then((yes) => {
+            if (yes) {
+              carryOut(id, window, from);
+            }
+          })
+          .catch((error: unknown) => {
+            console.error(`Oriel: the command "${id}" did not run.`, error);
+          });
+        return 'asked';
+    }
+  };
+}
+
+function createCarryOut(deps: CommandRunnerDeps): CarryOut {
   const { services, windows } = deps;
 
   return (id, window, from) => {
@@ -107,7 +167,13 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
         onActive((tabId) => tabs.stop(tabId));
         break;
       case 'nav.home':
-        onActive((tabId) => tabs.navigate(tabId, services.settings.get().homepage || NEW_TAB_URL));
+        onActive((tabId) => {
+          // A window an extension controls goes to no home page the extension may not use.
+          const home = services.settings.get().homepage || NEW_TAB_URL;
+          if (window.mayOpen(home)) {
+            tabs.navigate(tabId, home);
+          }
+        });
         break;
       case 'zoom.in':
         onActive((tabId) => tabs.zoom(tabId, 'in'));
@@ -149,6 +215,14 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
         break;
       case 'open.settings':
         window.openInternal('settings');
+        break;
+      case 'open.extensions':
+        window.openInternal('extensions');
+        break;
+      case 'control.stop':
+        // Every extension's control ends, whoever pressed and in whichever window: never asked about, never
+        // refused (its class is `free`), and whatever the window has open.
+        window.stopControl();
         break;
       default:
         // Every `handler: 'main'` command has a case above; the compiler checks it in `MainCommand` below.

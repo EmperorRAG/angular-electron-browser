@@ -1,0 +1,15 @@
+/* An extension's worker: Oriel's runtime.ts (built to runtime.js), the files it shares with main and the page, */
+/* `oriel`'s types, and the built-in extensions' own code (../extensions/), which gets `oriel` from oriel.d.ts. */
+/* It runs in a module worker without Node and without a DOM. Type-check only. */
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "importHelpers": false,
+    "experimentalDecorators": false,
+    "lib": ["ES2023", "WebWorker"],
+    "types": []
+  },
+  "include": ["extension-host/runtime.ts", "extension-host/oriel.d.ts", "../extensions/**/*.ts"],
+  "exclude": ["**/*.spec.ts"]
+}

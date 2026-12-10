@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -333,6 +334,158 @@ describe('storage on disk', () => {
     session.write({ windows: 3 });
     await storage.flush();
     expect(files()).toEqual(['session.json']);
+  });
+
+  describe('remove', () => {
+    const ofA = (): string[] => files().filter((name) => name.startsWith('ext-a.'));
+    const lay = (name: string, content: string): void => {
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(path.join(folder, name), content);
+    };
+
+    it('deletes the document, its backup, its temporary file and its damaged copy, and no other', async () => {
+      const storage = createFileStorage(folder, { delayMs: NEVER });
+      const a = storage.file('ext-a');
+      for (const n of [1, 2]) {
+        a.write({ n });
+        await storage.flush();
+      }
+      storage.file('ext-b').write({ b: true });
+      await storage.flush();
+      lay('ext-a.json.tmp', '{"n":');
+      lay('ext-a.json.corrupt', 'not a document');
+      expect(ofA()).toEqual([
+        'ext-a.json',
+        'ext-a.json.bak',
+        'ext-a.json.corrupt',
+        'ext-a.json.tmp',
+      ]);
+
+      await expect(storage.remove('ext-a')).resolves.toBeUndefined();
+
+      expect(files()).toEqual(['ext-b.json']);
+      expect(text('ext-b.json')).toBe('{"b":true}');
+      expect(a.read()).toBeUndefined();
+      expect(storage.file('ext-a').read()).toBeUndefined();
+      expect(createFileStorage(folder).file('ext-a').read()).toBeUndefined();
+      expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('lets no write queued just before it bring the document back', async () => {
+      const storage = createFileStorage(folder, { delayMs: 20 });
+      const a = storage.file('ext-a');
+      a.write({ n: 1 });
+      await storage.flush();
+      a.write({ n: 2 });
+
+      await storage.remove('ext-a');
+      expect(files()).toEqual([]);
+
+      // Longer than the delay the queued write waited for.
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(files()).toEqual([]);
+      expect(a.read()).toBeUndefined();
+      expect(createFileStorage(folder).file('ext-a').read()).toBeUndefined();
+    });
+
+    it('waits for a write already on its way, then deletes what it wrote', async () => {
+      const storage = createFileStorage(folder, { delayMs: NEVER });
+      const a = storage.file('ext-a');
+      a.write({ n: 1 });
+      const writing = storage.flush();
+      // One turn of the event loop: the write has started and has taken its value.
+      await new Promise((resolve) => setImmediate(resolve));
+
+      await storage.remove('ext-a');
+      await writing;
+      expect(files()).toEqual([]);
+    });
+
+    it('answers undefined from memory afterwards, without reading the disk', async () => {
+      const storage = createFileStorage(folder, { delayMs: NEVER });
+      const a = storage.file('ext-a');
+      a.write({ n: 1 });
+      await storage.remove('ext-a');
+      // A file laid there by something else afterwards is not read: the document knows it holds nothing.
+      lay('ext-a.json', '{"n":9}');
+      expect(a.read()).toBeUndefined();
+    });
+
+    it('deletes the files of a document that was never opened', async () => {
+      lay('ext-a.json', '{"n":3}');
+      lay('ext-a.json.bak', '{"n":2}');
+      lay('ext-a.json.tmp', '{"n":');
+      lay('ext-a.json.corrupt', 'not a document');
+      lay('ext-ab.json', '{"other":true}');
+      const storage = createFileStorage(folder, { delayMs: NEVER });
+
+      await storage.remove('ext-a');
+
+      expect(files()).toEqual(['ext-ab.json']);
+      expect(storage.file('ext-a').read()).toBeUndefined();
+      expect(storage.file('ext-ab').read()).toEqual({ other: true });
+      expect(errors).not.toHaveBeenCalled();
+    });
+
+    it('answers for a document that has no file, and makes no folder for it', async () => {
+      const storage = createFileStorage(folder, { delayMs: NEVER });
+      await expect(storage.remove('ext-a')).resolves.toBeUndefined();
+      expect(existsSync(folder)).toBe(false);
+      expect(storage.file('ext-a').read()).toBeUndefined();
+    });
+
+    it.each(['', 'Ext-a', '../ext-a', 'ext-a.json', 'ext_a', 'a/b'])(
+      'refuses the name %j and deletes nothing',
+      async (name) => {
+        lay('ext-a.json', '{"n":1}');
+        const storage = createFileStorage(folder, { delayMs: NEVER });
+        // At once, as `file` throws, and not as a promise that rejects.
+        expect(() => storage.remove(name)).toThrow('cannot name a document');
+        expect(files()).toEqual(['ext-a.json']);
+      },
+    );
+
+    it("deletes a folder that sits under one of the document's names, with what it holds", async () => {
+      lay('ext-a.json', '{"n":1}');
+      mkdirSync(path.join(folder, 'ext-a.json.corrupt', 'inside'), { recursive: true });
+      writeFileSync(path.join(folder, 'ext-a.json.corrupt', 'inside', 'file'), 'x');
+      mkdirSync(path.join(folder, 'ext-a.json.tmp'));
+      lay('ext-b.json', '{"b":true}');
+
+      await createFileStorage(folder, { delayMs: NEVER }).remove('ext-a');
+
+      expect(files()).toEqual(['ext-b.json']);
+      expect(errors).not.toHaveBeenCalled();
+    });
+
+    it.runIf(posix)('removes a link as a link, never what it points to', async () => {
+      const elsewhere = path.join(root, 'elsewhere.json');
+      writeFileSync(elsewhere, '{"kept":true}');
+      mkdirSync(folder, { recursive: true });
+      symlinkSync(elsewhere, path.join(folder, 'ext-a.json'));
+      symlinkSync(elsewhere, path.join(folder, 'ext-a.json.bak'));
+
+      await createFileStorage(folder, { delayMs: NEVER }).remove('ext-a');
+
+      expect(files()).toEqual([]);
+      expect(readFileSync(elsewhere, 'utf8')).toBe('{"kept":true}');
+    });
+
+    it.runIf(posix)(
+      'removes a link to a folder as a link, and leaves what the folder holds',
+      async () => {
+        const elsewhere = path.join(root, 'elsewhere');
+        mkdirSync(elsewhere);
+        writeFileSync(path.join(elsewhere, 'kept.json'), '{"kept":true}');
+        mkdirSync(folder, { recursive: true });
+        symlinkSync(elsewhere, path.join(folder, 'ext-a.json.corrupt'));
+
+        await createFileStorage(folder, { delayMs: NEVER }).remove('ext-a');
+
+        expect(files()).toEqual([]);
+        expect(readFileSync(path.join(elsewhere, 'kept.json'), 'utf8')).toBe('{"kept":true}');
+      },
+    );
   });
 
   describe('openStorage', () => {

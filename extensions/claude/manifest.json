@@ -1,0 +1,13 @@
+{
+  "oriel": 1,
+  "id": "claude",
+  "name": "Claude",
+  "version": "1.0.0",
+  "author": "Oriel",
+  "description": "Lets Claude Code, Claude Desktop and other MCP clients see and use Oriel. Part of Oriel, not a product of Anthropic.",
+  "permissions": ["automation", "interface", "endpoint"],
+  "background": "background.js",
+  "files": ["background.js"],
+  "action": { "title": "Claude", "icon": "neurology" },
+  "commands": []
+}

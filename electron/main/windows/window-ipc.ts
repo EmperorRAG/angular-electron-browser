@@ -1,8 +1,14 @@
 import { app } from 'electron';
 import type { CommandId, Snapshot } from '@oriel/contract';
 import { clearBrowsingData } from '../browsing-data/clear-data';
-import type { InvokeHandlers } from '../ipc/register';
+import { allowAgainQuestion, handOverQuestion } from '../extensions/questions';
+import { type InvokeHandlers, vouch } from '../ipc/register';
+import { vouchWords } from '../ipc/vouch-words';
+import type { Ask } from '../extensions/types';
+import type { LoadAsk } from '../extensions/folder-types';
 import type { AddAsk, ConfirmOpen, Services } from '../services';
+import type { Pictures } from '../translation/pictures/types';
+import type { Translation } from '../translation/types';
 import { canChangeLanguages } from './languages-slice';
 import { scaleInsets } from './layout';
 import type { PageArea } from './page-area';
@@ -18,11 +24,41 @@ export interface WindowHandlerDeps {
   readonly confirmOpen: ConfirmOpen;
   /** Asks, on this window, for a model file to add, and whether the one that was picked is to be added. */
   readonly addAsk: AddAsk;
+  /** Asks, on this window, for an extension's folder, whether to load it, and whether to remove one. */
+  readonly loadAsk: LoadAsk;
+  /** Asks the person a question about extensions, in a box of the system's on this window. */
+  readonly ask: Ask;
   /** The window UI has drawn itself for this change of its view's size (`WindowState.viewChange`). */
   readonly onDrawn: (change: number) => void;
   /** The window UI draws over the page area, or has stopped. `modal`: what it shows has the keyboard. */
   readonly onOverlay: (open: boolean, modal: boolean) => void;
   readonly onUiReady: () => void;
+}
+
+/**
+ * Whether "Translate pictures" in `from` would fetch files now (the class of `pictures:translate` hangs on it): the
+ * language's files or the picture reader's are missing, neither is on its way already, and they may be fetched here.
+ * A private window fetches nothing, and neither does a language or reader Oriel does not know.
+ */
+export function picturesWouldFetch(
+  translation: Pick<Translation, 'languages' | 'writable'>,
+  pictures: Pick<Pictures, 'readers' | 'writable'>,
+  from: string,
+  isPrivate: boolean,
+): boolean {
+  const pair = translation.languages.get().find((each) => each.from === from);
+  const reader = pictures.readers.get().find((each) => each.from === from);
+  if (isPrivate || !pair || !reader) {
+    return false;
+  }
+  const here = (kind: string): boolean => kind === 'ready' || kind === 'downloading';
+  const pairMissing = !here(pair.files.kind);
+  const readerMissing = !here(reader.files.kind);
+  return (
+    (pairMissing || readerMissing) &&
+    (!pairMissing || translation.writable) &&
+    (!readerMissing || pictures.writable)
+  );
 }
 
 /**
@@ -43,6 +79,28 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     if (canChangeLanguages(translation, profile.private)) {
       change();
     }
+  };
+
+  /**
+   * The address a request of the window's interface loads, when the window may load it: while an extension controls
+   * the window, only one of Oriel's own pages or a site that extension may use (`OrielWindow.mayOpen`). A request
+   * without an address opens the new tab page, which is Oriel's.
+   */
+  const mayOpen = <T extends string | undefined>(channel: string, url: T): T => {
+    if (url !== undefined && !window.mayOpen(url)) {
+      throw new Error(
+        `${channel}: refused, the extension that controls this window may not use that site`,
+      );
+    }
+    return url;
+  };
+
+  /** Runs a request about extensions, which a private window refuses: it changes no extension. */
+  const notPrivate = <T>(channel: string, run: () => T): T => {
+    if (profile.private) {
+      throw new Error(`${channel}: refused, a private window changes no extension`);
+    }
+    return run();
   };
 
   return {
@@ -66,8 +124,14 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
       tabs.focusPage();
     },
 
+    // A window an extension controls loads no address it may not use (a bookmark, a link on one of Oriel's pages).
     'tab:new': (request) =>
-      tabs.open(request?.url, { background: request?.background, afterId: request?.afterId }),
+      tabs.open(mayOpen('tab:new', request?.url), {
+        background: request?.background,
+        afterId: request?.afterId,
+      }),
+    // Closing the window's last tab closes the window: while an extension controls it, the gate classes and words
+    // that request as the command "Close window" (`closesWindow` in `register.ts`), whoever pressed.
     'tab:close': ({ id }) => tabs.close(id),
     'tab:activate': ({ id }) => tabs.activate(id),
     'tab:move': (move) => tabs.move(move),
@@ -78,7 +142,8 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
 
     // Typed only when the address bar says so: a link on one of Oriel's pages, a bookmark and a tile ask
     // for an address the same way, and the history must not count them as typed.
-    'nav:go': ({ id, url, typed }) => tabs.navigate(id, url, { typed: typed === true }),
+    'nav:go': ({ id, url, typed }) =>
+      tabs.navigate(id, mayOpen('nav:go', url), { typed: typed === true }),
     'nav:back': ({ id }) => tabs.back(id),
     'nav:forward': ({ id }) => tabs.forward(id),
     'nav:reload': ({ id }) => tabs.reload(id),
@@ -106,10 +171,19 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
         pictures.showOriginal(id);
       }
     },
-    'pictures:translate': ({ id, from }) => {
-      if (tabs.has(id)) {
-        pictures.translate(id, from);
+    // `free` in the table, but a press that would fetch files is vouched for while an extension controls the
+    // window: the person says yes in a box of the system's (`vouch`). A press that fetches nothing is free.
+    'pictures:translate': async ({ id, from }) => {
+      if (!tabs.has(id)) {
+        return;
       }
+      if (
+        picturesWouldFetch(translation, pictures, from, profile.private) &&
+        !(await vouch(window.gate, vouchWords('pictures:translate', { id, from })))
+      ) {
+        throw new Error('pictures:translate: cancelled, the person did not say yes');
+      }
+      pictures.translate(id, from);
     },
 
     'bookmarks:add': (bookmark) => required(bookmarks.add(bookmark), 'bookmarks:add'),
@@ -204,6 +278,66 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     },
 
     'command:run': ({ id }) => deps.runCommand(id),
+
+    // Every grant is a question in a box of the system's, which the service puts through `ask`. Extensions never
+    // see a private window, and none is changed from one. Whether an extension controls this window is checked
+    // before a handler runs (`registerInvokeHandlers`).
+    'extensions:enable': ({ id, on }) =>
+      notPrivate('extensions:enable', () => services.extensions.enable(id, on, deps.ask)),
+    'extensions:switch': ({ id, name, on }) =>
+      notPrivate('extensions:switch', () => services.extensions.setSwitch(id, name, on, deps.ask)),
+    'extensions:forget-sites': ({ id }) =>
+      notPrivate('extensions:forget-sites', () => services.extensions.forgetSites(id)),
+    'extensions:restart': ({ id }) =>
+      notPrivate('extensions:restart', () => services.extensions.restart(id)),
+    'extensions:command': ({ id, command }) =>
+      notPrivate('extensions:command', () => services.extensions.command(id, command)),
+    // A private window changes no extension; a window an extension controls never gets here (`person-only`).
+    'extensions:load': () =>
+      notPrivate('extensions:load', () => services.extensions.load(deps.loadAsk)),
+    'extensions:remove': ({ id }) =>
+      notPrivate('extensions:remove', () => services.extensions.remove(id, deps.loadAsk)),
+
+    // Stop asks nothing and is never refused: it only narrows what extensions may do.
+    'control:stop': (request) => services.automation.stop(request?.extensionId),
+    // A window hands over and takes back its own tabs, and no others.
+    'control:take-back': ({ tabId }) => {
+      if (tabs.has(tabId)) {
+        services.automation.takeBack(tabId);
+      }
+    },
+    // The person's alone (`person-only`: refused while an extension controls the window), and asked once more in a
+    // box of the system's: only a yes hands the tab over. A private window is never handed to an extension.
+    'control:hand-over': async ({ tabId, extensionId }) => {
+      if (profile.private) {
+        throw new Error(
+          'control:hand-over: refused, a private window is never handed to an extension',
+        );
+      }
+      const tab = tabs.state().tabs.find((each) => each.id === tabId);
+      if (!tab || !tabs.has(tabId)) {
+        return;
+      }
+      if (!services.extensions.holds(extensionId, 'automation')) {
+        throw new Error('control:hand-over: refused, the extension may not control tabs');
+      }
+      const answer = await deps.ask(
+        handOverQuestion(services.extensions.name(extensionId), tab.title),
+      );
+      if (answer?.yes === true) {
+        services.automation.handOver(tabId, extensionId);
+      }
+    },
+    // The person's alone, and asked in a box of the system's: only a yes lets a stopped extension go on.
+    'control:allow-again': async ({ extensionId }) => {
+      if (profile.private) {
+        throw new Error('control:allow-again: refused, a private window changes no extension');
+      }
+      const answer = await deps.ask(allowAgainQuestion(services.extensions.name(extensionId)));
+      if (answer?.yes === true) {
+        services.automation.allowAgain(extensionId);
+      }
+    },
   };
 }
 

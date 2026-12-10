@@ -27,6 +27,12 @@ export interface UiWaitDeps {
 export interface UiWait {
   /** Looks at what the page area waits for. Call after anything that may have changed it. */
   sync(): void;
+  /**
+   * Keeps the window UI drawing until the function it answers is called (once is enough; later calls do
+   * nothing): automation's picture of a window whose UI has drawn nothing yet, as one that opened behind the
+   * others on a locked screen, which has no picture to take until it draws.
+   */
+  keepDrawing(): () => void;
   /** The window is gone: nothing is waited for any more. */
   stop(): void;
 }
@@ -47,6 +53,8 @@ export interface UiWait {
 export function createUiWait(deps: UiWaitDeps): UiWait {
   const { area, timers = GLOBAL_TIMERS } = deps;
   let throttling = true;
+  /** The calls of `keepDrawing` not yet let go. */
+  let kept = 0;
   // Wrapped, because a timer handle may be any value, 0 and undefined included.
   let limit: { readonly handle: unknown; readonly change: number } | null = null;
 
@@ -58,7 +66,7 @@ export function createUiWait(deps: UiWaitDeps): UiWait {
   }
 
   function sync(): void {
-    const allowed = !area.owed;
+    const allowed = !area.owed && kept === 0;
     if (allowed !== throttling) {
       throttling = allowed;
       deps.setThrottling(allowed);
@@ -81,5 +89,18 @@ export function createUiWait(deps: UiWaitDeps): UiWait {
     limit = { handle, change };
   }
 
-  return { sync, stop: stopLimit };
+  function keepDrawing(): () => void {
+    kept += 1;
+    sync();
+    let released = false;
+    return () => {
+      if (!released) {
+        released = true;
+        kept -= 1;
+        sync();
+      }
+    };
+  }
+
+  return { sync, keepDrawing, stop: stopLimit };
 }

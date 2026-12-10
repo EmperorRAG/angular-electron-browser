@@ -1,0 +1,16 @@
+{
+  "oriel": 1,
+  "id": "escaper",
+  "name": "Escaper",
+  "version": "1.0.0",
+  "author": "The end-to-end tests",
+  "description": "A test extension: it tries every way to the network from its worker.",
+  "permissions": [],
+  "background": "background.js",
+  "files": ["aim.js", "background.js"],
+  "action": { "title": "Escaper", "icon": "public" },
+  "commands": [
+    { "id": "try", "title": "Try every way" },
+    { "id": "rest", "title": "Show the rest" }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "oriel": 1,
+  "id": "sample",
+  "name": "Sample",
+  "version": "1.0.0",
+  "author": "The end-to-end tests",
+  "description": "A test extension: it shows a view, and counts.",
+  "permissions": [],
+  "background": "background.js",
+  "files": ["background.js"],
+  "action": { "title": "Sample", "icon": "star" },
+  "commands": [
+    { "id": "greet", "title": "Say hello" },
+    { "id": "count", "title": "Count" }
+  ]
+}

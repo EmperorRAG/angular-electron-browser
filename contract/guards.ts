@@ -7,6 +7,7 @@
  */
 import type { InvokeChannel } from './channels';
 import { isCommandId } from './commands';
+import { EXTENSION_SWITCHES, isExtensionCommand, isExtensionId } from './extensions';
 import { MAX_HISTORY_PAGE, MAX_HISTORY_QUERY_LENGTH } from './history';
 import { CLEAR_DATA_RANGES, PERMISSION_KINDS } from './kinds';
 import { DEFAULT_SETTINGS, type SettingName, SETTING_NAMES } from './settings';
@@ -240,4 +241,17 @@ export const INVOKE_GUARDS: Readonly<Record<InvokeChannel, Guard>> = {
   'licences:credits': nothing,
 
   'command:run': shape({ id: isCommandId }),
+
+  'extensions:enable': shape({ id: isExtensionId, on: flag }),
+  'extensions:switch': shape({ id: isExtensionId, name: oneOf(EXTENSION_SWITCHES), on: flag }),
+  'extensions:forget-sites': shape({ id: isExtensionId }),
+  'extensions:restart': shape({ id: isExtensionId }),
+  'extensions:command': shape({ id: isExtensionId, command: isExtensionCommand }),
+  'extensions:load': nothing,
+  'extensions:remove': shape({ id: isExtensionId }),
+
+  'control:stop': optional(shape({ extensionId: optional(isExtensionId) })),
+  'control:take-back': shape({ tabId: id }),
+  'control:hand-over': shape({ tabId: id, extensionId: isExtensionId }),
+  'control:allow-again': shape({ extensionId: isExtensionId }),
 };

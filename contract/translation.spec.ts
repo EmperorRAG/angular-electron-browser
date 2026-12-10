@@ -75,10 +75,12 @@ describe('NO_TRANSLATION', () => {
 });
 
 describe('the translation in the state', () => {
-  it('lists the languages slice last, after every slice there was before it', () => {
-    expect(SLICE_NAMES.at(-1)).toBe('languages');
+  // Extensions came after it (`contract/extensions.ts`): the languages slice is last but for that one.
+  it('lists the languages slice after every slice there was before it, and before extensions', () => {
+    expect(SLICE_NAMES.at(-2)).toBe('languages');
+    expect(SLICE_NAMES.at(-1)).toBe('extensions');
     expect(SLICE_NAMES.indexOf('languages')).toBe(SLICE_NAMES.lastIndexOf('languages'));
-    expect(SLICE_NAMES.slice(0, -1)).toEqual([
+    expect(SLICE_NAMES.slice(0, -2)).toEqual([
       'window',
       'tabs',
       'bookmarks',

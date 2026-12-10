@@ -111,6 +111,23 @@ const SAMPLES: { readonly [K in InvokeChannel]: readonly InvokeArg<K>[] } = {
   'licences:text': [{ id: 'engine-12' }],
   'licences:credits': [undefined],
   'command:run': [{ id: 'tab.new' }],
+  'extensions:enable': [
+    { id: 'claude', on: true },
+    { id: 'claude', on: false },
+  ],
+  'extensions:switch': [
+    { id: 'claude', name: 'interface', on: true },
+    { id: 'claude', name: 'every-site', on: false },
+  ],
+  'extensions:forget-sites': [{ id: 'claude' }],
+  'extensions:restart': [{ id: 'claude' }],
+  'extensions:command': [{ id: 'claude', command: 'open' }],
+  'extensions:load': [undefined],
+  'extensions:remove': [{ id: 'notes' }],
+  'control:stop': [undefined, {}, { extensionId: 'claude' }],
+  'control:take-back': [{ tabId: 'tab-1' }],
+  'control:hand-over': [{ tabId: 'tab-1', extensionId: 'claude' }],
+  'control:allow-again': [{ extensionId: 'claude' }],
 };
 
 describe('INVOKE_GUARDS', () => {
@@ -258,9 +275,33 @@ describe('INVOKE_GUARDS', () => {
       ['readers:remove', { from: 'ja', part: 'detector' }],
       ['command:run', { id: 'format.disk' }],
       ['command:run', { id: 'toString' }],
+      ['extensions:enable', { id: 'Claude', on: true }],
+      ['extensions:enable', { id: 'c', on: true }],
+      ['extensions:enable', { id: 'claude', on: 'yes' }],
+      ['extensions:switch', { id: 'claude', name: 'storage', on: true }],
+      ['extensions:command', { id: 'claude', command: 'Open' }],
+      ['extensions:command', { id: 'claude', command: 'open', label: 'Open' }],
+      ['control:stop', { extensionId: '' }],
+      ['control:hand-over', { tabId: 'tab-1' }],
+      ['control:allow-again', undefined],
     ];
     for (const [channel, value] of refused) {
       expect(INVOKE_GUARDS[channel](value), `${channel} ${JSON.stringify(value)}`).toBe(false);
+    }
+  });
+});
+
+describe('part C', () => {
+  it('takes "Load from folder…" with no argument', () => {
+    expect(INVOKE_GUARDS['extensions:load'](undefined)).toBe(true);
+    expect(INVOKE_GUARDS['extensions:load']({})).toBe(false);
+    expect(INVOKE_GUARDS['extensions:load'](null)).toBe(false);
+  });
+
+  it('takes Remove for an extension id alone', () => {
+    expect(INVOKE_GUARDS['extensions:remove']({ id: 'notes' })).toBe(true);
+    for (const value of [{ id: 'Notes' }, { id: 'a' }, { id: 'notes', extra: 1 }, {}, 'notes']) {
+      expect(INVOKE_GUARDS['extensions:remove'](value), JSON.stringify(value)).toBe(false);
     }
   });
 });
@@ -299,5 +340,82 @@ describe('fitText', () => {
     // And still not between the halves of a code point.
     const wave = '\u{1F30A}' + '\u200D\u{1F30A}'.repeat(10);
     expect(fitText(wave, 4)).toBe('\u{1F30A}\u200D');
+  });
+});
+
+describe('the guards of control', () => {
+  const check = (channel: InvokeChannel, value: unknown) => INVOKE_GUARDS[channel](value);
+
+  it('lets Stop name one extension, or none', () => {
+    expect(check('control:stop', undefined)).toBe(true);
+    expect(check('control:stop', {})).toBe(true);
+    expect(check('control:stop', { extensionId: 'claude' })).toBe(true);
+    expect(check('control:stop', { extensionId: 'my-helper-2' })).toBe(true);
+  });
+
+  it('refuses Stop with anything else', () => {
+    for (const value of [
+      null,
+      0,
+      'claude',
+      [],
+      { extensionId: 'claude', tabId: 'tab-1' },
+      { extensionId: 7 },
+      { extensionId: '' },
+      { extensionId: 'Claude' },
+      { extensionId: 'c' },
+      { extensionId: '1claude' },
+      { extensionId: 'claude_code' },
+      { extensionId: `c${'a'.repeat(32)}` },
+      { id: 'claude' },
+    ]) {
+      expect(check('control:stop', value), JSON.stringify(value)).toBe(false);
+    }
+  });
+
+  it('takes a tab back by its id alone', () => {
+    expect(check('control:take-back', { tabId: 'tab-1' })).toBe(true);
+    for (const value of [
+      undefined,
+      {},
+      { tabId: '' },
+      { tabId: 4 },
+      { tabId: 'x'.repeat(65) },
+      { tabId: 'tab-1', extensionId: 'claude' },
+      { id: 'tab-1' },
+    ]) {
+      expect(check('control:take-back', value), JSON.stringify(value)).toBe(false);
+    }
+  });
+
+  it('hands a tab over to one extension', () => {
+    expect(check('control:hand-over', { tabId: 'tab-1', extensionId: 'claude' })).toBe(true);
+    for (const value of [
+      undefined,
+      {},
+      { tabId: 'tab-1' },
+      { extensionId: 'claude' },
+      { tabId: 'tab-1', extensionId: 'Claude' },
+      { tabId: 'tab-1', extensionId: 1 },
+      { tabId: 1, extensionId: 'claude' },
+      { tabId: '', extensionId: 'claude' },
+      { tabId: 'tab-1', extensionId: 'claude', acting: true },
+    ]) {
+      expect(check('control:hand-over', value), JSON.stringify(value)).toBe(false);
+    }
+  });
+
+  it('lets one stopped extension continue', () => {
+    expect(check('control:allow-again', { extensionId: 'claude' })).toBe(true);
+    for (const value of [
+      undefined,
+      {},
+      { extensionId: 'claude!' },
+      { extensionId: 42 },
+      { extensionId: 'claude', name: 'Claude' },
+      { id: 'claude' },
+    ]) {
+      expect(check('control:allow-again', value), JSON.stringify(value)).toBe(false);
+    }
   });
 });

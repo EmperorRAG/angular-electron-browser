@@ -40,6 +40,11 @@
               <ori-licences-page [tab]="tab" [path]="tab.content.path" />
             }
           }
+          @case ('extensions') {
+            @defer {
+              <ori-extensions-page [tab]="tab" [path]="tab.content.path" />
+            }
+          }
         }
       }
       @case ('error') {

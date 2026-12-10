@@ -1,6 +1,8 @@
 import { accessSync, chmodSync, constants, mkdirSync, statSync } from 'node:fs';
+import { open, rm } from 'node:fs/promises';
 import type { JsonFile, Storage } from '../services';
 import {
+  type DocumentPaths,
   documentPaths,
   FOLDER_MODE,
   readDocument,
@@ -150,5 +152,50 @@ export function createFileStorage(folder: string, options: FileStorageOptions = 
         throw new Error(`Not saved: ${failed.join(', ')}.`);
       }
     },
+    // A plain function, so that a bad name throws at once, as `file` does, before anything is deleted.
+    remove(name) {
+      if (!DOCUMENT_NAME.test(name)) {
+        throw new Error(
+          `"${name}" cannot name a document: use lower-case letters, digits and "-".`,
+        );
+      }
+      return deleteDocument(documents.get(name), documentPaths(folder, name));
+    },
   };
+}
+
+// Deleting a document whole (`Storage.remove`), as when an extension and its data are removed.
+
+/**
+ * Deletes every file of a document. When it is open, what is queued for it is first replaced by nothing and
+ * written, so that no write still on its way brings it back, and from then on it answers `undefined` without
+ * reading the disk, until something is written to it again. Then, in this order: its temporary file, its backup,
+ * the document and its damaged copy, each removed as it is (a link as a link, never what it points to; a folder
+ * with what it holds).
+ */
+async function deleteDocument(opened: Document | undefined, paths: DocumentPaths): Promise<void> {
+  if (opened) {
+    opened.write(undefined);
+    await opened.flush();
+  }
+  // `recursive`, as `removeDocument` and `writeDocument` remove these names: a folder in a document's place goes too.
+  // `rm` still removes a link as a link.
+  for (const file of [paths.temporary, paths.backup, paths.main, paths.damaged]) {
+    await rm(file, { recursive: true, force: true });
+  }
+  await syncFolderOf(paths);
+}
+
+/** Makes the removals last through a power cut, as `removeDocument` does. Not every system can, and none needs it. */
+async function syncFolderOf(paths: DocumentPaths): Promise<void> {
+  try {
+    const handle = await open(paths.folder, 'r');
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    // Windows cannot open a folder like this, and a folder never made has nothing to sync.
+  }
 }

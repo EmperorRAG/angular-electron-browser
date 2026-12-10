@@ -17,6 +17,7 @@ import type {
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { holdToQuit, quitAll } from './quit';
 
 const ROOT = path.resolve(__dirname, '../..');
 
@@ -76,7 +77,7 @@ export function launchApp(
   env: Readonly<Record<string, string>> = {},
   switches: readonly string[] = [],
 ): Promise<ElectronApplication> {
-  return _electron.launch({
+  const launched = _electron.launch({
     // Sound goes nowhere: Chromium plays into a stream of its own making, and still says which tab is audible.
     // So a run makes no noise where people work, and a test of sound passes on a computer that has nothing to
     // play it with. `switches` are more of Chromium's own for this start, like `--host-resolver-rules=…`.
@@ -93,6 +94,8 @@ export function launchApp(
       ...env,
     },
   });
+  // Held to quitting when asked, and to throwing nothing that nothing catches (`quit.ts`).
+  return launched.then(holdToQuit);
 }
 
 /** The address bar of a window UI. */
@@ -317,7 +320,12 @@ export const test = base.extend<OrielFixtures>({
   profile: async ({}, use) => {
     const folder = await mkdtemp(path.join(os.tmpdir(), 'oriel-e2e-'));
     await use(folder);
-    await rm(folder, { recursive: true, force: true });
+    try {
+      // No Oriel is left to Playwright's worker: one the test left running is closed here (`quit.ts`).
+      await quitAll();
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
   },
 
   app: async ({ profile }, use) => {

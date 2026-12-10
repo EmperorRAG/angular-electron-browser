@@ -44,7 +44,7 @@ jobs:
   e2e:
     name: End to end (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45 # macOS took 19 of its 30 minutes at #5, and the extensions add about 90 tests
     strategy:
       fail-fast: false
       matrix:
@@ -67,6 +67,13 @@ jobs:
           # Ubuntu 24.04 blocks the unprivileged user namespaces Chromium's sandbox needs. The app runs sandboxed
           # in tests exactly as it ships, so allow them instead of passing --no-sandbox.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # A renderer that crashes by a signal (a test's extension host out of memory) goes through the kernel's
+          # core dump, which `kernel.core_pattern` can hand to a crash collector that holds the process meanwhile.
+          # On this runner such a renderer was not reported gone a minute later, and the app could not quit, while
+          # a killed one was reported at once. Print what the runner has, then write core files as a plain system
+          # does: a sandboxed renderer writes none.
+          sysctl kernel.core_pattern fs.suid_dumpable
+          sudo sysctl -w kernel.core_pattern=core
       - run: npm run build
       - name: End-to-end tests (Linux)
         if: runner.os == 'Linux'

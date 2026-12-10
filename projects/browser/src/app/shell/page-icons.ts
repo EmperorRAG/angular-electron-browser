@@ -12,6 +12,7 @@ const ICON_NAMES: Readonly<Record<InternalPage, string>> = {
   downloads: 'download',
   settings: 'settings',
   licences: 'description',
+  extensions: 'extension',
 };
 
 /** The tone of the library's globe for a site without an icon: it reads on light and on dark chrome. */
@@ -37,6 +38,7 @@ export const PAGE_ICONS: Readonly<Record<InternalPage, string>> = {
   downloads: asImage(ICON_NAMES.downloads),
   settings: asImage(ICON_NAMES.settings),
   licences: asImage(ICON_NAMES.licences),
+  extensions: asImage(ICON_NAMES.extensions),
 };
 
 /**

@@ -15,6 +15,7 @@ export const INTERNAL_PAGES = [
   'downloads',
   'settings',
   'licences',
+  'extensions',
 ] as const;
 export type InternalPage = (typeof INTERNAL_PAGES)[number];
 
@@ -26,6 +27,7 @@ export const INTERNAL_PAGE_TITLES: Readonly<Record<InternalPage, string>> = {
   downloads: 'Downloads',
   settings: 'Settings',
   licences: 'Licences',
+  extensions: 'Extensions',
 };
 
 export const NEW_TAB_URL = internalUrl('newtab');

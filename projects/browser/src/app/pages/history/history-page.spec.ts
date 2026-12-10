@@ -1,5 +1,10 @@
 import { TestBed } from '@angular/core/testing';
-import type { HistoryEntry, InvokeChannel, WindowState } from '@oriel/contract';
+import {
+  type HistoryEntry,
+  type InvokeChannel,
+  NO_CONTROL,
+  type WindowState,
+} from '@oriel/contract';
 import { handClock } from '../../../testing/hand-clock';
 import { leaveAsChromium } from '../../../testing/leaving-focus';
 import { mockBridge } from '../../../testing/mock';
@@ -55,6 +60,7 @@ const PRIVATE_WINDOW: WindowState = {
   viewChange: 0,
   titleBar: { start: 0, end: 0 },
   backdrop: 'transparent',
+  control: NO_CONTROL,
 };
 
 // The page writes dates and times the way the person's locale does, and so do these.

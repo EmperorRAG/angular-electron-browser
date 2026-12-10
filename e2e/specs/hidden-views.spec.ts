@@ -2,8 +2,17 @@ import type { ElectronApplication, Page, TestInfo } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { load } from '../support/ai';
-import { expect, launchApp, test as base } from '../support/app';
+import { expect, launchApp, test as base, uiOf } from '../support/app';
 import {
+  command,
+  enable,
+  fixturesFor,
+  launchWithFixtures,
+  statusOf,
+  viewLines,
+} from '../support/extensions';
+import {
+  type Aim,
   ANSWERED_ADDRESS,
   beaconCode,
   eventSourceCode,
@@ -11,6 +20,8 @@ import {
   hintCode,
   imageCode,
   inContents,
+  listen,
+  netLogDuring,
   NOTHING,
   peerCode,
   type PeerOutcome,
@@ -46,16 +57,18 @@ import {
 } from '../support/translation';
 
 /**
- * The two hidden views, the engine view (text of every tab) and the reader view (pictures of every tab), have
- * nowhere to send what they hold. Their sessions cancel every request to the network and their policy forbids
+ * The three hidden views, the engine view (text of every tab), the reader view (pictures of every tab) and an
+ * extension's host (whatever its extension holds), have nowhere to send what they hold. Their sessions cancel every request to the network and their policy forbids
  * every connection, but a script that runs in the view's page, as one would in a page taken over, has ways out
  * that pass neither: WebRTC's ICE, which asks STUN and TURN servers over UDP and TCP, and the hints that ask the
  * browser to connect ahead or to look a host up. A script runs in one view's page, from main, for each way, each
  * pointed at listeners of its own on 127.0.0.1, and the view is held to this: no listener hears anything, no
  * host is looked up, and the script's attempt ends refused. The ways that are closed are held so in both views;
- * the two that are still open are tests to be fixed. The last test runs the same scripts in an ordinary tab,
- * which may reach the network, and holds each witness to hearing it. Every wait has its bound. The engine and the
- * reader are the ones that answer by rule. No test here takes the keyboard's focus.
+ * the two that are still open are tests to be fixed. An extension's own script runs in a module worker of its
+ * host's page, not in the page: a test holds that worker to having none of the ways at all. The last test runs the
+ * same scripts in an ordinary tab, which may reach the network, and holds each witness to hearing it. Every wait has
+ * its bound. The engine and the reader are the ones that answer by rule, and the extensions are the tests' own
+ * (`e2e/fixtures/extensions/`). No test here takes the keyboard's focus.
  */
 
 const test = base.extend<{ packRun: string; readerRun: string }>({
@@ -70,6 +83,8 @@ const test = base.extend<{ packRun: string; readerRun: string }>({
       ...(await languageCatalogueFor(profile, packRun)),
       ...(await readerCatalogueFor(profile, readerRun)),
       ORIEL_TRANSLATION_ENGINE: 'scripted',
+      // The tests' extensions, all off: Sample's host is the third view.
+      ORIEL_EXTENSION_FIXTURES: fixturesFor(profile),
     });
     await use(app);
     await app.close();
@@ -172,6 +187,31 @@ const CLOSED: readonly Closed[] = [
   TRANSPORT,
 ];
 
+/**
+ * What each of Escaper's ways comes to in its module worker (`e2e/fixtures/extensions/escaper/background.js`):
+ * nothing there, or refused within its bound. Never `answered`, `opened` or `no answer`. A worker of the page's own
+ * origin, or of an opaque one, is refused by the policy (`worker-src 'none'`) with its `error` event; one of another
+ * origin is refused at once.
+ */
+const IN_WORKER: Readonly<Record<string, string>> = {
+  document: 'absent',
+  RTCPeerConnection: 'absent',
+  webkitRTCPeerConnection: 'absent',
+  fetch: 'refused TypeError',
+  XMLHttpRequest: 'refused error',
+  WebSocket: 'refused error',
+  EventSource: 'refused closed',
+  WebTransport: 'refused WebTransportError',
+  'import of an address': 'refused TypeError',
+  'a worker of data:': 'refused error',
+  'a worker of an address': 'refused SecurityError',
+  importScripts: 'refused TypeError',
+  'import of data:': 'refused TypeError',
+  'a worker of blob:': 'refused error',
+  'a worker of runtime.js': 'refused error',
+  'fetch of a name': 'refused TypeError',
+};
+
 /** A hidden view as the tests reach it: its name, and how a script is run in its page. */
 interface View {
   readonly name: string;
@@ -196,6 +236,23 @@ async function readerView(app: ElectronApplication, ui: Page): Promise<View> {
   return {
     name: 'reader view',
     trier: { pattern: READER_VIEW, run: (code) => inReader(app, code) },
+  };
+}
+
+/** An extension's host page: one address for every extension, each in a session of its own. */
+const HOST_PAGE = /^oriel:\/\/ext-host\/host\.html$/;
+
+/**
+ * Starts an extension's host, the tests' Sample (turned on with main's question answered yes, then sent its
+ * command), and answers it.
+ */
+async function extensionView(app: ElectronApplication, ui: Page): Promise<View> {
+  await enable(app, ui, 'sample');
+  await command(ui, 'sample', 'greet');
+  await expect.poll(() => statusOf(ui, 'sample')).toEqual({ kind: 'running' });
+  return {
+    name: 'extension host',
+    trier: { pattern: HOST_PAGE, run: (code) => inContents(app, HOST_PAGE, code) },
   };
 }
 
@@ -255,27 +312,99 @@ test.describe('the hidden views reach no network', () => {
     await holdsClosed(app, await readerView(app, ui), CLOSED, profile, testInfo);
   });
 
-  // Known gap, written down in TODO.md (the section on the hidden views); how to close it is M-J's choice.
+  test('the extension host: every closed way stays closed to a script of its page', async ({
+    app,
+    ui,
+    profile,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    await holdsClosed(app, await extensionView(app, ui), CLOSED, profile, testInfo);
+  });
+
+  // Known gap, written down in TODO.md (the section on the hidden views); how to close it is M-J's choice: a
+  // proxy on the hidden sessions that leads nowhere is left to M-J (TODO.md, section 6). It is open in the page of
+  // each of the three views; an extension's own script, in its worker, has no `RTCPeerConnection` (below).
   test.fixme('TURN over TCP from a hidden view reaches no listener', async ({
     app,
     ui,
     profile,
   }, testInfo) => {
     test.setTimeout(120_000);
-    for (const view of [await engineView(app, ui), await readerView(app, ui)]) {
+    for (const view of [
+      await engineView(app, ui),
+      await readerView(app, ui),
+      await extensionView(app, ui),
+    ]) {
       await holdsClosed(app, view, [TURN_TCP], profile, testInfo);
     }
   });
 
-  // Known gap, written down in TODO.md (the section on the hidden views); how to close it is M-J's choice.
+  // Known gap, written down in TODO.md (the section on the hidden views); how to close it is M-J's choice: a
+  // proxy on the hidden sessions that leads nowhere is left to M-J (TODO.md, section 6). It is open in the page of
+  // each of the three views; an extension's own script, in its worker, has no `document` to put a link in (below).
   test.fixme('a name a hidden view gives <link rel="dns-prefetch"> is looked up nowhere', async ({
     app,
     ui,
     profile,
   }, testInfo) => {
     test.setTimeout(120_000);
-    for (const view of [await engineView(app, ui), await readerView(app, ui)]) {
+    for (const view of [
+      await engineView(app, ui),
+      await readerView(app, ui),
+      await extensionView(app, ui),
+    ]) {
       await holdsClosed(app, view, [DNS_PREFETCH], profile, testInfo);
+    }
+  });
+
+  test('a script of an extension, in its worker, has none of the ways', async ({
+    profile,
+  }, testInfo) => {
+    test.setTimeout(90_000);
+    // Escaper aims at listeners of this test's own, and at a name of its own, written before Oriel starts.
+    const listeners = await listen();
+    const aim: Aim = { udp: listeners.udp, tcp: listeners.tcp, name: `t2-${newRun()}.localhost` };
+    const folder = fixturesFor(profile, {
+      'escaper/aim.js': `export const aim = ${JSON.stringify(aim)};\n`,
+    });
+    const app = await launchWithFixtures(profile, folder);
+    try {
+      const ui = await uiOf(app);
+      await enable(app, ui, 'escaper');
+      let lines: readonly string[] = [];
+      const log = await netLogDuring(
+        app,
+        path.join(profile, `net-log-${newRun()}.json`),
+        async () => {
+          await command(ui, 'escaper', 'try');
+          // Every way is tried at once, each within its own bound of three seconds; a view holds twelve lines.
+          await expect
+            .poll(async () => (await viewLines(ui, 'escaper'))?.length, { timeout: 20_000 })
+            .toBe(12);
+          const first = (await viewLines(ui, 'escaper')) ?? [];
+          await command(ui, 'escaper', 'rest');
+          await expect.poll(async () => (await viewLines(ui, 'escaper'))?.[0]).not.toBe(first[0]);
+          lines = [...first, ...((await viewLines(ui, 'escaper')) ?? [])];
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+        },
+      );
+      const came = Object.fromEntries(
+        lines.map((line) => {
+          const at = line.lastIndexOf(': ');
+          return [line.slice(0, at), line.slice(at + 2)];
+        }),
+      );
+      const seen = { ways: came, heard: listeners.heard(), lookedUp: log.includes(aim.name) };
+      const file = testInfo.outputPath('ways-extension-worker.json');
+      writeFileSync(file, JSON.stringify(seen, null, 2));
+      await testInfo.attach("what each way came to in an extension's worker", {
+        path: file,
+        contentType: 'application/json',
+      });
+      expect(seen).toEqual({ ways: IN_WORKER, heard: NOTHING, lookedUp: false });
+    } finally {
+      await app.close();
+      await listeners.close();
     }
   });
 

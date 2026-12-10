@@ -17,10 +17,17 @@ import {
   CLEAR_DATA_RANGE_MS,
   type CommandId,
   COMMANDS,
+  type ControlHolder,
+  type ControlState,
   DEFAULT_SETTINGS,
   type DownloadState,
   type EventChannel,
   type Events,
+  type ExtensionAnswer,
+  type ExtensionItem,
+  type ExtensionLoadResult,
+  type ExtensionStatus,
+  type ExtensionsState,
   HISTORY_INDEX_SIZE,
   type HistoryEntry,
   type HistoryIndexEntry,
@@ -38,6 +45,7 @@ import {
   moveBookmark,
   moveItem,
   NEW_TAB_URL,
+  NO_CONTROL,
   NO_PICTURES,
   NO_TRANSLATION,
   type OrielBridge,
@@ -45,6 +53,7 @@ import {
   parseInternalUrl,
   type PictureReader,
   type PicturesPart,
+  reachOf,
   removeBookmark,
   type RemovedBookmark,
   restoreBookmark,
@@ -63,6 +72,7 @@ import {
   type WindowState,
 } from '@oriel/contract';
 import { ORIEL_BRIDGE } from '../bridge/bridge';
+import { type MockLoad, mockLoad, mockRemove } from './mock-extension-loading';
 import { MOCK_CREDITS_URL, MOCK_LICENCES, mockLicenceText } from './mock-licences';
 
 export interface MockCall {
@@ -100,6 +110,16 @@ export interface MockBridge extends OrielBridge {
    * process does, being copied.
    */
   answerAddFile(answer: MockAddFile): void;
+  /**
+   * How every `extensions:load` from now on goes: the person picks a folder that main loads (`loaded`), closes
+   * the dialog (`cancelled`, as it starts), picks one main refuses (`refused`), or the request fails (`reject`).
+   */
+  answerLoad(answer: MockLoad): void;
+  /**
+   * How every `extensions:enable` and `extensions:switch` from now on that the main process would ask the person
+   * about is answered, as if they pressed in its box: `done` until this is said otherwise.
+   */
+  answerGrant(answer: ExtensionAnswer): void;
   /** The state as this stand-in for the main process holds it. */
   slice<K extends SliceName>(name: K): Slices[K];
   /** Replaces a slice and tells the UI, as the main process does when something changes on its side. */
@@ -128,7 +148,35 @@ const MOCK_WINDOW: WindowState = {
   viewChange: 0,
   titleBar: { start: 0, end: 0 },
   backdrop: 'transparent',
+  control: NO_CONTROL,
 };
+
+/** Claude, built into Oriel and off, as the main process lists it on a first run. */
+export const MOCK_CLAUDE: ExtensionItem = {
+  id: 'claude',
+  name: 'Claude',
+  version: '1.0.0',
+  author: 'Oriel',
+  description:
+    'Lets Claude Code, Claude Desktop and other MCP clients see and use Oriel. Part of Oriel, not a product of Anthropic.',
+  origin: 'built-in',
+  permissions: ['automation', 'interface', 'endpoint'],
+  enabled: false,
+  switches: [
+    { name: 'interface', on: false },
+    { name: 'every-site', on: false },
+  ],
+  sites: 0,
+  status: { kind: 'off' },
+  action: {
+    title: 'Claude',
+    icon: 'neurology',
+    view: { lines: [], buttons: [], badge: null },
+  },
+};
+
+/** The extensions as a window that may change them first sees them. Claude is off, so it has no toolbar button. */
+export const MOCK_EXTENSIONS: ExtensionsState = { items: [MOCK_CLAUDE], locked: null };
 
 /** The model a computer with plenty of memory is offered, as the main process describes it. */
 export const MOCK_MODEL: AiModel = {
@@ -298,6 +346,11 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     sitePermissions: { sites: [] },
     ai: mockAi({ kind: 'absent' }),
     languages: MOCK_LANGUAGES,
+    // As main publishes it: a private window may change no extension.
+    extensions: {
+      ...MOCK_EXTENSIONS,
+      locked: options.slices?.window?.private ? 'private' : null,
+    },
     ...options.slices,
     tabs: { tabs: first, activeId: first[0]?.id ?? null, canReopenClosed: false },
   };
@@ -363,6 +416,8 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
 
   /** How the person answers the dialogs of `ai:add-file` (`answerAddFile`). */
   let addAnswer: MockAddFile = { kind: 'cancelled' };
+  /** How the person answers the dialog of `extensions:load` (`answerLoad`). */
+  let loadAnswer: MockLoad = { kind: 'cancelled' };
   /** Files the person has added here, for the ids of the next. */
   let ownFiles = 0;
 
@@ -746,6 +801,45 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     set('prompts', { prompts: slices.prompts.prompts.filter((prompt) => prompt.id !== id) });
   }
 
+  /** How the person answers the main process's questions about extensions (`answerGrant`). */
+  let grantAnswer: ExtensionAnswer = 'done';
+
+  /** What each extension's host came to when it was turned off, kept for when it is turned on again. */
+  const keptStatus = new Map<string, ExtensionStatus>();
+
+  /**
+   * Refuses a request to change an extension where the main process refuses it: in a private window, which
+   * extensions never see, and in a window an extension controls, where only the person may change them.
+   */
+  function mayChangeExtensions(channel: InvokeChannel): void {
+    if (slices.window.private || slices.extensions.locked !== null) {
+      throw new Error(`${channel}: refused, this window changes no extension`);
+    }
+  }
+
+  /** The extension a request that may ask the person names, which must be one main lists. */
+  function extensionToChange(channel: InvokeChannel, id: string): ExtensionItem {
+    mayChangeExtensions(channel);
+    const item = slices.extensions.items.find((each) => each.id === id);
+    if (!item) {
+      throw new Error(`${channel}: there is no such extension`);
+    }
+    return item;
+  }
+
+  /** The extension a request that asks nothing names, if main lists one: an unknown id changes nothing. */
+  function extensionToTouch(channel: InvokeChannel, id: string): ExtensionItem | undefined {
+    mayChangeExtensions(channel);
+    return slices.extensions.items.find((each) => each.id === id);
+  }
+
+  function patchExtension(id: string, patch: Partial<ExtensionItem>): void {
+    set('extensions', {
+      ...slices.extensions,
+      items: slices.extensions.items.map((each) => (each.id === id ? { ...each, ...patch } : each)),
+    });
+  }
+
   /** What the main process does for the commands a UI is likely to send while it runs against the mock. */
   function runCommand(id: CommandId): void {
     const activeId = slices.tabs.activeId;
@@ -784,6 +878,9 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       case 'open.settings':
         openInternal('settings');
         break;
+      case 'open.extensions':
+        openInternal('extensions');
+        break;
       case 'zoom.in':
       case 'zoom.out':
       case 'zoom.reset': {
@@ -799,9 +896,91 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
           handlers['translation:show-original']({ id: activeId });
         }
         break;
+      case 'control.stop':
+        // As `control:stop` without an id: every extension's control of this window ends.
+        stopControl(undefined);
+        break;
       default:
         break;
     }
+  }
+
+  // Extensions' control of this window, as main's automation service keeps it (`WindowState.control`), for the
+  // band and the toolbar's popup. Each change publishes the window slice anew.
+
+  function setControl(control: ControlState): void {
+    set('window', { ...slices.window, control });
+  }
+
+  /** An extension's name as the extensions slice lists it, else its id. */
+  function extensionName(extensionId: string): string {
+    return slices.extensions.items.find((item) => item.id === extensionId)?.name ?? extensionId;
+  }
+
+  /**
+   * Stops one extension's control, or every extension's: it joins the stopped list, leaves the window, and its
+   * tabs are its no more (a tab it opened is an ordinary tab, a handed tab goes back).
+   */
+  function stopControl(extensionId: string | undefined): void {
+    const control = slices.window.control;
+    const holders = new Map<string, ControlHolder>();
+    if (control.window) {
+      holders.set(control.window.extensionId, control.window);
+    }
+    for (const { holder } of Object.values(control.tabs)) {
+      holders.set(holder.extensionId, holder);
+    }
+    if (extensionId === undefined) {
+      // As main's `everyExtension`: each that holds `automation` (every one turned on that asks for it) is
+      // stopped too, though it holds nothing here and has not called, so that none goes on at its next call.
+      for (const item of slices.extensions.items) {
+        if (item.enabled && item.permissions.includes('automation') && !holders.has(item.id)) {
+          holders.set(item.id, { extensionId: item.id, name: item.name });
+        }
+      }
+    }
+    const stopping =
+      extensionId === undefined
+        ? [...holders.values()]
+        : [holders.get(extensionId) ?? { extensionId, name: extensionName(extensionId) }];
+    const ids = new Set(stopping.map((holder) => holder.extensionId));
+    setControl({
+      tabs: Object.fromEntries(
+        Object.entries(control.tabs).filter(([, held]) => !ids.has(held.holder.extensionId)),
+      ),
+      window: control.window && ids.has(control.window.extensionId) ? null : control.window,
+      stopped: [...control.stopped.filter((holder) => !ids.has(holder.extensionId)), ...stopping],
+    });
+  }
+
+  function takeBack(tabId: string): void {
+    const control = slices.window.control;
+    if (Object.hasOwn(control.tabs, tabId)) {
+      setControl({
+        ...control,
+        tabs: Object.fromEntries(Object.entries(control.tabs).filter(([id]) => id !== tabId)),
+      });
+    }
+  }
+
+  function handOver(tabId: string, extensionId: string): void {
+    if (!slices.tabs.tabs.some((tab) => tab.id === tabId)) {
+      return;
+    }
+    const control = slices.window.control;
+    const holder: ControlHolder = { extensionId, name: extensionName(extensionId) };
+    setControl({
+      ...control,
+      tabs: { ...control.tabs, [tabId]: { holder, how: 'handed', acting: false } },
+    });
+  }
+
+  function allowAgain(extensionId: string): void {
+    const control = slices.window.control;
+    setControl({
+      ...control,
+      stopped: control.stopped.filter((holder) => holder.extensionId !== extensionId),
+    });
   }
 
   const handlers: Handlers = {
@@ -1287,6 +1466,84 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     },
 
     'command:run': ({ id }) => runCommand(id),
+
+    'extensions:enable': ({ id, on }) => {
+      const item = extensionToChange('extensions:enable', id);
+      if (on === item.enabled) {
+        // Turned on already, or off already: there is nothing to ask.
+        return 'done';
+      }
+      if (!on) {
+        // As main's watch: a stopped or broken host stays so through off and on, until "Start again".
+        if (item.status.kind === 'stopped' || item.status.kind === 'broken') {
+          keptStatus.set(id, item.status);
+        }
+        patchExtension(id, {
+          enabled: false,
+          status: { kind: 'off' },
+          switches: item.switches.map((each) => ({ ...each, on: false })),
+        });
+        return 'done';
+      }
+      if (grantAnswer === 'done') {
+        patchExtension(id, { enabled: true, status: keptStatus.get(id) ?? { kind: 'idle' } });
+        keptStatus.delete(id);
+      }
+      return grantAnswer;
+    },
+    'extensions:switch': ({ id, name, on }) => {
+      const item = extensionToChange('extensions:switch', id);
+      const own = item.switches.find((each) => each.name === name);
+      if (!item.enabled || !own) {
+        return 'cancelled';
+      }
+      if (own.on === on) {
+        return 'done';
+      }
+      const answer = on ? grantAnswer : 'done';
+      if (answer === 'done') {
+        patchExtension(id, {
+          switches: item.switches.map((each) => (each.name === name ? { ...each, on } : each)),
+        });
+      }
+      return answer;
+    },
+    'extensions:forget-sites': ({ id }) => {
+      if (extensionToTouch('extensions:forget-sites', id)) {
+        patchExtension(id, { sites: 0 });
+      }
+    },
+    'extensions:restart': ({ id }) => {
+      const kind = extensionToTouch('extensions:restart', id)?.status.kind;
+      if (kind === 'stopped' || kind === 'broken') {
+        patchExtension(id, { status: { kind: 'idle' } });
+      }
+    },
+    // Free in a window an extension controls, as `contract/person-only.ts` classes it; refused in a private one.
+    'extensions:command': ({ id }) => {
+      if (slices.window.private) {
+        throw new Error('extensions:command: refused, a private window changes no extension');
+      }
+      if (slices.extensions.items.find((each) => each.id === id)?.enabled) {
+        patchExtension(id, { status: { kind: 'running' } });
+      }
+    },
+    // As main does, but for its dialog and its box: the person answers the dialog as whoever drives the mock
+    // said (`answerLoad`), and says yes to every Remove.
+    'extensions:load': (): ExtensionLoadResult => {
+      const { state, result } = mockLoad(slices.extensions, loadAnswer);
+      if (state !== slices.extensions) {
+        set('extensions', state);
+      }
+      return result;
+    },
+    'extensions:remove': ({ id }) => {
+      set('extensions', mockRemove(slices.extensions, id));
+    },
+    'control:stop': (arg) => stopControl(arg?.extensionId),
+    'control:take-back': ({ tabId }) => takeBack(tabId),
+    'control:hand-over': ({ tabId, extensionId }) => handOver(tabId, extensionId),
+    'control:allow-again': ({ extensionId }) => allowAgain(extensionId),
   };
 
   return {
@@ -1296,6 +1553,12 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     patchTab,
     answerAddFile: (answer) => {
       addAnswer = answer;
+    },
+    answerLoad: (answer) => {
+      loadAnswer = answer;
+    },
+    answerGrant: (answer) => {
+      grantAnswer = answer;
     },
     slice: (name) => slices[name],
     invoke: (channel, ...args) => {
@@ -1307,6 +1570,15 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       return Promise.resolve().then(() => {
         if (!guard(args[0])) {
           throw new Error(`${channel}: refused, the argument is not valid`);
+        }
+        // As main's gate (register.ts): while an extension controls this window, a request only the person may
+        // make is refused. The mock has no box of the system's to ask in, so vouched and leaving requests go
+        // through, as if the person had said yes.
+        if (
+          slices.window.control.window !== null &&
+          reachOf(channel, args[0] as InvokeArg<typeof channel>) === 'person-only'
+        ) {
+          throw new Error(`${channel}: refused, an extension controls this window`);
         }
         return handler(args[0]);
       });

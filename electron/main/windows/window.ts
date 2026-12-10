@@ -4,6 +4,7 @@ import {
   type Input,
   type NativeImage,
   nativeTheme,
+  screen,
   WebContentsView,
 } from 'electron';
 import {
@@ -17,6 +18,7 @@ import {
   NO_PICTURES,
   type NoticeEvent,
   type OrielPlatform,
+  type ExtensionsState,
   type PromptsState,
   SHELL_URL,
   type TabsState,
@@ -24,12 +26,20 @@ import {
 } from '@oriel/contract';
 import { movesFocus } from '../commands/key-match';
 import { createReservedMatcher } from '../commands/shortcuts';
-import { showPageMenu } from '../context-menu/page-menu';
+import { buildPageMenu } from '../context-menu/page-menu';
 import { ADD_BUTTON, NOT_ADD_BUTTON } from '../ai/own-models';
 import { CANCEL_BUTTON, OPEN_BUTTON, openQuestion } from '../downloads/open-question';
 import { withBookmarkIcons } from '../favicons/bookmark-icons';
 import { createPublisher } from '../ipc/publisher';
-import { registerInvokeHandlers } from '../ipc/register';
+import { type InvokeGate, registerInvokeHandlers } from '../ipc/register';
+import {
+  type CommandOutcome,
+  UI_METHODS,
+  type ViewDoor,
+  type UiMethod,
+  type WindowDoor,
+} from '../automation/doors';
+import { createViewDoor } from '../automation/view-door';
 import { PRELOAD_PATH } from '../paths';
 import type { AddAsk, Profile, Services } from '../services';
 import {
@@ -41,11 +51,22 @@ import { LEAVE_BUTTON, leaveQuestion, STAY_BUTTON } from '../tabs/leave-question
 import { keptOfTabs } from '../session-restore/kept-tabs';
 import { createTabController, type TabController, type TabRecord } from '../tabs/tab-controller';
 import { permissionOrigin } from '../permissions/origin';
-import { createFullscreenNotice, isEscapeDown, isPointerPress, isPress } from './fullscreen-notice';
+import { createFullscreenNotice, isPointerPress, isPress } from './fullscreen-notice';
+import type { Ask } from '../extensions/types';
+import type { LoadAsk } from '../extensions/folder-types';
+import { extensionsOf } from './extensions-slice';
 import { languagesOf } from './languages-slice';
 import { MIN_WINDOW } from './layout';
 import { createPageArea } from './page-area';
 import { createUiWait } from './ui-wait';
+import {
+  answerOf,
+  createUiFocusHold,
+  createWindowDoor,
+  keyAction,
+  questionBox,
+  type WindowControl,
+} from './window-door';
 import { createWindowHandlers } from './window-ipc';
 
 export interface OrielWindow {
@@ -70,6 +91,25 @@ export interface OrielWindow {
   toggleFullscreen(): void;
   /** The window as a saved session keeps it: where it is, and each tab with its history. */
   snapshot(): SavedWindow;
+  /**
+   * A question in a box of the system's on this window, which counts among its questions (`isModal`) and goes
+   * when the window closes. `null`: nobody answered (the signal aborted, the window is gone or closed).
+   */
+  readonly ask: Ask;
+  /** What the classes of `contract/person-only.ts` are enforced with in this window, requests and commands. */
+  readonly gate: InvokeGate;
+  /**
+   * Whether a press in the window's own interface may load `url` (the address bar, a bookmark, a link on one of
+   * Oriel's pages, Home): any address while no extension controls the window; else one of Oriel's own pages, or a
+   * site its controller may use (`Automation.mayOpen`). A private window is never controlled.
+   */
+  mayOpen(url: string): boolean;
+  /** The window's door for the automation service; `null` for a private window, which never gets one. */
+  door(): WindowDoor | null;
+  /** Stops every extension's control: never asked about, never refused. */
+  stopControl(): void;
+  /** Publishes the window's control state (`WindowState.control`) anew: the window manager calls it. */
+  publishControl(): void;
 }
 
 export interface WindowDeps {
@@ -78,7 +118,7 @@ export interface WindowDeps {
   readonly platform: OrielPlatform;
   /** The window's icon, where the system has none for it (`app-icon.ts`). */
   readonly icon: NativeImage | null;
-  readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
+  readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => CommandOutcome;
   /** Opens another window, for an address a page's menu sends there. */
   readonly openWindow: (options: WindowOptions & { readonly private: boolean }) => void;
   readonly onFocused: (window: OrielWindow) => void;
@@ -91,6 +131,8 @@ export interface WindowDeps {
   readonly onShown?: (window: OrielWindow) => void;
   /** The window UI has rendered for the first time. */
   readonly onUiReady?: () => void;
+  /** The automation service, as far as a window reads it (`NO_WINDOW_CONTROL` when there is none). */
+  readonly control: () => WindowControl;
 }
 
 /** Where a window opens, and how: as one was left. */
@@ -223,6 +265,16 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
    */
   let maximized = false;
 
+  /** How automation names this window (`WindowDoor.windowId`). */
+  const windowId = String(base.id);
+  /**
+   * Whether an extension controls this window's own interface now (`ControlState.window`), read from the one source
+   * every window reads (`deps.control()`); the window manager's subscription publishes it anew (`publishControl`).
+   */
+  const controlled = (): boolean => deps.control().control(windowId).window !== null;
+  const extensionsShown = (): ExtensionsState =>
+    extensionsOf(services.extensions.get(), { private: profile.private, controlled: controlled() });
+
   const windowState = (): WindowState => {
     const fullscreen = base.isFullScreen();
     return {
@@ -239,6 +291,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
           ? { start: MAC_BUTTONS_WIDTH, end: 0 }
           : { start: 0, end: CAPTION_BUTTONS_WIDTH },
       backdrop: 'transparent',
+      control: deps.control().control(windowId),
     };
   };
 
@@ -262,10 +315,12 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       sitePermissions: profile.permissions.get(),
       ai: services.ai.get(),
       languages: languagesOf(services.translation, services.pictures, profile.private),
+      extensions: extensionsShown(),
     },
     (event) => emit('state', event),
   );
   const publishWindow = (): void => publisher.set('window', windowState());
+  const publishExtensions = (): void => publisher.set('extensions', extensionsShown());
 
   /** The person pressed a key or a pointer, in the page that has the screen or on the notice of it. */
   const pressed = (): void => {
@@ -275,6 +330,32 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       publishWindow();
     }
   };
+
+  /**
+   * The window UI's view door: automation's way into the window's own interface, and its marks of the input it
+   * sends, which the UI's `input-event` reads. A private window's is never handed to anything.
+   */
+  const uiDoor = createViewDoor({
+    view: ui,
+    methods: UI_METHODS,
+    keepDrawing: () => uiWait.keepDrawing(),
+  });
+  /**
+   * A command's wish for the UI's keyboard: at once in the window the person works in, else held back for the
+   * window's focus, as one hold with the tab controller's keyboard: the later of a command's wish and a page's
+   * wins (AM-6).
+   */
+  const uiFocus = createUiFocusHold({
+    windowFocused: () => !base.isDestroyed() && base.isFocused(),
+    focusUi: () => {
+      if (!ui.webContents.isDestroyed()) {
+        ui.webContents.focus();
+      }
+    },
+    // The tab controller is made below; the hold reads it only once a command has come.
+    claim: () => tabs.keyboardWantsUi(),
+    uiHolds: () => tabs.keyboardHolder() === 'ui',
+  });
 
   let modal = false;
   /** The questions of the system's own that are open on this window. Each entry ends its question with a no. */
@@ -322,6 +403,20 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     );
   };
   /**
+   * A question about extensions, or a vouched request, in a box of the system's on this window, which is always
+   * its parent (`signal` does not work on macOS without one). No is the default and what Escape chooses. It counts
+   * among the window's questions while it is open, so automation sends the window nothing meanwhile, and it goes
+   * with the window. Nothing of the answer is kept.
+   */
+  const ask: Ask = (question, signal) =>
+    asked<Awaited<ReturnType<Ask>>>(null, () =>
+      signal?.aborted === true
+        ? Promise.resolve(null)
+        : dialog
+            .showMessageBox(base, questionBox(question, signal))
+            .then((result) => answerOf(result, signal)),
+    );
+  /**
    * The two questions about a model file of the person's own, in dialogs of the system's own on this window:
    * which file, and whether the one Oriel has looked into is to be added. The file's path goes to the main
    * process's own code and nowhere else: the window UI never sees it. Cancel is what Enter and Escape choose.
@@ -357,18 +452,54 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
           .then(({ response }) => response === ADD_BUTTON),
       ),
   };
+  /**
+   * The two questions of "Load from folder…", in dialogs of the system's own on this window: which folder, and
+   * whether the extension Oriel read there is to be loaded. The folder's path stays in main: the window UI never
+   * sees it. Cancel is what Enter and Escape choose.
+   */
+  const loadAsk: LoadAsk = {
+    pick: () =>
+      asked(null, () =>
+        dialog
+          .showOpenDialog(base, {
+            title: 'Load an extension',
+            message: 'Choose the folder of an extension',
+            buttonLabel: 'Load',
+            properties: ['openDirectory', 'dontAddToRecent'],
+          })
+          .then(({ canceled, filePaths }) => (canceled ? null : (filePaths[0] ?? null))),
+      ),
+    confirm: ({ message, detail, yes, no }) =>
+      asked(false, () =>
+        dialog
+          .showMessageBox(base, {
+            type: 'warning',
+            message,
+            detail,
+            buttons: [yes, no],
+            defaultId: 1,
+            cancelId: 1,
+            noLink: true,
+          })
+          .then(({ response }) => response === 0),
+      ),
+  };
   const reserved = createReservedMatcher(deps.platform);
   /**
    * Carries out a reserved shortcut before the page, or the window UI, sees the key. `true`: the key is used up.
-   * Not while a menu or a dialog of the UI, or a question of the system's own, has the keyboard, and not while a
-   * text is being composed.
+   * Not while a menu or a dialog of the UI, or a question of the system's own, has the keyboard, but for Stop
+   * (`control.stop`), which runs whatever is open; and never while a text is being composed (`keyAction`).
    */
   const takeKey = (input: Input, from: 'page' | 'ui'): boolean => {
-    const id = modal || questions.size > 0 || input.isComposing ? undefined : reserved(input);
-    if (id === undefined) {
+    const action = keyAction(input, {
+      reserved,
+      blocked: modal || questions.size > 0,
+      fullscreenInUi: false,
+    });
+    if (action.kind !== 'run') {
       return false;
     }
-    deps.runCommand(id, window, from);
+    deps.runCommand(action.id, window, from);
     return true;
   };
 
@@ -394,14 +525,24 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     },
     onPageLeft: (tabId) => services.prompts.cancelForTab(tabId),
     windowFocused: () => !base.isDestroyed() && base.isFocused(),
+    // How automation names this window, and the service each tab's door goes to: never a private window's.
+    windowId,
+    ...(profile.private ? {} : { automation: services.automation }),
+    // A seeded run's pages are made without their dialogs, and leave without their question (AM-2).
+    seeded: deps.control().seeded,
     onKeyboardLeft: (tabId) => {
-      // The view that had the keyboard is hidden: without this, every key would go to a page nobody sees.
-      if (!ui.webContents.isDestroyed()) {
+      // The view that had the keyboard is hidden: without this, every key would go to a page nobody sees. The
+      // controller holds this back while the window is behind others (AM-6), and the check stays here too.
+      if (!ui.webContents.isDestroyed() && !base.isDestroyed() && base.isFocused()) {
         ui.webContents.focus();
         emit('page', { kind: 'left', tabId });
       }
     },
-    onKeyboardEntered: (tabId) => emit('page', { kind: 'entered', tabId }),
+    onKeyboardEntered: (tabId) => {
+      // A page took the keyboard: a command's held wish for the UI's is no longer the last word (AM-6).
+      uiFocus.drop();
+      emit('page', { kind: 'entered', tabId });
+    },
     onPopupBlocked: () => window.notify({ message: 'Pop-up blocked' }),
     onExternal: (request) => services.openExternal(request),
     onKey: (input) => {
@@ -413,8 +554,9 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       }
       return takeKey(input, 'page');
     },
-    onInput: (tabId, input) => {
-      if (notice.showing && tabId === tabs.activeId() && isPress(input)) {
+    onInput: (tabId, input, agent) => {
+      // Automation's press is not the person's: it never takes the notice away.
+      if (!agent && notice.showing && tabId === tabs.activeId() && isPress(input)) {
         pressed();
       }
     },
@@ -457,7 +599,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     },
     onContextMenu: (tabId, contents, params, origin) => {
       const tab = tabs.state().tabs.find((each) => each.id === tabId);
-      showPageMenu(contents, params, {
+      const menu = buildPageMenu(contents, params, {
         base,
         origin,
         settings: services.settings,
@@ -478,6 +620,12 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
         forward: () => tabs.forward(tabId),
         reload: () => tabs.reload(tabId),
       });
+      // Automation's right-click is offered the menu as data; a person's pops up as always.
+      if (menu && services.automation.takesMenu(tabId)) {
+        services.automation.offerMenu(tabId, menu.offered);
+      } else {
+        menu?.popup();
+      }
     },
     onEmpty: () => base.close(),
   });
@@ -498,6 +646,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     profile.downloads.subscribe((value) => publisher.set('downloads', value)),
     profile.permissions.subscribe((value) => publisher.set('sitePermissions', value)),
     services.ai.subscribe((value) => publisher.set('ai', value)),
+    services.extensions.subscribe(publishExtensions),
     services.translation.languages.subscribe(publishLanguages),
     services.pictures.readers.subscribe(publishLanguages),
     profile.history.subscribe(() => emit('invalidate', { topic: 'history' })),
@@ -543,7 +692,10 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     profile,
     sendCommand(id, from) {
       if (!ui.webContents.isDestroyed()) {
-        ui.webContents.focus();
+        // No focus while the window is not focused (AM-6): on macOS it would bring Oriel and the window to the
+        // front over the person's other apps. The UI is focused when the window next is, unless a page was
+        // wished the keyboard, or took it, after this.
+        uiFocus.want();
         emit('command', { id, from });
       }
     },
@@ -567,6 +719,31 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       ownFullscreen = !base.isFullScreen();
       base.setFullScreen(ownFullscreen);
     },
+    ask,
+    gate: {
+      controlled: () => deps.control().control(windowId).window,
+      get seeded() {
+        return deps.control().seeded;
+      },
+      asking: () => questions.size > 0,
+      ask,
+      lastTab: () => {
+        const shown = tabs.state().tabs;
+        return shown.length === 1 ? (shown[0]?.id ?? null) : null;
+      },
+    },
+    mayOpen: (url) => profile.private || services.automation.mayOpen(windowId, url),
+    door: () => windowDoor,
+    stopControl: () => deps.control().stop(),
+    publishControl() {
+      // A window that is closing disposes of its tabs, and the control's change that brings is published to every
+      // window, this one too: its base is gone by then, and reading it would throw out of the close.
+      if (base.isDestroyed()) {
+        return;
+      }
+      publishWindow();
+      publisher.set('extensions', extensionsShown());
+    },
     snapshot: () => ({
       // Where the window is when it is neither maximized nor in full screen: where it goes back to from there.
       bounds: base.getNormalBounds(),
@@ -584,6 +761,51 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     }),
   };
 
+  /** The UI's view door as automation gets it: its members by name, without the marks that stay here. */
+  const uiView: ViewDoor<UiMethod> = {
+    protocol: uiDoor.protocol,
+    size: () => uiDoor.size(),
+    zoom: () => uiDoor.zoom(),
+    capture: () => uiDoor.capture(),
+    input: (event) => uiDoor.input(event),
+    // A picture of a tab whose page area this UI has not measured yet keeps the UI drawing until it does.
+    keepDrawing: () => uiWait.keepDrawing(),
+  };
+  /** The window's door for automation, made once, for a window that is not private alone. */
+  const windowDoor: WindowDoor | null = profile.private
+    ? null
+    : createWindowDoor({
+        windowId,
+        ui: uiView,
+        account: () => area.account(),
+        activeTab: () => tabs.activeId(),
+        keyboard: () => tabs.keyboardHolder(),
+        isModal: () => modal,
+        asking: () => questions.size > 0,
+        runCommand: (id, from) => deps.runCommand(id, window, from),
+        contentSize: () => {
+          if (base.isDestroyed()) {
+            return { width: 0, height: 0 };
+          }
+          const [width = 0, height = 0] = base.getContentSize();
+          return { width, height };
+        },
+        workArea: () => {
+          if (base.isDestroyed()) {
+            return { width: 0, height: 0 };
+          }
+          const { width, height } = screen.getDisplayMatching(base.getBounds()).workArea;
+          return { width, height };
+        },
+        isFullScreen: () => !base.isDestroyed() && base.isFullScreen(),
+        setContentSize: ({ width, height }) => {
+          if (!base.isDestroyed()) {
+            base.setContentSize(width, height);
+          }
+        },
+        ask,
+      });
+
   registerInvokeHandlers(
     ui.webContents,
     createWindowHandlers({
@@ -594,6 +816,8 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       runCommand: (id) => deps.runCommand(id, window, 'ui'),
       confirmOpen,
       addAsk,
+      loadAsk,
+      ask,
       onDrawn(change) {
         area.setDrawn(change);
         uiWait.sync();
@@ -612,6 +836,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
         deps.onUiReady?.();
       },
     }),
+    window.gate,
   );
 
   base.on('focus', () => {
@@ -620,6 +845,13 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     // A page that had the keyboard may have been put away while the person was in another window.
     tabs.settleKeyboard();
   });
+  base.on('focus', () => {
+    // A command that wanted the UI's focus while the window was not focused (AM-6) has it now, after the
+    // keyboard's own settle, unless a page was wished the keyboard, or took it, since.
+    uiFocus.settle();
+  });
+  // The UI has the keyboard already: nothing is owed to it.
+  ui.webContents.on('focus', () => uiFocus.drop());
   base.on('blur', publishWindow);
   base.on('maximize', () => {
     maximized = true;
@@ -670,23 +902,32 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   });
   ui.webContents.on('before-input-event', (event, input) => {
     // A page has the whole screen and the keyboard is here, in the window UI's view: it was in the window's own
-    // parts when the page took the screen. Escape gives the screen back all the same, as the notice says.
-    if (pageFullscreen && isEscapeDown(input)) {
+    // parts when the page took the screen. Escape gives the screen back all the same, as the notice says. Stop
+    // (Shift+Escape) comes before that, and runs whatever is open (`keyAction`).
+    const action = keyAction(input, {
+      reserved,
+      blocked: modal || questions.size > 0,
+      fullscreenInUi: pageFullscreen,
+    });
+    if (action.kind === 'leave-fullscreen') {
       event.preventDefault();
       tabs.leaveFullscreen();
-      return;
-    }
-    if (takeKey(input, 'ui')) {
+    } else if (action.kind === 'run') {
       event.preventDefault();
+      deps.runCommand(action.id, window, 'ui');
     }
   });
   ui.webContents.on('input-event', (_event, input) => {
+    // Automation's input, marked by the UI's view door before it was sent, is no press of the person's: it takes no
+    // notice away and hands the page no keyboard. The mark is taken for every event, so that none is left over.
+    const agent = uiDoor.marks.take(input);
     // While the UI's view is the notice, a pointer press on it is a press like one in the page: after the first
     // half second it takes the notice away. It has also taken the keyboard out of the page, which gets it back
     // at once, so that the next key is the page's again. A key that comes here is no press of the page's
     // (`fullscreen-notice.ts`): it takes no notice away, and hands the page no keyboard.
-    if (notice.showing && isPointerPress(input)) {
+    if (!agent && notice.showing && isPointerPress(input)) {
       pressed();
+      uiFocus.drop();
       tabs.focusPage();
     }
   });

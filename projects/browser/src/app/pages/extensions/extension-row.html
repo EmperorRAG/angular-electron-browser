@@ -1,0 +1,93 @@
+<section class="extension__section" [attr.aria-labelledby]="id + '-name'">
+  <!-- Focus lands here when a button of the row goes away under it (the page's ListFocus). -->
+  <h2 class="extension__name" tabindex="-1" [id]="id + '-name'">{{ item().name }}</h2>
+  <p class="extension__origin">{{ origin() }}</p>
+  <p class="extension__meta">{{ meta() }}</p>
+  <p class="extension__description">{{ item().description }}</p>
+
+  @if (permissions().length) {
+    <p class="extension__may" [id]="id + '-may'">{{ may }}</p>
+    <ul class="extension__permissions" [attr.aria-labelledby]="id + '-may'">
+      @for (words of permissions(); track $index) {
+        <li>{{ words }}</li>
+      }
+    </ul>
+  } @else {
+    <p class="extension__may">{{ onlyAButton }}</p>
+  }
+
+  <div class="page-list extension__controls">
+    <div class="page-row extension__row">
+      <label class="extension__label" [id]="id + '-on-label'" [htmlFor]="onToggle.buttonId">
+        {{ turnOn() }}
+      </label>
+      <mat-slide-toggle
+        #onToggle="matSlideToggle"
+        class="extension__toggle"
+        disabledInteractive
+        [formField]="switches.on"
+        [aria-labelledby]="id + '-on-label'"
+        [aria-describedby]="switchDescribedBy()"
+        (change)="flip('on', $event.checked)"
+      />
+    </div>
+
+    @for (own of item().switches; track own.name) {
+      <div class="page-row extension__row">
+        <label
+          class="extension__label"
+          [id]="id + '-' + own.name + '-label'"
+          [htmlFor]="ownToggle.buttonId"
+        >
+          {{ switchLabels[own.name] }}
+        </label>
+        <mat-slide-toggle
+          #ownToggle="matSlideToggle"
+          class="extension__toggle"
+          disabledInteractive
+          [formField]="switches[own.name]"
+          [aria-labelledby]="id + '-' + own.name + '-label'"
+          [aria-describedby]="switchDescribedBy()"
+          (change)="flip(own.name, $event.checked)"
+        />
+      </div>
+    }
+
+    <div class="page-row extension__row">
+      <p class="extension__status" [id]="id + '-status'">{{ status().text }}</p>
+      @if (status().again) {
+        <button
+          matButton="outlined"
+          type="button"
+          class="extension__action"
+          data-ori-part="again"
+          [disabled]="locked()"
+          [attr.aria-describedby]="buttonDescribedBy()"
+          (click)="restart()"
+        >
+          {{ startAgain }}
+        </button>
+      }
+    </div>
+
+    @if (sites(); as sitesLine) {
+      <div class="page-row extension__row">
+        <p class="extension__sites">{{ sitesLine }}</p>
+        <button
+          matButton="outlined"
+          type="button"
+          class="extension__action"
+          data-ori-part="forget"
+          [disabled]="locked()"
+          [attr.aria-describedby]="buttonDescribedBy()"
+          (click)="forget()"
+        >
+          {{ forgetSites }}
+        </button>
+      </div>
+    }
+  </div>
+
+  <!-- The page puts Remove here, for an extension loaded from a folder. -->
+  <ng-content />
+</section>
