@@ -7,6 +7,7 @@ import {
   getsDoor,
   givingBack,
   heldAs,
+  hiddenFind,
   isPagePress,
   leaveWithoutAsking,
   popupFrom,
@@ -160,5 +161,25 @@ describe('a window whose last tab has gone', () => {
     expect(emptiedWindow({ closing: true, underControl: true })).toBe('close');
     expect(emptiedWindow({ closing: true, underControl: false })).toBe('close');
     expect(emptiedWindow({ closing: false, underControl: false })).toBe('close');
+  });
+});
+
+describe('hiddenFind (final review, F2)', () => {
+  const find = { query: 'plain page', activeMatch: 1, totalMatches: 3, searching: false } as const;
+
+  it('shows no count for a page the controller may not see: neither "1 of 3" nor "No matches"', () => {
+    expect(hiddenFind(find, true)).toEqual({
+      query: 'plain page',
+      activeMatch: 0,
+      totalMatches: 0,
+      searching: 'page',
+    });
+    expect(hiddenFind({ ...find, totalMatches: 0, activeMatch: 0 }, true)).toEqual(
+      hiddenFind(find, true),
+    );
+  });
+
+  it('leaves a page that is not hidden to be searched', () => {
+    expect(hiddenFind(find, false)).toBeNull();
   });
 });

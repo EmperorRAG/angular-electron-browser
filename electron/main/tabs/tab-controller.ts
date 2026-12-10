@@ -57,6 +57,7 @@ import {
   getsDoor,
   givingBack,
   heldAs,
+  hiddenFind,
   leaveWithoutAsking,
   popupFrom,
   popupPlacement,
@@ -667,7 +668,16 @@ export function createTabController(deps: TabControllerDeps): TabController {
   }
 
   function runFind(tab: Tab, forward: boolean, isNew: boolean): void {
-    if (!tab.find?.query || tab.content.kind !== 'web' || !mayFind(tab)) {
+    if (!tab.find?.query || tab.content.kind !== 'web') {
+      return;
+    }
+    // In a window an extension controls, a page it may not see is not searched: the find bar's count, which the
+    // window's picture and outline show, would spell out the page's text one query at a time.
+    const hidden = hiddenFind(tab.find, !mayFind(tab));
+    if (hidden !== null) {
+      tab.find = hidden;
+      tab.findRequest = 0;
+      changed();
       return;
     }
     tab.findRequest = tab.view.webContents.findInPage(tab.find.query, {

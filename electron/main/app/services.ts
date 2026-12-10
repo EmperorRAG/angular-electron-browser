@@ -514,7 +514,12 @@ export function createServices(deps: ServicesDeps): Services {
     if (held) {
       return { name: held.name, what: 'tab' };
     }
-    return state.window && { name: state.window.name, what: 'window' };
+    if (state.window) {
+      return { name: state.window.name, what: 'window' };
+    }
+    // A document an extension's script ran in stays under its control after the tab was released.
+    const scripted = automation.scriptedBy(tab.tabId);
+    return scripted === null ? null : { name: scripted, what: 'tab' };
   };
 
   /** A download refused under control goes on its tab's list, which `targets` returns; nothing for no page or tab. */

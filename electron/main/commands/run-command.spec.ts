@@ -28,13 +28,18 @@ function setUp(
     asking?: boolean;
     /** The window holds its tab on show alone. */
     alone?: boolean;
+    homepage?: string;
+    mayOpen?: (url: string) => boolean;
+    /** The tabs of the window, as the gate counts them for its last tab (`alone` says the same of one). */
+    tabIds?: readonly string[];
   } = {},
 ) {
   const translation = { showOriginal: vi.fn() };
   const pictures = { showOriginal: vi.fn() };
+  const settings = { get: () => ({ homepage: control.homepage ?? '' }) };
   const quit = vi.fn();
   const run = createCommandRunner({
-    services: { translation, pictures } as unknown as Services,
+    services: { translation, pictures, settings } as unknown as Services,
     windows: {} as WindowManager,
     quit,
   });
@@ -47,7 +52,13 @@ function setUp(
     controlled: () => control.holder ?? null,
     seeded: control.seeded ?? false,
     asking: () => open > 0 || control.asking === true,
-    lastTab: () => (control.alone === true ? active : null),
+    lastTab: () => {
+      if (control.alone === true) {
+        return active;
+      }
+      const ids = control.tabIds;
+      return ids !== undefined && ids.length === 1 ? (ids[0] ?? null) : null;
+    },
     ask: (question) => {
       questions.push(question);
       open += 1;
@@ -62,11 +73,16 @@ function setUp(
     activeId: () => active,
     print: vi.fn(),
     open: vi.fn(),
+    navigate: vi.fn(),
     close: vi.fn(),
+    state: () => ({
+      tabs: (control.tabIds ?? (active === null ? [] : [active])).map((id) => ({ id })),
+    }),
   };
   const window = {
     tabs,
     gate,
+    mayOpen: vi.fn(control.mayOpen ?? (() => true)),
     base: { close: vi.fn() },
     sendCommand: vi.fn(),
     stopControl: vi.fn(),
@@ -272,5 +288,88 @@ describe('Stop and the Extensions page', () => {
     const { run, window, fake } = setUp('tab-1');
     run('open.extensions', window, 'ui');
     expect(fake.openInternal).toHaveBeenCalledExactlyOnceWith('extensions');
+  });
+});
+
+describe('Home in a window an extension controls (final review, F2)', () => {
+  it('goes to no home page the controller may not use', () => {
+    const { run, window, fake } = setUp('tab-1', {
+      holder: CLAUDE,
+      homepage: 'https://bank.test/',
+      mayOpen: (url) => url !== 'https://bank.test/',
+    });
+    run('nav.home', window, 'ui');
+    expect(fake.mayOpen).toHaveBeenCalledWith('https://bank.test/');
+    expect(fake.tabs.navigate).not.toHaveBeenCalled();
+  });
+
+  it('goes home where the window may load it', () => {
+    const { run, window, fake } = setUp('tab-1', { homepage: 'https://home.test/' });
+    run('nav.home', window, 'ui');
+    expect(fake.tabs.navigate).toHaveBeenCalledWith('tab-1', 'https://home.test/');
+  });
+});
+
+describe('closing the last tab of a window an extension controls (final review, F4)', () => {
+  it('asks as "Close window" does, and closes nothing on a no', async () => {
+    const { run, window, fake, questions } = setUp('tab-1', {
+      holder: CLAUDE,
+      tabIds: ['tab-1'],
+      answer: { yes: false, checked: false },
+    });
+    run('tab.close', window, 'ui');
+    await settle();
+    expect(questions).toEqual([
+      vouchedQuestion(
+        'Claude',
+        commandWords('window.close').what,
+        commandWords('window.close').action,
+      ),
+    ]);
+    expect(fake.tabs.close).not.toHaveBeenCalled();
+  });
+
+  it('closes the tab on a yes', async () => {
+    const { run, window, fake, questions } = setUp('tab-1', { holder: CLAUDE, tabIds: ['tab-1'] });
+    run('tab.close', window, 'ui');
+    await settle();
+    expect(questions).toHaveLength(1);
+    expect(fake.tabs.close).toHaveBeenCalledWith('tab-1');
+  });
+
+  it('asks nothing for a tab that is not the last, nor in a window nobody controls', () => {
+    const many = setUp('tab-1', { holder: CLAUDE, tabIds: ['tab-1', 'tab-2'] });
+    many.run('tab.close', many.window, 'ui');
+    expect(many.questions).toEqual([]);
+    expect(many.fake.tabs.close).toHaveBeenCalledWith('tab-1');
+    const free = setUp('tab-1');
+    free.run('tab.close', free.window, 'ui');
+    expect(free.questions).toEqual([]);
+    expect(free.fake.tabs.close).toHaveBeenCalledWith('tab-1');
+  });
+});
+
+describe('what the runner says became of a command (final review, F6)', () => {
+  it('ran, for a free command and for a vouched one where nobody controls the window', () => {
+    const { run, window } = setUp('tab-1');
+    expect(run('page.showOriginal', window, 'page')).toBe('ran');
+    expect(run('window.close', window, 'ui')).toBe('ran');
+  });
+
+  it('asked, for a vouched command an extension pressed: it runs only on a yes', async () => {
+    const { run, window, fake } = setUp('tab-1', {
+      holder: CLAUDE,
+      answer: { yes: false, checked: false },
+    });
+    expect(run('window.close', window, 'ui')).toBe('asked');
+    await settle();
+    expect(fake.base.close).not.toHaveBeenCalled();
+  });
+
+  it('refused, while a box is open, and for what leaves Oriel in a seeded run', () => {
+    const asking = setUp('tab-1', { holder: CLAUDE, asking: true });
+    expect(asking.run('window.close', asking.window, 'ui')).toBe('refused');
+    const seeded = setUp('tab-1', { holder: CLAUDE, seeded: true });
+    expect(seeded.run('page.print', seeded.window, 'ui')).toBe('refused');
   });
 });

@@ -466,6 +466,23 @@ describe('the view door: input', () => {
     expect(contents.sendInputEvent).toHaveBeenCalledWith(sent);
   });
 
+  it('sends the carriage return that Enter types, and no other control character (final review, F6)', () => {
+    const { door, contents } = setUp();
+    // Enter's chord is keyDown, a char of "\r" (which sends a page's form), keyUp: all three reach the view.
+    expect(door.input({ kind: 'keyDown', keyCode: 'Enter', ...base })).toBe(true);
+    expect(door.input({ kind: 'char', keyCode: '\r', ...base })).toBe(true);
+    expect(door.input({ kind: 'keyUp', keyCode: 'Enter', ...base })).toBe(true);
+    expect(contents.sendInputEvent).toHaveBeenCalledWith({
+      type: 'char',
+      keyCode: '\r',
+      modifiers: [],
+    });
+    expect(() => door.input({ kind: 'keyDown', keyCode: '\r', ...base })).toThrow(TypeError);
+    for (const keyCode of ['\n', '\u0000', '\u001b', '\u007f', 'a\r']) {
+      expect(() => door.input({ kind: 'char', keyCode, ...base })).toThrow(TypeError);
+    }
+  });
+
   it('marks the input before it is sent: the listener inside the call takes the mark', () => {
     const { door, contents } = setUp();
     const taken: boolean[] = [];

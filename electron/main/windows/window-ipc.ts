@@ -78,6 +78,20 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
     }
   };
 
+  /**
+   * The address a request of the window's interface loads, when the window may load it: while an extension controls
+   * the window, only one of Oriel's own pages or a site that extension may use (`OrielWindow.mayOpen`). A request
+   * without an address opens the new tab page, which is Oriel's.
+   */
+  const mayOpen = <T extends string | undefined>(channel: string, url: T): T => {
+    if (url !== undefined && !window.mayOpen(url)) {
+      throw new Error(
+        `${channel}: refused, the extension that controls this window may not use that site`,
+      );
+    }
+    return url;
+  };
+
   /** Runs a request about extensions, which a private window refuses: it changes no extension. */
   const notPrivate = <T>(channel: string, run: () => T): T => {
     if (profile.private) {
@@ -107,8 +121,14 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
       tabs.focusPage();
     },
 
+    // A window an extension controls loads no address it may not use (a bookmark, a link on one of Oriel's pages).
     'tab:new': (request) =>
-      tabs.open(request?.url, { background: request?.background, afterId: request?.afterId }),
+      tabs.open(mayOpen('tab:new', request?.url), {
+        background: request?.background,
+        afterId: request?.afterId,
+      }),
+    // Closing the window's last tab closes the window: while an extension controls it, the gate classes and words
+    // that request as the command "Close window" (`closesWindow` in `register.ts`), whoever pressed.
     'tab:close': ({ id }) => tabs.close(id),
     'tab:activate': ({ id }) => tabs.activate(id),
     'tab:move': (move) => tabs.move(move),
@@ -119,7 +139,8 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
 
     // Typed only when the address bar says so: a link on one of Oriel's pages, a bookmark and a tile ask
     // for an address the same way, and the history must not count them as typed.
-    'nav:go': ({ id, url, typed }) => tabs.navigate(id, url, { typed: typed === true }),
+    'nav:go': ({ id, url, typed }) =>
+      tabs.navigate(id, mayOpen('nav:go', url), { typed: typed === true }),
     'nav:back': ({ id }) => tabs.back(id),
     'nav:forward': ({ id }) => tabs.forward(id),
     'nav:reload': ({ id }) => tabs.reload(id),

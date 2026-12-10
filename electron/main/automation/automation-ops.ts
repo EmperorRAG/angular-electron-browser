@@ -252,6 +252,12 @@ export interface TabEntry {
   readonly refs: RefTable;
   readonly names: Map<number, string>;
   readonly held: Held;
+  /**
+   * The document a caller's script last ran in (`evaluate`), and whose script it was. What that script left
+   * running stays the extension's while the document lasts, whoever holds the tab: the document stays under
+   * control (no kept permission, no download, no whole screen) until the tab has left it.
+   */
+  scripted: { readonly document: number; readonly ext: string } | null;
 }
 
 /** One normal window, as the service keeps it. */
@@ -1480,10 +1486,9 @@ const keys: Operation<KeysArgs> = async (w, ctx, args) => {
     const label = args.chords[sent] ?? '';
     if (win && id !== undefined && commandSpec(id).reserved !== true && spot.view === 'ui') {
       // Synthetic keys never fire the application menu's accelerators (S1): the command runner runs it.
-      const ran = !win.door.isModal() && !win.door.asking();
-      if (ran) {
-        win.door.runCommand(id);
-      }
+      // Ran only when the runner carried it out: a vouched command waits for the person's yes, and is not said to
+      // have run.
+      const ran = !win.door.isModal() && !win.door.asking() && win.door.runCommand(id) === 'ran';
       commands.push({ chord: label, id, ran });
       sent += 1;
       continue;
@@ -2139,9 +2144,13 @@ const command: Operation<CommandArgs> = async (w, ctx, args) => {
     // The window UI's overlay is open: a command runs no more than its chord would (`keys`).
     return failure('asking');
   }
-  // The command runner checks `reachOfCommand` as for any press.
-  win.door.runCommand(args.id);
-  return Promise.resolve(done({ ran: true }));
+  // The command runner checks `reachOfCommand` as for any press, and says what became of the command: a vouched one
+  // runs only on the person's yes, which is never waited for, and one refused did not run.
+  const outcome = win.door.runCommand(args.id);
+  if (outcome === 'asked') {
+    return Promise.resolve(failure('asking'));
+  }
+  return Promise.resolve(outcome === 'ran' ? done({ ran: true }) : failure('not-allowed'));
 };
 
 const resize: Operation<ResizeArgs> = async (w, ctx, args) => {
