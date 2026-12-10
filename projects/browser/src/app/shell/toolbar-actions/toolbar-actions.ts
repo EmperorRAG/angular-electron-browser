@@ -18,6 +18,7 @@ import { PromptView } from '../../state/prompt-view';
 import { BlockedPopups } from './blocked-popups/blocked-popups';
 import { BookmarkStar } from './bookmark-star/bookmark-star';
 import { DownloadsAction } from './downloads/downloads';
+import { ExtensionsAction, extensionsRowsOf } from './extensions/extensions-action';
 import { type ActionsWanted, fitActions } from './fit';
 import { OrielMenu } from './oriel-menu/oriel-menu';
 import { PrivateLabel } from './private-label/private-label';
@@ -48,8 +49,8 @@ function neighbourOf(
 
 /**
  * The actions at the end of the navigation toolbar, each shown only while it applies: a waiting question,
- * blocked pop-ups, the zoom, translation, the bookmark star, the downloads, the private window's label and,
- * always last, the Oriel menu. They form one toolbar: one Tab stop, arrow keys between the actions.
+ * blocked pop-ups, the zoom, translation, the bookmark star, the downloads, the extensions, the private window's
+ * label and, always last, the Oriel menu. They form one toolbar: one Tab stop, arrow keys between the actions.
  *
  * Two things here are about actions that come and go:
  * - A narrow window cannot hold them all beside the address bar; `fitActions` says which make room.
@@ -63,6 +64,7 @@ function neighbourOf(
     BlockedPopups,
     BookmarkStar,
     DownloadsAction,
+    ExtensionsAction,
     OrielMenu,
     PrivateLabel,
     TranslateAction,
@@ -102,6 +104,9 @@ export class ToolbarActions {
   });
   /** Kept where the notices can see it: while the popup lists the downloads, its rows tell their own news. */
   protected readonly downloadsShowing = inject(DownloadsOnShow).popup;
+  /** The Extensions popup is open: its button stays for as long, also when nothing is left to show in it. */
+  protected readonly extensionsShowing = signal(false);
+  private readonly extensions = extensionsRowsOf();
 
   /** The width the address bar and the actions share, or `null` while it is not known. */
   private readonly room = signal<number | null>(null);
@@ -120,6 +125,9 @@ export class ToolbarActions {
           this.translateShowing()),
       star: tab?.content.kind === 'web',
       downloads: this.state.downloads().length > 0 || this.downloadsShowing(),
+      // Never in a private window: `shown` is false there, and no popup can be open.
+      extensions:
+        !this.state.window().private && (this.extensions().shown || this.extensionsShowing()),
       private: this.state.window().private,
     };
   });
@@ -129,6 +137,7 @@ export class ToolbarActions {
       zoom: this.zoomShowing(),
       translate: this.translateShowing(),
       downloads: this.downloadsShowing(),
+      extensions: this.extensionsShowing(),
     }),
   );
 

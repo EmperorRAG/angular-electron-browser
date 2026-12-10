@@ -18,6 +18,7 @@ import { type CommandId, commandSpec } from '@oriel/contract';
 import { OriKeys, OriShortcut, OriToolbarAction } from 'oriel-ui';
 import { UiCommands } from '../../../commands/ui-commands';
 import { BrowserState } from '../../../state/browser-state';
+import { underControl } from '../extensions/extensions-rows';
 import { tooltipSide } from '../tooltip-side';
 
 let nextId = 0;
@@ -63,9 +64,16 @@ const GROUPS: readonly (readonly MenuEntry[] | 'zoom')[] = [
   ],
   [
     { id: 'data.clear', icon: 'ori:delete' },
+    { id: 'open.extensions', icon: 'ori:extension' },
     { id: 'open.settings', icon: 'ori:settings' },
   ],
 ];
+
+/**
+ * The group at the top of the menu while an extension holds a tab of this window or its interface. The main
+ * process carries the command out: it only stops, and is never refused.
+ */
+const CONTROL: readonly MenuEntry[] = [{ id: 'control.stop', icon: 'ori:close' }];
 
 /**
  * The Oriel menu, always the last action of the toolbar. Every item runs a command and announces the command's
@@ -138,7 +146,8 @@ export class OrielMenu {
         pictures?.phase === 'working' ||
         (pictures?.phase === 'done' && pictures.lines > 0),
     };
-    return GROUPS.map((group) =>
+    const groups = underControl(this.state.control()) ? [CONTROL, ...GROUPS] : GROUPS;
+    return groups.map((group) =>
       group === 'zoom'
         ? group
         : group.map(({ id, icon, needs }) => ({

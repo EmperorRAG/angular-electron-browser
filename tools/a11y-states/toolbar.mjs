@@ -137,6 +137,72 @@ async function openDownloads(page, mock) {
   await page.getByRole('dialog', { name: 'Downloads' }).waitFor();
 }
 
+/** Claude as built in, turned on: it holds `automation` and has no action of its own. */
+const CLAUDE_ITEM = {
+  id: 'claude',
+  name: 'Claude',
+  version: '1.0.0',
+  author: 'Oriel',
+  description:
+    'Lets Claude Code, Claude Desktop and other MCP clients see and use Oriel. Part of Oriel, not a product of Anthropic.',
+  origin: 'built-in',
+  permissions: ['automation', 'interface', 'endpoint'],
+  enabled: true,
+  switches: [
+    { name: 'interface', on: false },
+    { name: 'every-site', on: false },
+  ],
+  sites: 0,
+  status: { kind: 'running' },
+  action: null,
+};
+/** A second extension with a view of its own: a line of each tone, two buttons and a badge. */
+const NOTES_ITEM = {
+  ...CLAUDE_ITEM,
+  id: 'notes',
+  name: 'Notes',
+  author: 'Someone',
+  description: 'Keeps notes about pages.',
+  permissions: ['interface'],
+  switches: [{ name: 'interface', on: false }],
+  action: {
+    title: 'Notes',
+    icon: 'description',
+    view: {
+      lines: [
+        { text: 'Two notes on this site.', tone: 'normal' },
+        { text: 'Saved a minute ago.', tone: 'muted' },
+        { text: 'One note could not be saved.', tone: 'warning' },
+      ],
+      buttons: [
+        { command: 'open', label: 'Open notes' },
+        { command: 'retry', label: 'Save again' },
+      ],
+      badge: '2',
+    },
+  },
+};
+const CLAUDE_HOLDER = { extensionId: 'claude', name: 'Claude' };
+const NOTES_HOLDER = { extensionId: 'notes', name: 'Notes' };
+const EXTENSIONS_POPUP = 'role=dialog[name="Extensions"]';
+
+/** mock-2's web page shows, with these extensions and this control of the window. */
+async function extensionsOver(mock, items, control = {}, locked = null) {
+  await showWebPage(mock);
+  await mock.set('extensions', { items, locked });
+  await mock.set('window', {
+    ...(await mock.slice('window')),
+    control: { tabs: {}, window: null, stopped: [], ...control },
+  });
+}
+
+/** The same, with the Extensions popup open. */
+async function extensionsPopup(page, mock, items, control, locked) {
+  await extensionsOver(mock, items, control, locked);
+  await page.locator('ori-toolbar-actions button[aria-label^="Extensions"]').click();
+  await page.getByRole('dialog', { name: 'Extensions' }).waitFor();
+}
+
 export const STATES = [
   {
     name: 'actions over a web page',
@@ -638,5 +704,72 @@ export const STATES = [
       await page.getByRole('menuitem', { name: 'New window' }).hover();
     },
     proof: 'role=menu[name="Oriel menu"] >> [role=menuitem]:hover:has(kbd)',
+  },
+  {
+    // Claude can be handed the tab on show; Notes shows a view of each tone, its buttons and a badge.
+    name: 'extensions: popup on a web page with two sections',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => extensionsPopup(page, mock, [CLAUDE_ITEM, NOTES_ITEM]),
+    proof: `${EXTENSIONS_POPUP} >> role=button[name="Let Claude use this tab"]`,
+  },
+  {
+    name: 'extensions: popup, Claude using two tabs and the window',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      extensionsPopup(page, mock, [CLAUDE_ITEM], {
+        tabs: {
+          'mock-2': { holder: CLAUDE_HOLDER, how: 'handed', acting: true },
+          'mock-3': { holder: CLAUDE_HOLDER, how: 'opened', acting: false },
+        },
+        window: CLAUDE_HOLDER,
+      }),
+    proof: `${EXTENSIONS_POPUP} >> text=Claude is using 2 tabs`,
+  },
+  {
+    name: 'extensions: popup, Claude stopped',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      extensionsPopup(page, mock, [CLAUDE_ITEM], { stopped: [CLAUDE_HOLDER] }),
+    proof: `${EXTENSIONS_POPUP} >> role=button[name="Let Claude continue"]`,
+  },
+  {
+    // An extension controls the window: neither "Let Claude use this tab" nor "Let Claude continue".
+    name: 'extensions: popup in a window an extension controls',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      extensionsPopup(
+        page,
+        mock,
+        [CLAUDE_ITEM, NOTES_ITEM],
+        { window: NOTES_HOLDER, stopped: [CLAUDE_HOLDER] },
+        'controlled',
+      ),
+    proof: `${EXTENSIONS_POPUP} >> text=Claude was stopped.`,
+  },
+  {
+    // The narrowest window: the Extensions button in use, with its mark, beside the address bar. The bookmark
+    // star and the Downloads button (the seed's download in progress) still fit, so nothing makes room. The name
+    // sets the extension's name apart (U+2068 … U+2069).
+    name: 'extensions: the button in use, narrowest window',
+    skip: WEB_PAGE,
+    viewport: { width: 480, height: 360 },
+    steps: async (page, mock) =>
+      extensionsOver(mock, [CLAUDE_ITEM], {
+        tabs: { 'mock-2': { holder: CLAUDE_HOLDER, how: 'opened', acting: true } },
+      }),
+    proof:
+      'ori-nav-toolbar:has(ori-omnibox [role="combobox"][aria-label="Address and search bar"])' +
+      ' ori-toolbar-actions button[aria-label="Extensions, \u2068Claude\u2069 is using 1 tab"]:has(+ .extensions__mark)',
+  },
+  {
+    name: 'extensions: Oriel menu while a tab is under control',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => {
+      await extensionsOver(mock, [CLAUDE_ITEM], {
+        tabs: { 'mock-2': { holder: CLAUDE_HOLDER, how: 'opened', acting: false } },
+      });
+      await action(page, 'Oriel menu').click();
+    },
+    proof: `role=menu[name="Oriel menu"] >> role=menuitem[name="Stop extensions' control"]`,
   },
 ];
