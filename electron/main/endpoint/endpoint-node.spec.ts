@@ -72,7 +72,13 @@ const { measure } = vi.hoisted(() => {
   };
   return { measure };
 });
-vi.mock('../../extension-host/json-value', () => ({ measureJson: measure }));
+// The stand-in replaces only the lead commit's, which answers null even for `null` itself: once P3's real
+// `measureJson` is on the branch, this spec runs against it unchanged.
+vi.mock('../../extension-host/json-value', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../extension-host/json-value')>();
+  const standIn = real.measureJson(null, { units: 8, depth: 1, entries: 1 }) === null;
+  return { ...real, measureJson: standIn ? measure : real.measureJson };
+});
 
 // Real Unix sockets: not on Windows, where CI proves the pipe.
 const unix = process.platform !== 'win32';
@@ -483,6 +489,51 @@ describe.skipIf(!unix)('the sweep of what a run that did not quit left', () => {
     await sweepRendezvous(profile);
     expect(existsSync(path.join(profile, 'endpoint.json'))).toBe(false);
     expect(existsSync(folder)).toBe(true);
+  });
+
+  it('takes away the temporary documents a run left between writing and renaming, and nothing else', async () => {
+    const profile = path.join(scratch, 'p');
+    mkdirSync(profile);
+    const left = path.join(profile, 'endpoint.json.tmp-0123456789abcdef');
+    writeFileSync(left, JSON.stringify({ token }), { mode: 0o600 });
+    // Not of the name `writeRendezvous` gives: left as they are.
+    const others = [
+      'endpoint.json.tmp-ABCDEF0123456789',
+      'endpoint.json.tmp-0123',
+      'other.tmp-0123456789abcdef',
+    ];
+    for (const name of others) {
+      writeFileSync(path.join(profile, name), 'not ours');
+    }
+    // Of the name, but a link: not followed and not removed; and a folder of the name: left.
+    const target = path.join(scratch, 'target');
+    writeFileSync(target, 'pointed at');
+    const linked = path.join(profile, 'endpoint.json.tmp-fedcba9876543210');
+    symlinkSync(target, linked);
+    const folder = path.join(profile, 'endpoint.json.tmp-00000000aaaaaaaa');
+    mkdirSync(folder);
+
+    await sweepRendezvous(profile);
+    expect(existsSync(left)).toBe(false);
+    for (const name of others) {
+      expect(readFileSync(path.join(profile, name), 'utf8')).toBe('not ours');
+    }
+    expect(lstatSync(linked).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, 'utf8')).toBe('pointed at');
+    expect(lstatSync(folder).isDirectory()).toBe(true);
+  });
+
+  it('looks into no profile folder that is a link', async () => {
+    const real = path.join(scratch, 'real-profile');
+    mkdirSync(real);
+    const left = path.join(real, 'endpoint.json.tmp-0123456789abcdef');
+    writeFileSync(left, 'old');
+    writeFileSync(path.join(real, 'endpoint.json'), 'old');
+    const profile = path.join(scratch, 'p');
+    symlinkSync(real, profile);
+    await sweepRendezvous(profile);
+    expect(existsSync(left)).toBe(true);
+    expect(existsSync(path.join(real, 'endpoint.json'))).toBe(true);
   });
 
   it('does nothing when there is no document', async () => {

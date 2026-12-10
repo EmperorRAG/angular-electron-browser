@@ -42,6 +42,11 @@ export const ENDING_MS = 2_000;
 export const PENDING_LINKS = 16;
 /** The one line the endpoint logs. */
 export const CANNOT_LISTEN = 'Oriel: the endpoint cannot listen.';
+/**
+ * After a start that failed, the next is tried only once who listens has changed or this long has passed: the
+ * extensions' store changes often, and a start that cannot succeed should not make a folder and log each time.
+ */
+export const RETRY_MS = 60_000;
 
 /** One connection, as `endpoint-node.ts` hands it over. */
 export interface Link {
@@ -131,6 +136,8 @@ interface Connection {
   client: string | null;
   /** The extension heard `endpoint.connected`: it hears `endpoint.gone` once. */
   known: boolean;
+  /** Its extension's host ended while it was there: the extension knows it no more, and hears nothing of it. */
+  forgotten: boolean;
   release: (() => void) | null;
   question: { abort(): void } | null;
   timer: { readonly handle: unknown } | null;
@@ -170,6 +177,8 @@ export function createEndpoint(deps: EndpointDeps): Endpoint {
   let generations = 0;
   let current: Listening | null = null;
   let swept = false;
+  /** The last start that failed: for whom (the listening extensions, sorted) and when. */
+  let failed: { readonly who: string; readonly at: number } | null = null;
   let shut = false;
   let closing: Promise<void> | null = null;
   let queue: Promise<void> = Promise.resolve();
@@ -367,13 +376,18 @@ export function createEndpoint(deps: EndpointDeps): Endpoint {
     } catch {
       answer = 'off';
     }
-    if (answer === 'sent') {
+    if (answer === 'sent' && !connection.forgotten) {
       connection.known = true;
       // The link may have closed while the extension heard of it: it hears that it went, once.
       if (stageOf(connection) === 'closed') {
         gone(connection);
         return;
       }
+    }
+    if (answer !== 'sent') {
+      // The extension refused it: the hold goes now, not when the link has closed.
+      connection.release?.();
+      connection.release = null;
     }
     if (stageOf(connection) !== 'joining') {
       return;
@@ -506,6 +520,7 @@ export function createEndpoint(deps: EndpointDeps): Endpoint {
       extension: null,
       client: null,
       known: false,
+      forgotten: false,
       release: null,
       question: null,
       timer: null,
@@ -538,7 +553,8 @@ export function createEndpoint(deps: EndpointDeps): Endpoint {
     }
   };
 
-  const start = async (): Promise<void> => {
+  /** Starts to listen; false when it could not. */
+  const start = async (): Promise<boolean> => {
     let place: SocketPlace | null;
     try {
       place = await deps.place();
@@ -547,7 +563,7 @@ export function createEndpoint(deps: EndpointDeps): Endpoint {
     }
     if (!place) {
       log(CANNOT_LISTEN);
-      return;
+      return false;
     }
     generations += 1;
     const generation = generations;
@@ -568,7 +584,9 @@ export function createEndpoint(deps: EndpointDeps): Endpoint {
     } catch {
       await stop('extension-off');
       log(CANNOT_LISTEN);
+      return false;
     }
+    return true;
   };
 
   const stop = async (reason: 'extension-off' | 'quitting'): Promise<void> => {
@@ -612,9 +630,17 @@ export function createEndpoint(deps: EndpointDeps): Endpoint {
       }
     }
     if (listening.size > 0 && !current) {
-      await start();
-    } else if (listening.size === 0 && current) {
-      await stop('extension-off');
+      const who = [...listening].sort().join('\n');
+      if (failed && failed.who === who && timers.now() - failed.at < RETRY_MS) {
+        return;
+      }
+      failed = (await start()) ? null : { who, at: timers.now() };
+    } else if (listening.size === 0) {
+      // Nobody listens: whoever listens next is a change, and is tried at once.
+      failed = null;
+      if (current) {
+        await stop('extension-off');
+      }
     }
   };
 
@@ -622,10 +648,20 @@ export function createEndpoint(deps: EndpointDeps): Endpoint {
     sync: () => serial(syncNow),
 
     ended: (extensionId) => {
-      leaveExtension(
-        extensionId,
-        deps.extensions.listening().includes(extensionId) ? 'host-ended' : 'extension-off',
-      );
+      const reason = deps.extensions.listening().includes(extensionId)
+        ? 'host-ended'
+        : 'extension-off';
+      if (reason === 'host-ended') {
+        // The extension's memory of these clients died with its host: a new host is not woken to hear that
+        // clients it never knew have gone.
+        for (const connection of connections) {
+          if (connection.extension === extensionId) {
+            connection.known = false;
+            connection.forgotten = true;
+          }
+        }
+      }
+      leaveExtension(extensionId, reason);
     },
 
     send: (extensionId, client, data) => {

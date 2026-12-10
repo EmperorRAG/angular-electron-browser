@@ -58,7 +58,13 @@ const { measure } = vi.hoisted(() => {
   };
   return { measure };
 });
-vi.mock('./json-value', () => ({ measureJson: measure }));
+// The stand-in replaces only the lead commit's, which answers null even for `null` itself: once P3's real
+// `measureJson` is on the branch, this spec runs against it unchanged.
+vi.mock('./json-value', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./json-value')>();
+  const standIn = real.measureJson(null, { units: 8, depth: 1, entries: 1 }) === null;
+  return { ...real, measureJson: standIn ? measure : real.measureJson };
+});
 
 let deep: unknown = 1;
 for (let i = 0; i < HOST_LIMITS.message.depth + 1; i += 1) {

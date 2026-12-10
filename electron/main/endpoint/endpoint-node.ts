@@ -20,6 +20,7 @@ import {
   lstat,
   mkdtemp,
   open,
+  readdir,
   rename,
   rmdir,
   unlink,
@@ -47,6 +48,8 @@ import {
 /** `O_NOFOLLOW` where the system has it. Windows has none. */
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 export const RENDEZVOUS_NAME = 'endpoint.json';
+/** A document's temporary name while it is written (`writeRendezvous`): one a crash left holds an old token. */
+const RENDEZVOUS_TEMPORARY = /^endpoint\.json\.tmp-[0-9a-f]{16}$/;
 /** The most bytes an old document may have to be read at all. */
 const RENDEZVOUS_BYTES = 4_096;
 /** The folders a sweep may take away (AM-9): `mkdtemp`'s, under the temporary folder or under `/tmp`. */
@@ -335,11 +338,48 @@ async function readOldRendezvous(at: string, uid: number): Promise<Rendezvous | 
 }
 
 /**
- * Takes away what a run that did not quit left in `folder`: the socket and the folder its document names, when
- * that folder is one `mkdtemp` made for the endpoint (AM-9), of this user's and no link, and then the document.
+ * Unlinks the temporary documents a run left in `folder` when it ended between writing one and renaming it: each
+ * named as `writeRendezvous` names them, and a regular file of this user's by `lstat` (never through a link).
+ */
+async function sweepTemporaries(folder: string, uid: number | null): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(folder);
+  } catch (error) {
+    if (codeOf(error) === 'ENOENT' || codeOf(error) === 'ENOTDIR') {
+      return;
+    }
+    throw error;
+  }
+  for (const name of names) {
+    if (!RENDEZVOUS_TEMPORARY.test(name)) {
+      continue;
+    }
+    const at = path.join(folder, name);
+    const stat = await lstatOrNull(at);
+    if (stat?.isFile() && (uid === null || Number(stat.uid) === uid)) {
+      await unlink(at).catch((error: unknown) => {
+        if (codeOf(error) !== 'ENOENT') {
+          throw error;
+        }
+      });
+    }
+  }
+}
+
+/**
+ * Takes away what a run that did not quit left in `folder`: the temporary documents it was writing, the socket
+ * and the folder its document names, when that folder is one `mkdtemp` made for the endpoint (AM-9), of this
+ * user's and no link, and then the document.
  */
 export async function sweepRendezvous(folder: string): Promise<void> {
   const uid = userId();
+  const own = await lstatOrNull(folder);
+  if (!own?.isDirectory() || own.isSymbolicLink()) {
+    // No profile folder of ours to look in: nothing is followed through a link.
+    return;
+  }
+  await sweepTemporaries(folder, uid);
   if (uid === null) {
     // Windows: a pipe leaves nothing behind but the document.
     await removeRendezvous(folder);

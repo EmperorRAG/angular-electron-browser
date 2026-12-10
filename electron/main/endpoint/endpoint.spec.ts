@@ -2,7 +2,14 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Timers } from '../ipc/throttle';
 import type { Question } from '../extensions/types';
-import { createEndpoint, type Endpoint, ENDING_MS, type Link, PENDING_LINKS } from './endpoint';
+import {
+  createEndpoint,
+  type Endpoint,
+  ENDING_MS,
+  type Link,
+  PENDING_LINKS,
+  RETRY_MS,
+} from './endpoint';
 import { proofText } from './endpoint-lines';
 import { ENDPOINT_LIMITS, PROOF, type Rendezvous } from './endpoint-protocol';
 
@@ -53,7 +60,13 @@ const { measure } = vi.hoisted(() => {
   };
   return { measure };
 });
-vi.mock('../../extension-host/json-value', () => ({ measureJson: measure }));
+// The stand-in replaces only the lead commit's, which answers null even for `null` itself: once P3's real
+// `measureJson` is on the branch, this spec runs against it unchanged.
+vi.mock('../../extension-host/json-value', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../extension-host/json-value')>();
+  const standIn = real.measureJson(null, { units: 8, depth: 1, entries: 1 }) === null;
+  return { ...real, measureJson: standIn ? measure : real.measureJson };
+});
 
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 const hmac = (token: string, text: string): string =>
@@ -345,9 +358,16 @@ function harness(options: { seeded?: boolean; manualAsk?: boolean } = {}) {
   /** A client that says hello, with the right proof unless told otherwise. */
   const hello = async (
     extension = 'claude',
-    more: { name?: string; version?: string; proof?: string; nonce?: string } = {},
+    more: {
+      name?: string;
+      version?: string;
+      proof?: string;
+      nonce?: string;
+      halfOpen?: boolean;
+    } = {},
   ) => {
     const link = connect();
+    link.halfOpen = more.halfOpen ?? false;
     const welcome = link.lines()[0] as { nonce: string };
     const nonce = more.nonce ?? 'C'.repeat(43);
     const line = JSON.stringify({
@@ -503,6 +523,25 @@ describe('the happy path', () => {
     expect(h.holds).toEqual({ taken: 2, released: 2 });
     // The extension never heard of either, so it hears of neither going.
     expect(h.delivered.filter((one) => one.name === 'endpoint.gone')).toEqual([]);
+  });
+
+  it('lets go of the hold as soon as the extension refuses, before the link has closed', async () => {
+    const h = harness();
+    await h.listen('claude');
+    h.state.deliverAnswer = () => 'off';
+    const off = await h.hello('claude', { halfOpen: true });
+    expect(last(off.link)).toEqual({ t: 'refused', reason: 'extension' });
+    expect(off.link.state.closed).toBe(false);
+    expect(h.holds).toEqual({ taken: 1, released: 1 });
+    h.state.deliverAnswer = () => 'busy';
+    const busy = await h.hello('claude', { halfOpen: true });
+    expect(last(busy.link)).toEqual({ t: 'refused', reason: 'busy' });
+    expect(busy.link.state.closed).toBe(false);
+    expect(h.holds).toEqual({ taken: 2, released: 2 });
+    // The link Oriel refused is still destroyed in time, and nothing is let go twice.
+    h.clock.advance(ENDING_MS);
+    expect(off.link.state.destroyed).toBe(true);
+    expect(h.holds).toEqual({ taken: 2, released: 2 });
   });
 
   it('tells the extension of a client that left while it heard of it, once', async () => {
@@ -1018,6 +1057,46 @@ describe('sync', () => {
     expect(h.holds).toEqual({ taken: 2, released: 2 });
   });
 
+  it('wakes no new host to hear that the clients of the one that died have gone', async () => {
+    const h = harness();
+    await h.listen('claude', 'other');
+    const died = await h.hello('claude');
+    const stays = await h.hello('other');
+    h.endpoint.ended('claude');
+    expect(last(died.link)).toEqual({ t: 'end', reason: 'host-ended' });
+    expect(died.link.state.closed).toBe(true);
+    expect(h.delivered.filter((one) => one.name === 'endpoint.gone')).toEqual([]);
+
+    // Another extension's client is not touched, and its going is still said.
+    stays.link.close();
+    expect(h.delivered.filter((one) => one.name === 'endpoint.gone')).toEqual([
+      { id: 'other', name: 'endpoint.gone', data: { client: 'c2' } },
+    ]);
+
+    // A client whose joining the dead host was hearing of is not said to have gone either.
+    const joined = deferred<DeliverAnswer>();
+    h.state.deliverAnswer = (name) => (name === 'endpoint.connected' ? joined.promise : 'sent');
+    const joining = await h.hello('claude');
+    h.endpoint.ended('claude');
+    expect(last(joining.link)).toEqual({ t: 'refused', reason: 'extension' });
+    joined.resolve('sent');
+    await flush();
+    expect(h.delivered.filter((one) => one.name === 'endpoint.gone').length).toBe(1);
+    expect(h.holds).toEqual({ taken: 3, released: 3 });
+  });
+
+  it('after an extension went off, still says that its clients have gone', async () => {
+    const h = harness();
+    await h.listen('claude');
+    const { link } = await h.hello();
+    h.state.listening = [];
+    h.endpoint.ended('claude');
+    expect(last(link)).toEqual({ t: 'end', reason: 'extension-off' });
+    expect(h.delivered.filter((one) => one.name === 'endpoint.gone')).toEqual([
+      { id: 'claude', name: 'endpoint.gone', data: { client: 'c1' } },
+    ]);
+  });
+
   it('runs overlapping calls one after another', async () => {
     const h = harness();
     h.state.placeGate = deferred<void>();
@@ -1057,6 +1136,44 @@ describe('sync', () => {
     await h.listen('claude');
     expect(h.logged).toEqual(['Oriel: the endpoint cannot listen.']);
     expect(h.docs).toEqual([]);
+  });
+
+  it('after a start that failed, tries again only once who listens changed, or a minute later', async () => {
+    const h = harness();
+    h.state.placeNull = true;
+    const places = (): number => h.events.filter((one) => one === 'place').length;
+    await h.listen('claude');
+    expect(places()).toBe(1);
+    // The store changed, but not who listens: no new folder, no new line.
+    await h.endpoint.sync();
+    await h.endpoint.sync();
+    expect(places()).toBe(1);
+    expect(h.logged.length).toBe(1);
+    // Who listens changed: tried at once.
+    await h.listen('claude', 'other');
+    expect(places()).toBe(2);
+    expect(h.logged.length).toBe(2);
+    // A minute later: tried again, and this time it listens.
+    h.clock.advance(RETRY_MS - 1);
+    await h.endpoint.sync();
+    expect(places()).toBe(2);
+    h.clock.advance(1);
+    h.state.placeNull = false;
+    await h.endpoint.sync();
+    expect(places()).toBe(3);
+    expect(h.docs.length).toBe(1);
+    expect(h.logged.length).toBe(2);
+  });
+
+  it('after a start that failed and nobody listening, tries again at once for whoever listens next', async () => {
+    const h = harness();
+    h.state.writeFails = true;
+    await h.listen('claude');
+    await h.listen();
+    h.state.writeFails = false;
+    await h.listen('claude');
+    expect(h.docs.length).toBe(1);
+    expect(h.logged).toEqual(['Oriel: the endpoint cannot listen.']);
   });
 
   it('takes everything away when the document cannot be written', async () => {
