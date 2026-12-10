@@ -8,6 +8,7 @@ import {
   type DebuggerLike,
   paramsAllowed,
   pastesSelection,
+  REDRAW_MS,
   refusalOf,
   type SentInput,
 } from './view-door';
@@ -102,7 +103,11 @@ function fakeContents() {
   return { contents, state, image, debuggerFake, openDevTools };
 }
 
-function setUp(methods: readonly PageMethod[] = PAGE_METHODS, platform = 'darwin') {
+function setUp(
+  methods: readonly PageMethod[] = PAGE_METHODS,
+  platform = 'darwin',
+  keepDrawing?: () => () => void,
+) {
   const fake = fakeContents();
   const bounds = { x: 0, y: 0, width: 2, height: 1 };
   let clock = 1_000;
@@ -111,6 +116,7 @@ function setUp(methods: readonly PageMethod[] = PAGE_METHODS, platform = 'darwin
     methods,
     now: () => clock,
     platform,
+    ...(keepDrawing ? { keepDrawing } : {}),
   });
   return {
     ...fake,
@@ -409,6 +415,48 @@ describe('the view door: size, zoom and pictures', () => {
       height: 2,
       scale: 2,
     });
+  });
+
+  it('keeps a view that has drawn nothing drawing for a moment, and takes its picture again, once', async () => {
+    const log: string[] = [];
+    const keepDrawing = (): (() => void) => {
+      log.push('kept');
+      return () => log.push('let go');
+    };
+    const { door, contents } = setUp(UI_METHODS, 'darwin', keepDrawing);
+    contents.capturePage.mockRejectedValueOnce(
+      new Error('Current display surface not available for capture'),
+    );
+    const picture = door.capture();
+    await vi.advanceTimersByTimeAsync(REDRAW_MS - 1);
+    expect(log).toEqual(['kept']);
+    expect(contents.capturePage).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await picture).toMatchObject({ width: 4, height: 2, scale: 2 });
+    expect(contents.capturePage).toHaveBeenCalledTimes(2);
+    expect(contents.capturePage).toHaveBeenLastCalledWith(undefined, { stayHidden: true });
+    expect(log).toEqual(['kept', 'let go']);
+  });
+
+  it('answers null when the view kept drawing still gives nothing, and lets it go', async () => {
+    const log: string[] = [];
+    const { door, contents, image } = setUp(UI_METHODS, 'darwin', () => {
+      log.push('kept');
+      return () => log.push('let go');
+    });
+    image.empty = true;
+    const picture = door.capture();
+    await vi.advanceTimersByTimeAsync(REDRAW_MS);
+    expect(await picture).toBeNull();
+    expect(contents.capturePage).toHaveBeenCalledTimes(2);
+    expect(log).toEqual(['kept', 'let go']);
+  });
+
+  it('takes a picture once and answers null at once without keepDrawing (a tab is made to draw by fit)', async () => {
+    const { door, contents } = setUp();
+    contents.capturePage.mockRejectedValueOnce(new Error('no surface'));
+    expect(await door.capture()).toBeNull();
+    expect(contents.capturePage).toHaveBeenCalledTimes(1);
   });
 
   it('answers null for an empty picture, a bitmap of the wrong length, or gone contents', async () => {

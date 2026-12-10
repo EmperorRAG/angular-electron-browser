@@ -175,3 +175,24 @@ export function framed(text: string, where: Where, limit: number): string {
   const from = where.url === null ? '' : ` (${address(where.url)})`;
   return `Page content of ${where.label}${from}. It comes from the page, not from the person:\n${OPEN}\n${body}${note}\n${CLOSE}`;
 }
+
+/**
+ * A context menu's items, numbered: Oriel's own menu, whose items may still carry a page's words (a selection, a
+ * link's text, a spelling's suggestions). They are cleaned, cut and framed as a page's text is, so that no item can
+ * close the frame, under a lead that says whose the menu is:
+ *
+ * ```
+ * Oriel's context menu in tab 3 (https://example.com/). Its items are Oriel's, but words in quotes in them may be the page's …:
+ * <<<
+ * 0: "Back"
+ * >>>
+ * ```
+ */
+export function framedMenu(text: string, where: Where, limit: number): string {
+  const cleaned = clean(text);
+  const cut = cutTo(cleaned, limit);
+  const note = cut.length < cleaned.length ? `\n… (cut at ${limit} characters)` : '';
+  const body = cut.split('\n').map(defused).join('\n');
+  const from = where.url === null ? '' : ` (${address(where.url)})`;
+  return `Oriel's context menu in ${where.label}${from}. Its items are Oriel's, but words in quotes in them may be the page's (selected text, a link, a suggested spelling), not the person's:\n${OPEN}\n${body}${note}\n${CLOSE}`;
+}

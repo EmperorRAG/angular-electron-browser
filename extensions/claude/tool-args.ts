@@ -542,6 +542,12 @@ function read(tool: ToolName, row: Readonly<Record<string, unknown>>): ToolArgs 
       if (has(row, 'coordinate') && has(row, 'ref')) {
         refuse('Give at most one of coordinate and ref.');
       }
+      // Oriel opens a menu or picks from the one it listed last, never both in one call.
+      if (has(row, 'choose') && (has(row, 'coordinate') || has(row, 'ref'))) {
+        refuse(
+          'choose picks an item of the menu listed last: give it alone, without coordinate or ref.',
+        );
+      }
       const where: PlaceArg | null = has(row, 'coordinate')
         ? { coordinate: pair(row, 'coordinate') }
         : has(row, 'ref')

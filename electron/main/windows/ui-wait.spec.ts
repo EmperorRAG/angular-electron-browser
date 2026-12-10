@@ -174,3 +174,28 @@ describe('waiting for the window UI to draw', () => {
     expect(drawn).toEqual([]);
   });
 });
+
+describe('keeping the window UI drawing for a picture', () => {
+  it('stops the throttling while kept, and allows it again when the last hold is let go', () => {
+    const { wait, throttling } = setup();
+    const first = wait.keepDrawing();
+    const second = wait.keepDrawing();
+    expect(throttling).toEqual([false]);
+    first();
+    first();
+    expect(throttling).toEqual([false]);
+    second();
+    expect(throttling).toEqual([false, true]);
+  });
+
+  it('leaves the throttling off while a picture is still owed after the hold is let go', () => {
+    const { wait, throttling, change, area } = setup();
+    const release = wait.keepDrawing();
+    change(false);
+    release();
+    expect(throttling).toEqual([false]);
+    area.setDrawn(area.viewChange);
+    wait.sync();
+    expect(throttling).toEqual([false, true]);
+  });
+});

@@ -381,7 +381,7 @@ export const TOOLS: readonly ToolSpec[] = [
     name: 'oriel_context_menu',
     title: 'Context menu',
     description:
-      'Opens the context menu at a point or a ref in a tab or a window and lists its items; with choose, picks the item of that number.',
+      'Opens the context menu at a point or a ref in a tab or a window and lists its items; then, called again with choose alone (no coordinate or ref), picks the item of that number.',
     input: z
       .strictObject({
         tabId: id().optional(),
@@ -393,6 +393,18 @@ export const TOOLS: readonly ToolSpec[] = [
       .superRefine((value, ctx) => {
         exactlyOne(value, ['tabId', 'windowId'], ctx);
         atMostOne(value, ['coordinate', 'ref'], ctx);
+        // Oriel opens a menu or picks from the one it listed last, never both in one call.
+        if (
+          value.choose !== undefined &&
+          (value.coordinate !== undefined || value.ref !== undefined)
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['choose'],
+            message:
+              'choose picks an item of the menu listed last: give it alone, without coordinate or ref.',
+          });
+        }
       }),
   }),
   relayed({

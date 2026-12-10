@@ -302,8 +302,11 @@ describe('the bounds of each row', () => {
   });
 
   it('oriel_context_menu: choose 0 to 50', () => {
-    expect(accepts('oriel_context_menu', { tabId: 1, coordinate: [1, 1], choose: 0 })).toBe(true);
-    expect(accepts('oriel_context_menu', { tabId: 1, ref: 'ref_2', choose: 50 })).toBe(true);
+    expect(accepts('oriel_context_menu', { tabId: 1, choose: 0 })).toBe(true);
+    expect(accepts('oriel_context_menu', { windowId: 1, choose: 50 })).toBe(true);
+    // Oriel opens a menu or picks from the one it listed last, never both in one call.
+    expect(accepts('oriel_context_menu', { tabId: 1, coordinate: [1, 1], choose: 0 })).toBe(false);
+    expect(accepts('oriel_context_menu', { tabId: 1, ref: 'ref_2', choose: 50 })).toBe(false);
     expect(accepts('oriel_context_menu', { tabId: 1, choose: 51 })).toBe(false);
     expect(accepts('oriel_context_menu', { tabId: 1, choose: -1 })).toBe(false);
   });

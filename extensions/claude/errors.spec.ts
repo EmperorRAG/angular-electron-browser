@@ -41,7 +41,7 @@ describe('failureOf', () => {
       [
         'busy',
         'asking',
-        'Oriel is asking the person a question in that window; wait for their answer, then call again.',
+        "Oriel is asking the person a question in that window, or a menu, popup or dialog of Oriel's own is open there. If Claude opened it, close it (computer key Escape with that window's windowId) and call again; otherwise wait for the person's answer, then call again.",
       ],
       [
         'failed',

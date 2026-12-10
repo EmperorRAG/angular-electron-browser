@@ -14,6 +14,7 @@ import {
   pictureAt,
   questionsAsked,
   refIn,
+  shotOf,
   shotWhenReady,
   tabIdIn,
   textOf,
@@ -317,6 +318,114 @@ test.describe('automation of Oriel’s own window', () => {
       expect(
         await app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows()[0]?.isFullScreen()),
       ).toBe(false);
+      agent.close();
+    } finally {
+      await app.close();
+    }
+  });
+
+  test('the acceptance run’s faults: the first picture, an opening menu, an open menu’s words, a context menu, the first requests', async ({
+    profile,
+  }) => {
+    const app = await launchSeeded(profile);
+    try {
+      const ui = await uiOf(app);
+      const agent = await connect(profile);
+      const windowId = windowIdIn(await agent.call('oriel_windows', {}));
+
+      // The first picture of a window that opened behind the others comes without anything changed in it first,
+      // also on a locked screen, where the window UI had drawn nothing to take a picture of. Two pictures a
+      // second are allowed, and the window's first layout may still be owed: three tries, spaced.
+      let first = await agent.call('computer', { action: 'screenshot', windowId });
+      for (let tries = 1; tries < 3 && codeOf(first) === 'busy'; tries += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        first = await agent.call('computer', { action: 'screenshot', windowId });
+      }
+      expect(first.ok, textOf(first)).toBe(true);
+
+      // A tab of Claude's, on show.
+      const tab = tabIdIn(await agent.call('tabs_create_mcp', { url: HELLO }));
+      await pageByUrl(app, HELLO);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+
+      // A picture taken at once after the press that opens the Oriel menu shows the menu as it settles, not as it
+      // grows in: inside the menu's box it is the picture taken a second later.
+      const outline = await windowOutline(agent, windowId);
+      await pressIn(agent, windowId, refIn(outline, 'button', 'Oriel menu'));
+      const opening = shotOf(await agent.call('computer', { action: 'screenshot', windowId }));
+      const menu = ui.getByRole('menu');
+      await expect(menu).toBeVisible();
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      const settled = shotOf(await agent.call('computer', { action: 'screenshot', windowId }));
+      const box = await menu.boundingBox();
+      const contentWidth = await app.evaluate(
+        ({ BaseWindow }) => BaseWindow.getAllWindows()[0]?.getContentSize()[0] ?? 0,
+      );
+      if (box === null || contentWidth === 0) {
+        throw new Error('The menu has no box, or the window no size.');
+      }
+      const grid = [0.1, 0.3, 0.5, 0.7, 0.9].flatMap((fx) =>
+        [0.05, 0.25, 0.45, 0.65].map((fy) => ({
+          x: ((box.x + box.width * fx) * settled.width) / contentWidth,
+          y: ((box.y + Math.min(box.height, 600) * fy) * settled.width) / contentWidth,
+        })),
+      );
+      const [early, late] = await Promise.all([
+        pictureAt(app, opening.data, grid),
+        pictureAt(app, settled.data, grid),
+      ]);
+      // JPEG at 80 moves a colour by a few steps; the menu half grown in moves it by far more.
+      for (const [i, colour] of late.entries()) {
+        for (const channel of [0, 1, 2]) {
+          expect(
+            Math.abs((early[i]?.[channel] ?? 0) - (colour[channel] ?? 0)),
+            `point ${i}, channel ${channel}`,
+          ).toBeLessThanOrEqual(24);
+        }
+      }
+
+      // While the menu is open a call to the tab answers `asking`, and its words say that Claude may have
+      // opened it, and how to close it.
+      const waiting = await agent.call('get_page_text', { tabId: tab });
+      expect(codeOf(waiting)).toBe('asking');
+      expect(textOf(waiting)).toContain(
+        "or a menu, popup or dialog of Oriel's own is open there. If Claude opened it, close it (computer key Escape with that window's windowId)",
+      );
+      okText(await agent.call('computer', { action: 'key', windowId, text: 'Escape' }));
+      await expect(menu).toBeHidden();
+      await expect
+        .poll(async () => codeOf(await agent.call('get_page_text', { tabId: tab })))
+        .not.toBe('asking');
+
+      // A context menu: a place and choose together are refused with what to do; the listing is headed as
+      // Oriel's menu, its items framed.
+      const tabOutline = okText(
+        await agent.call('read_page', { tabId: tab, filter: 'interactive' }),
+      );
+      const link = refIn(tabOutline, 'link', 'Second page');
+      const both = await agent.call('oriel_context_menu', { tabId: tab, ref: link, choose: 0 });
+      expect(codeOf(both)).toBe('arguments');
+      expect(textOf(both)).toContain(
+        'choose picks an item of the menu listed last: give it alone, without coordinate or ref.',
+      );
+      const listed = okText(await agent.call('oriel_context_menu', { tabId: tab, ref: link }));
+      expect(listed).toMatch(
+        /^The menu's items in tab \d+; choose one with choose alone, without coordinate or ref:\nOriel's context menu in tab \d+ \([^)\n]*\)\. Its items are Oriel's, but words in quotes in them may be the page's/,
+      );
+      expect(listed).not.toContain('Page content of');
+
+      // The first read of the requests says that recording began with it; a fetch after it is listed.
+      const firstRead = okText(await agent.call('read_network_requests', { tabId: tab }));
+      expect(firstRead).toContain('Oriel began recording its network requests with this call');
+      okText(
+        await agent.call('javascript_tool', {
+          tabId: tab,
+          text: "fetch(location.href + '?after=1').then(() => 1)",
+        }),
+      );
+      await expect
+        .poll(async () => okText(await agent.call('read_network_requests', { tabId: tab })))
+        .toContain('?after=1');
       agent.close();
     } finally {
       await app.close();

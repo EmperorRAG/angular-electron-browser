@@ -276,6 +276,8 @@ export interface WindowEntry {
   readonly names: Map<number, string>;
   /** The view automation's last press in this window reached, and the active tab then (AM-6). */
   lastPress: { readonly view: 'ui' | 'page'; readonly activeTab: string | null } | null;
+  /** When automation last sent input to the window's own interface, on the service's clock. */
+  uiInputAt: number;
 }
 
 /** One call as an operation sees it. */
@@ -342,6 +344,12 @@ export const QUIET_MS = 500;
 const POLL_MS = 50;
 /** How long a window's account may be unsettled at a point before a press answers `busy`. */
 const SETTLE_POINT_MS = 500;
+/**
+ * How long the window's interface is given to draw what automation's input opened in it before a picture of the
+ * window is taken: a menu, a popup or a dialog of the window UI grows in (Material's menu in 120 ms), and a picture
+ * taken in the middle shows it half drawn and away from where it settles.
+ */
+export const OPENING_MS = 300;
 /** How long `menu` waits for the page's menu after its right-click. */
 const MENU_WAIT_MS = 2_000;
 /** A right-click marks its tab as taking its menu for this long, at most. */
@@ -889,6 +897,9 @@ function inputOf(
     }
     const tab = spot.tab;
     if (tab === null) {
+      if (win) {
+        win.uiInputAt = w.timers.now();
+      }
       return spot.door.input(event);
     }
     const moved = stillSeen(w, ctx, tab);
@@ -1197,6 +1208,15 @@ async function windowPicture(
   win: WindowEntry,
 ): Promise<{ picture: Picture; notes: string[] } | Code> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    // An overlay of the window UI that automation's input has just opened is still growing in: wait until it
+    // has been drawn whole, so that the picture shows it where it settles.
+    const opening = win.uiInputAt + OPENING_MS - w.timers.now();
+    if (opening > 0 && win.door.account().raised) {
+      await w.sleep(opening, ctx.signal);
+      if (ctx.signal.aborted) {
+        return 'busy';
+      }
+    }
     const until = w.timers.now() + SETTLE_POINT_MS;
     let account = win.door.account();
     while (account.top === 'cover' || account.owed) {
@@ -1982,7 +2002,10 @@ const requests: Operation<LogArgs> = async (w, ctx, args) => {
   if (!tab) {
     return failure('gone');
   }
-  if (!tab.network) {
+  // The tab's requests are recorded from its first `requests` on: `began` says that this call began it, so that
+  // the extension can say why none are listed yet.
+  const began = !tab.network;
+  if (began) {
     try {
       await callProtocol(tab.door.protocol, ctx.signal).send(
         'Network.enable',
@@ -2006,7 +2029,7 @@ const requests: Operation<LogArgs> = async (w, ctx, args) => {
     tab.requests = [];
     tab.requestIds.clear();
   }
-  return done({ entries });
+  return done({ entries, began });
 };
 
 const dialog: Operation<DialogArgs> = async (w, ctx, args) => {
