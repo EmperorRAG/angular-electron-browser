@@ -115,8 +115,15 @@ export const REACH: ReachTable = {
   'control:allow-again': 'person-only',
 };
 
-/** The class of one request, read from its guarded argument where the table says it depends on it. */
+/**
+ * The class of one request, read from its guarded argument where the table says it depends on it. A name that is
+ * not the table's own (`toString`, a name of `Object.prototype`, which only a cast lets in) is `person-only`: no
+ * request is classed by what the prototype holds.
+ */
 export function reachOf<K extends InvokeChannel>(channel: K, arg: InvokeArg<K>): Reach {
+  if (!Object.hasOwn(REACH, channel)) {
+    return 'person-only';
+  }
   const reach = REACH[channel] as Reach | ((arg: InvokeArg<K>) => Reach);
   return typeof reach === 'function' ? reach(arg) : reach;
 }

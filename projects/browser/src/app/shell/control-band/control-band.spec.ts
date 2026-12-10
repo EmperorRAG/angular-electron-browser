@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import type { ControlHolder, ControlState, InvokeChannel } from '@oriel/contract';
 import { mockBridge } from '../../../testing/mock';
+import { PageLanding } from '../../focus/page-landing';
 import { BrowserState } from '../../state/browser-state';
 import { ControlBand } from './control-band';
 
@@ -135,6 +136,66 @@ describe('ControlBand', () => {
     await control({ window: { extensionId: 'odd', name: '<b>x</b>' } });
     expect(sentences()).toEqual(['<b>x</b> is controlling this window.']);
     expect(band.querySelector('b')).toBeNull();
+  });
+
+  it('sends the keyboard into a web page when the row whose button had it goes', async () => {
+    const { bridge, control, buttons, sent, stable, other } = await render();
+    await bridge.invoke('tab:activate', { id: other });
+    await control({ tabs: { [other]: { holder: CLAUDE, how: 'opened', acting: false } } });
+    buttons()[0]?.focus();
+    expect(document.activeElement).toBe(buttons()[0]);
+
+    await control({});
+    await stable();
+
+    expect(buttons()).toEqual([]);
+    expect(sent('focus:page')).toEqual([undefined]);
+  });
+
+  it('has the page of Oriel’s that shows take the keyboard when the row whose button had it goes', async () => {
+    const { control, buttons, sent, stable } = await render();
+    await control({ tabs: { 'mock-1': { holder: CLAUDE, how: 'handed', acting: false } } });
+    buttons()[0]?.focus();
+
+    await control({});
+    await stable();
+
+    expect(buttons()).toEqual([]);
+    expect(sent('focus:page')).toEqual([]);
+    expect(TestBed.inject(PageLanding).owed()).toBe('mock-1');
+  });
+
+  it('leaves the keyboard where it is when the band did not have it', async () => {
+    const { control, buttons, sent, stable } = await render();
+    await control({ tabs: { 'mock-1': { holder: CLAUDE, how: 'opened', acting: false } } });
+    const elsewhere = document.body.appendChild(document.createElement('button'));
+    elsewhere.focus();
+
+    await control({});
+    await stable();
+
+    expect(buttons()).toEqual([]);
+    expect(sent('focus:page')).toEqual([]);
+    expect(TestBed.inject(PageLanding).owed()).toBeNull();
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
+  });
+
+  it('keeps the keyboard on a row that stays', async () => {
+    const { control, buttons, sent, stable } = await render();
+    await control({
+      window: CLAUDE,
+      tabs: { 'mock-1': { holder: HELPER, how: 'opened', acting: false } },
+    });
+    const windowStop = buttons()[0];
+    windowStop?.focus();
+
+    await control({ window: CLAUDE });
+    await stable();
+
+    expect(buttons()).toEqual([windowStop]);
+    expect(document.activeElement).toBe(windowStop);
+    expect(sent('focus:page')).toEqual([]);
   });
 
   it('follows the tab on show', async () => {

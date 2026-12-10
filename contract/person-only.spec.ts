@@ -267,6 +267,13 @@ describe('REACH', () => {
     expect(reachOf('control:take-back', { tabId: 'tab-1' })).toBe('free');
     expect(reachOf('command:run', { id: 'control.stop' })).toBe('free');
   });
+
+  it.each(['toString', 'constructor', 'hasOwnProperty', '__proto__', 'no:such-channel'])(
+    'classes %s, which is no channel of the table, as person-only',
+    (name) => {
+      expect(reachOf(name as InvokeChannel, undefined as never)).toBe('person-only');
+    },
+  );
 });
 
 describe('reachOf, by the argument', () => {

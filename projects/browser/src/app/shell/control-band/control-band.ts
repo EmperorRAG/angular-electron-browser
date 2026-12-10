@@ -1,4 +1,3 @@
-import { _IdGenerator } from '@angular/cdk/a11y';
 import { Component, computed, DOCUMENT, ElementRef, inject, untracked } from '@angular/core';
 import { MatButton } from '@angular/material/button';
 import { type BandRow, bandRows } from '@oriel/contract';
@@ -6,6 +5,8 @@ import { ORIEL_BRIDGE } from '../../bridge/bridge';
 import { beforeViews } from '../../focus/before-views';
 import { PageLanding } from '../../focus/page-landing';
 import { BrowserState } from '../../state/browser-state';
+
+let nextId = 0;
 
 /** A row as the band draws it: its sentence, its button and what the button sends. */
 interface DrawnRow {
@@ -81,7 +82,7 @@ export class ControlBand {
   private readonly landing = inject(PageLanding);
   private readonly document = inject(DOCUMENT);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef).nativeElement;
-  private readonly prefix = inject(_IdGenerator).getId('ori-control-band-');
+  private readonly prefix = `ori-control-band-${nextId++}`;
 
   /** The band's rows for the window and its active tab, as main has them. */
   protected readonly rows = computed((): readonly DrawnRow[] =>
