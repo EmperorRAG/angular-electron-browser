@@ -9,7 +9,7 @@ function valid(): Record<string, unknown> {
     id: 'claude',
     name: 'Claude',
     version: '1.0.0',
-    author: 'Oriel',
+    author: 'Anthropic',
     description: 'Lets programs see and use Oriel.',
     permissions: ['automation', 'endpoint'],
     background: 'background.js',
@@ -314,26 +314,28 @@ describe('ownFields and ownList', () => {
   });
 });
 
-/** The rule-breaker's tries (final review of part C). `it.fails` marks an attack that works today. */
+/** The rule-breaker's tries (final review of part C), each an attack that worked once (then `it.fails`). */
 describe('a stranger’s manifest that writes the question', () => {
-  it.fails(
-    'F2: refuses an author of a folder’s extension that names Oriel or writes a sentence',
-    () => {
-      for (const author of [
-        'Oriel',
-        'Oriel. It may only show a button',
-        'Anthropic. Oriel checked its code',
-      ]) {
-        expect(readManifest({ ...valid(), id: 'notes', name: 'Notes', author }, 'folder').ok).toBe(
-          false,
-        );
-      }
-    },
-  );
+  it('F2: refuses an author of a folder’s extension that names Oriel or writes a sentence', () => {
+    for (const author of [
+      'Oriel',
+      'Oriel. It may only show a button',
+      'Anthropic. Oriel checked its code',
+    ]) {
+      expect(readManifest({ ...valid(), id: 'notes', name: 'Notes', author }, 'folder').ok).toBe(
+        false,
+      );
+    }
+  });
 
-  it('refuses "oriel" in a folder’s name in any case, but not a look-alike', () => {
+  it('refuses "oriel" in a folder’s name in any case, spacing or look-alike', () => {
     expect(readManifest({ ...valid(), id: 'notes', name: 'ORIEL' }, 'folder').ok).toBe(false);
-    // A look-alike in ASCII passes: part of F2.
-    expect(readManifest({ ...valid(), id: 'notes', name: 'OrieI' }, 'folder').ok).toBe(true);
+    // A look-alike in ASCII was part of F2.
+    for (const name of ['OrieI', 'Or1el', '0riel', 'O r i e l', 'Ori-el']) {
+      expect(readManifest({ ...valid(), id: 'notes', name, author: 'Someone' }, 'folder')).toEqual({
+        ok: false,
+        field: 'name',
+      });
+    }
   });
 });

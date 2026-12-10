@@ -87,6 +87,13 @@ export interface ExtensionsDeps {
   handlers(): ApiHandlers;
   /** An extension's host has ended or the extension went off: `app/services.ts` ends its control (`Automation.ended`), then its programs at the endpoint (`Endpoint.ended`). */
   ended(id: string): void;
+  /**
+   * The code under an id changed or went (`code`: a folder's extension loaded, replaced or removed), or the person
+   * forgot its sites (`sites`): `app/services.ts` has automation forget its site answers for this run, and for
+   * `code` the endpoint what the person said of programs, since all of it was said of other code or taken back.
+   * Left out, nobody is told.
+   */
+  forgotten?(id: string, what: 'code' | 'sites'): void;
   /** The hosts' watches read their clock here too (`timers.now`). */
   readonly timers: Timers;
 }
@@ -301,7 +308,8 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
   }
 
   const folderParts = deps.folders ?? NO_FOLDERS;
-  const builtInIds = deps.builtIns.map(({ manifest }) => manifest.id);
+  const builtInManifests = deps.builtIns.map(({ manifest }) => manifest);
+  const builtInIds = builtInManifests.map(({ id }) => id);
 
   /**
    * The entry of an extension loaded from a folder, from its copy's manifest read against its record's pin: one
@@ -608,6 +616,7 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
   const folders = createFolderExtensions({
     ...folderParts,
     builtInIds: () => builtInIds,
+    builtIns: () => builtInManifests,
     loaded,
     // Off, nothing granted, no switch and no site: what it held was for other code.
     keep(kept) {
@@ -627,6 +636,8 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
       }
       entries.splice(0, entries.length, ...next);
       byId.set(fresh.id, fresh);
+      // New code under the id: nothing said of the code it had before passes to it.
+      deps.forgotten?.(fresh.id, 'code');
       publish();
     },
     async end(id) {
@@ -660,6 +671,7 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
       drop(entry);
       entries.splice(0, entries.length, ...next);
       byId.delete(id);
+      deps.forgotten?.(id, 'code');
       publish();
     },
   });
@@ -768,7 +780,12 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
 
     forgetSites(id) {
       const entry = byId.get(id);
-      if (entry !== undefined && entry.sites.size > 0) {
+      if (entry === undefined) {
+        return;
+      }
+      // What was answered for this run goes too: the person took back every site of it.
+      deps.forgotten?.(id, 'sites');
+      if (entry.sites.size > 0) {
         entry.sites.clear();
         save();
         publish();

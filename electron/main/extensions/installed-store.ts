@@ -36,12 +36,14 @@ import { isExtensionId } from '@oriel/contract';
 import { FILE_MODE, FOLDER_MODE } from '../persistence/document-file';
 import {
   codeOf,
+  type FileIdentity,
   MANIFEST_FILE,
   manifestIn,
   NO_FOLLOW,
   NON_BLOCK,
   openFlat,
   readExactly,
+  sameFile,
   sha256Of,
 } from './folder-read';
 import {
@@ -224,17 +226,25 @@ async function readPinnedFile(file: string, pin: PinnedFile): Promise<Uint8Array
 /** The same as `readPinnedFile`, at once. */
 function readPinnedFileSync(file: string, pin: PinnedFile): Uint8Array | null {
   let handle: number;
+  let looked: FileIdentity;
   try {
-    if (NO_FOLLOW === 0 && lstatSync(file).isSymbolicLink()) {
+    const there = lstatSync(file, { bigint: true });
+    if (there.isSymbolicLink()) {
       return null;
     }
+    looked = there;
     handle = openSync(file, constants.O_RDONLY | NO_FOLLOW | NON_BLOCK);
   } catch {
     return null;
   }
   try {
-    const found = fstatSync(handle);
-    if (!found.isFile() || found.nlink !== 1 || found.size !== pin.size) {
+    const found = fstatSync(handle, { bigint: true });
+    if (
+      !found.isFile() ||
+      found.nlink !== 1n ||
+      found.size !== BigInt(pin.size) ||
+      !sameFile(looked, found)
+    ) {
       return null;
     }
     const bytes = new Uint8Array(pin.size);

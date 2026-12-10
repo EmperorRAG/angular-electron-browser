@@ -18,7 +18,10 @@ import { type ExtensionManifest, FILE_NAME, MANIFEST_LIMITS } from './manifest';
 /** The manifest's own name, in the person's folder and in Oriel's copy. */
 export const MANIFEST_FILE = 'manifest.json';
 
-/** `O_NOFOLLOW` where the system has it. Windows has none: there a link is looked for with `lstat` first. */
+/**
+ * `O_NOFOLLOW` where the system has it. Windows has none: there a link is looked for with `lstat` first, and the
+ * file the open reached is held to the one `lstat` saw (`sameFile`), so that a link put in between is refused.
+ */
 export const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 /**
  * Opens without waiting for whoever writes to a pipe: a pipe under a file's name is then found to be no file,
@@ -36,25 +39,45 @@ export function codeOf(error: unknown): unknown {
   return typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
 }
 
+/** Which file a look found: its device and its number on it, as `bigint` so that none is rounded. */
+export interface FileIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+}
+
+/**
+ * Whether what a handle opened is the very file `lstat` saw at its name just before. Where the system has no
+ * `O_NOFOLLOW` (Windows), the open follows a link that was put at the name between the look and the open, and
+ * only this tells: the handle's file is then the link's target, of another number (libuv takes it from the file
+ * index there). Everywhere else it refuses a name that came to stand for another file in between as well.
+ */
+export function sameFile(looked: FileIdentity, opened: FileIdentity): boolean {
+  return looked.dev === opened.dev && looked.ino === opened.ino;
+}
+
 /**
  * Opens `file` for reading without following a link at its name, and looks at what was opened: a regular file of
- * one name alone (`nlink` 1). The handle it answers is the caller's to close.
+ * one name alone (`nlink` 1), the one `lstat` found at its name (`sameFile`). The handle it answers is the
+ * caller's to close.
  */
 export async function openFlat(file: string): Promise<Opened> {
   let handle: FileHandle;
+  let looked: FileIdentity;
   try {
-    if (NO_FOLLOW === 0 && (await lstat(file)).isSymbolicLink()) {
+    const there = await lstat(file, { bigint: true });
+    if (there.isSymbolicLink()) {
       return { kind: 'bad' };
     }
+    looked = there;
     handle = await open(file, constants.O_RDONLY | NO_FOLLOW | NON_BLOCK);
   } catch (error) {
     // A link at the name is `ELOOP` under `O_NOFOLLOW`, also one that leads nowhere.
     return codeOf(error) === 'ENOENT' ? { kind: 'absent' } : { kind: 'bad' };
   }
   try {
-    const found = await handle.stat();
-    if (found.isFile() && found.nlink === 1) {
-      return { kind: 'open', handle, size: found.size };
+    const found = await handle.stat({ bigint: true });
+    if (found.isFile() && found.nlink === 1n && sameFile(looked, found)) {
+      return { kind: 'open', handle, size: Number(found.size) };
     }
   } catch {
     // Judged below as no file.

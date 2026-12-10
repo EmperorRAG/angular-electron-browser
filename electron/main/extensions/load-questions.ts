@@ -2,8 +2,9 @@
  * The questions main puts about extensions loaded from a folder, in boxes of the system's, in the plan's
  * Appendix C words to the letter. The second button, `no`, is the default. Pure.
  *
- * The name, the author and the version come from a manifest that the manifest's reader let through: printable
- * ASCII, without "oriel" in the name. A box of the system's shows plain text, so nothing is escaped or marked up.
+ * The name, the author and the version come from a manifest that the manifest's reader let through: for a
+ * folder's extension, letters, digits, spaces and a few signs that end no sentence, never saying "oriel". A box of
+ * the system's shows plain text, so nothing is escaped or marked up.
  */
 import type { ExtensionPermission } from '@oriel/contract';
 import type { ExtensionManifest } from './manifest';
@@ -20,8 +21,16 @@ function mayWords(permissions: readonly ExtensionPermission[]): string {
     : `It may: ${permissionWords(permissions)}.`;
 }
 
-/** Before a loaded extension is kept. `previous`: the version it replaces, or null for a new one. */
-export function loadQuestion(manifest: ExtensionManifest, previous: string | null): Question {
+/**
+ * Before a loaded extension is kept. `previous`: the version it replaces, or null for a new one; `replaced`: the
+ * name of the one it replaces, as that one's copy says it (by default the new one's), which the question names
+ * with its version, since it is that one whose place, and perhaps whose data, the new code takes.
+ */
+export function loadQuestion(
+  manifest: ExtensionManifest,
+  previous: string | null,
+  replaced: string = manifest.name,
+): Question {
   const { name, version, author, permissions } = manifest;
   const may = mayWords(permissions);
   if (previous === null) {
@@ -35,7 +44,7 @@ export function loadQuestion(manifest: ExtensionManifest, previous: string | nul
     };
   }
   return {
-    message: `Replace “${name}” ${previous} with ${version}?`,
+    message: `Replace “${replaced}” ${previous} with ${version}?`,
     detail:
       `It says it is by ${author}. ${may} Oriel keeps a copy of its new files and turns it off until you turn ` +
       'it on again. Nobody but its author has checked its code.',

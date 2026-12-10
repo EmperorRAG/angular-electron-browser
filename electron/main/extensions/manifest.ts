@@ -84,6 +84,59 @@ export function isPlainText(text: unknown, limit: number): text is string {
   return typeof text === 'string' && text.length > 0 && text.length <= limit && !HIDDEN.test(text);
 }
 
+/**
+ * The words a folder's extension may name itself and its author with: letters, digits, spaces and `- ' & ( ) + _`.
+ * No `.`, `!`, `?`, `:`, `;`, `,` or quote: main's questions put the name and the author into sentences of their
+ * own ("It says it is by {author}. It may: …"), and a stranger's words must not end one and write the next.
+ */
+const FOLDER_WORDS = /^[A-Za-z0-9 '&()+_-]+$/;
+
+/**
+ * A name as the eye reads it, for comparing names: lower case, the letters and digits that look alike in a box of
+ * the system's made one (`I`, `l`, `1` and `i` as `l`, `0` as `o`), and every space and sign left out. Pure.
+ */
+export function nameKey(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[il1|]/g, 'l')
+    .replace(/0/g, 'o')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+const ORIEL_KEY = nameKey('oriel');
+
+/** Whether a text of a folder's extension says "Oriel", in any case, spacing or look-alike. */
+function saysOriel(text: string): boolean {
+  return nameKey(text).includes(ORIEL_KEY);
+}
+
+/** A folder's extension's name or author: words alone (`FOLDER_WORDS`), and never "Oriel". */
+function isStrangersWords(text: string): boolean {
+  return FOLDER_WORDS.test(text) && !saysOriel(text);
+}
+
+/**
+ * Whether a folder's extension would pass for one of Oriel's own built-ins: its name, or its button's title, reads
+ * as a built-in's name or button title (`nameKey`). Main's boxes and the toolbar show the name alone, so such an
+ * extension is refused before it is asked about. Pure.
+ */
+export function posesAsBuiltIn(
+  manifest: ExtensionManifest,
+  builtIns: readonly ExtensionManifest[],
+): boolean {
+  const own = [manifest.name, manifest.action?.title].filter(
+    (text): text is string => text !== undefined,
+  );
+  const theirs = new Set(
+    builtIns.flatMap((builtIn) =>
+      [builtIn.name, builtIn.action?.title]
+        .filter((text): text is string => text !== undefined)
+        .map(nameKey),
+    ),
+  );
+  return own.some((text) => theirs.has(nameKey(text)));
+}
+
 /** A name: printable ASCII, not empty, `limit` units at most, with no space at either end. */
 function isAsciiName(text: unknown, limit: number): text is string {
   return (
@@ -210,8 +263,10 @@ function readCommands(value: unknown): ExtensionManifest['commands'] | undefined
 
 /**
  * Refuses: anything but a plain object; a key it does not name or a missing one (`Reflect.ownKeys`); `oriel`
- * other than 1; an id off EXTENSION_ID; a name or author that is not printable ASCII, or a name that holds
- * "oriel" in any case (a built-in is exempt); a text over its limit, empty where required, or holding a
+ * other than 1; an id off EXTENSION_ID; a name or author that is not printable ASCII, and for a folder's
+ * extension (a built-in is exempt) a name or author of other than `FOLDER_WORDS`, or a name, author or button
+ * title that says "oriel" in any case, spacing or look-alike (`nameKey`); a text over its limit, empty where
+ * required, or holding a
  * character of Cc, Cf, Zl or Zp; a version off VERSION; a permission not in the list, or twice; a file name
  * off FILE_NAME or twice; a background not among the files; an icon not in ACTION_ICONS; a command id off
  * EXTENSION_COMMAND or twice.
@@ -253,7 +308,10 @@ export function readManifest(value: unknown, origin: 'built-in' | 'folder'): Man
     return refused('id');
   }
   const name = fields.name;
-  if (!isAsciiName(name, MANIFEST_LIMITS.name) || (origin === 'folder' && /oriel/i.test(name))) {
+  if (
+    !isAsciiName(name, MANIFEST_LIMITS.name) ||
+    (origin === 'folder' && !isStrangersWords(name))
+  ) {
     return refused('name');
   }
   const version = fields.version;
@@ -261,7 +319,10 @@ export function readManifest(value: unknown, origin: 'built-in' | 'folder'): Man
     return refused('version');
   }
   const author = fields.author;
-  if (!isAsciiName(author, MANIFEST_LIMITS.author)) {
+  if (
+    !isAsciiName(author, MANIFEST_LIMITS.author) ||
+    (origin === 'folder' && !isStrangersWords(author))
+  ) {
     return refused('author');
   }
   const description = fields.description;
@@ -281,7 +342,7 @@ export function readManifest(value: unknown, origin: 'built-in' | 'folder'): Man
     return refused('background');
   }
   const action = readAction(fields.action);
-  if (action === undefined) {
+  if (action === undefined || (origin === 'folder' && action !== null && saysOriel(action.title))) {
     return refused('action');
   }
   const commands = readCommands(fields.commands);
