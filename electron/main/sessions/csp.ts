@@ -34,10 +34,15 @@ export function uiContentSecurityPolicy(nonce: string): string {
 export const PLACEHOLDER_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'";
 
 /**
- * The engine view's policy: its own scripts, and the compiling of WebAssembly, which the engine is. No `eval`,
- * no network, no worker (without the directive a worker would be let in as a script is), no frame, no form,
- * nothing else of any kind. The engine works on text of pages, so its page holds
- * nothing it could send anywhere, and could not send it.
+ * The hidden views' policy, the engine's and the picture reader's: its own scripts, and the compiling of
+ * WebAssembly, which each engine is. No `eval`, no connection (fetch, WebSocket, WebTransport, beacons), no
+ * worker (without the directive a worker would be let in as a script is), no frame, no form, nothing else of any
+ * kind. The engine works on text of pages and the reader on their pictures, so each page holds nothing it could
+ * send anywhere through what a policy governs.
+ *
+ * A policy governs no more than that. Neither WebRTC nor a page's DNS hints pass it: this Chromium (156) reports
+ * `webrtc 'block'` as a directive it does not know, so the policy does not name it. The views' contents keep
+ * WebRTC off UDP (`engine-view.ts`), and what is still open is said in `CLAUDE.md`.
  */
 export function engineContentSecurityPolicy(): string {
   return [
