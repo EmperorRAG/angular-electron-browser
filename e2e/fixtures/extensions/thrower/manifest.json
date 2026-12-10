@@ -1,0 +1,13 @@
+{
+  "oriel": 1,
+  "id": "thrower",
+  "name": "Thrower",
+  "version": "1.0.0",
+  "author": "The end-to-end tests",
+  "description": "A test extension: its script throws as it loads.",
+  "permissions": [],
+  "background": "background.js",
+  "files": ["background.js"],
+  "action": { "title": "Thrower", "icon": "extension" },
+  "commands": [{ "id": "start", "title": "Start" }]
+}
