@@ -5,6 +5,7 @@ import {
   fitRecord,
   forgetSites,
   keepSite,
+  MAX_SITE_KEYS,
   MAX_SITES,
   newRecord,
   NO_EXTENSIONS_DOCUMENT,
@@ -180,9 +181,9 @@ describe('readExtensionsDocument', () => {
   });
 
   it('keeps only web origins as Oriel stores them, each allowed or blocked', () => {
-    const [record] = read({
-      ...builtIn(),
-      sites: {
+    // Through `JSON.parse`, as a stranger's file comes: only there is `__proto__` an own key of the map.
+    const sites: unknown = JSON.parse(
+      JSON.stringify({
         'https://example.com': 'allow',
         'file://': 'allow',
         'https://Example.com': 'allow',
@@ -193,9 +194,10 @@ describe('readExtensionsDocument', () => {
         'http://localhost:4310': 'block',
         'https://a.example': 'maybe',
         'https://b.example': true,
-        __proto__: 'allow',
-      },
-    }).installed;
+      }).replace(/^\{/, '{"__proto__":"allow",'),
+    );
+    expect(Object.keys(sites as object)).toContain('__proto__');
+    const [record] = read({ ...builtIn(), sites }).installed;
     expect(Object.entries(record?.sites ?? {})).toEqual([
       ['https://example.com', 'allow'],
       ['http://localhost:4310', 'block'],
@@ -209,6 +211,62 @@ describe('readExtensionsDocument', () => {
       sites: Object.fromEntries(all.map((site) => [site, 'allow'])),
     }).installed;
     expect(Object.keys(record?.sites ?? {})).toEqual(all.slice(0, 200));
+  });
+
+  it('drops a record whose sites hold more keys than Oriel could have written', () => {
+    const many = (count: number) =>
+      Object.fromEntries(origins(count).map((site) => [site, 'allow']));
+    expect(read({ ...builtIn(), sites: many(MAX_SITE_KEYS) }).installed).toHaveLength(1);
+    expect(read({ ...builtIn(), sites: many(MAX_SITE_KEYS + 1) }).installed).toEqual([]);
+  });
+
+  it('reads a map of a hundred thousand sites at the cost of counting them', () => {
+    const huge: Record<string, string> = {};
+    for (let at = 0; at < 100_000; at++) {
+      huge[`https://a${at}.example`] = 'allow';
+    }
+    const records = Array.from({ length: 48 }, (_, at) => ({
+      ...builtIn(`x${at}`),
+      sites: huge,
+    }));
+    const started = performance.now();
+    expect(read(...records)).toBe(NO_EXTENSIONS_DOCUMENT);
+    // Counting 4.8 million keys takes a fraction of a second; checking each key against all the others, as the
+    // first version did, took minutes for these 48 records.
+    expect(performance.now() - started).toBeLessThan(5_000);
+  }, 30_000);
+
+  it('answers a revoked proxy, at any depth, without throwing', () => {
+    const revoked = () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+    expect(readExtensionsDocument(revoked())).toBe(NO_EXTENSIONS_DOCUMENT);
+    expect(readExtensionsDocument({ installed: revoked() })).toBe(NO_EXTENSIONS_DOCUMENT);
+    expect(read(revoked())).toBe(NO_EXTENSIONS_DOCUMENT);
+    for (const key of ['granted', 'switches', 'sites', 'files']) {
+      expect(read({ ...folder(), [key]: revoked() })).toBe(NO_EXTENSIONS_DOCUMENT);
+    }
+  });
+
+  it('asks no proxy of a record anything', () => {
+    const traps = vi.fn();
+    const spy = new Proxy(builtIn(), {
+      getOwnPropertyDescriptor: (target, key) => {
+        traps();
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+      ownKeys: (target) => {
+        traps();
+        return Reflect.ownKeys(target);
+      },
+    });
+    expect(read(spy)).toBe(NO_EXTENSIONS_DOCUMENT);
+    expect(read({ ...builtIn(), sites: new Proxy({ 'https://example.com': 'allow' }, {}) })).toBe(
+      NO_EXTENSIONS_DOCUMENT,
+    );
+    expect(traps).not.toHaveBeenCalled();
   });
 
   const files = (count: number, size = 1) => [

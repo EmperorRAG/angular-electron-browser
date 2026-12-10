@@ -133,7 +133,8 @@ export function ownFields<K extends string>(
  * `length`, copied into a fresh array; `null` for anything else. No proxy is asked anything, no getter runs.
  */
 export function ownList(value: unknown, limit: number): unknown[] | null {
-  if (!Array.isArray(value) || types.isProxy(value)) {
+  // The proxy first: `Array.isArray` throws for a revoked one, and asks nothing of a live one's traps.
+  if (types.isProxy(value) || !Array.isArray(value)) {
     return null;
   }
   if (Object.getPrototypeOf(value) !== Array.prototype) {

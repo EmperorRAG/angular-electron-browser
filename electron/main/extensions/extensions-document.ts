@@ -10,6 +10,7 @@
  * Only what this module could have written survives a read. A site's answer is kept by (extension, site), here,
  * and never among the site permissions of `contract/kinds.ts` (the red team's finding 24).
  */
+import { types } from 'node:util';
 import {
   EXTENSION_PERMISSIONS,
   EXTENSION_SWITCHES,
@@ -114,24 +115,42 @@ function emptySites(): Record<string, 'allow' | 'block'> {
   return Object.create(null) as Record<string, 'allow' | 'block'>;
 }
 
-/** The sites of a saved record: web origins as Oriel stores them, each `allow` or `block`, 200 at most. */
+/**
+ * More keys in a record's `sites` than this, and the record was not written by Oriel (which keeps 200 at most): it
+ * is dropped before any key is looked at, so that a stranger's map of a million keys costs one count.
+ */
+export const MAX_SITE_KEYS = 4 * MAX_SITES;
+
+/**
+ * The sites of a saved record: web origins as Oriel stores them, each `allow` or `block`, the first 200 of them in
+ * the document's order. `null`, which drops the record, for anything but a plain object of at most
+ * `MAX_SITE_KEYS` string keys, each an own data property. Each key is looked at once: no proxy is asked anything
+ * and no getter runs.
+ */
 function readSites(value: unknown): Record<string, 'allow' | 'block'> | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || types.isProxy(value) || Array.isArray(value)) {
     return null;
   }
-  const keys = Reflect.ownKeys(value).filter((key): key is string => typeof key === 'string');
-  const fields = ownFields(value, keys);
-  if (!fields) {
+  const prototype: unknown = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    return null;
+  }
+  const keys = Reflect.ownKeys(value);
+  if (keys.length > MAX_SITE_KEYS) {
     return null;
   }
   const sites = emptySites();
   let kept = 0;
   for (const key of keys) {
-    if (kept === MAX_SITES) {
-      break;
+    if (typeof key !== 'string') {
+      return null;
     }
-    const setting = fields[key];
-    if (isSetting(setting) && isStoredSite(key)) {
+    const property = Object.getOwnPropertyDescriptor(value, key);
+    if (property === undefined || !('value' in property)) {
+      return null;
+    }
+    const setting: unknown = property.value;
+    if (kept < MAX_SITES && isSetting(setting) && isStoredSite(key)) {
       sites[key] = setting;
       kept++;
     }
@@ -224,7 +243,7 @@ function readRecord(value: unknown): InstalledRecord | null {
 
 /** The raw id of a saved record, read without running anything, to find an id that is there twice. */
 function rawId(value: unknown): string | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || types.isProxy(value) || Array.isArray(value)) {
     return null;
   }
   const property = Reflect.getOwnPropertyDescriptor(value, 'id');

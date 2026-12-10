@@ -240,6 +240,23 @@ describe('readManifest', () => {
     expect(asked).toEqual([]);
   });
 
+  it('refuses a revoked proxy, at any depth, without throwing', () => {
+    const revoked = () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+    expect(readManifest(revoked(), 'folder')).toEqual({ ok: false, field: 'manifest' });
+    for (const key of ['permissions', 'files', 'action', 'commands']) {
+      expect(readManifest(withField(key, revoked()), 'folder')).toEqual({ ok: false, field: key });
+    }
+    const [command] = valid()['commands'] as unknown[];
+    expect(readManifest(withField('commands', [command, revoked()]), 'folder')).toEqual({
+      ok: false,
+      field: 'commands',
+    });
+  });
+
   it('answers a new object, which no later change of the input reaches', () => {
     const input = valid();
     const read = readManifest(input, 'folder');
