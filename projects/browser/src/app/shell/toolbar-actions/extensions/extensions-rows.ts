@@ -84,6 +84,15 @@ function badgeOf(view: ActionView | null): string | null {
   return [...badge].slice(0, ACTION_LIMITS.badge).join('');
 }
 
+/**
+ * The view as the popup draws it in a box of its own: one with no lines and no buttons is none, so that no empty
+ * frame stands under the heading (main publishes such a view for an extension whose host has set none yet, as
+ * Claude's until a program connects). Its badge is drawn beside the heading in any case.
+ */
+function drawn(view: ActionView | null): ActionView | null {
+  return view !== null && (view.lines.length > 0 || view.buttons.length > 0) ? view : null;
+}
+
 /** An item that has something to show in the popup by itself: it is on, and has an action or holds `automation`. */
 function offers(item: ExtensionItem): boolean {
   return item.enabled && (item.action !== null || item.permissions.includes('automation'));
@@ -131,12 +140,12 @@ export function extensionsRows({
 
   const section = (id: string, name: string, item: ExtensionItem | null): ExtensionSection => {
     const stopped = control.stopped.some((holder) => holder.extensionId === id);
-    const view = item?.enabled ? (item.action?.view ?? null) : null;
+    const shown = item?.enabled ? (item.action?.view ?? null) : null;
     return {
       id,
       name,
-      view,
-      badge: badgeOf(view),
+      view: drawn(shown),
+      badge: badgeOf(shown),
       stopped,
       canContinue: stopped && unlocked,
       using: stopped ? 0 : held.filter(([, entry]) => entry.holder.extensionId === id).length,
