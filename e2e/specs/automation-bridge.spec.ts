@@ -284,7 +284,11 @@ async function launchedUnder(folder: string): Promise<number[]> {
   return [];
 }
 
-/** What a launched Oriel's environment may hold (A.10), and what may be added to it before Oriel's own code runs. */
+/**
+ * What a launched Oriel's environment may hold (A.10), and what may be added to it before Oriel's own code runs; on
+ * Linux also where its display is (`PASSED_ON_LINUX_DISPLAY` in `bridge/launch.ts`), without which it opens no
+ * window.
+ */
 const ALLOWED = new Set([
   'PATH',
   'HOME',
@@ -294,6 +298,9 @@ const ALLOWED = new Set([
   'ORIEL_DOWNLOADS_DIR',
   'ORIEL_AUTOMATION_SEED',
   'ORIEL_START_BEHIND',
+  ...(process.platform === 'linux'
+    ? ['DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR']
+    : []),
 ]);
 
 test('the command line runs one journey from launch to quit, and quit ends only its own Oriel', async ({
