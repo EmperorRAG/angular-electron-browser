@@ -1,7 +1,7 @@
 import { app, type Session, shell, type WebContents } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { totalmem } from 'node:os';
 import path from 'node:path';
 import type { NoticeEvent } from '@oriel/contract';
@@ -51,6 +51,7 @@ import {
 } from '../extensions/extensions-document';
 import { createHostClient } from '../extensions/host-client';
 import { openExtensionHost } from '../extensions/host-view';
+import { MANIFEST_LIMITS } from '../extensions/manifest';
 import type { Answer, ExtensionsService, NamespaceHandlers } from '../extensions/types';
 import { createCredits } from '../licences/credits';
 import { createLicences } from '../licences/licences';
@@ -99,8 +100,27 @@ export interface ServicesDeps {
   readonly extensions: { readonly run: ExtensionRun; readonly builtIns: readonly BuiltIn[] };
 }
 
-/** Reads a built-in extension's files, which in a package lie inside the archive (Electron's `fs` reads it). */
-export const BUILT_IN_FILES: BuiltInsDeps = { read: (file) => readFile(file) };
+/** The most a built-in's file may hold, its index and manifest among them (P1's reader holds those to less). */
+const BUILT_IN_FILE_BYTES = MANIFEST_LIMITS.fileBytes;
+
+/**
+ * Reads a built-in extension's files, which in a package lie inside the archive (Electron's `fs` reads it, its
+ * `lstat` too). A link, a folder or a file past the most a built-in's file may hold is refused before a byte of it
+ * is read, and one that grew past that since is refused after; P1's reader then holds each to its pin.
+ */
+export const BUILT_IN_FILES: BuiltInsDeps = {
+  async read(file) {
+    const found = await lstat(file);
+    if (!found.isFile() || found.size > BUILT_IN_FILE_BYTES) {
+      throw new Error('That is not a file a built-in extension may hold.');
+    }
+    const bytes = await readFile(file);
+    if (bytes.byteLength > BUILT_IN_FILE_BYTES) {
+      throw new Error('That is not a file a built-in extension may hold.');
+    }
+    return bytes;
+  },
+};
 
 /**
  * The built-in extensions of this run, each held to the index the build wrote: the archive's own, then, only

@@ -122,10 +122,11 @@ function setUp(
   const clock = fakeClock();
   const clients: FakeClient[] = [];
   const saved = options.saved ?? { installed: [] };
-  const record =
-    options.seeded === true
-      ? null
-      : { load: vi.fn(() => saved), save: vi.fn((document: ExtensionsDocument) => void document) };
+  // A seeded run is handed a record too: the service itself must leave it alone.
+  const record = {
+    load: vi.fn(() => saved),
+    save: vi.fn((document: ExtensionsDocument) => void document),
+  };
   const ended = vi.fn((id: string) => void id);
   const open = vi.fn((id: string) => {
     void id;
@@ -206,7 +207,7 @@ const nobody: Ask = () => Promise.resolve(null);
 async function withClaudeOn(options: Parameters<typeof setUp>[0] = {}) {
   const set = setUp(options);
   await expect(set.service.enable('claude', true, yes)).resolves.toBe('done');
-  set.record?.save.mockClear();
+  set.record.save.mockClear();
   return set;
 }
 
@@ -262,7 +263,7 @@ describe('the extensions service', () => {
     ).resolves.toBe('cancelled');
     await expect(service.enable('ghost', true, yes)).rejects.toThrow(Error);
     expect(item('claude').enabled).toBe(false);
-    expect(record?.save).not.toHaveBeenCalled();
+    expect(record.save).not.toHaveBeenCalled();
 
     await expect(service.enable('claude', true, yes)).resolves.toBe('done');
     expect(item('claude')).toMatchObject({
@@ -276,8 +277,8 @@ describe('the extensions service', () => {
     expect(service.holds('claude', 'automation')).toBe(true);
     expect(service.holds('claude', 'endpoint')).toBe(true);
     expect(service.holds('claude', 'interface')).toBe(false);
-    expect(record?.save).toHaveBeenCalledOnce();
-    expect(record?.save.mock.calls[0]?.[0]).toEqual({
+    expect(record.save).toHaveBeenCalledOnce();
+    expect(record.save.mock.calls[0]?.[0]).toEqual({
       installed: [
         {
           id: 'claude',
@@ -295,7 +296,7 @@ describe('the extensions service', () => {
     const again = vi.fn(yes);
     await expect(service.enable('claude', true, again)).resolves.toBe('done');
     expect(again).not.toHaveBeenCalled();
-    expect(record?.save).toHaveBeenCalledOnce();
+    expect(record.save).toHaveBeenCalledOnce();
   });
 
   it('turns an extension off without a question: its host ends, its switches go off, its sites stay', async () => {
@@ -304,7 +305,7 @@ describe('the extensions service', () => {
     service.keepSite('claude', 'https://example.com', 'allow');
     await service.deliver('claude', 'commands.command', { id: 'open-panel' });
     service.setView('claude', VIEW);
-    record?.save.mockClear();
+    record.save.mockClear();
     ended.mockClear();
     const ask = vi.fn(yes);
     await expect(service.enable('claude', false, ask)).resolves.toBe('done');
@@ -321,8 +322,8 @@ describe('the extensions service', () => {
       sites: 1,
       action: { view: EMPTY_VIEW },
     });
-    expect(record?.save).toHaveBeenCalledOnce();
-    expect(record?.save.mock.calls[0]?.[0].installed).toEqual([
+    expect(record.save).toHaveBeenCalledOnce();
+    expect(record.save.mock.calls[0]?.[0].installed).toEqual([
       expect.objectContaining({
         id: 'claude',
         enabled: false,
@@ -344,7 +345,7 @@ describe('the extensions service', () => {
     expect(service.holds('claude', 'interface')).toBe(true);
     expect(clients[0]?.ends).toBe(1);
     expect(ended).toHaveBeenCalledExactlyOnceWith('claude');
-    expect(record?.save).toHaveBeenCalledOnce();
+    expect(record.save).toHaveBeenCalledOnce();
     // The next event starts a host with the new grant.
     await service.deliver('claude', 'commands.command', { id: 'open-panel' });
     expect(clients).toHaveLength(2);
@@ -407,38 +408,38 @@ describe('the extensions service', () => {
   it('keeps sites for each extension alone, 200 at most, and forgets them', async () => {
     const { service, item, record } = await withClaudeOn();
     await service.enable('notes', true, yes);
-    record?.save.mockClear();
+    record.save.mockClear();
     service.keepSite('claude', 'https://a.example', 'allow');
     expect(service.site('claude', 'https://a.example')).toBe('allow');
     expect(service.site('notes', 'https://a.example')).toBe('ask');
     service.keepSite('claude', 'https://a.example', 'block');
     expect(service.site('claude', 'https://a.example')).toBe('block');
     expect(item('claude').sites).toBe(1);
-    expect(record?.save).toHaveBeenCalledTimes(2);
+    expect(record.save).toHaveBeenCalledTimes(2);
 
     for (let n = 1; n < 200; n += 1) {
       service.keepSite('claude', `https://s${n}.example`, 'allow');
     }
     expect(item('claude').sites).toBe(200);
-    record?.save.mockClear();
+    record.save.mockClear();
     service.keepSite('claude', 'https://s200.example', 'allow');
     expect(item('claude').sites).toBe(200);
     expect(service.site('claude', 'https://s200.example')).toBe('ask');
-    expect(record?.save).not.toHaveBeenCalled();
+    expect(record.save).not.toHaveBeenCalled();
     // One already kept may still change.
     service.keepSite('claude', 'https://s1.example', 'block');
     expect(service.site('claude', 'https://s1.example')).toBe('block');
 
-    record?.save.mockClear();
+    record.save.mockClear();
     service.keepSite('notes', '', 'allow');
     service.keepSite('notes', 'x'.repeat(2_049), 'allow');
     expect(item('notes').sites).toBe(0);
-    expect(record?.save).not.toHaveBeenCalled();
+    expect(record.save).not.toHaveBeenCalled();
 
     service.forgetSites('claude');
     expect(item('claude').sites).toBe(0);
     expect(service.site('claude', 'https://a.example')).toBe('ask');
-    expect(record?.save).toHaveBeenCalledOnce();
+    expect(record.save).toHaveBeenCalledOnce();
   });
 
   it('says what an extension holds, and which listen at the endpoint', async () => {
@@ -557,6 +558,9 @@ describe('the extensions service', () => {
     end(last(), { kind: 'broken', why: 'flood' });
     expect(item('claude').status).toEqual({ kind: 'broken', why: 'flood' });
     expect(item('claude').action?.view).toEqual(EMPTY_VIEW);
+    // A trailing view of the broken host, from the action API's throttle, does not bring it back.
+    service.setView('claude', VIEW);
+    expect(item('claude').action?.view).toEqual(EMPTY_VIEW);
     await expect(service.deliver('claude', 'automation.changed', {})).resolves.toBe('off');
     expect(clients).toHaveLength(1);
     service.restart('claude');
@@ -603,10 +607,19 @@ describe('the extensions service', () => {
   });
 
   it('shows the view its host set, and clears it when the extension goes off', async () => {
-    const { service, item } = await withClaudeOn();
+    const { service, item, last } = await withClaudeOn();
     service.setView('notes', VIEW);
     expect(item('notes').action?.view).toEqual(EMPTY_VIEW);
+    // Only a live host sets a view.
     service.setView('claude', VIEW);
+    expect(item('claude').action?.view).toEqual(EMPTY_VIEW);
+    await service.deliver('claude', 'automation.changed', {});
+    service.setView('claude', VIEW);
+    expect(item('claude').action?.view).toEqual(VIEW);
+    // The last view stays after its host's idle end, and a view that comes after that end is not taken.
+    end(last(), { kind: 'idle' });
+    expect(item('claude').action?.view).toEqual(VIEW);
+    service.setView('claude', EMPTY_VIEW);
     expect(item('claude').action?.view).toEqual(VIEW);
     expect(service.manifestOf('claude')).toBe(CLAUDE);
     expect(service.manifestOf('ghost')).toBeNull();
@@ -614,9 +627,70 @@ describe('the extensions service', () => {
     expect(item('claude').action?.view).toEqual(EMPTY_VIEW);
   });
 
+  it('keeps broken, stopped and a waiting delay across off and on: only Start again or the delay ends them', async () => {
+    const { service, last, item, clients, clock } = await withClaudeOn();
+    const event = () => service.deliver('claude', 'automation.changed', {});
+    const offAndOn = async () => {
+      await service.enable('claude', false, yes);
+      expect(item('claude').status).toEqual({ kind: 'off' });
+      await expect(service.enable('claude', true, yes)).resolves.toBe('done');
+    };
+
+    await event();
+    end(last(), { kind: 'broken', why: 'flood' });
+    await offAndOn();
+    expect(item('claude').status).toEqual({ kind: 'broken', why: 'flood' });
+    await expect(event()).resolves.toBe('off');
+    expect(clients).toHaveLength(1);
+    service.restart('claude');
+    expect(item('claude').status).toEqual({ kind: 'idle' });
+
+    // A death, then off and on before its delay has passed: still waiting.
+    await event();
+    end(last(), { kind: 'gone' });
+    await offAndOn();
+    expect(item('claude').status).toEqual({ kind: 'waiting' });
+    await expect(event()).resolves.toBe('busy');
+    expect(clients).toHaveLength(2);
+    clock.advance(1_000);
+    expect(item('claude').status).toEqual({ kind: 'idle' });
+
+    // Its deaths are kept too: three more within ten minutes stop it, and off and on leaves it stopped.
+    for (const wait of [5_000, 30_000]) {
+      await event();
+      end(last(), { kind: 'gone' });
+      clock.advance(wait);
+    }
+    await event();
+    end(last(), { kind: 'gone' });
+    expect(item('claude').status).toEqual({ kind: 'stopped', deaths: 4 });
+    await offAndOn();
+    expect(item('claude').status).toEqual({ kind: 'stopped', deaths: 4 });
+    await expect(event()).resolves.toBe('off');
+    service.restart('claude');
+    expect(item('claude').status).toEqual({ kind: 'idle' });
+  });
+
   it('has claude on with both switches in a seeded run, and reads and writes nothing', async () => {
-    const { service, item, record } = setUp({ seeded: true });
-    expect(record).toBeNull();
+    const { service, item, record } = setUp({
+      seeded: true,
+      saved: {
+        installed: [
+          {
+            id: 'notes',
+            origin: 'built-in',
+            version: '0.1.0',
+            enabled: true,
+            granted: [],
+            switches: [],
+            sites: { 'https://a.example': 'allow' },
+            files: [],
+          },
+        ],
+      },
+    });
+    expect(record.load).not.toHaveBeenCalled();
+    expect(item('notes')).toMatchObject({ enabled: false, sites: 0 });
     expect(item('claude')).toMatchObject({
       enabled: true,
       status: { kind: 'idle' },
@@ -633,8 +707,16 @@ describe('the extensions service', () => {
     service.keepSite('claude', 'https://kept.example', 'allow');
     expect(item('claude').sites).toBe(1);
     const ask = vi.fn(yes);
-    await service.enable('notes', true, ask);
+    await expect(service.enable('notes', true, ask)).resolves.toBe('done');
     expect(ask).toHaveBeenCalledOnce();
+    await expect(service.setSwitch('claude', 'every-site', false, ask)).resolves.toBe('done');
+    await expect(service.setSwitch('claude', 'every-site', true, ask)).resolves.toBe('done');
+    expect(ask).toHaveBeenCalledTimes(2);
+    service.forgetSites('claude');
+    expect(item('claude').sites).toBe(0);
+    await service.enable('claude', false, ask);
+    expect(record.load).not.toHaveBeenCalled();
+    expect(record.save).not.toHaveBeenCalled();
   });
 
   it('cuts a record from disk to the manifest, and drops a record of no built-in or one given twice', async () => {
@@ -675,7 +757,7 @@ describe('the extensions service', () => {
         ],
       },
     });
-    expect(kept?.load).toHaveBeenCalledOnce();
+    expect(kept.load).toHaveBeenCalledOnce();
     expect(item('notes')).toMatchObject({ enabled: true, switches: [], sites: 1 });
     expect(service.holds('notes', 'automation')).toBe(false);
     expect(service.holds('notes', 'endpoint')).toBe(false);
@@ -683,10 +765,10 @@ describe('the extensions service', () => {
     expect(item('claude').switches.every((each) => !each.on)).toBe(true);
     expect(service.holds('claude', 'automation')).toBe(false);
     expect(item('plain').enabled).toBe(false);
-    expect(kept?.save).not.toHaveBeenCalled();
+    expect(kept.save).not.toHaveBeenCalled();
 
     service.keepSite('notes', 'https://b.example', 'block');
-    expect(kept?.save.mock.calls[0]?.[0]).toEqual({
+    expect(kept.save.mock.calls[0]?.[0]).toEqual({
       installed: [
         {
           id: 'notes',

@@ -239,8 +239,10 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
     entry.status = entry.enabled ? IDLE : OFF;
   };
 
-  if (deps.record !== null) {
-    const { installed } = deps.record.load();
+  // A seeded run reads nothing and writes nothing, whatever record it is handed.
+  const record = deps.seeded ? null : deps.record;
+  if (record !== null) {
+    const { installed } = record.load();
     // An id that appears twice is dropped whole: neither record can be trusted to be the one Oriel wrote.
     const seen = new Map<string, number>();
     for (const record of installed) {
@@ -252,7 +254,8 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
         take(entry, record);
       }
     }
-  } else if (deps.seeded) {
+  }
+  if (deps.seeded) {
     const entry = byId.get(SEEDED_EXTENSION);
     if (entry !== undefined) {
       entry.enabled = true;
@@ -312,7 +315,7 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
 
   /** The whole document: every built-in that is on or has a site kept. Nothing in a seeded run. */
   const save = (): void => {
-    if (deps.record === null) {
+    if (record === null) {
       return;
     }
     const installed: InstalledRecord[] = entries
@@ -327,7 +330,7 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
         sites: Object.fromEntries(entry.sites),
         files: [],
       }));
-    deps.record.save({ installed });
+    record.save({ installed });
   };
 
   const holdsNow = (entry: Entry, permission: ExtensionPermission): boolean =>
@@ -449,14 +452,20 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
     deps.ended(entry.id);
   };
 
+  /**
+   * Off: shown `off`, and no host runs. What its hosts came to is kept for when it is turned on again, as P3's
+   * `host-watch.ts` keeps it: broken or stopped until the person presses Start again, waiting until its delay
+   * has passed, with its deaths. Turning it off and on is never a way round Start again or a delay.
+   */
   const turnOff = (entry: Entry): void => {
     entry.enabled = false;
     entry.granted.clear();
     entry.switches.clear();
     entry.view = null;
     endHost(entry);
-    clearWait(entry);
-    entry.status = OFF;
+    if (entry.status.kind === 'starting' || entry.status.kind === 'running') {
+      entry.status = IDLE;
+    }
     deps.ended(entry.id);
   };
 
@@ -547,8 +556,10 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
       }
       entry.switches.clear();
       entry.view = null;
-      clearWait(entry);
-      entry.status = IDLE;
+      // Idle, or what its hosts came to before it went off (`turnOff`).
+      if (entry.status.kind === 'off') {
+        entry.status = IDLE;
+      }
       save();
       publish();
       return 'done';
@@ -692,7 +703,14 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
 
     setView(id, view) {
       const entry = byId.get(id);
-      if (entry !== undefined && entry.enabled && entry.manifest.action !== null) {
+      // From a live host alone: the action API's throttle can hand on a view after its host ended, and a broken
+      // or stopped extension's view, once cleared, never comes back.
+      if (
+        entry !== undefined &&
+        entry.enabled &&
+        entry.host !== null &&
+        entry.manifest.action !== null
+      ) {
         entry.view = view;
         publish();
       }
