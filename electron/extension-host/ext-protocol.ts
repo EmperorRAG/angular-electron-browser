@@ -225,13 +225,14 @@ export function isToHost(value: unknown): value is ToHost {
       if (failed !== null) {
         return failed.ok === false && isCount(failed.n) && isApiError(failed.error);
       }
+      // A detail is measured with the rest of the message: the whole of it, as read, within the limits.
       const detailed = fields(value, ['type', 'n', 'ok', 'error', 'detail']);
       return (
         detailed !== null &&
         detailed.ok === false &&
         isCount(detailed.n) &&
         isApiError(detailed.error) &&
-        isMessageJson(detailed.detail)
+        isMessageJson(detailed)
       );
     }
     case 'event': {

@@ -125,6 +125,18 @@ describe('failureOf', () => {
     });
   });
 
+  it('words not-allowed from form_input as a file field, which Claude may not fill', () => {
+    const setValue: FailureContext = { ...tab, op: 'setValue', ref: 'ref_21' };
+    expect(failureOf(failure('permission', 'not-allowed'), setValue)).toEqual({
+      code: 'not-allowed',
+      message:
+        'Claude may not set ref_21: it is a file field, and Claude may not choose a file to upload; or its page is not a web page, or is a file on this computer.',
+    });
+    expect(
+      failureOf(failure('permission', 'not-allowed'), { ...setValue, ref: null }).message,
+    ).toMatch(/^Claude may not set that reference: it is a file field/);
+  });
+
   it('words not-allowed from keys as a chord refused', () => {
     expect(failureOf(failure('permission', 'not-allowed'), { ...tab, op: 'keys' })).toEqual({
       code: 'not-allowed',

@@ -187,11 +187,11 @@ export function createHostClient(deps: HostClientDeps): HostClient {
         : detailed
           ? { type: 'result', n, ok: false, error: value.error, detail: value.detail }
           : { type: 'result', n, ok: false, error: value.error };
-      // `isToHost` holds a value and a detail to `HOST_LIMITS`; the client's own limits, which may be smaller,
-      // hold them too.
+      // `isToHost` holds a value, and a detail with the rest of its message, to `HOST_LIMITS`; the client's own
+      // limits, which may be smaller, hold them too.
       const fits = value.ok
         ? measureJson(value.value, limits.message) !== null
-        : !detailed || measureJson(value.detail, limits.message) !== null;
+        : !detailed || measureJson(candidate, limits.message) !== null;
       if (fits && isToHost(candidate)) {
         message = candidate;
       }

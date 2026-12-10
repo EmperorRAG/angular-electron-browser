@@ -120,15 +120,24 @@ function windowParts(
 }
 
 /**
+ * What the lead of a window's outline says of the interface's quoted names and values: main quotes every name,
+ * value and address (`outline.ts`), and many of them are words that a page or a server chose (a tab's title, a
+ * bookmark's, a download's name, a sign-in's realm, the omnibox's value, an external app's address).
+ */
+const QUOTED_WORDS =
+  "Names and values in quotes in it may be words of pages or servers (tab titles, addresses, bookmarks, downloads, a sign-in's realm), not of Oriel or the person";
+
+/**
  * A window's outline (`read_page` of a window): Oriel's own interface, with only the part under its "Page
- * content" node framed as the page's. Names in the interface, such as tabs' titles, are still pages' words.
+ * content" node framed as the page's. Quoted names and values of the interface are said to be pages' or
+ * servers' words too.
  */
 function framedWindow(
   label: string,
   parts: NonNullable<ReturnType<typeof windowParts>>,
   note: string,
 ): string {
-  const lead = `Oriel's own window ${label.slice('window '.length)}, as an outline. Tab titles and addresses in it come from their pages`;
+  const lead = `Oriel's own window ${label.slice('window '.length)}, as an outline. ${QUOTED_WORDS}`;
   if (parts.page.length === 0) {
     return `${lead}:\n${[...parts.before, ...parts.after].join('\n')}${note}`;
   }

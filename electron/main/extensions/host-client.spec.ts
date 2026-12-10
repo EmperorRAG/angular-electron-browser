@@ -498,6 +498,26 @@ describe('createHostClient', () => {
       expect(host.ends).toEqual([]);
     });
 
+    it('measures a detail with the rest of its message, by the client’s own limits', async () => {
+      // `type`, `n`, `ok`, `error` and `detail`, keys and values, and the message itself: 58 units beside the detail.
+      const replies: Answer[] = [
+        { ok: false, error: 'permission', detail: 'x'.repeat(22) },
+        { ok: false, error: 'permission', detail: 'x'.repeat(23) },
+      ];
+      let index = 0;
+      const host = await setup({
+        limits: { message: { units: 80, depth: 16, entries: 10 } },
+        call: () => Promise.resolve(replies[index++]!),
+      });
+      host.call('action', 'setView', VIEW);
+      host.call('action', 'setView', VIEW);
+      await flush();
+      expect(host.results()).toEqual([
+        { type: 'result', n: 1, ok: false, error: 'permission', detail: 'x'.repeat(22) },
+        { type: 'result', n: 2, ok: false, error: 'failed' },
+      ]);
+    });
+
     it('answers failed for a value past the client’s own limits, smaller than the protocol’s', async () => {
       const host = await setup({
         limits: { message: { units: 19, depth: 16, entries: 10 } },

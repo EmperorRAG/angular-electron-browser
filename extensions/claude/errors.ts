@@ -120,9 +120,14 @@ function message(code: AutomationCode, context: FailureContext, detail: unknown)
   const site = context.site ?? 'this site';
   switch (code) {
     case 'not-allowed':
-      return context.op === 'keys'
-        ? "That chord is a command of Oriel's, or copy, cut or paste, which Claude may not press in a tab. Use the page's own controls, or the window (windowId) if the person let Claude control it."
-        : 'Claude cannot use this page: it is not a web page, or it is a file on this computer.';
+      if (context.op === 'keys') {
+        return "That chord is a command of Oriel's, or copy, cut or paste, which Claude may not press in a tab. Use the page's own controls, or the window (windowId) if the person let Claude control it.";
+      }
+      // `setValue` answers it for a file field (A.7), and for a page that is no web page, as any call does.
+      if (context.op === 'setValue') {
+        return `Claude may not set ${context.ref ?? 'that reference'}: it is a file field, and Claude may not choose a file to upload; or its page is not a web page, or is a file on this computer.`;
+      }
+      return 'Claude cannot use this page: it is not a web page, or it is a file on this computer.';
     case 'site-asked':
       return `Claude may not use ${site} in ${name(where)} yet. Oriel asked the person in that window; ask them to answer, then call again.`;
     case 'site-refused':

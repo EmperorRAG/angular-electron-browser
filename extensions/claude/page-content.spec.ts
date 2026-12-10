@@ -70,7 +70,7 @@ describe('framed', () => {
 describe('framed, a window’s outline', () => {
   const where = { label: 'window 2', url: null };
   const LEAD =
-    "Oriel's own window 2, as an outline. Tab titles and addresses in it come from their pages";
+    "Oriel's own window 2, as an outline. Names and values in quotes in it may be words of pages or servers (tab titles, addresses, bookmarks, downloads, a sign-in's realm), not of Oriel or the person";
   const outline = [
     'window w1',
     'page "Hello" "https://example.com/"',

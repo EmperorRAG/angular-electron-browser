@@ -143,6 +143,17 @@ describe('isToHost', () => {
       expect(isToHost(value)).toBe(false);
     });
 
+    it('measures a detail with the rest of its message', () => {
+      // `type`, `n`, `ok`, `error` and `detail`, keys and values, and the message itself, beside the detail.
+      const rest = 8 + 4 + 6 + 1 + 8 + 2 + 8 + 5 + 'permission'.length + 6;
+      const fits = 'x'.repeat(HOST_LIMITS.message.units - rest);
+      expect(isToHost({ ...failed, detail: fits })).toBe(true);
+      expect(isToHost({ ...failed, detail: `${fits}x` })).toBe(false);
+      const deep = (levels: number): unknown => (levels === 0 ? null : [deep(levels - 1)]);
+      expect(isToHost({ ...failed, detail: deep(HOST_LIMITS.message.depth - 1) })).toBe(true);
+      expect(isToHost({ ...failed, detail: deep(HOST_LIMITS.message.depth) })).toBe(false);
+    });
+
     it('reads a detail through no getter', () => {
       const read = vi.fn(() => 'site-asked');
       const message = { ...failed };
