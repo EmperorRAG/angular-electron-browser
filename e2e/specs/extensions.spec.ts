@@ -357,7 +357,7 @@ test.describe('the extension platform', () => {
       const delay = DELAYS[death - 2];
       if (delay !== undefined) {
         // The delay ran its length from the death, and not much longer: main's timer starts once it has seen the
-        // renderer go, after the crash was asked for.
+        // renderer go, after it was killed.
         const waited = Date.now() - diedAt;
         expect(waited, `the delay after death ${death - 1}`).toBeGreaterThanOrEqual(delay);
         expect(waited, `the delay after death ${death - 1}`).toBeLessThan(delay + 5_000);
@@ -365,10 +365,14 @@ test.describe('the extension platform', () => {
       await command(ui, 'crasher', 'ping');
       await expect.poll(() => statusOf(ui, 'crasher')).toEqual({ kind: 'running' });
       diedAt = Date.now();
+      // The host's process is killed outright, as a system out of memory kills it (leave.spec.ts does the same).
+      // A crash asked of the renderer (`forcefullyCrashRenderer`) is a crash by a signal on Linux, which a system
+      // with a crash collector holds in its core dump: on the hosted Linux runner it was not reported gone ten
+      // seconds later. A kill makes no core dump.
       await app.evaluate(({ webContents }, pattern) => {
         for (const each of webContents.getAllWebContents()) {
           if (!each.isDestroyed() && new RegExp(pattern).test(each.getURL())) {
-            each.forcefullyCrashRenderer();
+            process.kill(each.getOSProcessId(), 'SIGKILL');
           }
         }
       }, HOST_VIEW.source);
