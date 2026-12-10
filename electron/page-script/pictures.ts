@@ -17,7 +17,9 @@
  * - for each `pixels`, a canvas of its own, which never joins the page and is emptied afterwards;
  * - for each `overlay`, one host element after the picture (after its `<picture>` when it has one) with an
  *   open shadow root, which holds the text as text. The root adopts one constructed stylesheet and each box is
- *   placed through CSSOM: no `style` attribute is written as markup, and no `<style>` element is made. A host
+ *   placed through CSSOM: no `style` attribute is written as markup, and no `<style>` element is made. Each
+ *   line's box is as tall as its text and centred on its region; each time a host is placed, the boxes that
+ *   would cover each other are moved apart, and into the picture's sides (`settleBoxes`). A host
  *   is put only where its picture is drawn: never into a parent that draws nothing of what it holds, or reads
  *   it as something else than an element (`NO_HOST_IN`, and every parent outside HTML's namespace), nor where
  *   the picture has no box. When the page moves a picture with a host there, the host does not follow: the
@@ -89,15 +91,19 @@ const MAX_SIDE = 65_536;
 /** A language tag for the overlay's text, such as `en` or `pt-BR`. */
 const LANG = /^[a-z]{2,3}(?:-[a-z0-9]{1,8})*$/i;
 /** A line is at least as wide as its region, and as wide as its text needs up to this measure. */
-const MEASURE = '12em';
+const MEASURE = '8em';
+/** The room left between two lines' boxes when one is moved away from the other, in CSS pixels. */
+export const BOX_GAP = 2;
 
 /**
  * The hosts' and the lines' look. The host keeps the page's styles out (`all: initial`, which wins over the
  * page's own rules from inside the host's shadow root, as `!important` does) and lies over the picture's
  * box, which it is given in four custom properties: `all` leaves those alone. While it has the hidden
- * attribute it has no box at all. Each line is centred on its region, in the system's colours, as wide as its
- * text needs between the region's width and a measure, and as tall as its text: it grows and never clips.
- * Nothing takes a pointer.
+ * attribute it has no box at all. Its colour scheme is the page's: `all: initial` would make it `normal`,
+ * which is light whatever the page says, so it is inherited again. Each line is centred on its region both
+ * ways, in the system's colours for that scheme, as wide as its text needs between the region's width and a
+ * measure, and as tall as its text: it grows and never clips. The settling of the lines moves a box by two
+ * custom properties of its own (`--oriel-x`, `--oriel-y`). Nothing takes a pointer.
  */
 export const SHEET = `
 :host {
@@ -109,7 +115,7 @@ export const SHEET = `
   width: var(--oriel-width) !important;
   height: var(--oriel-height) !important;
   pointer-events: none !important;
-  color-scheme: light dark !important;
+  color-scheme: inherit !important;
 }
 :host([${HIDDEN_ATTRIBUTE}]) {
   display: none !important;
@@ -124,7 +130,7 @@ p {
   width: max-content;
   margin: 0;
   padding: 0.125em 0.375em;
-  translate: -50% 0;
+  translate: calc(var(--oriel-x, 0px) - 50%) calc(var(--oriel-y, 0px) - 50%);
   border: 1px solid CanvasText;
   background: Canvas;
   color: CanvasText;
@@ -150,6 +156,8 @@ interface Listed {
 /** A host shown over a picture. */
 interface Overlay extends Listed {
   readonly host: HTMLElement;
+  /** Its lines' boxes, in the order main gave the lines. */
+  readonly lines: readonly HTMLElement[];
   /** The `load` and `error` listener on an `<img>`. */
   readonly heard: () => void;
   /** The element the host is placed in (its `offsetParent`), watched with the picture. */
@@ -318,6 +326,122 @@ function readShown(value: unknown): Shown | null {
     read.push(checked);
   }
   return { id, width, height, lang, lines: read };
+}
+
+/** A rectangle in a host's own pixels. */
+export interface Box {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** How far a line's box is moved, in a host's own pixels. */
+export interface Shift {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** A box with an area, given in finite numbers: jsdom's are empty. */
+const hasArea = (box: Box): boolean =>
+  [box.left, box.top, box.width, box.height].every(Number.isFinite) &&
+  box.width > 0 &&
+  box.height > 0;
+
+/** The two boxes overlap: they share more than an edge. */
+const meets = (one: Box, other: Box): boolean =>
+  one.left < other.left + other.width &&
+  other.left < one.left + one.width &&
+  one.top < other.top + other.height &&
+  other.top < one.top + one.height;
+
+/** `start` moved so that `length` lies within the `room` that begins at `low`, where it fits; where it does not, unmoved. */
+const within = (start: number, length: number, low: number, room: number): number =>
+  length > room ? start : clamp(start, low, low + room - length);
+
+/**
+ * The top at which `box` meets none of `settled`, moving down past each box it meets (`down`), or up past it.
+ * Each move passes every box met, so a box is passed once at most, and the moves end.
+ */
+function clearTop(box: Box, settled: readonly Box[], down: boolean): number {
+  let top = box.top;
+  for (let moves = 0; moves <= settled.length; moves += 1) {
+    const met = settled.filter((other) => meets({ ...box, top }, other));
+    if (met.length === 0) {
+      break;
+    }
+    top = down
+      ? Math.max(...met.map((other) => other.top + other.height)) + BOX_GAP
+      : Math.min(...met.map((other) => other.top)) - BOX_GAP - box.height;
+  }
+  return top;
+}
+
+/**
+ * Where the boxes of one picture's lines go, as each line's shift from where it was laid out: a pure function of
+ * the boxes and the picture's own box, all in the host's pixels.
+ *
+ * Each box that fits within the picture's width is moved inside its sides, and one that fits within its height
+ * inside its top and bottom. Then, in the order of their tops, each box that meets one already settled is moved
+ * below it, a gap away, or above it when below would leave the picture and above does not, until it meets none;
+ * below the bottom edge only when nothing else is left. A box with no area (as jsdom lays out every one), or a
+ * picture with none, moves nothing.
+ */
+export function settleBoxes(boxes: readonly Box[], picture: Box): Shift[] {
+  const shifts: Shift[] = boxes.map(() => ({ x: 0, y: 0 }));
+  if (!hasArea(picture)) {
+    return shifts;
+  }
+  const bottom = picture.top + picture.height;
+  const inside = boxes
+    .map((box, index) => ({ index, box }))
+    .filter(({ box }) => hasArea(box))
+    .map(({ index, box }) => ({
+      index,
+      box: {
+        left: within(box.left, box.width, picture.left, picture.width),
+        top: within(box.top, box.height, picture.top, picture.height),
+        width: box.width,
+        height: box.height,
+      },
+    }))
+    .sort((one, other) => one.box.top - other.box.top || one.box.left - other.box.left);
+  const settled: Box[] = [];
+  for (const { index, box } of inside) {
+    const below = clearTop(box, settled, true);
+    let top = below;
+    if (below + box.height > bottom) {
+      const above = clearTop(box, settled, false);
+      top = above >= picture.top ? above : below;
+    }
+    settled.push({ ...box, top });
+    const laid = boxes[index] as Box;
+    shifts[index] = { x: box.left - laid.left, y: top - laid.top };
+  }
+  return shifts;
+}
+
+/**
+ * A line's box as it is laid out in its host, without the moves of the sheet's `translate` (offsets are taken
+ * before transforms): its offsets less half its size, which the sheet takes off to centre it.
+ */
+function boxOf(line: HTMLElement): Box {
+  const width = line.offsetWidth;
+  const height = line.offsetHeight;
+  return { left: line.offsetLeft - width / 2, top: line.offsetTop - height / 2, width, height };
+}
+
+/** Writes one of a line's two shifts where it changed: as pixels, or none for no shift. */
+function shiftBy(style: CSSStyleDeclaration, name: string, by: number): void {
+  const value = by === 0 ? '' : `${by}px`;
+  if (style.getPropertyValue(name) === value) {
+    return;
+  }
+  if (value === '') {
+    style.removeProperty(name);
+  } else {
+    style.setProperty(name, value);
+  }
 }
 
 export function createPictureScript(deps: PictureDeps): PictureScript {
@@ -541,9 +665,9 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
 
   /**
    * Shows the host over its picture's box and watches what the host is placed in, or hides it while the picture
-   * has no box or is not shown, or the host finds no place.
+   * has no box or is not shown, or the host finds no place. `true`: shown.
    */
-  function place(overlay: Overlay): void {
+  function place(overlay: Overlay): boolean {
     const { element, host } = overlay;
     let placement: Placement | null = null;
     if (hasBox(element) && layout.isShown(element)) {
@@ -553,7 +677,7 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     }
     if (placement === null) {
       host.toggleAttribute(HIDDEN_ATTRIBUTE, true);
-      return;
+      return false;
     }
     const style = host.style;
     style.setProperty('--oriel-left', `${placement.left}px`);
@@ -564,6 +688,27 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
       watchOff(overlay.container);
       watchOn(placement.container);
       overlay.container = placement.container;
+    }
+    return true;
+  }
+
+  /**
+   * Settles the lines of shown hosts (`settleBoxes`): every line's box of every host is read first, in one go,
+   * then every shift is written, so the page is laid out once for all of them. jsdom lays out nothing: every
+   * box is empty there, and nothing is written.
+   */
+  function settle(shown: readonly Overlay[]): void {
+    const measured = shown.map(({ host, lines }) => ({
+      lines,
+      picture: { left: 0, top: 0, width: host.offsetWidth, height: host.offsetHeight },
+      boxes: lines.map(boxOf),
+    }));
+    for (const { lines, picture, boxes } of measured) {
+      settleBoxes(boxes, picture).forEach((shift, index) => {
+        const style = (lines[index] as HTMLElement).style;
+        shiftBy(style, '--oriel-x', shift.x);
+        shiftBy(style, '--oriel-y', shift.y);
+      });
     }
   }
 
@@ -590,9 +735,11 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
 
   /**
    * Removes the hosts whose picture has gone or shows another, forgets the ones the page took away, puts the
-   * others back after their picture where it is drawn, and shows or hides each over its picture's box.
+   * others back after their picture where it is drawn, shows or hides each over its picture's box, and
+   * settles the lines of those shown.
    */
   function tidy(): void {
+    const shown: Overlay[] = [];
     for (const [id, overlay] of overlays) {
       if (!inPage(overlay.host) || !isSame(overlay)) {
         remove(id);
@@ -610,8 +757,11 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
         }
         parent.insertBefore(overlay.host, anchor.nextSibling);
       }
-      place(overlay);
+      if (place(overlay)) {
+        shown.push(overlay);
+      }
     }
+    settle(shown);
     if (overlays.size === 0) {
       stopWatching();
     }
@@ -658,33 +808,35 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     const paragraph = document.createElement('p');
     paragraph.textContent = line.text;
     const style = paragraph.style;
+    // Centred on its region both ways (the sheet takes half its size off), as tall as its text.
     style.setProperty('left', percent(x + w / 2, shown.width));
-    style.setProperty('top', percent(y, shown.height));
+    style.setProperty('top', percent(y + h / 2, shown.height));
     style.setProperty('min-width', percent(w, shown.width));
-    style.setProperty('min-height', percent(h, shown.height));
     style.setProperty('max-width', `max(${percent(w, shown.width)}, ${MEASURE})`);
     return paragraph;
   }
 
-  /** A host, hidden until it is placed. */
-  function hostOf(shown: Shown, styles: CSSStyleSheet): HTMLElement {
+  /** A host, hidden until it is placed, and its lines. */
+  function hostOf(
+    shown: Shown,
+    styles: CSSStyleSheet,
+  ): { host: HTMLElement; lines: readonly HTMLElement[] } {
     const host = document.createElement('div');
     host.setAttribute(HOST_ATTRIBUTE, String(shown.id));
     host.setAttribute(HIDDEN_ATTRIBUTE, '');
     const root = host.attachShadow({ mode: 'open' });
     root.adoptedStyleSheets = [styles];
-    if (shown.lines.length > 0) {
+    const lines = shown.lines.map((line) => lineOf(line, shown));
+    if (lines.length > 0) {
       const group = document.createElement('div');
       group.setAttribute('role', 'group');
       group.setAttribute('aria-label', GROUP_NAME);
       group.setAttribute('lang', shown.lang);
       group.setAttribute('dir', 'ltr');
-      for (const line of shown.lines) {
-        group.append(lineOf(line, shown));
-      }
+      group.append(...lines);
       root.append(group);
     }
-    return host;
+    return { host, lines };
   }
 
   function overlay(value: unknown): boolean | null {
@@ -709,13 +861,14 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     if (styles === null || parent === null || !hasBox(picture.element)) {
       return false;
     }
-    const host = hostOf(shown, styles);
+    const { host, lines } = hostOf(shown, styles);
     parent.insertBefore(host, anchor.nextSibling);
     const id = shown.id;
     const made: Overlay = {
       element: picture.element,
       src: picture.src,
       host,
+      lines,
       heard: () => heard(id, made),
       container: null,
     };
@@ -726,7 +879,9 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     }
     watch ??= deps.watch(changed);
     watchOn(made.element);
-    place(made);
+    if (place(made)) {
+      settle([made]);
+    }
     return true;
   }
 

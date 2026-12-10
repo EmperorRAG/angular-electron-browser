@@ -10,12 +10,15 @@ import {
   type ShownLine,
 } from './picture-shapes';
 import {
+  BOX_GAP,
+  type Box,
   GROUP_NAME,
   HIDDEN_ATTRIBUTE,
   HOST_ATTRIBUTE,
   LOOKS_A_CALL,
   NO_HOST_IN,
   SHEET,
+  settleBoxes,
 } from './pictures';
 import { createPageScript, type PageScript } from './script';
 
@@ -782,10 +785,13 @@ describe('overlay', () => {
     expect(paragraphs.map((p) => p.localName)).toEqual(['p', 'p']);
     expect(paragraphs.map((p) => p.textContent)).toEqual(['Hello', '<b>cat</b> & dog']);
     expect(paragraphs[1]?.children.length).toBe(0);
+    // Centred on its region both ways, at least as wide as it, as tall as its text: no height of its own.
     expect(paragraphs.map(placed)).toEqual([
-      ['25%', '25%', '25%', '10%', 'max(25%, 12em)'],
-      ['50%', '0%', '100%', '100%', 'max(100%, 12em)'],
+      ['25%', '30%', '25%', '', 'max(25%, 8em)'],
+      ['50%', '50%', '100%', '', 'max(100%, 8em)'],
     ]);
+    // jsdom lays nothing out, so the lines are not moved.
+    expect(paragraphs.map((p) => (p as HTMLElement).style.length)).toEqual([4, 4]);
   });
 
   it('styles the host by one constructed stylesheet that keeps the page out and takes no pointer', () => {
@@ -806,6 +812,14 @@ describe('overlay', () => {
     expect(rules).toMatch(/color: canvastext/i);
     expect(SHEET).toContain('all: initial !important');
     expect(SHEET).toContain('border: 1px solid CanvasText');
+    // The page's colour scheme, which `all: initial` would set to `normal`.
+    expect(SHEET).toContain('color-scheme: inherit !important');
+    expect(SHEET).not.toContain('light dark');
+    // Centred by half its size, and moved by the settling's two properties.
+    expect(SHEET).toContain(
+      'translate: calc(var(--oriel-x, 0px) - 50%) calc(var(--oriel-y, 0px) - 50%)',
+    );
+    expect(SHEET).not.toMatch(/min-height|overflow:\s*(hidden|clip)/);
   });
 
   it('puts a host in hidden, and shows it once it is placed', () => {
@@ -896,8 +910,8 @@ describe('overlay', () => {
       '50%',
       '100%',
       '100%',
-      '0%',
-      'max(100%, 12em)',
+      '',
+      'max(100%, 8em)',
     ]);
     expect(oriel.overlay('t', shown(2, []))).toBe(true);
     expect(hosts()[1]?.shadowRoot?.children.length).toBe(0);
@@ -1377,5 +1391,225 @@ describe('clear', () => {
     oriel.clear('t');
     const answer: Pixels | null = oriel.pixels('t', 1);
     expect(answer).toMatchObject({ ok: true, width: 800, height: 1200 });
+  });
+});
+
+describe('settleBoxes', () => {
+  const picture: Box = { left: 0, top: 0, width: 400, height: 600 };
+  const box = (left: number, top: number, width = 100, height = 40): Box => ({
+    left,
+    top,
+    width,
+    height,
+  });
+  const still = { x: 0, y: 0 };
+
+  it('moves nothing when no two boxes meet and each lies inside the picture', () => {
+    expect(settleBoxes([box(10, 10), box(200, 10), box(10, 100), box(110, 50)], picture)).toEqual([
+      still,
+      still,
+      still,
+      still,
+    ]);
+    // Boxes that only touch do not meet, one above the other or side by side, either way round.
+    expect(settleBoxes([box(10, 10), box(10, 50), box(110, 10)], picture)).toEqual([
+      still,
+      still,
+      still,
+    ]);
+    expect(settleBoxes([box(110, 10), box(10, 20)], picture)).toEqual([still, still]);
+  });
+
+  it('moves the second of two boxes that meet below the first, a gap away', () => {
+    expect(BOX_GAP).toBe(2);
+    expect(settleBoxes([box(10, 10), box(50, 30)], picture)).toEqual([still, { x: 0, y: 22 }]);
+  });
+
+  it('moves each box of a chain of three below all those it meets', () => {
+    expect(settleBoxes([box(10, 10), box(20, 20), box(30, 30)], picture)).toEqual([
+      still,
+      { x: 0, y: 32 },
+      { x: 0, y: 64 },
+    ]);
+  });
+
+  it('settles the boxes in the order of their tops, whatever order they were given in', () => {
+    expect(settleBoxes([box(10, 30), box(20, 10)], picture)).toEqual([{ x: 0, y: 22 }, still]);
+    // Equal tops: the left one first.
+    expect(settleBoxes([box(60, 10), box(10, 10)], picture)).toEqual([{ x: 0, y: 42 }, still]);
+  });
+
+  it('moves a box above the one it meets when below would leave the picture and above does not', () => {
+    expect(settleBoxes([box(10, 540), box(20, 550)], picture)).toEqual([still, { x: 0, y: -52 }]);
+  });
+
+  it('moves a box past the bottom only when above would leave the picture too', () => {
+    const small: Box = { left: 0, top: 0, width: 400, height: 100 };
+    expect(settleBoxes([box(0, 0, 100, 60), box(0, 30, 100, 60)], small)).toEqual([
+      still,
+      { x: 0, y: 32 },
+    ]);
+  });
+
+  it('moves a box that runs past a side or an edge inside, when it fits there', () => {
+    expect(settleBoxes([box(-30, 10)], picture)).toEqual([{ x: 30, y: 0 }]);
+    expect(settleBoxes([box(350, 100)], picture)).toEqual([{ x: -50, y: 0 }]);
+    expect(settleBoxes([box(150, -20)], picture)).toEqual([{ x: 0, y: 20 }]);
+    expect(settleBoxes([box(150, 580)], picture)).toEqual([{ x: 0, y: -20 }]);
+    // Wider or taller than the picture: left where it is that way.
+    expect(settleBoxes([box(-50, 200, 500)], picture)).toEqual([still]);
+    expect(settleBoxes([box(-10, -5, 50, 700)], picture)).toEqual([{ x: 10, y: 0 }]);
+  });
+
+  it('measures against the picture’s own box, wherever it lies', () => {
+    const away: Box = { left: 100, top: 200, width: 400, height: 600 };
+    expect(settleBoxes([box(50, 150), box(120, 210)], away)).toEqual([
+      { x: 50, y: 50 },
+      { x: 0, y: 32 },
+    ]);
+    // Its bottom is at 800: below still fits there.
+    expect(settleBoxes([box(150, 640), box(160, 650)], away)).toEqual([still, { x: 0, y: 32 }]);
+  });
+
+  it('moves nothing for a box with no area, as jsdom lays out every one, or in a picture with none', () => {
+    const empty = box(0, 0, 0, 0);
+    expect(
+      settleBoxes([empty, empty, box(10, 10, Number.NaN, 40), box(Number.NaN, 10)], picture),
+    ).toEqual([still, still, still, still]);
+    for (const none of [box(0, 0, 0, 0), box(0, 0, 0, 600), box(0, 0, 400, 0)]) {
+      expect(settleBoxes([box(10, 10), box(10, 10)], none)).toEqual([still, still]);
+    }
+    // An empty box takes no room from the others.
+    expect(settleBoxes([box(10, 10), box(10, 10, 0, 0), box(10, 10)], picture)).toEqual([
+      still,
+      still,
+      { x: 0, y: 42 },
+    ]);
+    expect(settleBoxes([], picture)).toEqual([]);
+  });
+});
+
+describe('the lines’ boxes in a laid-out page', () => {
+  /**
+   * A stand-in layout: each host is 400 by 600, each line laid out where `boxes` says by its text (its
+   * centre, as the sheet places it, and its size), everything else empty. Each read of a line's box and each
+   * shift written is logged in order.
+   */
+  function laidOut(boxes: Map<string, readonly [number, number, number, number]>): string[] {
+    const events: string[] = [];
+    const fields = ['offsetLeft', 'offsetTop', 'offsetWidth', 'offsetHeight'] as const;
+    fields.forEach((field, index) => {
+      vi.spyOn(HTMLElement.prototype, field, 'get').mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        if (this.hasAttribute(HOST_ATTRIBUTE)) {
+          return [0, 0, 400, 600][index] ?? 0;
+        }
+        const box = this.localName === 'p' ? boxes.get(this.textContent ?? '') : undefined;
+        if (box === undefined) {
+          return 0;
+        }
+        events.push(`read ${this.textContent ?? ''}`);
+        return box[index];
+      });
+    });
+    const setProperty = CSSStyleDeclaration.prototype.setProperty;
+    const removeProperty = CSSStyleDeclaration.prototype.removeProperty;
+    vi.spyOn(CSSStyleDeclaration.prototype, 'setProperty').mockImplementation(function (
+      this: CSSStyleDeclaration,
+      name: string,
+      value: string | null,
+      priority?: string,
+    ) {
+      if (name === '--oriel-x' || name === '--oriel-y') {
+        events.push(`write ${name} ${value ?? ''}`);
+      }
+      setProperty.call(this, name, value, priority);
+    });
+    vi.spyOn(CSSStyleDeclaration.prototype, 'removeProperty').mockImplementation(function (
+      this: CSSStyleDeclaration,
+      name: string,
+    ) {
+      if (name === '--oriel-x' || name === '--oriel-y') {
+        events.push(`remove ${name}`);
+      }
+      return removeProperty.call(this, name);
+    });
+    return events;
+  }
+
+  const shifts = (host: HTMLElement | undefined): string[][] =>
+    [...(host?.shadowRoot?.querySelectorAll('p') ?? [])].map((p) => [
+      p.style.getPropertyValue('--oriel-x'),
+      p.style.getPropertyValue('--oriel-y'),
+    ]);
+
+  it('moves apart the lines that would cover each other, and into the picture’s sides', () => {
+    // Centres and sizes: `one` and `two` meet, `side` runs past the left edge, `free` meets nothing.
+    const boxes = new Map([
+      ['one', [100, 100, 100, 40]],
+      ['two', [120, 110, 100, 40]],
+      ['side', [20, 300, 100, 40]],
+      ['free', [300, 500, 100, 40]],
+      // Laid out by their centres: these two only touch.
+      ['tall', [300, 100, 60, 100]],
+      ['short', [300, 160, 60, 20]],
+    ] as const);
+    laidOut(boxes);
+    page(`${img('a')}`);
+    const oriel = script();
+    list(oriel);
+    expect(
+      oriel.overlay(
+        't',
+        shown(
+          1,
+          ['two', 'one', 'side', 'free', 'tall', 'short'].map((text) => line(text)),
+        ),
+      ),
+    ).toBe(true);
+    expect(shifts(hosts()[0])).toEqual([
+      ['', '32px'],
+      ['', ''],
+      ['30px', ''],
+      ['', ''],
+      ['', ''],
+      ['', ''],
+    ]);
+  });
+
+  it('reads every line of every shown host before it writes any shift, and settles again on a change', () => {
+    const boxes = new Map<string, readonly [number, number, number, number]>([
+      ['a1', [100, 100, 100, 40]],
+      ['a2', [100, 110, 100, 40]],
+      ['b1', [100, 100, 100, 40]],
+      ['b2', [100, 110, 100, 40]],
+    ]);
+    const events = laidOut(boxes);
+    page(`${img('a')}${img('b')}`);
+    const oriel = script();
+    list(oriel);
+    oriel.overlay('t', shown(1, [line('a1'), line('a2')]));
+    oriel.overlay('t', shown(2, [line('b1'), line('b2')]));
+    events.length = 0;
+    // The page moves `b2` away from `b1`, and the observer settles both hosts again.
+    boxes.set('b2', [300, 400, 100, 40]);
+    watch.fire();
+    // Four fields of each line, every one before the first write.
+    const firstWrite = events.findIndex((event) => !event.startsWith('read'));
+    expect(events.slice(0, firstWrite).sort()).toEqual(
+      ['a1', 'a2', 'b1', 'b2'].flatMap((name) => Array.from({ length: 4 }, () => `read ${name}`)),
+    );
+    expect(events.slice(firstWrite)).toEqual(['remove --oriel-y']);
+    expect(hosts().map(shifts)).toEqual([
+      [
+        ['', ''],
+        ['', '32px'],
+      ],
+      [
+        ['', ''],
+        ['', ''],
+      ],
+    ]);
   });
 });
