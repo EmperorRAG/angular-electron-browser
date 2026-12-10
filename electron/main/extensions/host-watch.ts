@@ -7,7 +7,7 @@
  * - A client that ends `idle` leaves the watch `idle`. One that is `gone` is a death: `waiting` while the delay
  *   runs (an event then is `busy`; the first after it starts another client), or `stopped` with the deaths of the
  *   window. One that broke the protocol leaves it `broken` for the run: nothing but the person's "Start again"
- *   (`restart`) brings it back, and turning the extension off and on again does not.
+ *   (`restart`) brings it back, and turning the extension off and on again does not, nor cuts a delay short.
  * - A grant that changes (`regrant`) ends the client without a death; the next event starts one with the new grant.
  * - A hold outlives its client: each new client is held while it lasts. A hold starts no client by itself.
  */
@@ -200,6 +200,9 @@ export function createHostWatch(deps: HostWatchDeps): HostWatch {
         status.set({ kind: 'broken', why: broken });
       } else if (stopped) {
         status.set({ kind: 'stopped', deaths: deaths.length });
+      } else if (timers.now() < waitUntil) {
+        // Off and on again does not cut a death's delay short.
+        status.set({ kind: 'waiting' });
       } else {
         status.set({ kind: 'idle' });
       }
@@ -224,6 +227,7 @@ export function createHostWatch(deps: HostWatchDeps): HostWatch {
         return;
       }
       deaths = [];
+      waitUntil = 0;
       broken = null;
       stopped = false;
       status.set({ kind: 'idle' });

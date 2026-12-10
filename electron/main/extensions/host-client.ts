@@ -181,7 +181,9 @@ export function createHostClient(deps: HostClientDeps): HostClient {
       const candidate: ToHost = value.ok
         ? { type: 'result', n, ok: true, value: value.value }
         : { type: 'result', n, ok: false, error: value.error };
-      if (isToHost(candidate)) {
+      // `isToHost` holds a value to `HOST_LIMITS`; the client's own limits, which may be smaller, hold it too.
+      const fits = !value.ok || measureJson(value.value, limits.message) !== null;
+      if (fits && isToHost(candidate)) {
         message = candidate;
       }
     } catch {
@@ -313,8 +315,20 @@ export function createHostClient(deps: HostClientDeps): HostClient {
     post({ type: 'event', e, name, data });
   }
 
+  /**
+   * The link is the host's: `ready`'s time limit is set and `start` posted before anything is heard, so that a
+   * link that hands over early messages inside `listen` finds both in place.
+   */
   function attach(opened: HostLink): void {
     link = opened;
+    startTimer = after(() => {
+      startTimer = null;
+      breach('start');
+    }, limits.startMs);
+    post({ type: 'start', extension: deps.start });
+    if (ended) {
+      return;
+    }
     try {
       opened.listen((data, ports) => {
         try {
@@ -331,14 +345,6 @@ export function createHostClient(deps: HostClientDeps): HostClient {
       finish({ kind: 'gone' });
     };
     void Promise.resolve(opened.gone).then(gone, gone);
-    if (ended) {
-      return;
-    }
-    startTimer = after(() => {
-      startTimer = null;
-      breach('start');
-    }, limits.startMs);
-    post({ type: 'start', extension: deps.start });
   }
 
   startTimer = after(() => {

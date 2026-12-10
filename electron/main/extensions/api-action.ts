@@ -31,7 +31,12 @@ export function createActionApi(deps: ActionApiDeps): NamespaceHandlers<'action'
     if (throttle === undefined) {
       throttle = createThrottle(
         (view: ActionView) => {
-          deps.setView(id, view);
+          // A trailing view runs from a timer, outside any call's `try`: nothing of main's may escape from it.
+          try {
+            deps.setView(id, view);
+          } catch {
+            // Main's own fault, not the extension's; the next view is tried anew.
+          }
         },
         VIEW_INTERVAL_MS,
         deps.timers,

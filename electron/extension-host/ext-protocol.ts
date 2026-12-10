@@ -3,7 +3,7 @@
  * main hands the host's page. Main treats every message from the host as hostile: each is read through
  * `isFromHost` and measured before it is used.
  */
-import { isEventName, type EventName } from './api-table';
+import type { EventName } from './api-table';
 import { PERMISSIONS, type Permission } from './api-types';
 import { measureJson, type JsonValue } from './json-value';
 
@@ -80,6 +80,20 @@ const API_ERRORS: Readonly<Record<ApiError, true>> = {
   quota: true,
   busy: true,
 };
+/**
+ * The table's event names, copied here: importing a value out of `api-table.ts` would close a cycle of imports
+ * (`api-endpoint.ts` imports `HOST_LIMITS` out of this file, and `api-table.ts` reads `ENDPOINT` as it loads), and the
+ * module loaded first would find the table without the namespace it imports. A record of every `EventName`: a
+ * name missing here or one the table does not have does not compile.
+ */
+const EVENT_NAMES: Readonly<Record<EventName, true>> = {
+  'commands.command': true,
+  'automation.changed': true,
+  'endpoint.connected': true,
+  'endpoint.message': true,
+  'endpoint.gone': true,
+};
+
 const FAILURES: Readonly<Record<Extract<FromHost, { type: 'failed' }>['what'], true>> = {
   script: true,
   shape: true,
@@ -165,6 +179,10 @@ function isMessageJson(value: unknown): value is JsonValue {
 
 function isPermission(value: unknown): value is Permission {
   return typeof value === 'string' && (PERMISSIONS as readonly string[]).includes(value);
+}
+
+function isEventName(value: unknown): value is EventName {
+  return typeof value === 'string' && Object.hasOwn(EVENT_NAMES, value);
 }
 
 function isApiError(value: unknown): value is ApiError {

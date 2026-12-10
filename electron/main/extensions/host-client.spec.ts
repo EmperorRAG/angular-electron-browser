@@ -197,6 +197,22 @@ describe('createHostClient', () => {
       expect(fake.posted).toEqual([]);
     });
 
+    it('posts start and sets ready’s time before a link that hands over a ready inside listen', async () => {
+      const fake = fakeLink();
+      const link: HostLink = {
+        ...fake.link,
+        listen: (listener) => {
+          fake.link.listen(listener);
+          listener({ type: 'ready' }, 0);
+        },
+      };
+      const host = await setup({ open: () => Promise.resolve(link) });
+      expect(fake.posted).toEqual([{ type: 'start', extension: START }]);
+      expect(host.readies()).toBe(1);
+      host.clock.advance(HOST_LIMITS.startMs * 2);
+      expect(host.ends).toEqual([]);
+    });
+
     it('ends gone when the link is refused', async () => {
       const host = await setup({ open: () => Promise.reject(new Error('no view')) });
       expect(host.ends).toEqual([{ kind: 'gone' }]);
@@ -413,6 +429,17 @@ describe('createHostClient', () => {
         { type: 'result', n: 3, ok: false, error: 'failed' },
       ]);
       expect(JSON.stringify(host.fake.posted)).not.toContain('secret');
+    });
+
+    it('answers failed for a value past the client’s own limits, smaller than the protocol’s', async () => {
+      const host = await setup({
+        limits: { message: { units: 19, depth: 16, entries: 10 } },
+        call: () => Promise.resolve({ ok: true, value: 'abcdefghijklmnopqrst' }),
+      });
+      host.call('action', 'setView', VIEW);
+      await flush();
+      expect(host.results()).toEqual([{ type: 'result', n: 1, ok: false, error: 'failed' }]);
+      expect(host.ends).toEqual([]);
     });
   });
 

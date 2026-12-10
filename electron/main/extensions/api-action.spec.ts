@@ -21,7 +21,10 @@ const MANIFEST: ExtensionManifest = {
   ],
 };
 
-function setup(manifests: Readonly<Record<string, ExtensionManifest>> = { sample: MANIFEST }) {
+function setup(
+  manifests: Readonly<Record<string, ExtensionManifest>> = { sample: MANIFEST },
+  fails = false,
+) {
   let now = 0;
   const waiting = new Map<number, { at: number; run: () => void }>();
   let handles = 0;
@@ -30,6 +33,9 @@ function setup(manifests: Readonly<Record<string, ExtensionManifest>> = { sample
     manifestOf: (id) => manifests[id] ?? null,
     setView: (id, view) => {
       views.push({ id, view });
+      if (fails) {
+        throw new Error('main’s own fault');
+      }
     },
     timers: {
       now: () => now,
@@ -133,6 +139,16 @@ describe('createActionApi', () => {
     expect(host.set(view('x'))).toEqual({ ok: false, error: 'failed' });
     expect(host.set(view('x'), 'other')).toEqual({ ok: false, error: 'failed' });
     expect(host.views).toEqual([]);
+  });
+
+  it('lets nothing a failing setView throws escape, the trailing view’s timer included', () => {
+    const host = setup({ sample: MANIFEST }, true);
+    expect(host.set(view('One'))).toEqual({ ok: true, value: null });
+    expect(host.set(view('Two'))).toEqual({ ok: true, value: null });
+    expect(() => {
+      host.advance(VIEW_INTERVAL_MS);
+    }).not.toThrow();
+    expect(host.views.map(({ view: shown }) => shown.lines[0]?.text)).toEqual(['One', 'Two']);
   });
 
   it('passes at most one view in 100 ms for each extension, and never loses the last', () => {

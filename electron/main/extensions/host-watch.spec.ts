@@ -138,6 +138,33 @@ describe('createHostWatch', () => {
     expect(host.watch.get()).toEqual({ kind: 'starting' });
   });
 
+  it('turned off and on again during a delay, still waits the delay out', () => {
+    const host = setup();
+    host.watch.turnOn();
+    host.deliver();
+    host.die();
+    host.watch.turnOff();
+    host.watch.turnOn();
+    expect(host.watch.get()).toEqual({ kind: 'waiting' });
+    host.advance(999);
+    expect(host.deliver()).toBe('busy');
+    expect(host.clients).toHaveLength(1);
+    host.advance(1);
+    expect(host.deliver()).toBe('sent');
+    expect(host.clients).toHaveLength(2);
+  });
+
+  it('turned off and on again after a delay ran out, is idle', () => {
+    const host = setup();
+    host.watch.turnOn();
+    host.deliver();
+    host.die();
+    host.watch.turnOff();
+    host.advance(1_000);
+    host.watch.turnOn();
+    expect(host.watch.get()).toEqual({ kind: 'idle' });
+  });
+
   it('waits 1, 5 and 30 seconds, and is stopped at the fourth death in ten minutes', () => {
     const host = setup();
     host.watch.turnOn();

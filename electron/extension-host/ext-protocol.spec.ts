@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { EVENT_TABLE } from './api-table';
 import { HOST_LIMITS, isFromHost, isToHost } from './ext-protocol';
 
 /** A string whose cost alone passes one message's units. */
@@ -128,6 +129,19 @@ describe('isToHost', () => {
       expect(isToHost({ ...event, name: 'endpoint.message' })).toBe(true);
     });
 
+    it('takes exactly the names of the table of events', () => {
+      for (const name of Object.keys(EVENT_TABLE)) {
+        expect(isToHost({ ...event, name })).toBe(true);
+      }
+      expect(Object.keys(EVENT_TABLE).sort()).toEqual([
+        'automation.changed',
+        'commands.command',
+        'endpoint.connected',
+        'endpoint.gone',
+        'endpoint.message',
+      ]);
+    });
+
     it.each<[string, unknown]>([
       ['an extra key', { ...event, more: 1 }],
       ['no data', without(event, 'data')],
@@ -149,6 +163,26 @@ describe('isToHost', () => {
     ['no type', {}],
   ])('refuses %s', (_, value) => {
     expect(isToHost(value)).toBe(false);
+  });
+});
+
+describe('the order the host folder loads in', () => {
+  // A cycle of value imports through this file (`api-endpoint` -> `ext-protocol` -> `api-table` -> `api-endpoint`)
+  // would leave the table without the namespace of whichever module a program imports first.
+  it.each([
+    ['./api-endpoint'],
+    ['./api-automation'],
+    ['./api-core'],
+    ['./ext-protocol'],
+    ['./json-value'],
+  ])('keeps every namespace and event when %s is imported first', async (first) => {
+    vi.resetModules();
+    await import(first);
+    const table = await import('./api-table');
+    expect(table.operationOf('endpoint', 'send')).not.toBeNull();
+    expect(table.operationOf('action', 'setView')).not.toBeNull();
+    expect(Object.keys(table.API_TABLE.automation).length).toBeGreaterThan(0);
+    expect(Object.keys(table.EVENT_TABLE)).toHaveLength(5);
   });
 });
 

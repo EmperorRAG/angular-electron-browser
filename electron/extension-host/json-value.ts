@@ -37,8 +37,10 @@ function dataOf(owner: object, key: string): unknown {
  *   are all strings and whose properties are all enumerable data properties. A getter is never run.
  * - `entries` counts the elements and properties of the whole value; `depth` counts containers (a scalar at the
  *   top is depth 0), which also ends a cycle.
- * - It stops at the first limit passed: an array longer than the entries left is refused before a key of it is
- *   read, and it never goes deeper than `depth + 1` frames.
+ * - It stops at the first limit passed, as far as plain JavaScript lets it: an array longer than the entries left
+ *   is refused by its `length`, before a key of it is read, and it never goes deeper than `depth + 1` frames. An
+ *   object's keys can only be had as one list (`Reflect.ownKeys`), so an object of more keys than the entries left
+ *   is listed once and then refused; the structured clone that made it has already paid as much.
  */
 export function measureJson(value: unknown, limits: JsonLimits): number | null {
   let units = 0;
