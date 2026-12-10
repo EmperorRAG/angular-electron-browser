@@ -21,7 +21,12 @@ type Answer = Awaited<ReturnType<Ask>> | Error;
 /** A window whose tab on show is `active`, over services that record what they are asked. */
 function setUp(
   active: string | null,
-  control: { holder?: ControlHolder | null; seeded?: boolean; answer?: Answer } = {},
+  control: {
+    holder?: ControlHolder | null;
+    seeded?: boolean;
+    answer?: Answer;
+    asking?: boolean;
+  } = {},
 ) {
   const translation = { showOriginal: vi.fn() };
   const pictures = { showOriginal: vi.fn() };
@@ -34,12 +39,19 @@ function setUp(
   const questions: Question[] = [];
   const answer: Answer =
     control.answer === undefined ? { yes: true, checked: false } : control.answer;
+  // As the window's: a question counts as open from the moment it is asked until it is answered.
+  let open = 0;
   const gate: InvokeGate = {
     controlled: () => control.holder ?? null,
     seeded: control.seeded ?? false,
+    asking: () => open > 0 || control.asking === true,
     ask: (question) => {
       questions.push(question);
-      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+      open += 1;
+      const given = answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+      return given.finally(() => {
+        open -= 1;
+      });
     },
   };
   const tabs = {
@@ -171,6 +183,33 @@ describe('the classes of commands while an extension controls the window', () =>
     run('open.settings', window, 'ui');
     expect(fake.tabs.open).toHaveBeenCalledOnce();
     expect(fake.openInternal).toHaveBeenCalledExactlyOnceWith('settings');
+    expect(questions).toEqual([]);
+  });
+
+  it('asks nothing, and does nothing, while a box is open on the window', async () => {
+    const { run, window, quit, fake, questions } = setUp('tab-1', { holder: CLAUDE, asking: true });
+    run('app.quit', window, 'ui');
+    run('page.print', window, 'ui');
+    await settle();
+    expect(questions).toEqual([]);
+    expect(quit).not.toHaveBeenCalled();
+    expect(fake.tabs.print).not.toHaveBeenCalled();
+  });
+
+  it('asks once for a flood of commands, and runs only the one asked about', async () => {
+    const { run, window, quit, questions } = setUp('tab-1', { holder: CLAUDE });
+    run('app.quit', window, 'ui');
+    run('app.quit', window, 'ui');
+    run('app.quit', window, 'ui');
+    await settle();
+    expect(questions).toHaveLength(1);
+    expect(quit).toHaveBeenCalledOnce();
+  });
+
+  it('runs Stop while a box is open on the window', () => {
+    const { run, window, fake, questions } = setUp('tab-1', { holder: CLAUDE, asking: true });
+    run('control.stop', window, 'ui');
+    expect(fake.stopControl).toHaveBeenCalledOnce();
     expect(questions).toEqual([]);
   });
 });

@@ -28,21 +28,32 @@ export interface InvokeGate {
   controlled(): ControlHolder | null;
   /** A seeded run (`ORIEL_AUTOMATION_SEED`) asks nothing: it refuses what leaves Oriel, and lets the rest by. */
   readonly seeded: boolean;
+  /**
+   * A box of the system's is open on the window now. While it is, a request or command that would ask is refused
+   * without asking: one question at a time, so that an extension cannot keep the person answering, and a yes meant
+   * for one box never lands on the next.
+   */
+  asking(): boolean;
   readonly ask: Ask;
 }
 
 /** What the gate makes of a request, or a command, of one class. */
 export type Verdict =
   | { readonly kind: 'go' }
-  | { readonly kind: 'refused'; readonly why: 'person-only' | 'seeded' }
+  | { readonly kind: 'refused'; readonly why: 'person-only' | 'seeded' | 'asking' }
   | { readonly kind: 'ask'; readonly holder: ControlHolder };
 
 /**
  * The class against who controls the window. Pure: `free` and a window nobody controls go through; `person-only`
  * is refused; `leaves` is refused in a seeded run; `vouched` goes through in a seeded run; else the person is
- * asked.
+ * asked, unless a box of the system's is open on the window already (`asking`), when it is refused.
  */
-export function verdictOf(reach: Reach, holder: ControlHolder | null, seeded: boolean): Verdict {
+export function verdictOf(
+  reach: Reach,
+  holder: ControlHolder | null,
+  seeded: boolean,
+  asking = false,
+): Verdict {
   if (reach === 'free' || holder === null) {
     return { kind: 'go' };
   }
@@ -52,25 +63,30 @@ export function verdictOf(reach: Reach, holder: ControlHolder | null, seeded: bo
   if (seeded) {
     return reach === 'vouched' ? { kind: 'go' } : { kind: 'refused', why: 'seeded' };
   }
-  return { kind: 'ask', holder };
+  return asking ? { kind: 'refused', why: 'asking' } : { kind: 'ask', holder };
 }
 
 /**
  * Asks the person, in the window's box, whether what an extension may have pressed is to happen. Only a yes is a
  * yes: a no, a box that was dismissed or whose window closed (`null`), and a failure are each a no. Nothing of the
- * answer is kept.
+ * answer is kept. The box is asked for in this very turn, so that it counts among the window's questions
+ * (`asking`) before anything else can ask.
  */
 export function askPerson(
   gate: Pick<InvokeGate, 'ask'>,
   holder: ControlHolder,
   words: VouchWords,
 ): Promise<boolean> {
-  return Promise.resolve()
-    .then(() => gate.ask(vouchedQuestion(holder.name, words.what, words.action)))
-    .then(
-      (answer) => answer?.yes === true,
-      () => false,
-    );
+  let answer: ReturnType<Ask>;
+  try {
+    answer = gate.ask(vouchedQuestion(holder.name, words.what, words.action));
+  } catch {
+    return Promise.resolve(false);
+  }
+  return Promise.resolve(answer).then(
+    (given) => given?.yes === true,
+    () => false,
+  );
 }
 
 /**
@@ -79,7 +95,7 @@ export function askPerson(
  * agent calls it from that handler in `window-ipc.ts`.
  */
 export function vouch(gate: InvokeGate, words: VouchWords): Promise<boolean> {
-  const verdict = verdictOf('vouched', gate.controlled(), gate.seeded);
+  const verdict = verdictOf('vouched', gate.controlled(), gate.seeded, gate.asking());
   switch (verdict.kind) {
     case 'go':
       return Promise.resolve(true);
@@ -95,6 +111,13 @@ export function isWindowUi(frame: { readonly url: string } | null, mainFrame: un
   // `new URL('oriel://chrome/').origin` is "null" in Node, so compare the address itself.
   return frame !== null && frame === mainFrame && frame.url.startsWith(SHELL_URL);
 }
+
+/** Why a request was refused, after its channel's name. */
+const REFUSALS = {
+  'person-only': 'refused, an extension controls this window',
+  seeded: 'refused, a seeded run opens nothing outside Oriel',
+  asking: 'refused, a question is open in this window',
+} as const satisfies Record<Extract<Verdict, { kind: 'refused' }>['why'], string>;
 
 /** `reachOf` over a channel and an argument that its guard has taken. */
 const reachOfTaken = reachOf as (channel: InvokeChannel, arg: unknown) => Reach;
@@ -126,16 +149,12 @@ export function registerInvokeHandlers(
         return handler(arg);
       }
       // Asked anew for each call: who controls the window can change at any moment.
-      const verdict = verdictOf(reach, gate.controlled(), gate.seeded);
+      const verdict = verdictOf(reach, gate.controlled(), gate.seeded, gate.asking());
       switch (verdict.kind) {
         case 'go':
           return handler(arg);
         case 'refused':
-          throw new Error(
-            verdict.why === 'person-only'
-              ? `${channel}: refused, an extension controls this window`
-              : `${channel}: refused, a seeded run opens nothing outside Oriel`,
-          );
+          throw new Error(`${channel}: ${REFUSALS[verdict.why]}`);
         case 'ask':
           // A person who pressed it themselves only confirms; an extension's press waits for the person.
           return askPerson(gate, verdict.holder, wordsOfTaken(channel, arg)).then((yes) => {

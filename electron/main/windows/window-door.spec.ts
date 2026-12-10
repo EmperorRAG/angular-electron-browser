@@ -6,6 +6,8 @@ import type { Question } from '../extensions/types';
 import type { Size } from './layout';
 import {
   answerOf,
+  controlOf,
+  createUiFocusHold,
   createWindowDoor,
   fittedSize,
   inertViewDoor,
@@ -315,5 +317,100 @@ describe('the stand-ins', () => {
     await expect(door.capture()).resolves.toBeNull();
     expect(door.input({ kind: 'edit', command: 'undo' })).toBe(false);
     expect(door.marks.take({ type: 'mouseDown' })).toBe(false);
+  });
+});
+
+describe('the UI’s held-back focus (AM-6)', () => {
+  function setUp(focusedAtFirst: boolean) {
+    let focused = focusedAtFirst;
+    const focusUi = vi.fn();
+    const hold = createUiFocusHold({ windowFocused: () => focused, focusUi });
+    return {
+      hold,
+      focusUi,
+      focus: () => {
+        focused = true;
+        hold.settle();
+      },
+      blur: () => {
+        focused = false;
+      },
+    };
+  }
+
+  it('focuses the UI at once in the window the person works in, and holds nothing', () => {
+    const { hold, focusUi } = setUp(true);
+    hold.want();
+    expect(focusUi).toHaveBeenCalledOnce();
+    expect(hold.held()).toBe(false);
+  });
+
+  it('focuses nothing while the window is behind, and the UI at the window’s focus, once', () => {
+    const { hold, focusUi, focus, blur } = setUp(false);
+    hold.want();
+    expect(focusUi).not.toHaveBeenCalled();
+    expect(hold.held()).toBe(true);
+    focus();
+    expect(focusUi).toHaveBeenCalledOnce();
+    blur();
+    focus();
+    expect(focusUi).toHaveBeenCalledOnce();
+  });
+
+  it('drops the wish when a page takes the keyboard before the window is focused', () => {
+    const { hold, focusUi, focus } = setUp(false);
+    hold.want();
+    // The page took the keyboard (`onKeyboardEntered`), or a press handed it to the page.
+    hold.drop();
+    focus();
+    expect(focusUi).not.toHaveBeenCalled();
+  });
+
+  it('holds no stale wish after a command that focused at once', () => {
+    const { hold, focusUi, focus, blur } = setUp(false);
+    hold.want();
+    focus();
+    expect(focusUi).toHaveBeenCalledOnce();
+    hold.want();
+    expect(focusUi).toHaveBeenCalledTimes(2);
+    blur();
+    focus();
+    expect(focusUi).toHaveBeenCalledTimes(2);
+  });
+
+  it('settles nothing while the window is still behind', () => {
+    const { hold, focusUi } = setUp(false);
+    hold.want();
+    hold.settle();
+    expect(focusUi).not.toHaveBeenCalled();
+    expect(hold.held()).toBe(true);
+  });
+});
+
+describe('controlOf', () => {
+  it('reads the automation service it is given, with the run’s seeded', () => {
+    const automation = {
+      windowOpened: vi.fn(),
+      windowGone: vi.fn(),
+      control: vi.fn(() => NO_CONTROL),
+      subscribe: vi.fn(() => () => undefined),
+      stop: vi.fn(),
+    };
+    const control = controlOf(automation, true);
+    expect(control.seeded).toBe(true);
+    expect(controlOf(automation, false).seeded).toBe(false);
+    const door = { windowId: '7' } as Parameters<typeof control.windowOpened>[0];
+    control.windowOpened(door);
+    expect(automation.windowOpened).toHaveBeenCalledWith(door);
+    control.windowGone('7');
+    expect(automation.windowGone).toHaveBeenCalledWith('7');
+    expect(control.control('7')).toBe(NO_CONTROL);
+    const listener = (): void => undefined;
+    control.subscribe(listener);
+    expect(automation.subscribe).toHaveBeenCalledWith(listener);
+    control.stop();
+    expect(automation.stop).toHaveBeenCalledWith(undefined);
+    control.stop('ext');
+    expect(automation.stop).toHaveBeenCalledWith('ext');
   });
 });

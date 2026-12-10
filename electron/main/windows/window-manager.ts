@@ -14,9 +14,9 @@ import {
   type WindowOptions,
   type WindowPlace,
 } from './window';
-import { NO_WINDOW_CONTROL, type WindowControl } from './window-door';
+import { controlOf, type WindowControl } from './window-door';
 
-export { NO_WINDOW_CONTROL, type WindowControl } from './window-door';
+export { controlOf, NO_WINDOW_CONTROL, type WindowControl } from './window-door';
 
 /** A place without its full screen: what a window under `startBehind` is given. */
 function withoutFullscreen(place: WindowPlace | null): WindowPlace | null {
@@ -47,7 +47,9 @@ export interface WindowManagerDeps {
   readonly workAreas: () => readonly SavedBounds[];
   /**
    * The automation service, as far as the windows read it: each window that is not private is handed on to it,
-   * and its control is published in the window it names. Without it: `NO_WINDOW_CONTROL`, which controls nothing.
+   * and its control is published in the window it names. Without it: the services' own automation service in a
+   * run that is not seeded (`controlOf(services.automation, false)`), so that Stop, the gate and what each window
+   * shows always read the real service. The wiring passes the run's `seeded` here.
    */
   readonly control?: () => WindowControl;
   /**
@@ -83,7 +85,7 @@ export interface WindowManager {
 export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   // Most recently focused last.
   let windows: readonly OrielWindow[] = [];
-  const control = deps.control ?? (() => NO_WINDOW_CONTROL);
+  const control = deps.control ?? (() => controlOf(deps.services().automation, false));
   const behind = deps.startBehind === true;
   /**
    * How automation names each window (`String(base.id)`), taken while the window is alive: a window that has

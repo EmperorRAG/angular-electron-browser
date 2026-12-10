@@ -39,6 +39,70 @@ export const NO_WINDOW_CONTROL: WindowControl = {
   stop: () => undefined,
 };
 
+/**
+ * The automation service as the windows read it, for a run that is seeded or not: what the window manager uses
+ * when it is given no `control`, over the services' own automation service, so that Stop always reaches it and
+ * the gate, `WindowState.control` and the Extensions page read one source. The wiring passes the run's `seeded`.
+ */
+export function controlOf(
+  automation: Pick<Automation, 'windowOpened' | 'windowGone' | 'control' | 'subscribe' | 'stop'>,
+  seeded: boolean,
+): WindowControl {
+  return {
+    seeded,
+    windowOpened: (door) => automation.windowOpened(door),
+    windowGone: (windowId) => automation.windowGone(windowId),
+    control: (windowId) => automation.control(windowId),
+    subscribe: (listener) => automation.subscribe(listener),
+    stop: (extensionId) => automation.stop(extensionId),
+  };
+}
+
+/**
+ * A command's wish for the window UI's keyboard (`sendCommand`), held back while the window is behind others
+ * (AM-6: focusing a view there brings Oriel and the window to the front). The window hands it on at its `focus`,
+ * after the keyboard's own `settle`, and only while it is still the last word on the keyboard: anything that puts
+ * the keyboard elsewhere in the meantime (a page that takes it, a press that hands it to the page, the UI that
+ * already has it) drops it.
+ */
+export interface UiFocusHold {
+  /** A command wants the UI's keyboard: given at once in the window the person works in, else held. */
+  want(): void;
+  /** The keyboard went elsewhere, or the UI has it already: what was held is dropped. */
+  drop(): void;
+  /** The window is the one the person works in now: hands on what was held. */
+  settle(): void;
+  /** A wish is held. */
+  held(): boolean;
+}
+
+export function createUiFocusHold(deps: {
+  readonly windowFocused: () => boolean;
+  readonly focusUi: () => void;
+}): UiFocusHold {
+  let owed = false;
+  return {
+    want() {
+      if (deps.windowFocused()) {
+        owed = false;
+        deps.focusUi();
+      } else {
+        owed = true;
+      }
+    },
+    drop() {
+      owed = false;
+    },
+    settle() {
+      if (owed && deps.windowFocused()) {
+        owed = false;
+        deps.focusUi();
+      }
+    },
+    held: () => owed,
+  };
+}
+
 /** Who keeps the keyboard, as `WindowDoor.keyboard()` and the command runner name it. */
 export type KeyboardHolder = 'ui' | 'page';
 

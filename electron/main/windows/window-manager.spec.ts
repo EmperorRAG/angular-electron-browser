@@ -77,10 +77,19 @@ function fakeControl() {
   };
 }
 
-function setUp(options: { control?: WindowControl; startBehind?: boolean; place?: boolean } = {}) {
+function setUp(
+  options: {
+    control?: WindowControl;
+    automation?: WindowControl;
+    startBehind?: boolean;
+    place?: boolean;
+  } = {},
+) {
   const services = {
     profile: (isPrivate: boolean) => ({ private: isPrivate }),
     endPrivateBrowsing: vi.fn(),
+    // The services' own automation service, which the manager reads when it is given no control.
+    automation: options.automation ?? NO_WINDOW_CONTROL,
   } as unknown as Services;
   const manager = createWindowManager({
     platform: 'mac',
@@ -151,9 +160,25 @@ describe('the window manager and the automation service', () => {
     expect(made[0]?.deps.control()).toBe(control);
   });
 
-  it('gives each window a control that controls nothing when it has none', () => {
-    setUp().manager.open();
-    expect(made[0]?.deps.control()).toBe(NO_WINDOW_CONTROL);
+  it('reads the services’ own automation service when it is given no control, in a run that is not seeded', () => {
+    const { control: automation, changed } = fakeControl();
+    const { manager } = setUp({ automation });
+    const window = manager.open();
+    expect(automation.windowOpened).toHaveBeenCalledExactlyOnceWith(window.door());
+
+    const read = made[0]?.deps.control();
+    expect(read?.seeded).toBe(false);
+    // Stop always reaches the real service, whatever the wiring forgot.
+    read?.stop();
+    expect(automation.stop).toHaveBeenCalledOnce();
+    read?.control('1');
+    expect(automation.control).toHaveBeenCalledWith('1');
+    expect(automation.subscribe).toHaveBeenCalledOnce();
+    changed(String(window.base.id));
+    expect(made[0]?.fake.publishControl).toHaveBeenCalledOnce();
+
+    close(made[0]);
+    expect(automation.windowGone).toHaveBeenCalledOnce();
   });
 
   it('subscribes once, publishes in the window the control names, and lets go at the last close', () => {

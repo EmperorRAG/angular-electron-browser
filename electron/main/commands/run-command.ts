@@ -48,7 +48,12 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
       carryOut(id, window, from);
       return;
     }
-    const verdict = verdictOf(reach, window.gate.controlled(), window.gate.seeded);
+    const verdict = verdictOf(
+      reach,
+      window.gate.controlled(),
+      window.gate.seeded,
+      window.gate.asking(),
+    );
     switch (verdict.kind) {
       case 'go':
         carryOut(id, window, from);

@@ -53,6 +53,7 @@ import { createPageArea } from './page-area';
 import { createUiWait } from './ui-wait';
 import {
   answerOf,
+  createUiFocusHold,
   createWindowDoor,
   inertViewDoor,
   keyAction,
@@ -317,8 +318,18 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
    * it); a private window's is never handed to anything.
    */
   const uiDoor = inertViewDoor<UiMethod>();
-  /** A command wanted the UI's focus while the window was not focused (AM-6): it gets it at the window's focus. */
-  let uiFocusOwed = false;
+  /**
+   * A command's wish for the UI's keyboard: at once in the window the person works in, else held back for the
+   * window's focus, and dropped when the keyboard goes elsewhere first (AM-6).
+   */
+  const uiFocus = createUiFocusHold({
+    windowFocused: () => !base.isDestroyed() && base.isFocused(),
+    focusUi: () => {
+      if (!ui.webContents.isDestroyed()) {
+        ui.webContents.focus();
+      }
+    },
+  });
 
   let modal = false;
   /** The questions of the system's own that are open on this window. Each entry ends its question with a no. */
@@ -463,7 +474,11 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
         emit('page', { kind: 'left', tabId });
       }
     },
-    onKeyboardEntered: (tabId) => emit('page', { kind: 'entered', tabId }),
+    onKeyboardEntered: (tabId) => {
+      // A page took the keyboard: a command's held wish for the UI's is no longer the last word (AM-6).
+      uiFocus.drop();
+      emit('page', { kind: 'entered', tabId });
+    },
     onPopupBlocked: () => window.notify({ message: 'Pop-up blocked' }),
     onExternal: (request) => services.openExternal(request),
     onKey: (input) => {
@@ -607,12 +622,9 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     sendCommand(id, from) {
       if (!ui.webContents.isDestroyed()) {
         // No focus while the window is not focused (AM-6): on macOS it would bring Oriel and the window to the
-        // front over the person's other apps. The UI is focused when the window next is.
-        if (!base.isDestroyed() && base.isFocused()) {
-          ui.webContents.focus();
-        } else {
-          uiFocusOwed = true;
-        }
+        // front over the person's other apps. The UI is focused when the window next is, unless the keyboard
+        // went elsewhere first.
+        uiFocus.want();
         emit('command', { id, from });
       }
     },
@@ -642,6 +654,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       get seeded() {
         return deps.control().seeded;
       },
+      asking: () => questions.size > 0,
       ask,
     },
     door: () => windowDoor,
@@ -745,14 +758,12 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     tabs.settleKeyboard();
   });
   base.on('focus', () => {
-    // A command that wanted the UI's focus while the window was not focused (AM-6) has it now.
-    if (uiFocusOwed) {
-      uiFocusOwed = false;
-      if (!ui.webContents.isDestroyed()) {
-        ui.webContents.focus();
-      }
-    }
+    // A command that wanted the UI's focus while the window was not focused (AM-6) has it now, after the
+    // keyboard's own settle, unless the keyboard went elsewhere since.
+    uiFocus.settle();
   });
+  // The UI has the keyboard already: nothing is owed to it.
+  ui.webContents.on('focus', () => uiFocus.drop());
   base.on('blur', publishWindow);
   base.on('maximize', () => {
     maximized = true;
@@ -828,6 +839,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     // (`fullscreen-notice.ts`): it takes no notice away, and hands the page no keyboard.
     if (!agent && notice.showing && isPointerPress(input)) {
       pressed();
+      uiFocus.drop();
       tabs.focusPage();
     }
   });

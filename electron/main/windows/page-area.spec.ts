@@ -856,6 +856,20 @@ describe('page area, fitting a page that is not on show', () => {
     expect(a.calls).toEqual([]);
   });
 
+  it('leaves the window UI’s own view alone', () => {
+    const { area, ui, order } = setup();
+    area.setInsets(INSETS);
+    const a = noted('a');
+    area.attach(a);
+    area.show(a);
+    const bounds = ui.bounds;
+    const visible = ui.visible;
+    area.fit(ui);
+    expect(ui.bounds).toEqual(bounds);
+    expect(ui.visible).toBe(visible);
+    expect(order()).toBe('ui < a');
+  });
+
   it('does nothing before the UI has measured the page area', () => {
     const { area } = setup();
     const a = noted('a');

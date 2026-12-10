@@ -131,20 +131,34 @@ const CLAUDE: ControlHolder = { extensionId: 'claude', name: 'Claude' };
 /** What the fake gate's `ask` answers: an answer, or a failure. */
 type Answer = Awaited<ReturnType<Ask>> | Error;
 
-/** A gate that says who controls the window, whether the run is seeded, and answers each question as told. */
+/**
+ * A gate that says who controls the window, whether the run is seeded, and answers each question as told. As the
+ * window's does, it counts a question as open from the moment it is asked until it is answered (`asking`).
+ */
 function fakeGate(
-  options: { holder?: ControlHolder | null; seeded?: boolean; answer?: Answer } = {},
+  options: {
+    holder?: ControlHolder | null;
+    seeded?: boolean;
+    answer?: Answer;
+    asking?: boolean;
+  } = {},
 ) {
   const questions: Question[] = [];
   let holder = options.holder ?? null;
   let answer: Answer =
     options.answer === undefined ? { yes: true, checked: false } : options.answer;
+  let open = 0;
   const gate: InvokeGate = {
     controlled: () => holder,
     seeded: options.seeded ?? false,
+    asking: () => open > 0 || options.asking === true,
     ask: (question) => {
       questions.push(question);
-      return answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+      open += 1;
+      const given = answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+      return given.finally(() => {
+        open -= 1;
+      });
     },
   };
   return {
@@ -585,6 +599,7 @@ describe('registerInvokeHandlers, the classes while an extension controls the wi
     const gate: InvokeGate = {
       controlled: () => CLAUDE,
       seeded: false,
+      asking: () => false,
       ask: () =>
         new Promise((resolve) => {
           answer = resolve;
@@ -613,6 +628,65 @@ describe('verdictOf', () => {
     ['leaves', CLAUDE, false, { kind: 'ask', holder: CLAUDE }],
   ] as const)('%s, held by %j, seeded %s', (reach, holder, seeded, expected) => {
     expect(verdictOf(reach, holder, seeded)).toEqual(expected);
+  });
+
+  it.each([
+    ['vouched', CLAUDE, false, { kind: 'refused', why: 'asking' }],
+    ['leaves', CLAUDE, false, { kind: 'refused', why: 'asking' }],
+    ['vouched', CLAUDE, true, { kind: 'go' }],
+    ['leaves', CLAUDE, true, { kind: 'refused', why: 'seeded' }],
+    ['person-only', CLAUDE, false, { kind: 'refused', why: 'person-only' }],
+    ['vouched', null, false, { kind: 'go' }],
+    ['free', CLAUDE, false, { kind: 'go' }],
+  ] as const)(
+    'while a box is open: %s, held by %j, seeded %s',
+    (reach, holder, seeded, expected) => {
+      expect(verdictOf(reach, holder, seeded, true)).toEqual(expected);
+    },
+  );
+});
+
+describe('one question at a time', () => {
+  const VOUCHED = 'data:clear';
+  const LEAVES = 'downloads:open';
+  const FREE = 'tab:new';
+
+  it('refuses without asking a request that would ask while a box is open on the window', async () => {
+    const fake = fakeGate({ holder: CLAUDE, asking: true });
+    const { refusal, ran } = setUp({}, fake.gate);
+    expect(await refusal(VOUCHED, VALID[VOUCHED])).toBe(
+      `${VOUCHED}: refused, a question is open in this window`,
+    );
+    expect(await refusal(LEAVES, VALID[LEAVES])).toBe(
+      `${LEAVES}: refused, a question is open in this window`,
+    );
+    expect(fake.questions).toEqual([]);
+    expect(ran).toEqual([]);
+  });
+
+  it('asks once for two requests of the same turn, and refuses the second', async () => {
+    const fake = fakeGate({ holder: CLAUDE });
+    const { call, ran } = setUp({}, fake.gate);
+    const first = call(VOUCHED, VALID[VOUCHED]);
+    const second = call(VOUCHED, VALID[VOUCHED]);
+    await expect(first).resolves.toEqual({ answer: VOUCHED });
+    await expect(second).rejects.toThrow('a question is open in this window');
+    expect(fake.questions).toHaveLength(1);
+    expect(ran).toHaveLength(1);
+  });
+
+  it('asks again once the box is answered', async () => {
+    const fake = fakeGate({ holder: CLAUDE });
+    const { call } = setUp({}, fake.gate);
+    await call(VOUCHED, VALID[VOUCHED]);
+    await call(VOUCHED, VALID[VOUCHED]);
+    expect(fake.questions).toHaveLength(2);
+  });
+
+  it('lets a free request by while a box is open', async () => {
+    const fake = fakeGate({ holder: CLAUDE, asking: true });
+    const { call } = setUp({}, fake.gate);
+    await expect(call(FREE, VALID[FREE])).resolves.toBeDefined();
   });
 });
 
@@ -645,5 +719,23 @@ describe('vouch', () => {
   ])('answers no on %s', async (_name, answer) => {
     const fake = fakeGate({ holder: CLAUDE, answer });
     await expect(vouch(fake.gate, WORDS)).resolves.toBe(false);
+  });
+
+  it('answers no without a question while a box is open on the window', async () => {
+    const fake = fakeGate({ holder: CLAUDE, asking: true });
+    await expect(vouch(fake.gate, WORDS)).resolves.toBe(false);
+    expect(fake.questions).toEqual([]);
+  });
+
+  it('answers no when the window’s ask throws before it opens a box', async () => {
+    const gate: InvokeGate = {
+      controlled: () => CLAUDE,
+      seeded: false,
+      asking: () => false,
+      ask: () => {
+        throw new Error('no box');
+      },
+    };
+    await expect(vouch(gate, WORDS)).resolves.toBe(false);
   });
 });

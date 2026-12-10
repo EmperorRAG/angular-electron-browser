@@ -332,7 +332,9 @@ export function createPageArea(container: AreaContainer, ui: AreaView): PageArea
       };
     },
     fit(view) {
-      if (!measured || view === page || view === cover) {
+      // Never the page on show, the cover, or the window UI's own view, which would take the page's place and
+      // vanish until the next layout.
+      if (!measured || view === page || view === cover || view === ui) {
         return;
       }
       view.setBounds(pageBounds(container.getBounds(), insets));
