@@ -623,3 +623,245 @@ describe('page area, with the notice of a page that has the whole screen', () =>
     expect(area.viewChange).toBe(2);
   });
 });
+
+describe('page area, its account of what is on top where', () => {
+  const WINDOW = { x: 0, y: 0, width: 1000, height: 700 };
+  const PAGE = { x: 0, y: 100, width: 1000, height: 600 };
+  const NOTICE_PLACE = { x: 220, y: 24, width: 560, height: 64 };
+  const SIZE = { width: 1000, height: 700 };
+
+  /** A window with page `a` on show. */
+  function onShow() {
+    const all = setup();
+    const a = view('a');
+    all.area.setInsets(INSETS);
+    all.area.attach(a);
+    all.area.show(a);
+    return { ...all, a };
+  }
+
+  it('has no page and the UI on top before any measure', () => {
+    const { area } = setup();
+    area.attach(view('a'));
+    expect(area.account()).toEqual({
+      size: SIZE,
+      ui: WINDOW,
+      page: null,
+      top: 'ui',
+      raised: false,
+      notice: false,
+      owed: false,
+    });
+  });
+
+  it('has no page before a measure even while a page is to be on show', () => {
+    const { area } = setup();
+    const a = view('a');
+    area.attach(a);
+    area.show(a);
+    expect(area.account()).toMatchObject({ page: null, top: 'ui' });
+  });
+
+  it('has the page on show in its place and on top', () => {
+    const { area } = onShow();
+    expect(area.account()).toEqual({
+      size: SIZE,
+      ui: WINDOW,
+      page: PAGE,
+      top: 'page',
+      raised: false,
+      notice: false,
+      owed: false,
+    });
+  });
+
+  it('has the UI on top while it is raised, the page still in its place', () => {
+    const { area } = onShow();
+    area.setRaised(true);
+    expect(area.account()).toMatchObject({ page: PAGE, top: 'ui', raised: true });
+    area.setRaised(false);
+    expect(area.account()).toMatchObject({ top: 'page', raised: false });
+  });
+
+  it('has the page over the whole window, on top, while it has the whole screen', () => {
+    const { area } = onShow();
+    area.setFullPage(true);
+    expect(area.account()).toMatchObject({ page: WINDOW, top: 'page', notice: false, owed: false });
+    // Raised or not: the page that has the screen stays above.
+    area.setRaised(true);
+    expect(area.account()).toMatchObject({ page: WINDOW, top: 'page', raised: true });
+  });
+
+  it('owes a picture, and shows no notice yet, while the notice is asked for and not drawn', () => {
+    const { area } = onShow();
+    area.setFullPage(true);
+    area.setNotice(true);
+    expect(area.account()).toEqual({
+      size: SIZE,
+      ui: NOTICE_PLACE,
+      page: WINDOW,
+      top: 'page',
+      raised: false,
+      notice: false,
+      owed: true,
+    });
+  });
+
+  it('shows the notice once it is drawn, the UI above as the notice', () => {
+    const { area } = onShow();
+    area.setFullPage(true);
+    area.setNotice(true);
+    area.setDrawn(area.viewChange);
+    expect(area.account()).toMatchObject({
+      ui: NOTICE_PLACE,
+      page: WINDOW,
+      top: 'ui',
+      notice: true,
+      owed: false,
+    });
+  });
+
+  it('holds the page over the whole window, owing a picture, when the screen is given back under the notice', () => {
+    const { area } = onShow();
+    area.setFullPage(true);
+    area.setNotice(true);
+    area.setDrawn(area.viewChange);
+    area.setFullPage(false);
+    expect(area.held).toBe(true);
+    expect(area.account()).toMatchObject({
+      ui: WINDOW,
+      page: WINDOW,
+      top: 'page',
+      notice: false,
+      owed: true,
+    });
+    area.setDrawn(area.viewChange);
+    expect(area.account()).toMatchObject({ page: PAGE, top: 'page', owed: false });
+  });
+
+  it('says a page covers the window when the UI itself became the page while one was held', () => {
+    const { area } = onShow();
+    area.setFullPage(true);
+    area.setNotice(true);
+    area.setDrawn(area.viewChange);
+    area.setFullPage(false);
+    area.show(null);
+    expect(area.account()).toMatchObject({ page: null, top: 'cover', owed: true });
+    area.setDrawn(area.viewChange);
+    expect(area.account()).toMatchObject({ page: null, top: 'ui', owed: false });
+  });
+
+  it('has no page once the page on show is detached', () => {
+    const { area, a } = onShow();
+    area.detach(a);
+    expect(area.account()).toMatchObject({ page: null, top: 'ui' });
+  });
+
+  it('has the UI on top, and no page, while no native page shows', () => {
+    const { area } = onShow();
+    area.show(null);
+    expect(area.account()).toMatchObject({ page: null, top: 'ui' });
+  });
+
+  it('follows the window’s size', () => {
+    const { area, resize } = onShow();
+    resize(800, 500);
+    expect(area.account()).toMatchObject({
+      size: { width: 800, height: 500 },
+      ui: { x: 0, y: 0, width: 800, height: 500 },
+      page: { x: 0, y: 100, width: 800, height: 400 },
+    });
+  });
+});
+
+describe('page area, fitting a page that is not on show', () => {
+  const PAGE = { x: 0, y: 100, width: 1000, height: 600 };
+
+  /** A view that notes every call, in order. */
+  function noted(name: string) {
+    const calls: string[] = [];
+    const inner = view(name);
+    const self: FakeView & { readonly calls: string[] } = Object.assign(inner, {
+      calls,
+      setBounds: (bounds: Rect) => {
+        calls.push(`bounds ${bounds.x},${bounds.y} ${bounds.width}x${bounds.height}`);
+        inner.bounds = bounds;
+      },
+      setVisible: (visible: boolean) => {
+        calls.push(`visible ${visible}`);
+        inner.visible = visible;
+      },
+    });
+    return self;
+  }
+
+  it('gives a hidden view the place of a page, one visible moment, and leaves it hidden where it was', () => {
+    const { area, order, adds } = setup();
+    area.setInsets(INSETS);
+    const a = noted('a');
+    const b = noted('b');
+    area.attach(a);
+    area.attach(b);
+    area.show(a);
+    const before = adds();
+    b.calls.length = 0;
+
+    area.fit(b);
+    expect(b.calls).toEqual(['bounds 0,100 1000x600', 'visible true', 'visible false']);
+    expect(b.bounds).toEqual(PAGE);
+    expect(b.visible).toBe(false);
+    expect(adds()).toBe(before);
+    expect(order()).toBe('b < ui < a');
+  });
+
+  it('gives the place of a page that does not have the whole screen, while another page has it', () => {
+    const { area } = setup();
+    area.setInsets(INSETS);
+    const a = noted('a');
+    const b = noted('b');
+    area.attach(a);
+    area.attach(b);
+    area.show(a);
+    area.setFullPage(true);
+    area.fit(b);
+    expect(b.bounds).toEqual(PAGE);
+    expect(b.visible).toBe(false);
+  });
+
+  it('leaves the page on show alone', () => {
+    const { area } = setup();
+    area.setInsets(INSETS);
+    const a = noted('a');
+    area.attach(a);
+    area.show(a);
+    a.calls.length = 0;
+    area.fit(a);
+    expect(a.calls).toEqual([]);
+  });
+
+  it('leaves the page that covers the window alone', () => {
+    const { area } = setup();
+    area.setInsets(INSETS);
+    const a = noted('a');
+    area.attach(a);
+    area.show(a);
+    area.setFullPage(true);
+    area.setNotice(true);
+    area.setDrawn(area.viewChange);
+    area.setFullPage(false);
+    area.show(null);
+    expect(area.account().top).toBe('cover');
+    a.calls.length = 0;
+    area.fit(a);
+    expect(a.calls).toEqual([]);
+  });
+
+  it('does nothing before the UI has measured the page area', () => {
+    const { area } = setup();
+    const a = noted('a');
+    area.attach(a);
+    a.calls.length = 0;
+    area.fit(a);
+    expect(a.calls).toEqual([]);
+  });
+});

@@ -1,4 +1,12 @@
-import { type CommandId, commandSpec, NEW_TAB_URL, TAB_SELECT_COMMANDS } from '@oriel/contract';
+import {
+  type CommandId,
+  commandSpec,
+  NEW_TAB_URL,
+  reachOfCommand,
+  TAB_SELECT_COMMANDS,
+} from '@oriel/contract';
+import { askPerson, verdictOf } from '../ipc/register';
+import { commandWords } from '../ipc/vouch-words';
 import type { Services } from '../services';
 import type { OrielWindow } from '../windows/window';
 import type { WindowManager } from '../windows/window-manager';
@@ -23,10 +31,47 @@ const KEEPS_PAGE_FULLSCREEN: ReadonlySet<CommandId> = new Set([
 ]);
 
 /**
- * Carries out a command from the table in the contract, whoever asked: a shortcut, the application menu, or
- * the window UI. Commands marked `handler: 'ui'` are passed to the window UI; the rest happen here.
+ * Carries out a command from the table in the contract, whoever asked: a shortcut, the application menu, the
+ * window UI, or an extension through the window's door. Commands marked `handler: 'ui'` are passed to the window
+ * UI; the rest happen here.
+ *
+ * First of all, the command's class (`reachOfCommand`) while an extension controls the window, whoever pressed:
+ * nobody can tell a person's press from one an extension made in the window's own interface. This is the one place
+ * that asks for a command; the automation service never asks a second time.
  */
 export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
+  const carryOut = createCarryOut(deps);
+  return (id, window, from) => {
+    // Stop is free whatever the table says: it is never asked about and never refused.
+    const reach = id === 'control.stop' ? 'free' : reachOfCommand(id);
+    if (reach === 'free') {
+      carryOut(id, window, from);
+      return;
+    }
+    const verdict = verdictOf(reach, window.gate.controlled(), window.gate.seeded);
+    switch (verdict.kind) {
+      case 'go':
+        carryOut(id, window, from);
+        return;
+      case 'refused':
+        return;
+      case 'ask':
+        void askPerson(window.gate, verdict.holder, commandWords(id))
+          .then((yes) => {
+            if (yes) {
+              carryOut(id, window, from);
+            }
+          })
+          .catch((error: unknown) => {
+            console.error(`Oriel: the command "${id}" did not run.`, error);
+          });
+        return;
+    }
+  };
+}
+
+/** The command itself, once its class has let it by. */
+function createCarryOut(deps: CommandRunnerDeps): CommandRunner {
   const { services, windows } = deps;
 
   return (id, window, from) => {
@@ -154,8 +199,9 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
         window.openInternal('extensions');
         break;
       case 'control.stop':
-        // Every extension's control ends, whoever pressed and in whichever window.
-        services.automation.stop();
+        // Every extension's control ends, whoever pressed and in whichever window: never asked about, never
+        // refused (its class is `free`), and whatever the window has open.
+        window.stopControl();
         break;
       default:
         // Every `handler: 'main'` command has a case above; the compiler checks it in `MainCommand` below.

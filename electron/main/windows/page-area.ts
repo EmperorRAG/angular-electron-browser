@@ -79,6 +79,19 @@ export interface PageArea {
    * (whether it has the whole screen, for one) together with its size, and only when that size changes.
    */
   resync(): void;
+  /**
+   * What is on top where, from the area's own state (plan A.7): automation's picture of the window and `viewAt`
+   * read it. `page` is where the page on show is, or `null` while none is (an Oriel page drawn by the UI, or no
+   * measure yet).
+   */
+  account(): AreaAccount;
+  /**
+   * Gives a page view that is not on show the place a page on show would have, and one visible moment, so that
+   * its renderer lays out and draws at that size for automation (AM-3: bounds alone leave it at 0×0). The view is
+   * hidden again in the same run of main, keeps its place in the order, and nothing of it reaches the screen. It
+   * does nothing for the page on show, for the page that covers the window, or before the UI has measured.
+   */
+  fit(view: AreaView): void;
 }
 
 /**
@@ -304,6 +317,29 @@ export function createPageArea(container: AreaContainer, ui: AreaView): PageArea
         page.setBounds({ ...now, height: now.height + 1 });
         page.setBounds(now);
       }
+    },
+    account() {
+      const { width, height } = container.getBounds();
+      const size = { width, height };
+      return {
+        size,
+        ui: notice ? noticeBounds(size) : whole(size),
+        page: page && measured ? bounds() : null,
+        top: cover ? 'cover' : page !== null && top === page ? 'page' : 'ui',
+        raised,
+        notice: noticing(),
+        owed: !drawn,
+      };
+    },
+    fit(view) {
+      if (!measured || view === page || view === cover) {
+        return;
+      }
+      view.setBounds(pageBounds(container.getBounds(), insets));
+      // One visible moment, in the same synchronous run: the renderer takes a size only from a visible view, and
+      // nothing reaches the screen within one task (the view lies under the UI and the page on show anyway).
+      view.setVisible(true);
+      view.setVisible(false);
     },
   };
 }
