@@ -11,6 +11,8 @@
  * - The reader stopping, or its files missing, ends the run with that; so does the engine failing.
  * - The lines' texts go to the engine as plain text, in batches inside its limits; a text too long to send is
  *   left out, and a line whose translation is empty is not shown.
+ * - An overlay the page answers `false` to (the picture has gone) is skipped. One that it answers nothing to in
+ *   time counts as shown: the call may still land in the page, and its lines must be there to take away.
  * - The signal is looked at before every step, and a stop ends the run at once with `stopped`.
  *
  * Nothing here is logged: neither a picture, nor a line, nor a translation. Pure: no Electron, no Node.
@@ -274,7 +276,8 @@ export async function runPictureJob(deps: PictureJobDeps): Promise<PictureJobEnd
     if (put === STOP || signal.aborted) {
       return { kind: 'end', why: 'stopped' };
     }
-    return put === true ? { kind: 'shown', lines: shown.length } : { kind: 'skipped' };
+    // `null`: no answer in time, and the overlay may land later. Its lines count, so that they are taken away.
+    return put === false ? { kind: 'skipped' } : { kind: 'shown', lines: shown.length };
   };
 
   // ---------------------------------------------------------------------------------------------------------

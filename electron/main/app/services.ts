@@ -315,6 +315,7 @@ export function createServices(deps: ServicesDeps): Services {
       timers: GLOBAL_TIMERS,
     }),
     engine,
+    sites: translation.sites,
     // A picture the page may not read is fetched again outside Chromium's network stack, which goes round no
     // proxy: where the profile's session would send the address through one, nothing is fetched. It is sent
     // as the tabs send theirs (`app.userAgentFallback`, set before anything loads).
