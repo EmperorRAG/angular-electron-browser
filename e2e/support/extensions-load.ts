@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { expect, invoke, launchApp, slice, test as base, uiOf } from './app';
+import { expect, invoke, launchApp, slice, test as base, UI, uiOf } from './app';
 
 /**
  * Loading extensions from a folder, end to end: the system's two dialogs answered as a person would answer them,
@@ -156,6 +156,7 @@ export async function standIn(app: ElectronApplication): Promise<void> {
       const response = unanswered ? defaultId : (buttons.shift() ?? defaultId);
       asked.push({
         kind: 'box',
+        title: options['title'] as string | undefined,
         message: options['message'] as string,
         detail: options['detail'] as string,
         buttons: options['buttons'] as string[],
@@ -243,13 +244,51 @@ export function press(ui: Page, id: string, command: string): Promise<void> {
   return invoke(ui, 'extensions:command', { id, command });
 }
 
-/** Starts Oriel on `profile` with the stand-ins in place, without taking the keyboard as its windows open. */
-export async function startOn(
-  profile: string,
-): Promise<{ readonly app: ElectronApplication; readonly ui: Page }> {
+/** The errors of Trusted Types, as the `ui` fixture of `e2e/support/app.ts` tells them. */
+const TRUSTED_TYPES = /Trusted(HTML|Script|ScriptURL|TypePolicy)|trusted-types/;
+
+/** One start of Oriel by `startOn`. */
+export interface Started {
+  readonly app: ElectronApplication;
+  readonly ui: Page;
+  /** The errors every window UI of this start has reported so far, uncaught or on its console. */
+  readonly uiErrors: readonly string[];
+}
+
+/**
+ * Starts Oriel on `profile` with the stand-ins in place, without taking the keyboard as its windows open, and
+ * collects what its window UIs report, as the `ui` fixture does. End it with `stop`.
+ */
+export async function startOn(profile: string): Promise<Started> {
   const app = await launchApp(profile, { ORIEL_START_BEHIND: '1' });
+  const uiErrors: string[] = [];
+  const listen = (page: Page): void => {
+    if (!UI.test(page.url())) {
+      return;
+    }
+    page.on('pageerror', (error) => uiErrors.push(`uncaught: ${error.message}`));
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        uiErrors.push(`console: ${message.text()}`);
+      }
+    });
+  };
+  app.windows().forEach(listen);
+  app.on('window', listen);
   await standIn(app);
-  return { app, ui: await uiOf(app) };
+  return { app, ui: await uiOf(app), uiErrors };
+}
+
+/**
+ * Closes a start of `startOn`, and holds its window UIs to their Trusted Types policy, as the `ui` fixture does:
+ * none of what the test did wrote text into a page as markup or script.
+ */
+export async function stop(started: Started): Promise<void> {
+  await started.app.close();
+  expect(
+    started.uiErrors.filter((error) => TRUSTED_TYPES.test(error)),
+    'the window UI kept to its Trusted Types policy',
+  ).toEqual([]);
 }
 
 /** The tests of this file: `app` starts behind, on the test's own profile, with the dialogs' stand-ins. */

@@ -32,6 +32,7 @@ import {
   sha256Of,
   sourcesIn,
   startOn,
+  stop,
   test,
   turnOn,
   YES,
@@ -95,6 +96,18 @@ const NOTES_FILES = ['manifest.json', 'background.js', 'count.js'];
 /** The window's state and an answer, as text, for a search for a path. */
 async function everythingShown(ui: Page): Promise<string> {
   return JSON.stringify(await invoke(ui, 'state:get'));
+}
+
+/**
+ * Holds `check` true for `ms` from now, looking every 100 ms: what main might still do a moment after a call has
+ * answered (start a host, write a document) is given that long to show.
+ */
+async function holdsFor(ms: number, check: () => Promise<boolean> | boolean): Promise<void> {
+  const until = Date.now() + ms;
+  do {
+    expect(await check()).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  } while (Date.now() < until);
 }
 
 /** Opens the Extensions page in a tab of its own, as its command does. */
@@ -195,7 +208,7 @@ test.describe('Loading an extension from a folder', () => {
       await expect.poll(() => lineOf(first.ui, 'notes')).toBe('Notes kept: 2');
       expect((await itemOf(first.ui, 'notes'))?.status).toEqual({ kind: 'running' });
     } finally {
-      await first.app.close();
+      await stop(first);
     }
     expect(existsSync(dataOf(profile, 'notes'))).toBe(true);
 
@@ -210,7 +223,7 @@ test.describe('Loading an extension from a folder', () => {
       await press(again.ui, 'notes', 'add');
       await expect.poll(() => lineOf(again.ui, 'notes')).toBe('Notes kept: 3');
     } finally {
-      await again.app.close();
+      await stop(again);
     }
   });
 
@@ -385,12 +398,16 @@ test.describe('Loading an extension from a folder', () => {
         .toEqual({
           kind: 'damaged',
         });
-      expect(await hostViews(app)).toBe(before);
+      // And it stays so: no host view comes a moment later.
+      await holdsFor(2_000, async () => {
+        const item = await itemOf(ui, 'notes');
+        return item?.status.kind === 'damaged' && (await hostViews(app)) === before;
+      });
       expect((await itemOf(ui, 'notes'))?.action).toBeNull();
       await openExtensions(ui);
       await expect(ui.locator(PAGE)).toContainText(DAMAGED_WORDS);
     } finally {
-      await first.app.close();
+      await stop(first);
     }
 
     // The script as it was, and its manifest changed instead: listed damaged at once at the next start.
@@ -407,10 +424,15 @@ test.describe('Loading an extension from a folder', () => {
         status: { kind: 'damaged' },
         action: null,
       });
+      const before = await hostViews(again.app);
+      expect(before).toBe(0);
       await press(again.ui, 'notes', 'add');
-      expect(await hostViews(again.app)).toBe(0);
+      await holdsFor(2_000, async () => {
+        const item = await itemOf(again.ui, 'notes');
+        return item?.status.kind === 'damaged' && (await hostViews(again.app)) === before;
+      });
     } finally {
-      await again.app.close();
+      await stop(again);
     }
   });
 
@@ -437,6 +459,8 @@ test.describe('Loading an extension from a folder', () => {
     await press(ui, 'hoarder', 'fill');
     await expect.poll(() => lineOf(ui, 'hoarder')).toBe('storage: quota');
     expect((await itemOf(ui, 'hoarder'))?.status).toEqual({ kind: 'running' });
+    // Nothing was kept: past the time a document waits before it is written (500 ms), there is none.
+    await holdsFor(1_500, () => !existsSync(dataOf(profile, 'hoarder')));
 
     await press(ui, 'hoarder', 'small');
     await expect.poll(() => lineOf(ui, 'hoarder')).toBe('storage: ok');
@@ -452,13 +476,27 @@ test.describe('Loading an extension from a folder', () => {
     expect(existsSync(dataOf(profile, 'unpermitted'))).toBe(false);
   });
 
-  test('Remove on the page asks main’s question, then ends its host and deletes its copy, record and data', async ({
+  test('Load from folder… and Remove on the page: main’s questions, focus on the row loaded, and its host, copy, record and data deleted', async ({
     app,
     ui,
     profile,
   }) => {
     const source = copyLoadable(sourcesIn(profile), 'notes');
-    expect(await loadFrom(app, ui, source)).toMatchObject({ kind: 'loaded' });
+    await openExtensions(ui);
+    const page = ui.locator(PAGE);
+    const loadButton = page.getByRole('button', { name: 'Load from folder…' });
+    const heading = (id: string) => page.locator(`[data-ori-entry="${id}"] h2`);
+
+    // "Load from folder…" on the page: the folder dialog, then main's question, then the row, with focus on its name.
+    await answerFolder(app, source);
+    await answerBox(app, YES);
+    await loadButton.click();
+    await expect
+      .poll(() => itemOf(ui, 'notes'))
+      .toMatchObject({ origin: 'folder', version: '1.0.0', enabled: false });
+    expect((await askedSoFar(app, true)).map((each) => each.kind)).toEqual(['folder', 'box']);
+    await expect(heading('notes')).toBeFocused();
+
     await turnOn(app, ui, 'notes');
     await press(ui, 'notes', 'add');
     await expect.poll(() => lineOf(ui, 'notes')).toBe('Notes kept: 1');
@@ -466,8 +504,7 @@ test.describe('Loading an extension from a folder', () => {
     expect(await hostViews(app)).toBe(1);
     await askedSoFar(app, true);
 
-    await openExtensions(ui);
-    const remove = ui.locator(PAGE).getByRole('button', { name: 'Remove Notes' });
+    const remove = page.getByRole('button', { name: 'Remove Notes' });
 
     // Cancel changes nothing.
     await answerBox(app, NO);
@@ -488,10 +525,18 @@ test.describe('Loading an extension from a folder', () => {
     expect(existsSync(dataOf(profile, 'notes'))).toBe(true);
     expect(await hostViews(app)).toBe(1);
 
-    // Remove takes it all.
+    // Remove takes it all, and focus goes to the name of the row that follows, or else of the one before.
+    const ids = (await slice(ui, 'extensions')).items.map((item) => item.id);
+    const at = ids.indexOf('notes');
+    const neighbour = ids[at + 1] ?? ids[at - 1];
     await answerBox(app, YES);
     await remove.click();
     await expect.poll(() => itemOf(ui, 'notes')).toBeUndefined();
+    if (neighbour === undefined) {
+      await expect(loadButton).toBeFocused();
+    } else {
+      await expect(heading(neighbour)).toBeFocused();
+    }
     expect((await askedSoFar(app)).map((each) => each.message)).toEqual(['Remove “Notes”?']);
     await expect.poll(() => hostViews(app)).toBe(0);
     expect(existsSync(copyOf(profile, 'notes'))).toBe(false);
@@ -513,7 +558,7 @@ test.describe('Loading an extension from a folder', () => {
     try {
       expect(await loadFrom(first.app, first.ui, source)).toMatchObject({ kind: 'loaded' });
     } finally {
-      await first.app.close();
+      await stop(first);
     }
     // As another program would leave them while Oriel is closed.
     mkdirSync(path.join(copiesIn(profile), 'stray'));
@@ -527,7 +572,7 @@ test.describe('Loading an extension from a folder', () => {
       expect(namesIn(copyOf(profile, 'notes'))).toEqual([...NOTES_FILES].sort());
       expect(await itemOf(again.ui, 'notes')).toMatchObject({ status: { kind: 'off' } });
     } finally {
-      await again.app.close();
+      await stop(again);
     }
   });
 
