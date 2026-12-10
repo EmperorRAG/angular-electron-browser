@@ -196,7 +196,14 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       ids.set(window, String(window.base.id));
       windows = [...windows, window];
       if (!unsubscribe) {
-        unsubscribe = control().subscribe((windowId) => byId(windowId)?.publishControl());
+        unsubscribe = control().subscribe((windowId) => {
+          const window = byId(windowId);
+          // A window that is closing stays listed while its tabs go, and their going publishes the control: its
+          // views are destroyed by then, and it has nothing more to show.
+          if (window && !window.base.isDestroyed()) {
+            window.publishControl();
+          }
+        });
       }
       // A private window is never handed on.
       const door = window.door();
