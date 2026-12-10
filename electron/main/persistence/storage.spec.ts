@@ -439,10 +439,24 @@ describe('storage on disk', () => {
       async (name) => {
         lay('ext-a.json', '{"n":1}');
         const storage = createFileStorage(folder, { delayMs: NEVER });
-        await expect(storage.remove(name)).rejects.toThrow('cannot name a document');
+        // At once, as `file` throws, and not as a promise that rejects.
+        expect(() => storage.remove(name)).toThrow('cannot name a document');
         expect(files()).toEqual(['ext-a.json']);
       },
     );
+
+    it("deletes a folder that sits under one of the document's names, with what it holds", async () => {
+      lay('ext-a.json', '{"n":1}');
+      mkdirSync(path.join(folder, 'ext-a.json.corrupt', 'inside'), { recursive: true });
+      writeFileSync(path.join(folder, 'ext-a.json.corrupt', 'inside', 'file'), 'x');
+      mkdirSync(path.join(folder, 'ext-a.json.tmp'));
+      lay('ext-b.json', '{"b":true}');
+
+      await createFileStorage(folder, { delayMs: NEVER }).remove('ext-a');
+
+      expect(files()).toEqual(['ext-b.json']);
+      expect(errors).not.toHaveBeenCalled();
+    });
 
     it.runIf(posix)('removes a link as a link, never what it points to', async () => {
       const elsewhere = path.join(root, 'elsewhere.json');
@@ -456,6 +470,22 @@ describe('storage on disk', () => {
       expect(files()).toEqual([]);
       expect(readFileSync(elsewhere, 'utf8')).toBe('{"kept":true}');
     });
+
+    it.runIf(posix)(
+      'removes a link to a folder as a link, and leaves what the folder holds',
+      async () => {
+        const elsewhere = path.join(root, 'elsewhere');
+        mkdirSync(elsewhere);
+        writeFileSync(path.join(elsewhere, 'kept.json'), '{"kept":true}');
+        mkdirSync(folder, { recursive: true });
+        symlinkSync(elsewhere, path.join(folder, 'ext-a.json.corrupt'));
+
+        await createFileStorage(folder, { delayMs: NEVER }).remove('ext-a');
+
+        expect(files()).toEqual([]);
+        expect(readFileSync(path.join(elsewhere, 'kept.json'), 'utf8')).toBe('{"kept":true}');
+      },
+    );
   });
 
   describe('openStorage', () => {

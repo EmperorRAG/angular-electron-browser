@@ -6,9 +6,12 @@ import {
   isStorageKeyList,
   isStorageKeys,
   isStorageValue,
+  measureStorageValue,
   STORAGE,
+  STORAGE_DEPTH,
   STORAGE_LIMITS,
 } from './api-storage';
+import { HOST_LIMITS } from './ext-protocol';
 
 /** `count` distinct keys that each pass. */
 const keys = (count: number): string[] => Array.from({ length: count }, (_, n) => `k${n}`);
@@ -114,7 +117,7 @@ describe('isStorageItems', () => {
     ['nested arrays and objects', { a: [1, [2, { b: [{ c: 'd' }] }]], e: { f: { g: null } } }],
     ['an object of no prototype', Object.assign(Object.create(null) as object, { a: 1 })],
     ['512 keys', Object.fromEntries(keys(512).map((key) => [key, 0]))],
-    ['a value 16 containers deep', { a: nested(16) }],
+    ['a value 14 containers deep', { a: nested(14) }],
     ['a nested key that would be no key at the top', JSON.parse('{"a":{"__proto__":1,"a b":2}}')],
   ])('takes %s', (_what, value) => {
     expect(isStorageItems(value)).toBe(true);
@@ -153,6 +156,7 @@ describe('isStorageItems', () => {
     ['a big integer', { a: 1n }],
     ['a Date', { a: new Date(0) }],
     ['a Map', { a: new Map() }],
+    ['a value 15 containers deep', { a: nested(15) }],
     ['a value 17 containers deep', { a: nested(17) }],
     ['an array with a hole', { a: holey }],
     ['an array of 0 keys with an own property', { a: Object.assign([], { b: 1 }) }],
@@ -179,5 +183,64 @@ describe('isStorageItems', () => {
     ring.self = ring;
     expect(isStorageItems({ a: ring })).toBe(false);
     expect(isStorageValue(ring)).toBe(false);
+  });
+});
+
+describe('STORAGE_DEPTH', () => {
+  it('leaves a value room for the two containers of every message that carries it', () => {
+    // A call's message and its items; an answer's message and its document.
+    expect(STORAGE_DEPTH).toBe(HOST_LIMITS.message.depth - 2);
+    expect(STORAGE_DEPTH).toBe(14);
+  });
+});
+
+describe('measureStorageValue', () => {
+  it('counts units and entries as a message is counted, and the fewest bytes of the JSON', () => {
+    expect(measureStorageValue(null)).toEqual({ units: 8, entries: 0, leastBytes: 1 });
+    expect(measureStorageValue('héllo')).toEqual({ units: 5, entries: 0, leastBytes: 7 });
+    // [ 1, "ab" ]: 8 + 8 + 2 units, two entries; at least [] + 1 + "ab".
+    expect(measureStorageValue([1, 'ab'])).toEqual({ units: 18, entries: 2, leastBytes: 7 });
+    // { "k": true }: 8 + 1 + 8 units, one entry; at least {} + "k": + 1.
+    expect(measureStorageValue({ k: true })).toEqual({ units: 17, entries: 1, leastBytes: 7 });
+    for (const value of [null, 'héllo', [1, 'ab'], { k: true }, { a: [{ b: 'x' }, 2.5, false] }]) {
+      const cost = measureStorageValue(value);
+      expect(typeof cost).toBe('object');
+      const least = typeof cost === 'object' ? cost.leastBytes : Number.NaN;
+      expect(least).toBeLessThanOrEqual(new TextEncoder().encode(JSON.stringify(value)).length);
+    }
+  });
+
+  it('refuses what is not plain JSON, or is too deep', () => {
+    expect(measureStorageValue(Number.NaN)).toBe('refused');
+    expect(measureStorageValue({ a: new Date(0) })).toBe('refused');
+    expect(measureStorageValue(nested(STORAGE_DEPTH))).not.toBe('refused');
+    expect(measureStorageValue(nested(STORAGE_DEPTH + 1))).toBe('refused');
+  });
+
+  it('stops once the value passes the room it is given, before it reads an array past it', () => {
+    const room = { units: 1_000, entries: 10, leastBytes: 1_000 };
+    expect(measureStorageValue('x'.repeat(999), room)).toBe('over');
+    expect(measureStorageValue('x'.repeat(998), room)).toEqual({
+      units: 998,
+      entries: 0,
+      leastBytes: 1_000,
+    });
+    expect(
+      measureStorageValue(
+        Array.from({ length: 11 }, () => 0),
+        room,
+      ),
+    ).toBe('over');
+
+    // An array far past the room is refused by its length alone: no element of it is read.
+    let read = 0;
+    const huge = new Proxy(new Array<number>(1_000_000).fill(0), {
+      getOwnPropertyDescriptor(target, key) {
+        read += 1;
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    });
+    expect(measureStorageValue(huge, room)).toBe('over');
+    expect(read).toBe(0);
   });
 });

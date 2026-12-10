@@ -152,13 +152,14 @@ export function createFileStorage(folder: string, options: FileStorageOptions = 
         throw new Error(`Not saved: ${failed.join(', ')}.`);
       }
     },
-    async remove(name) {
+    // A plain function, so that a bad name throws at once, as `file` does, before anything is deleted.
+    remove(name) {
       if (!DOCUMENT_NAME.test(name)) {
         throw new Error(
           `"${name}" cannot name a document: use lower-case letters, digits and "-".`,
         );
       }
-      await deleteDocument(documents.get(name), documentPaths(folder, name));
+      return deleteDocument(documents.get(name), documentPaths(folder, name));
     },
   };
 }
@@ -169,15 +170,18 @@ export function createFileStorage(folder: string, options: FileStorageOptions = 
  * Deletes every file of a document. When it is open, what is queued for it is first replaced by nothing and
  * written, so that no write still on its way brings it back, and from then on it answers `undefined` without
  * reading the disk, until something is written to it again. Then, in this order: its temporary file, its backup,
- * the document and its damaged copy, each removed as it is (a link as a link, never what it points to).
+ * the document and its damaged copy, each removed as it is (a link as a link, never what it points to; a folder
+ * with what it holds).
  */
 async function deleteDocument(opened: Document | undefined, paths: DocumentPaths): Promise<void> {
   if (opened) {
     opened.write(undefined);
     await opened.flush();
   }
+  // `recursive`, as `removeDocument` and `writeDocument` remove these names: a folder in a document's place goes too.
+  // `rm` still removes a link as a link.
   for (const file of [paths.temporary, paths.backup, paths.main, paths.damaged]) {
-    await rm(file, { force: true });
+    await rm(file, { recursive: true, force: true });
   }
   await syncFolderOf(paths);
 }

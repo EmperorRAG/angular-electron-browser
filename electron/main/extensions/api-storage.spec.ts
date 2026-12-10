@@ -117,6 +117,112 @@ describe('the storage API in main', () => {
     expect(Object.keys(file.read() as object)).toHaveLength(512);
   });
 
+  describe('what one answer can carry', () => {
+    /** An array of `length` numbers. */
+    const numbers = (length: number): number[] => Array.from({ length }, (_, n) => n);
+
+    it('answers quota once the whole document could not be answered to get(null), and writes nothing', async () => {
+      // Each set is small, but every key brings 501 entries: an answer holds 4,096 with its own four.
+      const storage = createMemoryStorage();
+      const api = over(storage);
+      for (let n = 0; n < 8; n += 1) {
+        expect(await api.set({ [`k${n}`]: numbers(500) }, as('one'))).toEqual({
+          ok: true,
+          value: null,
+        });
+      }
+      const before = storage.file('ext-one').read();
+
+      expect(await api.set({ k8: numbers(500) }, as('one'))).toEqual({ ok: false, error: 'quota' });
+      expect(storage.file('ext-one').read()).toBe(before);
+      const all = await api.get(null, as('one'));
+      expect(all.ok && Object.keys(all.value as object)).toHaveLength(8);
+    });
+
+    it('takes a document whose answer holds exactly 4,096 entries, and not one more', async () => {
+      // The message's 4, the document's two keys, and the values' entries.
+      const file = recording({ k0: numbers(4_000) });
+      const api = createStorageApi({ file: () => file });
+
+      expect(await api.set({ k1: numbers(91) }, as('one'))).toEqual({ ok: false, error: 'quota' });
+      expect(file.writes).toEqual([]);
+      expect(await api.set({ k1: numbers(90) }, as('one'))).toEqual({ ok: true, value: null });
+      expect(file.writes).toHaveLength(1);
+    });
+
+    it('reads a document on disk that no answer could carry as empty', () => {
+      const saved = Object.fromEntries(
+        Array.from({ length: 9 }, (_, n) => [`k${n}`, numbers(500)]),
+      );
+      expect(readStorageDocument(saved).size).toBe(0);
+    });
+
+    it('drops a value on disk deeper than an answer can carry, and keeps the others', () => {
+      let deep: unknown = 1;
+      for (let level = 0; level < 15; level += 1) {
+        deep = [deep];
+      }
+      let fits: unknown = 1;
+      for (let level = 0; level < 14; level += 1) {
+        fits = [fits];
+      }
+      expect([...readStorageDocument({ deep, fits, a: 1 }).keys()]).toEqual(['fits', 'a']);
+    });
+  });
+
+  describe('a document read once', () => {
+    /** A document whose every look at its own keys is counted. */
+    function counted(target: object): { readonly document: object; readonly looks: () => number } {
+      let looks = 0;
+      const document = new Proxy(target, {
+        ownKeys(inner) {
+          looks += 1;
+          return Reflect.ownKeys(inner);
+        },
+      });
+      return { document, looks: () => looks };
+    }
+
+    it('is not walked again while the storage answers the same object', async () => {
+      const { document, looks } = counted({ a: 1, b: { c: 'x' } });
+      const api = createStorageApi({ file: () => recording(document) });
+
+      expect(await api.get(['a'], as('one'))).toEqual({ ok: true, value: { a: 1 } });
+      const first = looks();
+      expect(first).toBeGreaterThan(0);
+      expect(await api.get(null, as('one'))).toEqual({ ok: true, value: { a: 1, b: { c: 'x' } } });
+      expect(await api.get(['b'], as('one'))).toEqual({ ok: true, value: { b: { c: 'x' } } });
+      expect(looks()).toBe(first);
+    });
+
+    it('is judged anew when something else wrote it', async () => {
+      const storage = createMemoryStorage({ 'ext-one': { a: 1 } });
+      const api = over(storage);
+
+      expect(await api.get(null, as('one'))).toEqual({ ok: true, value: { a: 1 } });
+      storage.file('ext-one').write({ a: 2, 'a b': 3 });
+      expect(await api.get(null, as('one'))).toEqual({ ok: true, value: { a: 2 } });
+    });
+
+    it('counts what it wrote itself, without walking it again', async () => {
+      const storage = createMemoryStorage();
+      const api = over(storage);
+      await api.set({ a: 'x'.repeat(MIB / 2) }, as('one'));
+      await api.set({ b: 1 }, as('one'));
+
+      expect(await api.set({ c: 'x'.repeat(MIB / 2) }, as('one'))).toEqual({
+        ok: false,
+        error: 'quota',
+      });
+      await api.remove(['a'], as('one'));
+      expect(await api.set({ c: 'x'.repeat(MIB / 2) }, as('one'))).toEqual({
+        ok: true,
+        value: null,
+      });
+      expect(storage.file('ext-one').read()).toEqual({ b: 1, c: 'x'.repeat(MIB / 2) });
+    });
+  });
+
   describe('remove', () => {
     it('drops the keys and writes the rest', async () => {
       const file = recording({ a: 1, b: 2, c: 3 });

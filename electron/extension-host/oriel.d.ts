@@ -27,7 +27,10 @@ interface OrielApi {
     get(
       keys: readonly string[] | null,
     ): Promise<{ readonly [key: string]: import('./json-value').JsonValue }>;
-    /** Keeps these values; rejects with 'quota' past 1 MiB or 512 keys together, and keeps nothing then. */
+    /**
+     * Keeps these values, each 14 containers deep at most; rejects with 'quota' past 1 MiB or 512 keys together, or
+     * past what one answer of `get(null)` can carry (4,096 entries with its own), and keeps nothing then.
+     */
     set(items: { readonly [key: string]: import('./json-value').JsonValue }): Promise<null>;
     remove(keys: readonly string[]): Promise<null>;
   };
