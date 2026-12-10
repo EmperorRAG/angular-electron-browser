@@ -196,7 +196,14 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       ids.set(window, String(window.base.id));
       windows = [...windows, window];
       if (!unsubscribe) {
-        unsubscribe = control().subscribe((windowId) => byId(windowId)?.publishControl());
+        unsubscribe = control().subscribe((windowId) => {
+          // A window that has closed is still listed while its tabs go, and each tells automation it went: such
+          // a window publishes nothing (its state would read a destroyed window, and throw).
+          const shown = byId(windowId);
+          if (shown && !shown.base.isDestroyed()) {
+            shown.publishControl();
+          }
+        });
       }
       // A private window is never handed on.
       const door = window.door();
