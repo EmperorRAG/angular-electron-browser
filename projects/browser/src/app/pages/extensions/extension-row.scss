@@ -1,0 +1,98 @@
+// One extension of the Extensions page: its words, then its controls on one surface, as a Settings section draws
+// its switches. Everything an extension wrote wraps, so that the longest name, author or description the manifest
+// allows, with a word that has no place to break, keeps the page as narrow as the smallest window.
+
+:host {
+  display: block;
+  margin: 0 0 32px;
+}
+
+.extension__name {
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 4px;
+  font: var(--mat-sys-title-large);
+  color: var(--mat-sys-on-surface);
+  overflow-wrap: anywhere;
+
+  // Focus lands here only when a button of the row went away under it: a keyboard user sees where they are.
+  &:focus {
+    outline: none;
+  }
+
+  &:focus-visible {
+    outline: 3px solid var(--mat-sys-primary);
+    outline-offset: 4px;
+    border-radius: 6px;
+  }
+}
+
+.extension__origin,
+.extension__meta {
+  margin: 0;
+  font: var(--mat-sys-body-medium);
+  color: var(--mat-sys-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+
+.extension__description {
+  margin: 12px 0 0;
+  font: var(--mat-sys-body-large);
+  color: var(--mat-sys-on-surface);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.extension__may {
+  margin: 12px 0 0;
+  font: var(--mat-sys-body-medium);
+  color: var(--mat-sys-on-surface);
+}
+
+.extension__permissions {
+  margin: 4px 0 0;
+  padding-inline-start: 24px;
+  font: var(--mat-sys-body-medium);
+  color: var(--mat-sys-on-surface);
+  overflow-wrap: anywhere;
+
+  li + li {
+    margin-block-start: 4px;
+  }
+}
+
+.extension__controls {
+  margin-block-start: 16px;
+}
+
+// A row of the controls wraps rather than widen the page: at 200 % zoom in the smallest window, the button goes
+// under its words.
+.extension__row {
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 8px 16px;
+}
+
+.extension__label {
+  flex: 1 1 0;
+  min-width: 0;
+  font: var(--mat-sys-body-large);
+  color: var(--mat-sys-on-surface);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.extension__toggle,
+.extension__action {
+  flex: none;
+}
+
+.extension__status,
+.extension__sites {
+  flex: 1 1 0;
+  min-width: min(12em, 100%);
+  margin: 0;
+  font: var(--mat-sys-body-medium);
+  color: var(--mat-sys-on-surface);
+  overflow-wrap: anywhere;
+}

@@ -1,49 +1,104 @@
 /**
  * The questions main puts about extensions, in boxes of the system's, in the plan's Appendix C words to the
- * letter. The second button, `no`, is the default. Pure.
+ * letter, with the repository's typography (’ and “ ”). The second button, `no`, is the default. Pure.
  *
- * Lead commit: the signatures, with stand-ins that say nothing. P1 writes the words.
+ * `name` is a manifest's name, which `readManifest` holds to printable ASCII; `client` comes from the endpoint,
+ * already cut to letters, digits, spaces and `.-_`; `what` and `action` are Oriel's own words for a vouched
+ * request. Each goes in as it is given.
  */
-import type { ExtensionPermission, ExtensionSwitch } from '@oriel/contract';
+import {
+  EXTENSION_PERMISSIONS,
+  type ExtensionPermission,
+  type ExtensionSwitch,
+} from '@oriel/contract';
+import { originLabel } from '../permissions/origin';
 import type { Question } from './types';
 
-const NOTHING: Question = { message: '', detail: '', yes: '', no: '' };
+/**
+ * What each permission lets an extension do, as the question to turn it on and the Extensions page say it. A
+ * permission without words here does not compile. The Extensions page holds the same words (P6).
+ */
+export const PERMISSION_WORDS: { readonly [P in ExtensionPermission]: string } = {
+  automation:
+    'Open tabs of its own, and see and control them and the tabs you hand it, asking first for each site',
+  interface:
+    'See and control Oriel’s own window, its menus and pages included, while its own switch is on',
+  endpoint: 'Talk with programs on this computer that you let connect',
+};
 
-/** `Turn on "{name}"?`. Lead commit: empty. */
+/** The words of `permissions`, in the order of `EXTENSION_PERMISSIONS`, joined by `; `. */
+export function permissionWords(permissions: readonly ExtensionPermission[]): string {
+  return EXTENSION_PERMISSIONS.filter((name) => permissions.includes(name))
+    .map((name) => PERMISSION_WORDS[name])
+    .join('; ');
+}
+
+/** `Turn on “{name}”?`. An extension that asks for no permission may only show its button. */
 export function enableQuestion(
   name: string,
   permissions: readonly ExtensionPermission[],
 ): Question {
-  void name;
-  void permissions;
-  return NOTHING;
+  const words = permissionWords(permissions);
+  return {
+    message: `Turn on “${name}”?`,
+    detail: words
+      ? `It may: ${words}. It never sees a private window.`
+      : 'It may only show a button. It never sees a private window.',
+    yes: 'Turn on',
+    no: 'Cancel',
+  };
 }
 
-/** The window switch, or every site. Lead commit: empty. */
+/** The window switch, or every site. */
 export function switchQuestion(name: string, which: ExtensionSwitch): Question {
-  void name;
-  void which;
-  return NOTHING;
+  return which === 'interface'
+    ? {
+        message: `Let “${name}” control Oriel’s own window?`,
+        detail:
+          'It sees every window that is not private as you see it, your history and bookmarks included, ' +
+          'and presses and types in it. Pages show only for sites it may use. ' +
+          'It can never change what extensions may do.',
+        yes: 'Let it',
+        no: 'Cancel',
+      }
+    : {
+        message: `Let “${name}” use every site without asking?`,
+        detail: 'It then sees and controls any page in its tabs, also where you are signed in.',
+        yes: 'Let it',
+        no: 'Cancel',
+      };
 }
 
-/** `Let {name} use {site}?`, with "Remember for this site". Lead commit: empty. */
+/** `Let {name} use {site}?`, with “Remember for this site”. */
 export function siteQuestion(name: string, origin: string): Question {
-  void name;
-  void origin;
-  return NOTHING;
+  return {
+    message: `Let ${name} use ${originLabel(origin)}?`,
+    detail: 'It can then see this site’s pages in its tabs and press and type in them.',
+    yes: 'Allow',
+    no: 'Don’t allow',
+    checkbox: 'Remember for this site',
+  };
 }
 
-/** `Let a program use the {name} extension?`, with "Don't ask again until Oriel quits". Lead commit: empty. */
+/** `Let a program use the {name} extension?`, with “Don’t ask again until Oriel quits”. */
 export function programQuestion(name: string, client: string): Question {
-  void name;
-  void client;
-  return NOTHING;
+  return {
+    message: `Let a program use the ${name} extension?`,
+    detail:
+      `It calls itself “${client}” (a program can give itself any name). ` +
+      `If you allow it, it can use what ${name} may use until it disconnects.`,
+    yes: 'Allow',
+    no: 'Don’t allow',
+    checkbox: 'Don’t ask again until Oriel quits',
+  };
 }
 
-/** `{name} controls this window. {what}?`, for a vouched request. Lead commit: empty. */
+/** `{name} controls this window. {what}?`, for a vouched request. */
 export function vouchedQuestion(name: string, what: string, action: string): Question {
-  void name;
-  void what;
-  void action;
-  return NOTHING;
+  return {
+    message: `${name} controls this window. ${what}?`,
+    detail: 'An extension may have pressed this. It happens only if you say so.',
+    yes: action,
+    no: 'Cancel',
+  };
 }

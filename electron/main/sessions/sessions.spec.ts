@@ -95,13 +95,23 @@ for (const name of [
 ]) {
   writeFileSync(path.join(root.folder, name), name);
 }
+/** The extension host's folder, with Oriel's three names and an extension file that is never served from it. */
+const hostRoot = vi.hoisted(() => ({ folder: '' }));
+hostRoot.folder = mkdtempSync(path.join(tmpdir(), 'oriel-sessions-ext-'));
+for (const name of ['host.html', 'host.js', 'runtime.js', 'background.js']) {
+  writeFileSync(path.join(hostRoot.folder, name), name);
+}
 afterAll(() => {
   rmSync(root.folder, { recursive: true, force: true });
+  rmSync(hostRoot.folder, { recursive: true, force: true });
 });
 
 vi.mock('../paths', () => ({
   get ENGINES_ROOT() {
     return root.folder;
+  },
+  get EXTENSION_HOST_ROOT() {
+    return hostRoot.folder;
   },
   UI_ROOT: '/nowhere',
 }));
@@ -116,7 +126,8 @@ vi.mock('electron', () => ({
   },
 }));
 
-const { createEngineSession, createReaderSession } = await import('./sessions');
+const { createEngineSession, createExtensionSession, createReaderSession } =
+  await import('./sessions');
 
 /** The stand-in behind a session `create` gave. */
 const madeFor = (value: unknown): ReturnType<typeof fakeSession> => {
@@ -229,5 +240,120 @@ describe('createEngineSession', () => {
     const answer = vi.fn();
     made.beforeRequest?.({ url: 'wss://example.com/' }, answer);
     expect(answer).toHaveBeenCalledWith({ cancel: true });
+  });
+});
+
+/** A served set holding one module. */
+const servedSet = (body: string) => ({
+  background: 'background.js',
+  files: new Map([['background.js', new TextEncoder().encode(body)]]),
+});
+
+describe('createExtensionSession', () => {
+  it('is made once for each id, in memory, under oriel-ext-<id>, whatever getter a later call gives', () => {
+    const first = createExtensionSession('alpha', () => servedSet('a'));
+    expect(createExtensionSession('alpha', () => null)).toBe(first);
+    const made = madeFor(first);
+    expect(made.partition).toBe('oriel-ext-alpha');
+    expect(made.partition).not.toMatch(/^persist:/);
+    expect(electron.made.filter((one) => one.partition === 'oriel-ext-alpha')).toHaveLength(1);
+    expect([...made.handlers.keys()]).toEqual(['oriel']);
+  });
+
+  it('gives two extensions two sessions, neither the engine’s nor the reader’s', () => {
+    const alpha = createExtensionSession('alpha', () => null);
+    const beta = createExtensionSession('beta-2', () => null);
+    expect(beta).not.toBe(alpha);
+    expect(madeFor(beta).partition).toBe('oriel-ext-beta-2');
+    for (const other of [createEngineSession(), createReaderSession()]) {
+      expect(alpha).not.toBe(other);
+      expect(beta).not.toBe(other);
+    }
+  });
+
+  it('refuses an id that is not an extension’s, and makes no session for it', () => {
+    const before = electron.made.length;
+    for (const id of [
+      '',
+      'A',
+      'a',
+      'Alpha',
+      '1alpha',
+      'alpha_beta',
+      'alpha/beta',
+      '../alpha',
+      'persist:alpha',
+      'alpha beta',
+      'a'.repeat(33),
+    ]) {
+      expect(() => createExtensionSession(id, () => null), id).toThrow();
+    }
+    expect(electron.made.length).toBe(before);
+  });
+
+  it('serves the getter the session was made with: the bytes it holds at each request', async () => {
+    let now: ReturnType<typeof servedSet> | null = null;
+    const made = madeFor(createExtensionSession('gamma', () => now));
+    expect(await status(made, 'oriel://ext-host/ext/background.js')).toBe(404);
+    now = servedSet('from the set');
+    const handler = made.handlers.get('oriel');
+    const answer = await handler?.(new Request('oriel://ext-host/ext/background.js'));
+    expect(answer?.status).toBe(200);
+    expect(await answer?.text()).toBe('from the set');
+    for (const url of [
+      'oriel://ext-host/host.html',
+      'oriel://ext-host/host.js',
+      'oriel://ext-host/runtime.js',
+    ]) {
+      expect(await status(made, url), url).toBe(200);
+    }
+    expect(await status(made, 'oriel://ext-host/background.js')).toBe(404);
+  });
+
+  it('is shut as the engine’s is: no permission, no device, no screen, no spelling, no download, no network', () => {
+    const made = madeFor(createExtensionSession('delta', () => null));
+    const granted = vi.fn();
+    made.permissionRequest?.({}, 'notifications', granted);
+    expect(granted).toHaveBeenCalledWith(false);
+    expect(made.permissionCheck?.()).toBe(false);
+    expect(made.devicePermission?.()).toBe(false);
+    const shared = vi.fn();
+    made.displayMedia?.({}, shared);
+    expect(shared).toHaveBeenCalledWith(null);
+    expect(made.spellChecker).toBe(false);
+    const download = { preventDefault: vi.fn() };
+    made.events.get('will-download')?.(download);
+    expect(download.preventDefault).toHaveBeenCalled();
+    expect(made.filter).toEqual({ urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] });
+    const answer = vi.fn();
+    made.beforeRequest?.({ url: 'wss://example.com/' }, answer);
+    expect(answer).toHaveBeenCalledWith({ cancel: true });
+  });
+});
+
+describe('no hidden session serves another’s host', () => {
+  it('in all six directions', async () => {
+    const engine = madeFor(createEngineSession());
+    const reader = madeFor(createReaderSession());
+    const extension = madeFor(createExtensionSession('epsilon', () => servedSet('x')));
+    const own = {
+      engine: ['oriel://engines/engine.html', 'oriel://engines/engine.js'],
+      reader: ['oriel://reader/reader.html', 'oriel://reader/ort.js'],
+      extension: [
+        'oriel://ext-host/host.html',
+        'oriel://ext-host/runtime.js',
+        'oriel://ext-host/ext/background.js',
+      ],
+    };
+    const sessions = { engine, reader, extension };
+    for (const [name, made] of Object.entries(sessions)) {
+      for (const [host, urls] of Object.entries(own)) {
+        for (const url of urls) {
+          expect(await status(made, url), `${name} asked for ${url}`).toBe(
+            host === name ? 200 : 404,
+          );
+        }
+      }
+    }
   });
 });

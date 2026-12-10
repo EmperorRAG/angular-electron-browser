@@ -8,9 +8,13 @@ import { mkdirSync, watch } from 'node:fs';
 import path from 'node:path';
 import { type AiModelState, type AiState, ORIEL_SCHEME, type OrielPlatform } from '@oriel/contract';
 import { createQuitHold } from './app/quit-hold';
-import { createServices, shippedModels } from './app/services';
+import { BUILT_IN_FILES, builtInExtensions, createServices, shippedModels } from './app/services';
 import { installAppMenu } from './commands/app-menu';
 import { createCommandRunner } from './commands/run-command';
+import { readBuiltInFiles } from './extensions/built-ins';
+import { SMOKE_EXTENSION, smokeExtension } from './extensions/extension-smoke';
+import { extensionRun, hostStartOf } from './extensions/extensions';
+import { openExtensionHost } from './extensions/host-view';
 import { GLOBAL_TIMERS } from './ipc/throttle';
 import { ICONS_FOLDER, isPackaged, UI_ROOT } from './paths';
 import { openStorage } from './persistence/storage';
@@ -44,9 +48,15 @@ const platform: OrielPlatform =
  * the engine reads from where the package keeps it. After that, the translation engine starts once in a view
  * of its own from the files inside the archive, and main reads the page script there; then, once the engine's
  * view has ended, the picture reader starts once in a view of its own from there, on ONNX Runtime's binary and
- * its self-test (`translation/translation-smoke.ts`).
+ * its self-test (`translation/translation-smoke.ts`). Last, the built-in extension `claude`'s host starts once in
+ * a view of its own from its files inside the archive, to its `ready` (`extensions/extension-smoke.ts`).
  */
 const smoke = process.env['ORIEL_SMOKE'] === '1';
+/**
+ * The three variables only an unpackaged Oriel takes, read once: a seeded run (`ORIEL_AUTOMATION_SEED`), windows
+ * that open behind at the start (`ORIEL_START_BEHIND`) and the tests' built-ins (`ORIEL_EXTENSION_FIXTURES`).
+ */
+const run = extensionRun(isPackaged(app.isPackaged), process.env);
 /**
  * The whole smoke start's limit: three minutes. Its parts run one after another, and on a slow runner the AI
  * part and the licences alone have taken half a minute; then translation may take its own limit of half a
@@ -236,6 +246,9 @@ async function start(): Promise<void> {
     app.dock?.setIcon(icon.image);
   }
 
+  // The built-in extensions, each held to the index the build wrote, before anything can ask for one.
+  const builtIns = await builtInExtensions(run);
+
   // The services, the saved session and the windows need each other: the windows are made first, and look the
   // others up late.
   const windows: WindowManager = createWindowManager({
@@ -276,6 +289,19 @@ async function start(): Promise<void> {
             }),
           )
           .then(say)
+          .then(() => {
+            // From the files inside the archive alone: a packaged run reads no tests' folder.
+            const claude = builtIns.find(({ manifest }) => manifest.id === SMOKE_EXTENSION) ?? null;
+            return smokeExtension({
+              start: claude === null ? null : hostStartOf(claude.manifest, []),
+              files: () =>
+                claude === null ? Promise.resolve(null) : readBuiltInFiles(BUILT_IN_FILES, claude),
+              open: (files) => openExtensionHost(SMOKE_EXTENSION, files),
+              now: GLOBAL_TIMERS.now,
+              timers: GLOBAL_TIMERS,
+            });
+          })
+          .then(say)
           .then(() => app.quit());
       }
     },
@@ -285,6 +311,7 @@ async function start(): Promise<void> {
     storage,
     ownerOf: (contents) => windows.ownerOf(contents),
     notify: (notice, isPrivate) => windows.notify(notice, isPrivate),
+    extensions: { run, builtIns },
   });
   // What the last run left is read here, before this run has a window to write about.
   const session: SessionKeeper = createSessionKeeper({
@@ -317,11 +344,12 @@ async function start(): Promise<void> {
   });
 
   // "Continue where you left off": each window of the last run, where it was, with its tabs. The one used last
-  // is the last of them, and the only one that takes the keyboard.
+  // is the last of them, and the only one that takes the keyboard. In a run that starts behind
+  // (`ORIEL_START_BEHIND`), none of the windows it opens at its start takes the keyboard.
   const left = session.saved?.windows ?? [];
   for (const [at, { tabs, ...place }] of left.entries()) {
     try {
-      windows.open({ place, tabs, behind: at < left.length - 1 });
+      windows.open({ place, tabs, behind: run.behind || at < left.length - 1 });
     } catch (error) {
       // One window that cannot be made keeps neither the others nor the browser from opening.
       console.error('Oriel: a window of the last session could not be opened.', error);
@@ -329,7 +357,7 @@ async function start(): Promise<void> {
   }
   if (!windows.all().length) {
     // One window, where the last one was.
-    windows.open();
+    windows.open(run.behind ? { behind: true } : undefined);
   }
   app.on('activate', () => {
     if (!windows.all().length) {

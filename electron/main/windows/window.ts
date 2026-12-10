@@ -228,8 +228,14 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
 
   /** How automation names this window (`WindowDoor.windowId`). */
   const windowId = String(base.id);
+  /**
+   * Whether an extension controls this window's own interface now (`ControlState.window`). The seam is the
+   * automation service's: `automation.control(windowId).window !== null`, republished from `automation.subscribe`
+   * below.
+   */
+  const controlled = (): boolean => services.automation.control(windowId).window !== null;
   const extensionsShown = (): ExtensionsState =>
-    extensionsOf(services.extensions.get(), profile.private, services.automation.control(windowId));
+    extensionsOf(services.extensions.get(), { private: profile.private, controlled: controlled() });
 
   const windowState = (): WindowState => {
     const fullscreen = base.isFullScreen();
@@ -276,6 +282,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     (event) => emit('state', event),
   );
   const publishWindow = (): void => publisher.set('window', windowState());
+  const publishExtensions = (): void => publisher.set('extensions', extensionsShown());
 
   /** The person pressed a key or a pointer, in the page that has the screen or on the notice of it. */
   const pressed = (): void => {
@@ -513,11 +520,11 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     profile.downloads.subscribe((value) => publisher.set('downloads', value)),
     profile.permissions.subscribe((value) => publisher.set('sitePermissions', value)),
     services.ai.subscribe((value) => publisher.set('ai', value)),
-    services.extensions.subscribe(() => publisher.set('extensions', extensionsShown())),
+    services.extensions.subscribe(publishExtensions),
     services.automation.subscribe((changed) => {
       if (changed === windowId) {
         publishWindow();
-        publisher.set('extensions', extensionsShown());
+        publishExtensions();
       }
     }),
     services.translation.languages.subscribe(publishLanguages),

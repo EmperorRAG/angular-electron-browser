@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import type { ExtensionItem } from '@oriel/contract';
 import { mockBridge } from '../../../testing/mock';
 import { PromptView } from '../../state/prompt-view';
 import {
@@ -166,5 +167,84 @@ describe('ToolbarActions', () => {
 
     expect(tabStops(host)).toHaveLength(1);
     outside.remove();
+  });
+
+  describe('the Extensions button', () => {
+    const claude: ExtensionItem = {
+      id: 'claude',
+      name: 'Claude',
+      version: '1.0.0',
+      author: 'Oriel',
+      description: 'Lets programs use Oriel.',
+      origin: 'built-in',
+      permissions: ['automation'],
+      enabled: true,
+      switches: [],
+      sites: 0,
+      status: { kind: 'idle' },
+      action: null,
+    };
+
+    async function withExtensions(
+      fixture: Awaited<ReturnType<typeof renderActions>>,
+      items: readonly ExtensionItem[],
+    ): Promise<void> {
+      mockBridge().set('extensions', { items, locked: null });
+      await settle(fixture);
+    }
+
+    it('is there only while an extension has something to show, or while its popup is open, after Downloads', async () => {
+      const fixture = await renderActions();
+      await showWebPage(fixture);
+      mockBridge().set('downloads', {
+        items: [
+          {
+            id: 'd1',
+            fileName: 'map.zip',
+            url: 'https://example.com/map.zip',
+            state: 'complete',
+            receivedBytes: 10,
+            totalBytes: 10,
+            startedAt: 0,
+            bytesPerSecond: 0,
+          },
+        ],
+      });
+      await settle(fixture);
+      expect(actionNames(fixture)).toEqual(['Bookmark this tab', 'Downloads', 'Oriel menu']);
+
+      await withExtensions(fixture, [claude]);
+      expect(actionNames(fixture)).toEqual([
+        'Bookmark this tab',
+        'Downloads',
+        'Extensions',
+        'Oriel menu',
+      ]);
+
+      action(fixture, 'Extensions').click();
+      await settle(fixture);
+      await withExtensions(fixture, [{ ...claude, enabled: false }]);
+      expect(actionNames(fixture)).toContain('Extensions');
+
+      document.querySelector<HTMLElement>('.cdk-overlay-backdrop')?.click();
+      await settle(fixture);
+      expect(actionNames(fixture)).toEqual(['Bookmark this tab', 'Downloads', 'Oriel menu']);
+    });
+
+    it('passes focus to a neighbour when it goes while it has focus, and the toolbar keeps its Tab stop', async () => {
+      const fixture = await renderActions();
+      const host: HTMLElement = fixture.nativeElement;
+      await showWebPage(fixture);
+      await withExtensions(fixture, [claude]);
+      action(fixture, 'Extensions').focus();
+      await settle(fixture);
+      expect(tabStops(host)).toEqual(['Extensions']);
+
+      await withExtensions(fixture, []);
+
+      expect(actionNames(fixture)).toEqual(['Bookmark this tab', 'Oriel menu']);
+      expect(document.activeElement).toBe(action(fixture, 'Oriel menu'));
+      expect(tabStops(host)).toHaveLength(1);
+    });
   });
 });

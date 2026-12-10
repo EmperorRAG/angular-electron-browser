@@ -1,0 +1,139 @@
+<span class="extensions">
+  <button
+    matIconButton
+    type="button"
+    cdkOverlayOrigin
+    #origin="cdkOverlayOrigin"
+    aria-haspopup="dialog"
+    [oriToolbarAction]="rows().name"
+    [tooltipPosition]="side()"
+    [attr.aria-expanded]="open()"
+    (click)="show()"
+  >
+    <mat-icon svgIcon="ori:extension" aria-hidden="true" />
+  </button>
+  <!--
+    "In use": a dot beside the button, not inside it, hidden from assistive technology because the button's name
+    says the same. Its shape is the cue, and forced colours draw it too.
+  -->
+  @if (rows().inUse) {
+    <span class="extensions__mark" aria-hidden="true"></span>
+  }
+</span>
+<ng-template
+  [cdkConnectedOverlay]="popup"
+  [cdkConnectedOverlayOrigin]="origin"
+  [cdkConnectedOverlayOpen]="open()"
+  (backdropClick)="open.set(false)"
+  (detach)="closed()"
+>
+  <!--
+    A row's button that goes takes focus to its section's heading; a section that goes, to the next section's
+    heading, else to "Manage extensions" (`ListFocus`).
+  -->
+  <ori-toolbar-popup
+    [labelledBy]="titleId"
+    [oriListFocus]="after()"
+    listControl="h3"
+    listName="h3"
+    [listOtherwise]="manageButton()?.nativeElement"
+  >
+    <h2 class="extensions__title" [id]="titleId">Extensions</h2>
+    <div class="extensions__sections">
+      @for (section of sections(); track section.id) {
+        @let heading = headingId($index);
+        <section
+          class="extensions__section"
+          [attr.data-ori-entry]="section.id"
+          [attr.aria-labelledby]="heading"
+        >
+          <!-- Oriel's words, as a heading: nothing in the view below can pass for them. -->
+          <div class="extensions__heading">
+            <h3 class="extensions__name" tabindex="-1" [id]="heading">
+              <bdi>{{ section.name }}</bdi>
+            </h3>
+            @if (section.badge; as badge) {
+              <span class="extensions__badge">{{ badge }}</span>
+            }
+          </div>
+          <!--
+            Oriel's own rows, directly under the heading and outside the view's box, with outlined buttons, which a
+            view cannot draw: a view that writes "Stop" or "{name} is using 2 tabs" cannot pass for them. Each name is
+            isolated (<bdi>), so that a name in a right-to-left script cannot reorder Oriel's words around it.
+          -->
+          @if (section.stopped || section.handOver || section.using > 0 || section.window) {
+            <div class="extensions__control">
+              @if (section.stopped) {
+                <p class="extensions__row">
+                  <bdi>{{ section.name }}</bdi> was stopped.
+                </p>
+                @if (section.canContinue) {
+                  <div class="extensions__buttons">
+                    <button
+                      matButton="outlined"
+                      type="button"
+                      [attr.aria-describedby]="heading"
+                      (click)="allowAgain(section)"
+                    >
+                      Let <bdi>{{ section.name }}</bdi> continue
+                    </button>
+                  </div>
+                }
+              } @else {
+                @if (section.handOver) {
+                  <div class="extensions__buttons">
+                    <button
+                      matButton="outlined"
+                      type="button"
+                      [attr.aria-describedby]="heading"
+                      (click)="handOver(section)"
+                    >
+                      Let <bdi>{{ section.name }}</bdi> use this tab
+                    </button>
+                  </div>
+                }
+                @if (section.using > 0) {
+                  <p class="extensions__row">
+                    <bdi>{{ section.name }}</bdi> is using {{ tabs(section.using) }}
+                  </p>
+                }
+                @if (section.window) {
+                  <p class="extensions__row">
+                    <bdi>{{ section.name }}</bdi> is controlling this window.
+                  </p>
+                }
+                @if (section.using > 0 || section.window) {
+                  <div class="extensions__buttons">
+                    <button
+                      matButton="outlined"
+                      type="button"
+                      [attr.aria-describedby]="heading"
+                      (click)="stop(section)"
+                    >
+                      Stop
+                    </button>
+                  </div>
+                }
+              }
+            </div>
+          }
+          @if (section.view; as view) {
+            <!-- What the extension shows, in a box of its own below Oriel's rows. -->
+            <div class="extensions__view">
+              <ori-action-view
+                [view]="view"
+                [labelledBy]="heading"
+                (pressed)="command(section, $event)"
+              />
+            </div>
+          }
+        </section>
+      }
+    </div>
+    <div class="extensions__footer">
+      <button #manageExtensions matButton type="button" (click)="manage()">
+        Manage extensions
+      </button>
+    </div>
+  </ori-toolbar-popup>
+</ng-template>

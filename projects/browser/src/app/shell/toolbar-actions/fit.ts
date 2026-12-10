@@ -6,6 +6,7 @@ export interface ActionsWanted {
   readonly translate: boolean;
   readonly star: boolean;
   readonly downloads: boolean;
+  readonly extensions: boolean;
   readonly private: boolean;
 }
 
@@ -14,6 +15,7 @@ export interface ActionsFit {
   readonly zoom: boolean;
   readonly translate: boolean;
   readonly downloads: boolean;
+  readonly extensions: boolean;
   /** The private window's label shows its word, not only its icon. */
   readonly privateWord: boolean;
 }
@@ -23,6 +25,7 @@ export interface ActionsPinned {
   readonly zoom: boolean;
   readonly translate: boolean;
   readonly downloads: boolean;
+  readonly extensions: boolean;
 }
 
 // The stylesheets of the actions draw these sizes; change them together.
@@ -44,6 +47,7 @@ function widthOf(wanted: ActionsWanted, fit: ActionsFit): number {
     fit.translate ? BUTTON : 0,
     wanted.star ? BUTTON : 0,
     fit.downloads ? BUTTON : 0,
+    fit.extensions ? BUTTON : 0,
     wanted.private ? (fit.privateWord ? PRIVATE_LABEL : BUTTON) : 0,
     BUTTON, // the Oriel menu
   ].filter((width) => width > 0);
@@ -58,7 +62,9 @@ function widthOf(wanted: ActionsWanted, fit: ActionsFit): number {
  * 1. the word "Private" (its icon stays, and so does its text for assistive technology),
  * 2. the Downloads button (the Oriel menu and the shortcut still open the downloads),
  * 3. the zoom button (the Oriel menu shows the percentage and steps it),
- * 4. the Translate button ("Translate page…" in the Oriel menu opens its popup, which brings the button back
+ * 4. the Extensions button (the Oriel menu still opens the Extensions page and, while an extension controls
+ *    something of the window, still stops it),
+ * 5. the Translate button ("Translate page…" in the Oriel menu opens its popup, which brings the button back
  *    for as long as it is open). It goes last: it is the only sign that a page could be, or has been, translated.
  * A waiting question, blocked pop-ups, the bookmark star and the Oriel menu never make room: each is the only
  * way to what it does.
@@ -72,6 +78,7 @@ export function fitActions(
     zoom: wanted.zoom,
     translate: wanted.translate,
     downloads: wanted.downloads,
+    extensions: wanted.extensions,
     privateWord: wanted.private,
   };
   if (room === null) {
@@ -81,6 +88,7 @@ export function fitActions(
     (from) => ({ ...from, privateWord: false }),
     (from) => (pinned.downloads ? from : { ...from, downloads: false }),
     (from) => (pinned.zoom ? from : { ...from, zoom: false }),
+    (from) => (pinned.extensions ? from : { ...from, extensions: false }),
     (from) => (pinned.translate ? from : { ...from, translate: false }),
   ];
   for (const step of yields) {
