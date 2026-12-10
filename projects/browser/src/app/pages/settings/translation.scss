@@ -4,8 +4,9 @@
   display: block;
 }
 
-// The name of the list, as a setting's name, and under it what a private window cannot do. It sits under the
-// switch above, on the same surface, with the rule that parts the rows of a list.
+// The name of a list, as a setting's name, under it what the list is for (the picture readers say), and what a
+// private window cannot do. The languages' sits under the switch above, the picture readers' under the last
+// language, on the same surface, with the rule that parts the rows of a list.
 .languages {
   @include settings.row;
   display: flex;
@@ -19,6 +20,7 @@
   @include settings.label;
 }
 
+.languages__hint,
 .languages__note {
   @include settings.hint;
 }
@@ -30,7 +32,7 @@
 }
 
 // A language's words, then its button, which moves to a line of its own in a narrow window, then "Always
-// translate" on a line of its own.
+// translate" on a line of its own. A picture reader's row is the same without "Always translate".
 .language {
   @include settings.row;
   display: flex;

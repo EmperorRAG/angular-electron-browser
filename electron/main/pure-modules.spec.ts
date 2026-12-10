@@ -174,6 +174,16 @@ describe('module boundaries', () => {
       'electron/main/translation/page-answers.ts',
       'electron/main/translation/page-runner.ts',
       'electron/main/translation/page-source.ts',
+      'electron/main/translation/pictures/picture-fetch.ts',
+      'electron/main/translation/pictures/picture-job.ts',
+      'electron/main/translation/pictures/picture-rules.ts',
+      'electron/main/translation/pictures/pictures-document.ts',
+      'electron/main/translation/pictures/pictures.ts',
+      'electron/main/translation/pictures/reader-catalogue.ts',
+      'electron/main/translation/pictures/reader-client.ts',
+      'electron/main/translation/pictures/reader-pin.ts',
+      'electron/main/translation/pictures/reader-store.ts',
+      'electron/main/translation/pictures/types.ts',
       'electron/main/translation/tab-job.ts',
       'electron/main/translation/translation-document.ts',
       'electron/main/translation/translation-smoke.ts',
@@ -201,7 +211,14 @@ describe('module boundaries', () => {
   // script out of its own folder. Main takes two files of theirs, the engine's protocol and the page's shapes.
   // The pattern also takes a property named `from` for an import. What it finds after one begins like no
   // module's name, and is left out here.
+  // One allowance: the reader's page imports ONNX Runtime's own file, copied beside it and never bundled, as
+  // `./ort.js`, and one file of declarations gives that address the package's types. It alone may name the
+  // package, and it names nothing else.
   it('lets what runs in a page import nothing from outside its own folder', () => {
+    const ortTypes = path.join(ROOT, 'electron', 'engines', 'ort.d.ts');
+    const allowed = (file: string, name: string): boolean =>
+      file === ortTypes && name === 'onnxruntime-web/wasm';
+    expect(modulesAskedFor(readFileSync(ortTypes, 'utf8'))).toEqual(['onnxruntime-web/wasm']);
     const outside = (name: string): boolean =>
       /^[@#\w./]/.test(name) && (!name.startsWith('./') || name.includes('..'));
     for (const name of [
@@ -221,9 +238,12 @@ describe('module boundaries', () => {
       const files = sources(path.join(ROOT, 'electron', folder));
       expect(files.length, folder).toBeGreaterThan(0);
       for (const file of files) {
-        expect(modulesAskedFor(readFileSync(file, 'utf8')).filter(outside), relative(file)).toEqual(
-          [],
-        );
+        expect(
+          modulesAskedFor(readFileSync(file, 'utf8')).filter(
+            (name) => outside(name) && !allowed(file, name),
+          ),
+          relative(file),
+        ).toEqual([]);
       }
     }
   });

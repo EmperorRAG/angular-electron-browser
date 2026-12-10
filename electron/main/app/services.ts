@@ -41,11 +41,17 @@ import { createBrowsingSession, createUiSession } from '../sessions/sessions';
 import { createSettingsStore } from '../settings/settings-store';
 import { createEngineClient } from '../translation/engine-client';
 import { readEngineBinary, scriptedEngineAsked } from '../translation/engine-pin';
-import { openEngineView } from '../translation/engine-view';
+import { openEngineView, openReaderView } from '../translation/engine-view';
 import { languageCatalogue } from '../translation/language-source';
 import { createPacks } from '../translation/pack-store';
 import { createPageScript } from '../translation/page-runner';
 import { createPageSource } from '../translation/page-source';
+import { createPictureFetch } from '../translation/pictures/picture-fetch';
+import { createPictures } from '../translation/pictures/pictures';
+import { createReaderClient } from '../translation/pictures/reader-client';
+import { readReaderBinary } from '../translation/pictures/reader-pin';
+import { readerCatalogue } from '../translation/pictures/reader-source';
+import { createReaders } from '../translation/pictures/reader-store';
 import { createTranslation } from '../translation/translation';
 import { alwaysTranslate } from '../translation/translation-document';
 
@@ -259,25 +265,70 @@ export function createServices(deps: ServicesDeps): Services {
     freeBytes,
   });
   const scripted = scriptedEngineAsked(isPackaged(app.isPackaged), process.env);
+  // One engine and one page script for both: a picture's lines are translated as a page's text is, and the
+  // calls to a tab's page go through the translation service's turn for that tab.
+  const engine = createEngineClient({
+    open: openEngineView,
+    wasm: () => readEngineBinary({ scripted }),
+    files: (from) => packs.files(from),
+    timers: GLOBAL_TIMERS,
+  });
+  const script = createPageScript({ source: createPageSource(), timers: GLOBAL_TIMERS });
   const translation = createTranslation({
     settings: {
       offer: () => settings.get().translationOffer,
       check: () => settings.get().translationCheck,
     },
     packs,
-    engine: createEngineClient({
-      open: openEngineView,
-      wasm: () => readEngineBinary({ scripted }),
-      files: (from) => packs.files(from),
-      timers: GLOBAL_TIMERS,
-    }),
-    script: createPageScript({ source: createPageSource(), timers: GLOBAL_TIMERS }),
+    engine,
+    script,
     check: ai.check,
     doubtful: pickDoubtful,
     always: alwaysTranslate(translationFile),
     timers: GLOBAL_TIMERS,
     // A document's token: unguessable, and never the same twice.
     token: () => randomBytes(16).toString('hex'),
+  });
+  // The text in pictures. The readers' files are fetched only where Oriel keeps things on disk, and only when
+  // the person asks; only an unpackaged Oriel reads the tests' catalogue (`reader-source.ts`), and only with it
+  // may a file or a picture come over plain http from this computer. The reader that answers by rule goes with
+  // the engine's (`scripted`).
+  const pictureCatalogue = readerCatalogue();
+  const pictureRule = { loopbackHttp: pictureCatalogue.test };
+  const readers = createReaders({
+    specs: pictureCatalogue.specs,
+    folder: storageFolder === null ? null : path.join(storageFolder, 'pictures'),
+    record: storage.file('pictures'),
+    hop: createNetHop(),
+    rule: pictureRule,
+    freeBytes,
+  });
+  const pictures = createPictures({
+    pageOf: (tabId) => translation.pageOf(tabId),
+    script,
+    readers,
+    packs,
+    reader: createReaderClient({
+      open: openReaderView,
+      wasm: () => readReaderBinary({ scripted }),
+      files: (from) => readers.files(from),
+      timers: GLOBAL_TIMERS,
+    }),
+    engine,
+    sites: translation.sites,
+    // A picture the page may not read is fetched again outside Chromium's network stack, which goes round no
+    // proxy: where the profile's session would send the address through one, nothing is fetched. It is sent
+    // as the tabs send theirs (`app.userAgentFallback`, set before anything loads).
+    fetch: createPictureFetch({
+      rule: pictureRule,
+      direct: (url) =>
+        services
+          .profile(false)
+          .session.resolveProxy(url)
+          .then((answer) => answer.trim() === 'DIRECT'),
+      userAgent: app.userAgentFallback,
+    }),
+    timers: GLOBAL_TIMERS,
   });
   let normal: Profile | undefined;
   let privateProfile: Profile | undefined;
@@ -339,6 +390,7 @@ export function createServices(deps: ServicesDeps): Services {
     prompts,
     ai,
     translation,
+    pictures,
     favicons,
     licences,
     storage,
@@ -371,8 +423,10 @@ export function createServices(deps: ServicesDeps): Services {
       }
     },
     close() {
-      // Every translation stops first, so that none asks the model or the engine for anything more; then the
-      // engine's view ends, and a language file's download stops.
+      // Every translation stops first, so that none asks the model or the engine for anything more: the
+      // pictures' before the pages', since a run of theirs reaches its page and the engine through page
+      // translation. Then the views end, and the downloads of files stop.
+      pictures.close();
       translation.close();
       // A download in progress stops; what has arrived stays for the next run to go on from. The process that
       // runs the model ends.

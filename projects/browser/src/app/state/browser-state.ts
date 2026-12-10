@@ -32,7 +32,7 @@ const EMPTY: Slices = {
   settings: DEFAULT_SETTINGS,
   sitePermissions: { sites: [] },
   ai: { models: [], chosen: null, picked: null, active: null, canAdd: false },
-  languages: { pairs: [], canChange: false },
+  languages: { pairs: [], readers: [], canChange: false },
 };
 
 type SliceSignals = { readonly [K in SliceName]: WritableSignal<Revisioned<Slices[K]>> };

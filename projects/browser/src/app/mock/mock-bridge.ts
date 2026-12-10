@@ -38,10 +38,12 @@ import {
   moveBookmark,
   moveItem,
   NEW_TAB_URL,
+  NO_PICTURES,
   NO_TRANSLATION,
   type OrielBridge,
   type OriBookmark,
   parseInternalUrl,
+  type PictureReader,
   removeBookmark,
   type RemovedBookmark,
   restoreBookmark,
@@ -53,6 +55,7 @@ import {
   type Slices,
   type Snapshot,
   type TabContent,
+  type TabPictures,
   type TabState,
   type TabTranslation,
   updateBookmark,
@@ -155,14 +158,15 @@ export function mockAi(status: AiStatus, model: AiModel | null = MOCK_MODEL): Ai
 }
 
 /**
- * The `languages` slice the mock starts with: the two languages Oriel translates into English, neither of them on
- * this computer, in a window that may fetch them.
+ * The `languages` slice the mock starts with: the two languages Oriel translates into English and the one it reads
+ * in pictures, none of them on this computer, in a window that may fetch them.
  */
 export const MOCK_LANGUAGES: LanguagesState = {
   pairs: [
     { from: 'de', to: 'en', sizeBytes: 23_917_889, files: { kind: 'absent' }, always: false },
     { from: 'ja', to: 'en', sizeBytes: 45_905_120, files: { kind: 'absent' }, always: false },
   ],
+  readers: [{ from: 'ja', sizeBytes: 160_458_632, files: { kind: 'absent' } }],
   canChange: true,
 };
 
@@ -177,6 +181,32 @@ export const mockTranslated = (from: string): TabTranslation => ({
   done: BLOCKS,
   total: BLOCKS,
 });
+
+/** What the mock "reads" in a page's pictures, each time it is asked: three pictures, one it cannot read. */
+const PICTURES = 3;
+const PICTURE_LINES = 7;
+const PICTURES_SKIPPED = 1;
+
+/**
+ * A tab's pictures once the mock has read them in `from`. `before` is the lines its document showed already: as
+ * in the main process, a run's lines are added to those of the runs before it.
+ */
+export const mockPicturesRead = (from: string, before = 0): TabPictures => ({
+  ...NO_PICTURES,
+  phase: 'done',
+  from,
+  done: PICTURES,
+  total: PICTURES,
+  lines: before + PICTURE_LINES,
+  skipped: PICTURES_SKIPPED,
+});
+
+/**
+ * Whether a tab's pictures may be read now, as in the main process: at rest, read, or failed, but never while a
+ * run is under way, and never on a site where reading stopped twice, which stays off for the rest of the run.
+ */
+const picturesMayStart = ({ phase, problem }: TabPictures): boolean =>
+  phase === 'none' || phase === 'done' || (phase === 'failed' && problem !== 'site');
 
 /** Whether a model's file is being fetched, or waits to be. */
 const fetches = (
@@ -216,8 +246,10 @@ function tabAt(id: string, history: History, keep: Partial<TabState> = {}): TabS
     find: null,
     blockedPopups: 0,
     ...keep,
-    // Another document: as in the main process, what was offered or translated was the last one's.
+    // Another document: as in the main process, what was offered or translated was the last one's, and so were
+    // the pictures that were read.
     translation: NO_TRANSLATION,
+    pictures: NO_PICTURES,
     id,
     title: address ? INTERNAL_PAGE_TITLES[address.page] : titleOf(url),
     url,
@@ -296,6 +328,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     slices = { ...slices, [name]: value };
     if (name === 'tabs') {
       noteOffers();
+      notePictures();
     }
     revisions[name] += 1;
     emit('state', { slice: name, rev: revisions[name], value } as Events['state']);
@@ -470,6 +503,7 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       if (pairOf(from)?.files.kind === 'downloading') {
         patchPair(from, { files: { kind: 'ready' } });
         settleWaiting(from, () => mockTranslated(from));
+        picturesNext(from);
       }
     });
   }
@@ -478,6 +512,106 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
   function dropLanguage(from: string): void {
     patchPair(from, { files: { kind: 'absent' } });
     settleWaiting(from, resting);
+    picturesStopped(from);
+  }
+
+  const readerOf = (from: string): PictureReader | undefined =>
+    slices.languages.readers.find((reader) => reader.from === from);
+
+  /** The picture reader of a language, where this window may fetch and remove it, as `canChange` says. */
+  const changeableReader = (from: string): PictureReader | undefined =>
+    slices.languages.canChange ? readerOf(from) : undefined;
+
+  function patchReader(from: string, files: LanguageFiles): void {
+    set('languages', {
+      ...slices.languages,
+      readers: slices.languages.readers.map((reader) =>
+        reader.from === from ? { ...reader, files } : reader,
+      ),
+    });
+  }
+
+  /** Whether the picture reader's files and the language's are both on this computer. */
+  const readable = (from: string): boolean =>
+    readerOf(from)?.files.kind === 'ready' && pairOf(from)?.files.kind === 'ready';
+
+  /**
+   * Where the pictures of each tab that waits for files were before it was asked to read them: a stopped download
+   * sends the tab back there, as in the main process. Forgotten once the tab waits no longer (`notePictures`).
+   */
+  const picturesBefore = new Map<string, TabPictures>();
+
+  function notePictures(): void {
+    const waiting = new Set(
+      slices.tabs.tabs.filter((tab) => tab.pictures.phase === 'fetching').map((tab) => tab.id),
+    );
+    for (const id of picturesBefore.keys()) {
+      if (!waiting.has(id)) {
+        picturesBefore.delete(id);
+      }
+    }
+  }
+
+  /** Moves every tab whose pictures wait for files of `from`. */
+  function settlePictures(from: string, next: (tab: TabState) => TabPictures): void {
+    const waits = (tab: TabState): boolean =>
+      tab.pictures.phase === 'fetching' && tab.pictures.from === from;
+    const { tabs } = slices;
+    if (tabs.tabs.some(waits)) {
+      set('tabs', {
+        ...tabs,
+        tabs: tabs.tabs.map((tab) => (waits(tab) ? { ...tab, pictures: next(tab) } : tab)),
+      });
+    }
+  }
+
+  /**
+   * Moves on the tabs whose pictures wait for files of `from`, as the main process does: it fetches the language's
+   * files first, then the picture reader's, and reads the pictures once both are here.
+   */
+  function picturesNext(from: string): void {
+    if (readable(from)) {
+      settlePictures(from, (tab) => mockPicturesRead(from, tab.pictures.lines));
+    } else if (
+      slices.tabs.tabs.some(
+        (tab) => tab.pictures.phase === 'fetching' && tab.pictures.from === from,
+      )
+    ) {
+      if (pairOf(from)?.files.kind === 'ready') {
+        fetchReader(from);
+      } else {
+        fetchLanguage(from);
+      }
+    }
+  }
+
+  /** Sends the tabs whose pictures waited for files of `from` back to where they were before they were asked. */
+  function picturesStopped(from: string): void {
+    settlePictures(from, (tab) => picturesBefore.get(tab.id) ?? NO_PICTURES);
+  }
+
+  /**
+   * Starts fetching a picture reader's files, as `fetchLanguage` does a language's: they arrive on the next turn,
+   * unless the download was stopped first, and the tabs that waited for them move on (`picturesNext`).
+   */
+  function fetchReader(from: string): void {
+    const files = changeableReader(from)?.files;
+    if (!files || files.kind === 'downloading' || files.kind === 'ready') {
+      return;
+    }
+    patchReader(from, { kind: 'downloading', receivedBytes: 0 });
+    setTimeout(() => {
+      if (readerOf(from)?.files.kind === 'downloading') {
+        patchReader(from, { kind: 'ready' });
+        picturesNext(from);
+      }
+    });
+  }
+
+  /** Takes a picture reader's files away, or stops their download: the tabs that waited for them go back. */
+  function dropReader(from: string): void {
+    patchReader(from, { kind: 'absent' });
+    picturesStopped(from);
   }
 
   function patchTab(id: string, patch: Partial<TabState>): void {
@@ -1037,11 +1171,55 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         });
       }
     },
+    // Show original takes the pictures' text away too, and stops a run of them, as in the main process. A site
+    // where reading pictures stopped twice stays off, as it does there: the mock knows no sites, so such a tab
+    // stays as it is.
     'translation:show-original': ({ id }) => {
       const tab = slices.tabs.tabs.find((each) => each.id === id);
-      const phase = tab?.content.kind === 'web' ? tab.translation.phase : undefined;
-      if (tab && (phase === 'working' || phase === 'translated')) {
-        patchTab(id, { translation: resting(tab) });
+      if (tab?.content.kind !== 'web') {
+        return;
+      }
+      const { phase } = tab.translation;
+      const translation =
+        phase === 'working' || phase === 'translated' ? resting(tab) : tab.translation;
+      const { pictures } = tab;
+      const off = pictures.phase === 'failed' && pictures.problem === 'site';
+      const cleared = pictures.phase === 'none' || off ? pictures : NO_PICTURES;
+      if (translation !== tab.translation || cleared !== pictures) {
+        patchTab(id, { translation, pictures: cleared });
+      }
+    },
+    // No picture is read here: three pictures are "read" at once, one of them not, in seven lines. The language's
+    // files and then the reader's arrive a turn each when they are missing; a window that may fetch none fails for
+    // want of them. A request that names no tab showing a web page, or a language Oriel reads in no picture, does
+    // nothing, as do the three of `readers:` where the window may not change them (`canChange`). A failure keeps
+    // no lines and no counts, as in the main process, which takes the boxes of the document away.
+    'pictures:translate': ({ id, from }) => {
+      const tab = slices.tabs.tabs.find((each) => each.id === id);
+      if (
+        tab?.content.kind !== 'web' ||
+        !readerOf(from) ||
+        !pairOf(from) ||
+        !picturesMayStart(tab.pictures)
+      ) {
+        return;
+      }
+      // The lines already shown in this document stay counted, as in the main process.
+      const { lines } = tab.pictures;
+      // A site where the text's engine stopped twice is off for pictures too, as in the main process.
+      if (tab.translation.phase === 'failed' && tab.translation.problem === 'site') {
+        patchTab(id, { pictures: { ...NO_PICTURES, phase: 'failed', from, problem: 'site' } });
+        return;
+      }
+      if (readable(from)) {
+        patchTab(id, { pictures: mockPicturesRead(from, lines) });
+      } else if (slices.languages.canChange) {
+        picturesBefore.set(id, tab.pictures);
+        patchTab(id, { pictures: { ...NO_PICTURES, phase: 'fetching', from, lines } });
+        picturesNext(from);
+      } else {
+        // A private window fetches nothing.
+        patchTab(id, { pictures: { ...NO_PICTURES, phase: 'failed', from, problem: 'files' } });
       }
     },
     'languages:download': ({ from }) => fetchLanguage(from),
@@ -1061,6 +1239,18 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       const pair = changeable(from);
       if (pair && pair.always !== always) {
         patchPair(from, { always });
+      }
+    },
+    'readers:download': ({ from }) => fetchReader(from),
+    'readers:cancel': ({ from }) => {
+      if (changeableReader(from)?.files.kind === 'downloading') {
+        dropReader(from);
+      }
+    },
+    'readers:remove': ({ from }) => {
+      const files = changeableReader(from)?.files;
+      if (files && files.kind !== 'absent') {
+        dropReader(from);
       }
     },
 

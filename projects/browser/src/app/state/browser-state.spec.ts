@@ -57,6 +57,7 @@ const WINDOW_WITH_EVERYTHING: MockOptions = {
       pairs: MOCK_LANGUAGES.pairs.map((pair, index) =>
         index === 0 ? { ...pair, files: { kind: 'ready' }, always: true } : pair,
       ),
+      readers: MOCK_LANGUAGES.readers,
       canChange: true,
     },
   },
@@ -157,7 +158,7 @@ describe('BrowserState', () => {
       expect(state.activeTab()).toBeUndefined();
       expect(state.prompts()).toEqual([]);
       expect(state.ai()).toEqual(mockAi({ kind: 'absent' }, null));
-      expect(state.languages()).toEqual({ pairs: [], canChange: false });
+      expect(state.languages()).toEqual({ pairs: [], readers: [], canChange: false });
     });
 
     it('shows the snapshot once it has loaded: every slice, as the main process sent it', async () => {

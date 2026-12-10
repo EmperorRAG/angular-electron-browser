@@ -125,10 +125,19 @@ test.describe('the Licences page', () => {
       ['E4B Heretic', 'Apache-2.0'],
       ['Gemma 4 E2B', 'Apache-2.0'],
     ]);
-    // The translation engine first, the language files last: they are not in the package.
+    // The translation engine first. What is not in the package comes last: the language files, then the
+    // picture readers, and nothing of the package after them.
     const translation = await partsOf(ui, 'Translation');
     expect(translation[0]).toEqual(['Bergamot', 'v0.6.0, MPL-2.0']);
-    expect(translation.at(-1)).toEqual(['Language files', 'MPL-2.0']);
+    const names = translation.map(([name]) => name);
+    const files = names.indexOf('Language files');
+    expect(translation[files]).toEqual(['Language files', 'MPL-2.0']);
+    const readers = names.slice(files + 1);
+    expect(readers).toContain('Picture reader for Japanese');
+    expect(readers.filter((name) => !name?.startsWith('Picture reader for '))).toEqual([]);
+    expect(names.slice(0, files).filter((name) => name?.startsWith('Picture reader for '))).toEqual(
+      [],
+    );
   });
 
   test('says of the copy that somebody changed what was changed and by whom, before its licence', async ({

@@ -29,7 +29,15 @@ import { permissionOrigin } from '../permissions/origin';
 import { createStore } from '../store';
 import { detect } from './detect';
 import { type JobCounts, type JobEnd, PAGE_RETRY_MS, PAGE_TRIES, runTabJob } from './tab-job';
-import type { PageDoor, PackState, Probe, TabFacts, Translation, TranslationDeps } from './types';
+import type {
+  EngineSites,
+  PageDoor,
+  PackState,
+  Probe,
+  TabFacts,
+  Translation,
+  TranslationDeps,
+} from './types';
 
 /** The language every page is translated into, in this version. */
 export const TARGET = 'en';
@@ -104,8 +112,15 @@ async function settled<T>(work: () => Promise<T>): Promise<T | null> {
 export function createTranslation(deps: TranslationDeps): Translation {
   const tabs = new Map<string, Tab>();
   const listeners = new Set<(tabId: string) => void>();
-  /** Engine failures by site, in this run of Oriel. */
+  /** Engine failures by site, in this run of Oriel: the pictures service counts in it too (`sites`). */
   const failures = new Map<string, number>();
+  const sites: EngineSites = {
+    blocked: (url) => (failures.get(siteOf(url)) ?? 0) >= 2,
+    stopped: (url) => {
+      const site = siteOf(url);
+      failures.set(site, (failures.get(site) ?? 0) + 1);
+    },
+  };
   /**
    * For each tab, the newest first, the tokens that went with the script and that no document answered to: a
    * document may have taken one late. Each was never sent in anything but a probe, so it may be asked for with
@@ -240,10 +255,8 @@ export function createTranslation(deps: TranslationDeps): Translation {
       stopRun(tab);
       let problem: TabTranslation['problem'] = ended.problem;
       if (ended.problem === 'engine') {
-        const site = siteOf(tab.facts.url);
-        const count = (failures.get(site) ?? 0) + 1;
-        failures.set(site, count);
-        if (count >= 2) {
+        sites.stopped(tab.facts.url);
+        if (sites.blocked(tab.facts.url)) {
           problem = 'site';
         }
       }
@@ -287,7 +300,7 @@ export function createTranslation(deps: TranslationDeps): Translation {
   };
 
   /** Whether the engine has stopped twice for the tab's site in this run of Oriel. */
-  const siteBlocked = (tab: Tab): boolean => (failures.get(siteOf(tab.facts.url)) ?? 0) >= 2;
+  const siteBlocked = (tab: Tab): boolean => sites.blocked(tab.facts.url);
 
   /** What the tab does about a language whose files are not ready. */
   const fetchFor = (tab: Tab, from: string): void => {
@@ -572,6 +585,25 @@ export function createTranslation(deps: TranslationDeps): Translation {
       restorePage(tab, token);
     },
 
+    pageOf(tabId) {
+      const tab = tabs.get(tabId);
+      const token = tab?.token ?? null;
+      if (closed || !tab || token === null) {
+        return null;
+      }
+      return {
+        facts: tab.facts,
+        door: tab.door,
+        token,
+        // In the tab's turn, and only while the tab is still in the document that holds `token`.
+        call: <T>(signal: AbortSignal, work: () => Promise<T>): Promise<T | null> =>
+          pageCall<T | null>(tab, signal, () =>
+            current(tab) && tab.token === token ? work() : Promise.resolve(null),
+          ),
+      };
+    },
+
+    sites,
     languages,
     writable: deps.packs.writable,
 

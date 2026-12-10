@@ -7,6 +7,7 @@ export * from './internal-pages';
 export * from './kinds';
 export * from './licences';
 export * from './navigation';
+export * from './pictures';
 export * from './quoting';
 export * from './settings';
 export * from './state';

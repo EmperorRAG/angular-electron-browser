@@ -1,7 +1,8 @@
 // States of the Settings page (oriel://settings) for tools/a11y-browser.mjs: the page as it opens, its form with
 // problems showing, its lists open, its site permissions empty and after an answer is forgotten, and its
 // on-device AI section: the one model in each of its states, several models to choose from, and files of the
-// person's own; and its Translation section: the languages in each of their states, and a private window.
+// person's own; and its Translation section: the languages in each of their states, Japanese's picture reader
+// (its list "Text in pictures") in each of its states, and a private window.
 // How to add a state: tools/README.md.
 //
 // Settings is one of Oriel's own pages, with its own <main> and <h1>, so no state here skips a rule.
@@ -124,18 +125,32 @@ const language = (from, files, always = false) => ({
   always,
 });
 
+/** Japanese's picture reader (160.5 MB), where it stands. */
+const reader = (files) => ({ from: 'ja', sizeBytes: 160_458_632, files });
+
+/** The list of picture readers in the Translation section. */
+const PICTURES = `${TRANSLATION} >> role=list[name="Text in pictures"]`;
+
 /**
  * Opens Settings at its Translation section (oriel://settings/translation) with German's and Japanese's files
- * where they are given, and the settings changed as given. `isPrivate`: the window is a private one. The address
- * brings the section into view, in the smallest window too.
+ * where they are given, Japanese's picture reader where it is given (nothing of it on the computer, unless said),
+ * and the settings changed as given. `isPrivate`: the window is a private one. The address brings the section into
+ * view, in the smallest window too.
  */
 async function openTranslation(
   page,
   mock,
-  { de, ja, canChange = true, isPrivate = false, settings = {} },
+  {
+    de,
+    ja,
+    pictures = reader({ kind: 'absent' }),
+    canChange = true,
+    isPrivate = false,
+    settings = {},
+  },
 ) {
   await mock.set('window', { ...(await mock.slice('window')), private: isPrivate });
-  await mock.set('languages', { pairs: [de, ja], canChange });
+  await mock.set('languages', { pairs: [de, ja], readers: [pictures], canChange });
   await mock.set('settings', { ...(await mock.slice('settings')), ...settings });
   await mock.invoke('tab:new', { url: 'oriel://settings/translation' });
   await page.waitForSelector(`${PAGE} h1`);
@@ -589,11 +604,13 @@ export const STATES = [
     },
     proof: 'role=alertdialog[name="Remove German?"]',
   },
+  // The languages' note stands once above both lists, and describes the picture readers' list too.
   translation(
     'in a private window',
     {
       de: language('de', { kind: 'ready' }, true),
       ja: language('ja', { kind: 'failed', reason: 'network' }),
+      pictures: reader({ kind: 'ready' }),
       canChange: false,
       isPrivate: true,
     },
@@ -605,10 +622,61 @@ export const STATES = [
     {
       de: language('de', { kind: 'absent' }),
       ja: language('ja', { kind: 'absent' }, true),
+      pictures: reader({ kind: 'failed', reason: 'disk' }),
       canChange: false,
     },
     `${TRANSLATION} >> text="Languages cannot be changed now. Oriel cannot save files on this computer."`,
   ),
+  translation(
+    'the picture reader not downloaded, the language on the computer',
+    {
+      de: language('de', { kind: 'absent' }),
+      ja: language('ja', { kind: 'ready' }),
+    },
+    `${PICTURES} >> role=button[name="Download the picture reader for Japanese"]`,
+  ),
+  translation(
+    'the picture reader downloading',
+    {
+      de: language('de', { kind: 'absent' }),
+      ja: language('ja', { kind: 'downloading', receivedBytes: 23_000_000 }),
+      pictures: reader({ kind: 'downloading', receivedBytes: 64_183_453 }),
+    },
+    `${PICTURES} >> role=button[name="Cancel download of the picture reader for Japanese"]`,
+  ),
+  translation(
+    'the picture reader on the computer',
+    {
+      de: language('de', { kind: 'absent' }),
+      ja: language('ja', { kind: 'ready' }, true),
+      pictures: reader({ kind: 'ready' }),
+    },
+    `${PICTURES} >> role=button[name="Remove the picture reader for Japanese"]`,
+  ),
+  translation(
+    'the picture reader’s download failed',
+    {
+      de: language('de', { kind: 'absent' }),
+      ja: language('ja', { kind: 'ready' }),
+      pictures: reader({ kind: 'failed', reason: 'network' }),
+    },
+    `${PICTURES} >> text="The connection was lost."`,
+  ),
+  {
+    name: 'translation, asking before the picture reader is removed',
+    steps: async (page, mock) => {
+      await openTranslation(page, mock, {
+        de: language('de', { kind: 'absent' }),
+        ja: language('ja', { kind: 'ready' }),
+        pictures: reader({ kind: 'ready' }),
+      });
+      await page
+        .locator(PICTURES)
+        .getByRole('button', { name: 'Remove the picture reader for Japanese' })
+        .click();
+    },
+    proof: 'role=alertdialog[name="Remove the picture reader for Japanese?"]',
+  },
   translation(
     'both switches on',
     {
@@ -618,12 +686,14 @@ export const STATES = [
     },
     `${TRANSLATION} >> role=switch[name="Check translations with the model on this computer"][checked]`,
   ),
-  // The longest lines and every kind of row at once, in the smallest window Oriel allows.
+  // The longest lines and every kind of row at once, in the smallest window Oriel allows: the picture reader's
+  // row with the longest reason.
   translation(
     'every kind of row, in the smallest window',
     {
       de: language('de', { kind: 'failed', reason: 'mismatch' }, true),
       ja: language('ja', { kind: 'downloading', receivedBytes: 23_000_000 }),
+      pictures: reader({ kind: 'failed', reason: 'mismatch' }),
       settings: { translationCheck: true },
       viewport: { width: 480, height: 360 },
     },

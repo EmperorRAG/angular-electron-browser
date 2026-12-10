@@ -24,10 +24,18 @@
 .translate__line,
 .translate__progress,
 .translate__always,
-.translate__actions {
+.translate__actions,
+.translate__pictures {
   width: 320px;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+// The part for the pictures, under the part for the page's text.
+.translate__pictures {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-block-start: 1px solid var(--mat-sys-outline-variant); // decorative divider
 }
 
 .translate__line {
@@ -52,6 +60,14 @@
   justify-content: flex-end;
   gap: 8px;
   padding: 8px;
+}
+
+// A label longer than the popup is wide ("Download the picture reader for Japanese (160.5 MB) and translate
+// pictures") goes on to a second line, and the button grows with it: Material's buttons are one line high.
+.translate__button {
+  height: auto;
+  min-height: 40px;
+  padding-block: 8px;
 }
 
 // The last line of a popup without controls keeps clear of its rounded corner.

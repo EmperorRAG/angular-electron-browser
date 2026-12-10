@@ -11,7 +11,7 @@ import {
   type MenuItemConstructorOptions,
   type WebContents,
 } from 'electron';
-import type { Settings, TranslationPhase } from '@oriel/contract';
+import type { Settings, TabPictures, TranslationPhase } from '@oriel/contract';
 import type { Store } from '../store';
 import { type PageMenuAction, pageMenuItems } from './page-menu-items';
 
@@ -27,9 +27,11 @@ export interface PageMenuDeps {
   readonly webPage: boolean;
   /** How far the tab's translation has got. */
   readonly translation: TranslationPhase;
+  /** How far the translation of the text in the tab's pictures has got, and the lines it shows. */
+  readonly pictures: Pick<TabPictures, 'phase' | 'lines'>;
   /**
    * Runs a command of the table as the application menu's row does: "Translate page…" has the window UI open its
-   * popup, "Show original" puts the page's own text back.
+   * popup, "Show original" puts the page's own text back and takes the text over its pictures away.
    */
   readonly runCommand: (id: 'page.translate' | 'page.showOriginal') => void;
   /** Opens an address in a new tab next to the page's own. */
@@ -80,6 +82,7 @@ export function showPageMenu(
     private: deps.private,
     webPage: deps.webPage,
     translation: deps.translation,
+    pictures: deps.pictures,
     linkURL: params.linkURL,
     mediaType: params.mediaType,
     srcURL: params.srcURL,

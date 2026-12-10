@@ -6,9 +6,10 @@
 //   node tools/package.mjs --models <folder>   with language models that come with the app, ready without a
 //                                              download (see "Models" below)
 //
-//   1. Stages dist/app/: the five Electron bundles, the window UI, the translation engine's view (dist/engines/:
-//      its page, Oriel's script for it and Mozilla's two files of Bergamot, held to the pins of BERGAMOT in
-//      tools/licences.mjs) and a generated package.json. main.js and the two preloads require only `electron`;
+//   1. Stages dist/app/: the five Electron bundles, the window UI, the translation engine's view and the picture
+//      reader's (dist/engines/: each view's page and Oriel's script for it, Mozilla's two files of Bergamot, held
+//      to the pins of BERGAMOT in tools/licences.mjs, and ONNX Runtime's two, held to the pins of ORT in
+//      tools/ort-files.mjs) and a generated package.json. main.js and the two preloads require only `electron`;
 //      page-script.js is a text that main reads and runs in a page. The AI host loads one library,
 //      `node-llama-cpp` (llama.cpp), so the packages that library needs to run are staged under node_modules,
 //      as package-lock.json names them, with the native files of this system only. Each must be a folder of its
@@ -20,15 +21,16 @@
 //      Beside it goes the pin of Chromium's credits (licences/credits.json): the size and the SHA-256 of the
 //      build's copy of them.
 //   2. Stops if a staged file contains zone.js or the mock bridge, is a source map, or is native code that is
-//      not the engine's, if one of Oriel's own files links a source map, if a bundle or a file of the
-//      translation engine's view is missing or the view has one more, and if Mozilla's two files are not the
-//      ones BERGAMOT pins.
+//      not the engine's, if one of Oriel's own files links a source map, if a bundle or a file of the two
+//      views is missing or their folder has one more, and if Mozilla's two files or ONNX Runtime's two are not
+//      the ones BERGAMOT and ORT pin. ONNX Runtime's script names a source map on its last line, which is not
+//      shipped: it is a vendor's file, held to its pin, not one of Oriel's own.
 //   3. Packages dist/app/ as an asar archive with @electron/packager, from the Electron zip that
 //      `npx install-electron` cached. The engine's native files are kept beside the archive
 //      (app.asar.unpacked): nothing native can be loaded from inside one. Checks that the archive holds the
 //      staged files and nothing else, that only those native files lie outside it, and that nothing native
-//      lies inside it. The translation engine's files all stay inside it: its binary is WebAssembly, which main
-//      reads and the view's sandbox runs, not native code. Chromium's credits go beside the archive, in
+//      lies inside it. The views' files all stay inside it: the two binaries are WebAssembly, which main reads
+//      and each view's sandbox runs, not native code. Chromium's credits go beside the archive, in
 //      <resources>/licences: a tab loads no file from inside one.
 //   4. Flips the Electron fuses (https://www.electronjs.org/docs/latest/tutorial/fuses), signs ad hoc on macOS,
 //      reads the fuses and the signature back, and checks that the native files are still the listed ones and
@@ -36,9 +38,12 @@
 //   5. Starts the packaged app with ORIEL_SMOKE=1 on a throwaway profile, waits for the UI's first render and
 //      for the AI host to load the engine's native files, hears what the app made of the models it was
 //      given, how many parts its list of licences holds, and that a tab loaded Chromium's credits from beside
-//      the archive. Last it hears that the translation engine started from the archive (its binary held to
-//      its pin, its view's preload, page and scripts), and how large the page script was that main read there.
-//      The app gives up after 120 seconds, and this script ends it after 150.
+//      the archive. Then it hears that the translation engine started from the archive (its binary held to
+//      its pin, its view's preload, page and scripts), and how large the page script was that main read there;
+//      last, that the picture reader started from there too (ONNX Runtime's binary held to its pin, the
+//      reader's view, page and both scripts, and ONNX Runtime's self-test). A start that failed says at which
+//      step and how long each step took until then. The app gives up after 180 seconds, and this script ends
+//      it after 210.
 //
 // Models. `--models <folder>` names a folder with the .gguf files and a `models.json` that lists them: for each,
 // `id`, `name`, `publisher`, `licence`, `file`, `minMemoryBytes`, `format` (how its conversations are written:
@@ -75,6 +80,7 @@ import { packager } from '@electron/packager';
 import { ICO_PNG_SIZE, isPng, PNG_SIZE, readIco } from './app-icon.mjs';
 import { ENGINE, ENGINE_BUILD, ENGINE_BUILDS, enginePackages } from './engine-packages.mjs';
 import { BERGAMOT, creditsPin, finishList, licenceText, NOTICES, pinText } from './licences.mjs';
+import { isPinned, ORT } from './ort-files.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -93,16 +99,30 @@ const BUNDLES = ['main.js', 'preload.js', 'ai-host.js', 'engine-preload.js', 'pa
 /** The page script, as it lies in the archive: the smoke start says how large main found it. */
 const PAGE_SCRIPT = 'electron/page-script.js';
 /**
- * The translation engine's view, which the app serves at oriel://engines/ from ENGINES_ROOT
- * (electron/main/paths.ts), beside the UI build: exactly these four files, inside the archive, where Electron's
- * check covers them. The page and Oriel's script for it, then Mozilla's script and binary. Mozilla's two are not
- * Oriel's bundles: they ship as they lie in vendor/bergamot/, and the pins of BERGAMOT, which the build's list
- * of licences was written by, hold them to that byte for byte. The binary is never served: main reads it
- * (ENGINE_BINARY_PATH) and sends its bytes to the view.
+ * The translation engine's view and the picture reader's, which the app serves at oriel://engines/ and
+ * oriel://reader/ from ENGINES_ROOT (electron/main/paths.ts), beside the UI build: exactly these eight files,
+ * inside the archive, where Electron's check covers them. The engine's page and Oriel's script for it, then
+ * Mozilla's script and binary; the reader's page and Oriel's script for it, then ONNX Runtime's script and
+ * binary. Mozilla's two and ONNX Runtime's two are not Oriel's bundles: they ship as they lie in
+ * vendor/bergamot/ and in the package onnxruntime-web, and the pins of BERGAMOT and ORT hold them to that byte
+ * for byte. Neither binary is served: main reads each (ENGINE_BINARY_PATH, READER_BINARY_PATH) and sends its
+ * bytes to its view.
  */
 const ENGINES_BUILD = 'dist/engines';
 const ENGINES_STAGED = 'engines';
-const ENGINE_VIEW_FILES = ['engine.html', 'engine.js', ...BERGAMOT.files.map((pin) => pin.file)];
+const ENGINE_VIEW_FILES = [
+  'engine.html',
+  'engine.js',
+  ...BERGAMOT.files.map((pin) => pin.file),
+  'reader.html',
+  'reader.js',
+  ...ORT.files.map((pin) => pin.as),
+];
+/**
+ * The views' files that are a vendor's, as staged: they ship untouched, held to their pins, and the rules for
+ * Oriel's own bundles do not read them. ONNX Runtime's script ends by naming a source map that is not shipped.
+ */
+const VENDOR_FILES = new Set(ORT.files.map((pin) => `${ENGINES_STAGED}/${pin.as}`));
 const STAGE = 'dist/app';
 const OUT = 'release';
 
@@ -278,8 +298,8 @@ const SMOKE_MODEL_OK = /^oriel:smoke:model-ok (\S+)$/;
  * `oriel:smoke:icon window 512x512`. A packaged Oriel says so on Linux alone.
  */
 const SMOKE_ICON = /^oriel:smoke:icon (window|dock) (\d+)x(\d+)$/;
-/** The app gives up by itself after 120 seconds (electron/main/main.ts). This catches one that hangs. */
-const SMOKE_GUARD_MS = 150_000;
+/** The app gives up by itself after 180 seconds (electron/main/main.ts). This catches one that hangs. */
+const SMOKE_GUARD_MS = 210_000;
 /** How many parts the list of licences inside the archive holds, as the app read it. */
 const SMOKE_LICENCES = /^oriel:smoke:licences (\d+)$/;
 /** The app found Chromium's credits beside the archive to be the pinned document, and a tab loaded them. */
@@ -288,10 +308,12 @@ const SMOKE_CREDITS_OK = 'oriel:smoke:credits-ok';
  * The real translation engine started from the archive: main read its binary there and found it the pinned one,
  * a view opened with the engine's preload and loaded its page and both scripts from there, took `start` with the
  * binary and said `ready` (electron/main/translation/translation-smoke.ts). Otherwise the step that failed, in
- * Oriel's own words: `oriel:smoke:translation-failed refused`.
+ * Oriel's own words, and how long each step that ended took, in whole milliseconds:
+ * `oriel:smoke:translation-failed timeout binary 12 view 640`.
  */
 const SMOKE_TRANSLATION_OK = 'oriel:smoke:translation-ok';
-const SMOKE_TRANSLATION_FAILED = /^oriel:smoke:translation-failed ([a-z]+)$/;
+const SMOKE_TRANSLATION_FAILED =
+  /^oriel:smoke:translation-failed ([a-z]+)((?: (?:binary|view|ready) \d{1,9})*)$/;
 /**
  * The page script's text as main read it from the archive, by its size in bytes, which must be the staged file's:
  * `oriel:smoke:page-script 23900`.
@@ -305,6 +327,19 @@ const SMOKE_PAGE_SCRIPT_FAILED = 'oriel:smoke:page-script-failed';
  */
 const SMOKE_TRANSLATION_TIMES =
   /^oriel:smoke:translation-times binary (\d{1,9}) view (\d{1,9}) ready (\d{1,9})$/;
+/**
+ * The picture reader started from the archive, after the translation engine's view had ended: main read ONNX
+ * Runtime's binary there and found it the pinned one, a view in the reader's own session loaded its page, its
+ * script and ONNX Runtime's from there, took `start` with the binary, ran ONNX Runtime's self-test model and said
+ * `ready`. Otherwise the step that failed and the times, in the translation engine's words:
+ * `oriel:smoke:reader-failed refused binary 20 view 55 ready 90`. On stderr, its times as the engine's are
+ * (`oriel:smoke:reader-times`), which the summary names.
+ */
+const SMOKE_READER_OK = 'oriel:smoke:reader-ok';
+const SMOKE_READER_FAILED =
+  /^oriel:smoke:reader-failed ([a-z]+)((?: (?:binary|view|ready) \d{1,9})*)$/;
+const SMOKE_READER_TIMES =
+  /^oriel:smoke:reader-times binary (\d{1,9}) view (\d{1,9}) ready (\d{1,9})$/;
 /** What the app says of its smoke start on stderr: a failure prints these lines after stdout's. */
 const SMOKE_NOTE = /^oriel:smoke:/;
 /** The most of each stream that a failure prints: its end. */
@@ -375,8 +410,8 @@ function checkBuild() {
   if (missing.length) {
     fail(`${missing.join(', ')} not found. Run \`npm run build\` first.`);
   }
-  // The engine's folder must hold its four files and nothing else. A source map there is a development build's,
-  // whose engine.js names it; anything else is a file nobody can say what it is.
+  // The views' folder must hold their eight files and nothing else. A source map there is a development build's,
+  // whose engine.js or reader.js names it; anything else is a file nobody can say what it is.
   const strangers = fs
     .readdirSync(ENGINES_BUILD, { withFileTypes: true })
     .filter(
@@ -385,7 +420,7 @@ function checkBuild() {
     .map((entry) => entry.name);
   if (strangers.length) {
     fail(
-      `${ENGINES_BUILD} holds ${strangers.join(', ')}, which is not the engine's (${ENGINE_VIEW_FILES.join(', ')}). ` +
+      `${ENGINES_BUILD} holds ${strangers.join(', ')}, which is not the views' (${ENGINE_VIEW_FILES.join(', ')}). ` +
         `Delete ${ENGINES_BUILD} and run \`npm run build\`.`,
     );
   }
@@ -663,9 +698,10 @@ function listNativeFiles() {
 
 /**
  * Builds dist/app/ in the shape electron/main/paths.ts expects: electron/main.js finds the UI at ../browser, the
- * translation engine's view at ../engines, and the preloads, the AI host, the page script and the list of the
- * models that come with the app (`shipped`, when there are any) beside itself; the host finds its library in
- * node_modules. Returns the staged files, the engine's packages and whether the library was patched.
+ * translation engine's view and the picture reader's at ../engines, and the preloads, the AI host, the page
+ * script and the list of the models that come with the app (`shipped`, when there are any) beside itself; the
+ * host finds its library in node_modules. Returns the staged files, the engine's packages and whether the
+ * library was patched.
  */
 function stage(manifest, shipped) {
   // Tried again when the folder will not go: Finder may put a file of its own into a folder that is being emptied.
@@ -803,7 +839,7 @@ function checkStaged(staged) {
   for (const [file, bytes] of staged) {
     const text = bytes.toString('latin1');
     const lastLine = text.slice(text.trimEnd().lastIndexOf('\n') + 1);
-    const own = !file.startsWith('node_modules/');
+    const own = !file.startsWith('node_modules/') && !VENDOR_FILES.has(file);
     if (ZONE_JS.test(text)) {
       problems.push(`${file} contains zone.js: zoneless is enforced`);
     }
@@ -812,7 +848,8 @@ function checkStaged(staged) {
         `${file} contains the mock bridge (${MOCK_BRIDGE}), which stands in for Electron`,
       );
     }
-    // The library's files name maps that are not staged. Oriel's own must not name one at all.
+    // The library's files name maps that are not staged, and so does ONNX Runtime's script, which is held to its
+    // pin below. Oriel's own must not name one at all.
     if (file.endsWith('.map')) {
       problems.push(`${file} is a source map: run \`npm run build\` for a production build`);
     } else if (own && SOURCE_MAP_LINK.test(lastLine)) {
@@ -830,10 +867,10 @@ function checkStaged(staged) {
 }
 
 /**
- * What is wrong with the bundles and the translation engine's view as staged, in words. Every bundle must be
- * beside main.js, and the view's four files in their folder with nothing else. Mozilla's script and binary must
- * be as BERGAMOT pins them: the build's list of licences was written for those bytes, and the script is no
- * bundle of Oriel's that a build may change.
+ * What is wrong with the bundles and the two views as staged, in words. Every bundle must be beside main.js, and
+ * the views' eight files in their folder with nothing else. Mozilla's script and binary must be as BERGAMOT pins
+ * them, and ONNX Runtime's as ORT pins them: the build's list of licences was written for those bytes, and
+ * neither script is a bundle of Oriel's that a build may change.
  */
 function bundleProblems(staged) {
   const problems = [];
@@ -849,7 +886,7 @@ function bundleProblems(staged) {
   }
   for (const file of staged.keys()) {
     if (file.startsWith(engines) && !expected.includes(file)) {
-      problems.push(`${file} is staged with the engine's view and is not one of its files`);
+      problems.push(`${file} is staged with the views and is not one of their files`);
     }
   }
   for (const pin of BERGAMOT.files) {
@@ -857,6 +894,15 @@ function bundleProblems(staged) {
     if (bytes && (bytes.length !== pin.bytes || sha256(bytes) !== pin.sha256)) {
       problems.push(
         `${engines}${pin.file} is not ${BERGAMOT.folder}/${pin.file} as BERGAMOT (tools/licences.mjs) pins it`,
+      );
+    }
+  }
+  for (const pin of ORT.files) {
+    const bytes = staged.get(`${engines}${pin.as}`);
+    if (bytes && !isPinned(pin, bytes)) {
+      problems.push(
+        `${engines}${pin.as} is not ${ORT.package} ${ORT.version}'s ${pin.from} as ORT ` +
+          '(tools/ort-files.mjs) pins it',
       );
     }
   }
@@ -1242,8 +1288,9 @@ function checkSignature(app) {
  * the one this computer is offered and says `oriel:smoke:model-ok` for it, and quits. On Linux it also says with
  * `oriel:smoke:icon` that it read the picture it gives its windows. After all that it starts the translation
  * engine once from the archive (`oriel:smoke:translation-ok`) and reads the page script there
- * (`oriel:smoke:page-script <bytes>`, which must be `pageScriptBytes`, the staged file's size). On stderr it
- * says how long the engine's start took, and why its view did not open when it did not.
+ * (`oriel:smoke:page-script <bytes>`, which must be `pageScriptBytes`, the staged file's size), and then the
+ * picture reader (`oriel:smoke:reader-ok`). On stderr it says how long each start took, and why a view did not
+ * open when it did not.
  */
 function smokeStart(binary, shipped, licences, pageScriptBytes) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'oriel-package-'));
@@ -1280,17 +1327,22 @@ function smokeStart(binary, shipped, licences, pageScriptBytes) {
     ? (iconProblem(icon) ??
       modelsProblem(models, loaded, shipped) ??
       licencesProblem(Number(parts), licences, lines) ??
-      translationProblem(lines, pageScriptBytes))
+      translationProblem(lines, pageScriptBytes) ??
+      startProblem(lines, READER_START))
     : smokeFailure(run, seconds);
   if (!problem) {
     const model = models[2] ? `, the model ${models[2]} ${models[3]} and loaded by the host` : '';
     const windows = icon ? ", the windows' icon read from the archive" : '';
-    const times = stderr.map((line) => SMOKE_TRANSLATION_TIMES.exec(line)).find(Boolean);
-    const took = times ? ` (view ${times[2]} ms, ready ${times[3]} ms)` : '';
+    const took = (pattern) => {
+      const times = stderr.map((line) => pattern.exec(line)).find(Boolean);
+      return times ? ` (view ${times[2]} ms, ready ${times[3]} ms)` : '';
+    };
     return (
       `${SMOKE_OK}${windows}, the engine on ${engine}${model}, ${parts} licences and Chromium's ` +
-      `credits loaded in a tab from beside the archive, the translation engine started${took} and the ` +
-      `page script read (${pageScriptBytes} bytes) from inside it, after ${seconds} s`
+      `credits loaded in a tab from beside the archive, the translation engine started` +
+      `${took(SMOKE_TRANSLATION_TIMES)} and the page script read (${pageScriptBytes} bytes) from inside ` +
+      `it, the picture reader started${took(SMOKE_READER_TIMES)} with ONNX Runtime's self-test, after ` +
+      `${seconds} s`
     );
   }
   // What the app said on stdout, then what it said of its smoke start on stderr, then the rest of stderr.
@@ -1416,19 +1468,74 @@ const TRANSLATION_STEPS = {
 };
 
 /**
+ * What each step of the picture reader's start means when the app says it failed (the same steps as the
+ * engine's). Its limit is the reader protocol's for a start, READER_START_MS in electron/engines/reader-protocol.ts.
+ */
+const READER_STEPS = {
+  binary:
+    "main could not read ONNX Runtime's binary from the archive, or it is not the pinned one " +
+    '(electron/main/translation/pictures/reader-pin.ts)',
+  view:
+    `the reader's view did not open: its page did not load from ${ENGINES_STAGED}/ in the archive ` +
+    '(the error is on stderr: oriel:smoke:reader view <errno> <code>)',
+  slow: "the reader's view had not opened within 60 seconds",
+  start: "the reader view's port took no message",
+  refused:
+    'the reader view answered its start with something other than `ready`: ONNX Runtime did not start, ' +
+    'or its self-test model did not run',
+  gone: "the reader view's process ended before it answered",
+  timeout:
+    "the reader view did not answer within its protocol's limit for a start, 60 seconds: its preload, one " +
+    "of its scripts or ONNX Runtime's self-test did not finish",
+};
+
+/** The translation engine's start and the picture reader's, as `startProblem` reads them. */
+const TRANSLATION_START = {
+  what: 'the translation engine',
+  ok: SMOKE_TRANSLATION_OK,
+  failed: SMOKE_TRANSLATION_FAILED,
+  steps: TRANSLATION_STEPS,
+};
+const READER_START = {
+  what: 'the picture reader',
+  ok: SMOKE_READER_OK,
+  failed: SMOKE_READER_FAILED,
+  steps: READER_STEPS,
+};
+
+/** The times a failure's line gives, in words: `binary 12 ms, view 640 ms`. */
+function stepTimes(steps) {
+  const said = [...steps.matchAll(/ ([a-z]+) (\d+)/g)].map(([, name, ms]) => `${name} ${ms} ms`);
+  return said.length ? `the steps that ended took ${said.join(', ')}` : 'no step ended';
+}
+
+/**
+ * What is wrong with what the app said of one view's start, or nothing. It must have said that the view started;
+ * a failure's line names the step it stopped at and how long each step before took.
+ */
+function startProblem(lines, start) {
+  if (lines.includes(start.ok)) {
+    return null;
+  }
+  const failed = lines.map((line) => start.failed.exec(line)).find(Boolean);
+  if (!failed) {
+    return `the app said nothing of ${start.what} (no ${start.ok})`;
+  }
+  const [line, step, steps] = failed;
+  const meaning = Object.hasOwn(start.steps, step)
+    ? start.steps[step]
+    : 'a step this script does not know';
+  return `${start.what} did not start (${line}): ${meaning}; ${stepTimes(steps)}`;
+}
+
+/**
  * What is wrong with what the app said of translation, or nothing. The real translation engine must have
  * started from the archive, and main must have read the page script there whole: as many bytes as were staged.
  */
 function translationProblem(lines, pageScriptBytes) {
-  if (!lines.includes(SMOKE_TRANSLATION_OK)) {
-    const step = lines.map((line) => SMOKE_TRANSLATION_FAILED.exec(line)?.[1]).find(Boolean);
-    if (!step) {
-      return `the app said nothing of the translation engine (no ${SMOKE_TRANSLATION_OK})`;
-    }
-    const meaning = Object.hasOwn(TRANSLATION_STEPS, step)
-      ? TRANSLATION_STEPS[step]
-      : 'a step this script does not know';
-    return `the translation engine did not start: oriel:smoke:translation-failed ${step}, ${meaning}`;
+  const started = startProblem(lines, TRANSLATION_START);
+  if (started) {
+    return started;
   }
   const read = lines.map((line) => SMOKE_PAGE_SCRIPT.exec(line)?.[1]).find(Boolean);
   if (read === undefined) {
@@ -1508,7 +1615,8 @@ console.log(
   `Staged ${staged.size} files in ${STAGE}: ${own} of Oriel's own and ${staged.size - own} of the ` +
     `${packages.length} packages the engine needs` +
     `${patched ? ', one of them patched' : ''}, and the list of ${licences.parts} licences. ` +
-    "No zone.js, no mock bridge, no source maps of Oriel's, and Bergamot's two files as they are pinned.",
+    "No zone.js, no mock bridge, no source maps of Oriel's, and Bergamot's two files and ONNX " +
+    "Runtime's two as they are pinned.",
 );
 
 const target = layout(await pack(manifest, electronVersion));

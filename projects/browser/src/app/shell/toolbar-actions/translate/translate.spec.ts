@@ -4,7 +4,10 @@ import { TestBed } from '@angular/core/testing';
 import {
   type LanguagePair,
   type LanguagesState,
+  NO_PICTURES,
   NO_TRANSLATION,
+  type PictureReader,
+  type TabPictures,
   type TabTranslation,
 } from '@oriel/contract';
 import { mockBridge } from '../../../../testing/mock';
@@ -48,7 +51,7 @@ const JAPANESE: LanguagePair = {
 
 /** The languages slice, with German changed by `german`. */
 function languages(german: Partial<LanguagePair> = {}, canChange = true): LanguagesState {
-  return { pairs: [{ ...GERMAN, ...german }, JAPANESE], canChange };
+  return { pairs: [{ ...GERMAN, ...german }, JAPANESE], readers: [], canChange };
 }
 
 /** The tab's translation in `phase`, of a German page. */
@@ -638,6 +641,371 @@ describe('TranslateAction', () => {
       await settle(fixture);
       expect(dialog()).toBeNull();
       expect(actionNames(fixture)).not.toContain(NAME);
+    });
+  });
+
+  describe('the part for the text in pictures', () => {
+    /** The picture reader for Japanese, as the main process offers it, and on this computer. */
+    const READER: PictureReader = {
+      from: 'ja',
+      sizeBytes: 160_458_632,
+      files: { kind: 'ready' },
+    };
+
+    /** The languages slice with the picture reader: Japanese and its reader are here unless changed. */
+    function withReader(
+      reader: Partial<PictureReader> = {},
+      japanese: Partial<LanguagePair> = {},
+      canChange = true,
+    ): LanguagesState {
+      return {
+        pairs: [GERMAN, { ...JAPANESE, files: { kind: 'ready' }, ...japanese }],
+        readers: [{ ...READER, ...reader }],
+        canChange,
+      };
+    }
+
+    /** A web page whose pictures are `pictures` and whose text is `text`: by default nothing is offered. */
+    async function renderPictures(
+      pictures: Partial<TabPictures>,
+      langs: LanguagesState = withReader(),
+      text: Partial<TabTranslation> = { phase: 'none', from: null },
+    ): Promise<ComponentFixture<ToolbarActions>> {
+      const fixture = await renderPage(text, langs);
+      await patchTab(fixture, { pictures: { ...NO_PICTURES, ...pictures } });
+      said.length = 0;
+      return fixture;
+    }
+
+    /** Patches the tab's pictures, from nothing asked. */
+    const pictures = (patch: Partial<TabPictures>): TabPictures => ({ ...NO_PICTURES, ...patch });
+
+    /** Opens the popup as "Translate page…" does, which works also where the button is not there. */
+    async function openByCommand(fixture: ComponentFixture<ToolbarActions>): Promise<void> {
+      mockBridge().emit('command', { id: 'page.translate', from: 'ui' });
+      await settle(fixture);
+    }
+
+    describe('the toolbar button', () => {
+      for (const phase of ['fetching', 'working', 'done', 'failed'] as const) {
+        it(`is there while the pictures are ${phase}, where Oriel offers nothing for the text`, async () => {
+          const fixture = await renderPictures({
+            phase,
+            from: 'ja',
+            problem: phase === 'failed' ? 'reader' : null,
+          });
+          expect(actionNames(fixture)).toContain(NAME);
+        });
+      }
+
+      it('goes when the pictures are shown as they were', async () => {
+        const fixture = await renderPictures({ phase: 'done', from: 'ja', total: 1, done: 1 });
+        await patchTab(fixture, { pictures: NO_PICTURES });
+        expect(actionNames(fixture)).not.toContain(NAME);
+      });
+    });
+
+    it("comes under the page's own part, with a button of its own", async () => {
+      const fixture = await renderPictures({}, withReader(), { phase: 'offered' });
+      await openPopup(fixture);
+      expect(popupContent()).toEqual({
+        lines: ['This page is in German.'],
+        buttons: ['Translate', 'Translate pictures from Japanese'],
+        checkbox: 'Always translate German',
+        progress: null,
+      });
+      // What the popup is there for keeps focus: the page's own button, which comes first.
+      expect(document.activeElement).toBe(overlayButton('Translate'));
+    });
+
+    it("is there also where Oriel cannot tell the page's language", async () => {
+      const fixture = await renderPictures({});
+      await openByCommand(fixture);
+      expect(popupContent().buttons).toEqual([
+        'Translate from German',
+        'Translate from Japanese',
+        'Translate pictures from Japanese',
+      ]);
+    });
+
+    it("takes focus where the page's part has no button", async () => {
+      const fixture = await renderPictures({}, withReader(), { phase: 'failed', problem: 'page' });
+      await openPopup(fixture);
+      expect(popupContent()).toEqual({
+        lines: ['This page could not be translated.'],
+        buttons: ['Translate pictures from Japanese'],
+        checkbox: null,
+        progress: null,
+      });
+      expect(document.activeElement).toBe(overlayButton('Translate pictures from Japanese'));
+    });
+
+    it('offers to download what is missing first, and says its size', async () => {
+      const fixture = await renderPictures({}, withReader({ files: { kind: 'absent' } }));
+      await openByCommand(fixture);
+      expect(popupContent().buttons.at(-1)).toBe(
+        'Download the picture reader for Japanese (160.5 MB) and translate pictures',
+      );
+    });
+
+    it('says why it offers nothing where nothing may be fetched, and focuses the heading', async () => {
+      makePrivate();
+      const fixture = await renderPictures(
+        {},
+        withReader({ files: { kind: 'absent' } }, {}, false),
+        { phase: 'failed', problem: 'page' },
+      );
+      await openPopup(fixture);
+      expect(popupContent()).toEqual({
+        lines: [
+          'This page could not be translated.',
+          'Pictures in Japanese cannot be read here: the picture reader is not on this computer. A private window downloads nothing.',
+        ],
+        buttons: [],
+        checkbox: null,
+        progress: null,
+      });
+      expect(document.activeElement).toBe(dialog()?.querySelector('h2'));
+    });
+
+    it("offers nothing on a site where the text's engine stopped twice, and focuses the heading", async () => {
+      const fixture = await renderPictures({}, withReader(), { phase: 'failed', problem: 'site' });
+      await openPopup(fixture);
+      expect(popupContent()).toEqual({
+        lines: [
+          'Translation stopped twice on this site. It stays off here until Oriel is started again.',
+        ],
+        buttons: [],
+        checkbox: null,
+        progress: null,
+      });
+      expect(document.activeElement).toBe(dialog()?.querySelector('h2'));
+    });
+
+    it('shows how far the download has got, while it fetches', async () => {
+      const fixture = await renderPictures(
+        { phase: 'fetching', from: 'ja' },
+        withReader({ files: { kind: 'downloading', receivedBytes: 40_114_658 } }),
+      );
+      await openPopup(fixture);
+      expect(popupContent()).toEqual({
+        lines: [
+          'Oriel cannot tell which language this page is in.',
+          'Downloading the picture reader for Japanese…',
+        ],
+        buttons: ['Translate from German', 'Translate from Japanese', 'Cancel download'],
+        checkbox: null,
+        progress: 'Downloading the picture reader for Japanese',
+      });
+      const bar = dialog()?.querySelector('[role="progressbar"]');
+      expect(bar?.getAttribute('aria-valuenow')).toBe('25');
+      expect(bar?.getAttribute('aria-valuetext')).toBe('40.1 MB of 160.5 MB');
+    });
+
+    it('counts the pictures while it reads them, and offers "Show original" once', async () => {
+      const fixture = await renderPictures({ phase: 'working', from: 'ja', done: 3, total: 12 });
+      await openPopup(fixture);
+      expect(popupContent().lines.at(-1)).toBe('Reading picture 4 of 12…');
+      expect(popupContent().buttons.filter((name) => name === 'Show original')).toHaveLength(1);
+
+      await patchTab(fixture, { translation: translation({ phase: 'translated' }) });
+      expect(popupContent()).toEqual({
+        lines: ['Translated from German.', 'Reading picture 4 of 12…'],
+        buttons: ['Show original'],
+        checkbox: 'Always translate German',
+        progress: null,
+      });
+    });
+
+    it('says what a run read and translated, and what it could not read', async () => {
+      const fixture = await renderPictures({
+        phase: 'done',
+        from: 'ja',
+        done: 12,
+        total: 12,
+        lines: 30,
+        skipped: 2,
+        more: true,
+      });
+      await openPopup(fixture);
+      expect(popupContent().lines.slice(1)).toEqual([
+        '10 pictures read. 30 lines are translated on this page.',
+        '2 pictures could not be read.',
+        'This page has more pictures. Press again to read the next ones.',
+      ]);
+      expect(popupContent().buttons.slice(2)).toEqual([
+        'Translate pictures from Japanese',
+        'Show original',
+      ]);
+    });
+
+    it('says why reading stopped, and offers to try again', async () => {
+      const fixture = await renderPictures({ phase: 'failed', from: 'ja', problem: 'engine' });
+      await openPopup(fixture);
+      expect(popupContent().lines.at(-1)).toBe('Translating the pictures stopped.');
+      expect(popupContent().buttons.at(-1)).toBe('Try pictures again');
+    });
+
+    it('names what could not be downloaded: the language, or else the picture reader', async () => {
+      const failedFiles = { kind: 'failed', reason: 'network' } as const;
+      const fixture = await renderPictures(
+        { phase: 'failed', from: 'ja', problem: 'files' },
+        withReader({ files: { kind: 'absent' } }, { files: failedFiles }),
+      );
+      await openPopup(fixture);
+      expect(popupContent().lines.at(-1)).toBe('Japanese could not be downloaded.');
+      expect(popupContent().buttons.at(-1)).toBe('Try pictures again');
+
+      mockBridge().set('languages', withReader({ files: failedFiles }));
+      await settle(fixture);
+      expect(popupContent().lines.at(-1)).toBe(
+        'The picture reader for Japanese could not be downloaded.',
+      );
+    });
+
+    it('follows the pictures while it is open, and keeps focus inside', async () => {
+      const fixture = await renderPictures({}, withReader(), { phase: 'failed', problem: 'page' });
+      await openPopup(fixture);
+      expect(document.activeElement).toBe(overlayButton('Translate pictures from Japanese'));
+
+      await patchTab(fixture, { pictures: pictures({ phase: 'working', from: 'ja', total: 2 }) });
+      expect(document.activeElement).toBe(overlayButton('Show original'));
+
+      await patchTab(fixture, {
+        pictures: pictures({ phase: 'failed', from: 'ja', problem: 'site' }),
+      });
+      expect(popupContent().lines.at(-1)).toBe(
+        'Translating pictures stopped twice on this site. It stays off here until Oriel is started again.',
+      );
+      expect(document.activeElement).toBe(dialog()?.querySelector('h2'));
+    });
+
+    describe('what it asks the main process for', () => {
+      async function press(
+        state: Partial<TabPictures>,
+        name: string,
+        langs: LanguagesState = withReader(),
+      ): Promise<void> {
+        const fixture = await renderPictures(state, langs);
+        await openByCommand(fixture);
+        overlayButton(name).click();
+        await settle(fixture);
+      }
+
+      it('"Translate pictures from Japanese" reads the pictures in Japanese', async () => {
+        await press({}, 'Translate pictures from Japanese');
+        expect(callsTo('pictures:translate')).toEqual([{ id: TAB, from: 'ja' }]);
+      });
+
+      it('"Download the picture reader…" asks the same, and main fetches first', async () => {
+        await press(
+          {},
+          'Download the picture reader for Japanese (160.5 MB) and translate pictures',
+          withReader({ files: { kind: 'absent' } }),
+        );
+        expect(callsTo('pictures:translate')).toEqual([{ id: TAB, from: 'ja' }]);
+      });
+
+      it('"Try pictures again" reads them again', async () => {
+        await press({ phase: 'failed', from: 'ja', problem: 'reader' }, 'Try pictures again');
+        expect(callsTo('pictures:translate')).toEqual([{ id: TAB, from: 'ja' }]);
+      });
+
+      it('"Cancel download" stops the picture reader\'s download, once the language is here', async () => {
+        await press(
+          { phase: 'fetching', from: 'ja' },
+          'Cancel download',
+          withReader({ files: { kind: 'downloading', receivedBytes: 1 } }),
+        );
+        expect(callsTo('readers:cancel')).toEqual([{ from: 'ja' }]);
+        expect(callsTo('languages:cancel')).toEqual([]);
+      });
+
+      for (const reader of [
+        { kind: 'absent' },
+        { kind: 'ready' },
+        { kind: 'downloading', receivedBytes: 1 },
+      ] as const) {
+        it(`"Cancel download" stops the language's, which comes first, where the reader is ${reader.kind}`, async () => {
+          await press(
+            { phase: 'fetching', from: 'ja' },
+            'Cancel download',
+            withReader({ files: reader }, { files: { kind: 'downloading', receivedBytes: 1 } }),
+          );
+          expect(callsTo('readers:cancel')).toEqual([]);
+          expect(callsTo('languages:cancel')).toEqual([{ from: 'ja' }]);
+        });
+      }
+
+      it('"Show original" takes the text over the pictures away', async () => {
+        await press({ phase: 'done', from: 'ja', done: 1, total: 1, lines: 2 }, 'Show original');
+        expect(callsTo('translation:show-original')).toEqual([{ id: TAB }]);
+      });
+    });
+
+    describe('what a screen reader is told', () => {
+      it('says once that the pictures were translated, and nothing of the progress', async () => {
+        const fixture = await renderPictures({ phase: 'fetching', from: 'ja' });
+        for (const done of [0, 1, 2]) {
+          await patchTab(fixture, {
+            pictures: pictures({ phase: 'working', from: 'ja', done, total: 3 }),
+          });
+        }
+        expect(said).toEqual([]);
+        await patchTab(fixture, {
+          pictures: pictures({ phase: 'done', from: 'ja', done: 3, total: 3, lines: 5 }),
+        });
+        await patchTab(fixture, {
+          pictures: pictures({ phase: 'done', from: 'ja', done: 3, total: 3, lines: 6 }),
+        });
+        expect(said).toEqual(['Pictures translated from Japanese']);
+      });
+
+      it('says when no picture was read', async () => {
+        const fixture = await renderPictures({ phase: 'working', from: 'ja', total: 2 });
+        await patchTab(fixture, {
+          pictures: pictures({ phase: 'done', from: 'ja', done: 2, total: 2, skipped: 2 }),
+        });
+        expect(said).toEqual(['No pictures were read']);
+      });
+
+      it('says that reading the pictures stopped', async () => {
+        const fixture = await renderPictures({ phase: 'working', from: 'ja', total: 2 });
+        await patchTab(fixture, {
+          pictures: pictures({ phase: 'failed', from: 'ja', problem: 'reader' }),
+        });
+        expect(said).toEqual(['Reading pictures stopped']);
+      });
+
+      it('says the news of the text and of the pictures together, as one message', async () => {
+        const fixture = await renderPictures(
+          { phase: 'working', from: 'ja', total: 1 },
+          withReader(),
+          {
+            phase: 'working',
+          },
+        );
+        await patchTab(fixture, {
+          translation: translation({ phase: 'translated' }),
+          pictures: pictures({ phase: 'done', from: 'ja', done: 1, total: 1, lines: 1 }),
+        });
+        expect(said).toEqual(['Translated from German. Pictures translated from Japanese']);
+      });
+
+      it('says nothing when the person goes to another tab', async () => {
+        const fixture = await renderPictures({ phase: 'working', from: 'ja', total: 1 });
+        const other = await webTab({ phase: 'none', from: null });
+        mockBridge().patchTab(other, {
+          pictures: pictures({ phase: 'done', from: 'ja', done: 1, total: 1 }),
+        });
+        await settle(fixture);
+        said.length = 0;
+        for (const id of [other, TAB, other]) {
+          await mockBridge().invoke('tab:activate', { id });
+          await settle(fixture);
+        }
+        expect(said).toEqual([]);
+      });
     });
   });
 });

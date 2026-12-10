@@ -31,7 +31,7 @@
         class="translate__title"
         tabindex="-1"
         [id]="titleId"
-        [attr.cdkFocusInitial]="shows.buttons.length ? null : ''"
+        [attr.cdkFocusInitial]="shows.buttons.length || shows.pictures?.buttons?.length ? null : ''"
       >
         Translate this page
       </h2>
@@ -64,6 +64,7 @@
         <div class="translate__actions">
           @for (button of shows.buttons; track button.label) {
             <button
+              class="translate__button"
               type="button"
               [matButton]="button.look"
               [attr.cdkFocusInitial]="$first ? '' : null"
@@ -71,6 +72,41 @@
             >
               {{ button.label }}
             </button>
+          }
+        </div>
+      }
+      @if (shows.pictures; as pictures) {
+        <!--
+          The text in the page's pictures, under the page's own: each line and button names the pictures.
+          Its first button takes focus where the part above has none.
+        -->
+        <div class="translate__pictures">
+          @for (line of pictures.lines; track $index) {
+            <p class="translate__line">{{ line }}</p>
+          }
+          @if (pictures.progress; as progress) {
+            <mat-progress-bar
+              class="translate__progress"
+              mode="determinate"
+              [value]="progress.percent"
+              [attr.aria-label]="progress.label"
+              [attr.aria-valuetext]="progress.valueText"
+            />
+          }
+          @if (pictures.buttons.length) {
+            <div class="translate__actions">
+              @for (button of pictures.buttons; track button.label) {
+                <button
+                  class="translate__button"
+                  type="button"
+                  [matButton]="button.look"
+                  [attr.cdkFocusInitial]="$first && !shows.buttons.length ? '' : null"
+                  (click)="send(button)"
+                >
+                  {{ button.label }}
+                </button>
+              }
+            </div>
           }
         </div>
       }
