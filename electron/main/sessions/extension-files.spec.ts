@@ -231,6 +231,23 @@ describe('createExtensionProtocolHandler', () => {
     }
   });
 
+  it('serves from the set only names of one shape: a module at ext/, lower case, 60 characters at most', async () => {
+    const longest = `a${'b'.repeat(58)}.js`;
+    const tooLong = `a${'b'.repeat(59)}.js`;
+    const wrong = ['X.js', '_x.js', '-x.js', 'a.b.js', '.js', 'x.JS', 'x.mjs', 'x.json', tooLong];
+    const set: ServedFiles = {
+      background: longest,
+      files: new Map([longest, ...wrong].map((name) => [name, text(`set:${name}`)])),
+    };
+    const own = createExtensionProtocolHandler(root, () => set);
+    for (const name of wrong) {
+      expectRefusal(await ask(own, `oriel://ext-host/ext/${name}`), 404, name);
+    }
+    const response = await ask(own, `oriel://ext-host/ext/${longest}`);
+    expectFile(response, SCRIPT, WORKER_POLICY, longest);
+    expect(await response.text()).toBe(`set:${longest}`);
+  });
+
   it('answers 404 to an extension’s name while no set is served', async () => {
     const none = createExtensionProtocolHandler(root, () => null);
     expectRefusal(await ask(none, 'oriel://ext-host/ext/background.js'), 404, 'null');

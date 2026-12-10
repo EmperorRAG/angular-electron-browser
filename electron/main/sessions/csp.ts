@@ -1,6 +1,11 @@
 import { ORIEL_SCHEME } from '@oriel/contract';
-// The two modules name each other: the host's name is read here only when a policy is asked for.
-import { EXTENSION_HOST } from './extension-files';
+
+/**
+ * The extension host's name at `oriel://`, never `extension` (one letter from the page `oriel://extensions/`).
+ * Defined here, where its policy names its worker, and given on by `extension-files.ts`, which serves it: so
+ * neither module imports the other in a circle.
+ */
+export const EXTENSION_HOST = 'ext-host';
 
 /** `index.html` carries this text wherever the per-response nonce belongs (`ngCspNonce`, style tags). */
 export const NONCE_PLACEHOLDER = '__ORIEL_NONCE__';

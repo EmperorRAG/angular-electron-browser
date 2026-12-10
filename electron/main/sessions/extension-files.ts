@@ -15,12 +15,17 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ORIEL_SCHEME } from '@oriel/contract';
 import type { ServedFiles } from '../extensions/types';
-import { extensionContentSecurityPolicy, extensionWorkerContentSecurityPolicy } from './csp';
+import {
+  EXTENSION_HOST,
+  extensionContentSecurityPolicy,
+  extensionWorkerContentSecurityPolicy,
+} from './csp';
 import { refused, resolveServedFile } from './engine-files';
 
 export type { ServedFiles };
+// The host's name is spelt once, in `csp.ts`, whose policy names the worker by it.
+export { EXTENSION_HOST };
 
-export const EXTENSION_HOST = 'ext-host';
 export const EXTENSION_HOST_URL = `${ORIEL_SCHEME}://${EXTENSION_HOST}/host.html`;
 
 const HTML = 'text/html; charset=utf-8';

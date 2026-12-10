@@ -7,6 +7,7 @@
  * `'engine:port'` (`HOST_PORT_CHANNEL`); it keeps WebRTC off UDP, and it is not a view without network: what is
  * left open is said in `CLAUDE.md`, as for the engine view. Main never listens to its console.
  */
+import { isExtensionId } from '@oriel/contract';
 import type { ToHost } from '../../extension-host/ext-protocol';
 import { EXTENSION_HOST_URL } from '../sessions/extension-files';
 import { createExtensionSession } from '../sessions/sessions';
@@ -26,14 +27,20 @@ export function heldExtensionViews(): number {
 
 /** Opens the host view of extension `id`, which serves `files` (the bytes main checked) at `oriel://ext-host/ext/`. */
 export async function openExtensionHost(id: string, files: ServedFiles): Promise<HostLink> {
-  // The set is in place before the page loads, and taken away when this host is over, unless a newer host of
-  // the same extension has put its own in place since.
+  // An id that is not an extension's touches nothing: no set is put in place for it and no view is made.
+  if (!isExtensionId(id)) {
+    throw new Error('Not an extension id.');
+  }
+  // This host's own entry, a new object whatever `files` is: the set is in place before the page loads, and taken
+  // away when this host is over, unless a newer host of the same extension has put its own in place since, even
+  // one given the very same `files`.
+  const mine: ServedFiles = { background: files.background, files: files.files };
   const letGo = (): void => {
-    if (served.get(id) === files) {
+    if (served.get(id) === mine) {
       served.delete(id);
     }
   };
-  served.set(id, files);
+  served.set(id, mine);
   let link: HostLink;
   try {
     link = await openHiddenView<ToHost>({

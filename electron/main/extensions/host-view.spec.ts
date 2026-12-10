@@ -107,6 +107,9 @@ const lastOptions = (): { webPreferences: Record<string, unknown> } => {
   return options as { webPreferences: Record<string, unknown> };
 };
 
+/** The files the session of the host opened last serves now: the very map that host was given. */
+const filesNow = (): ReadonlyMap<string, Uint8Array> | undefined => servedNow()?.files;
+
 /** What the session of the host opened last serves now. */
 const servedNow = (): ServedFiles | null => {
   const asked = sessions.extensions.at(-1);
@@ -227,7 +230,7 @@ describe('openExtensionHost', () => {
       const before = heldExtensionViews();
       const set = files();
       const link = await openExtensionHost('alpha', set);
-      expect(servedNow()).toBe(set);
+      expect(filesNow()).toBe(set.files);
       fire(lastContents());
       await link.gone;
       await settle();
@@ -242,8 +245,8 @@ describe('openExtensionHost', () => {
     const opening = openExtensionHost('alpha', set);
     load.done();
     const link = await opening;
-    expect(load.seen()).toBe(set);
-    expect(servedNow()).toBe(set);
+    expect(load.seen()?.files).toBe(set.files);
+    expect(filesNow()).toBe(set.files);
     link.end();
     expect(servedNow()).toBeNull();
   });
@@ -253,11 +256,24 @@ describe('openExtensionHost', () => {
     const newer = files();
     const first = await openExtensionHost('alpha', older);
     const second = await openExtensionHost('alpha', newer);
-    expect(servedNow()).toBe(newer);
+    expect(filesNow()).toBe(newer.files);
     first.end();
     await first.gone;
     await settle();
-    expect(servedNow()).toBe(newer);
+    expect(filesNow()).toBe(newer.files);
+    second.end();
+    expect(servedNow()).toBeNull();
+  });
+
+  it("leaves a newer host's set alone when the older one ends, though both were given the same files", async () => {
+    const same = files();
+    const first = await openExtensionHost('alpha', same);
+    const second = await openExtensionHost('alpha', same);
+    first.end();
+    await first.gone;
+    await settle();
+    expect(filesNow()).toBe(same.files);
+    expect(servedNow()?.background).toBe('background.js');
     second.end();
     expect(servedNow()).toBeNull();
   });
@@ -271,7 +287,7 @@ describe('openExtensionHost', () => {
     };
     const set = files();
     await expect(openExtensionHost('alpha', set)).rejects.toThrow('no page');
-    expect(seen).toBe(set);
+    expect((seen as ServedFiles | null)?.files).toBe(set.files);
     expect(heldExtensionViews()).toBe(before);
     expect(lastContents().close).toHaveBeenCalled();
     expect(servedNow()).toBeNull();
@@ -280,9 +296,12 @@ describe('openExtensionHost', () => {
   it('rejects an id that is not an extension’s, and holds nothing for it', async () => {
     const before = heldExtensionViews();
     const views = electron.views.length;
+    const asked = sessions.extensions.length;
     await expect(openExtensionHost('../alpha', files())).rejects.toThrow();
     expect(heldExtensionViews()).toBe(before);
     expect(electron.views.length).toBe(views);
+    // Refused before anything: no session was asked for, so nothing could serve a set under that id.
+    expect(sessions.extensions.length).toBe(asked);
   });
 
   it('passes what main posts to its port, and what the port hears, with the number of ports, which it closes', async () => {
