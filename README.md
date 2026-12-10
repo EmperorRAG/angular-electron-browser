@@ -203,7 +203,10 @@ token, which never crosses the socket, and the bridge reads neither document if 
 users of the computer, web pages, and programs that can only connect. It does not stop a program that runs as you: it
 can read the profile's files, as it can read any browser's cookies. And inside a site you allowed for the Claude
 extension, a page's own text can steer an agent: the tools mark what they return from a page as the page's, but a model
-may still act on it.
+may still act on it. And on such a site, `javascript_tool` runs the agent's script in the page as the site's own script
+runs: it reads what that script can, the site's cookies (all but those marked `HttpOnly`) and its storage included, and
+can fetch the site's other pages with your sign-in. Oriel never hands an extension cookies, storage or headers by any
+other way, and never runs its script on a site you did not allow.
 
 ## Merging
 
