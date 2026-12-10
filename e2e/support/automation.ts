@@ -394,6 +394,9 @@ export interface AgentClient {
   close(): void;
 }
 
+/** How long the handshake may take, from the connection to Oriel's `ok`: as long as `rendezvous` waits. */
+const HANDSHAKE_MS = 15_000;
+
 const proofOf = (token: string, label: string, serverNonce: string, clientNonce: string): string =>
   createHmac('sha256', token)
     .update(`${label}\n${serverNonce}\n${clientNonce}`)
@@ -508,7 +511,16 @@ export async function connect(
   });
   socket.on('error', (error) => lost(`The socket failed: ${error.message}`));
   socket.on('close', () => lost('The socket closed.'));
-  await ready;
+  // Every other wait of these helpers has a limit, and so has this one: a test that waits here says so.
+  const handshake = setTimeout(() => {
+    lost(`Oriel did not finish the handshake within ${HANDSHAKE_MS / 1000} seconds (at ${state}).`);
+    socket.destroy();
+  }, HANDSHAKE_MS);
+  try {
+    await ready;
+  } finally {
+    clearTimeout(handshake);
+  }
 
   const start: AgentClient['start'] = (tool, args = {}, callOptions = {}) => {
     const id = nextId++;
