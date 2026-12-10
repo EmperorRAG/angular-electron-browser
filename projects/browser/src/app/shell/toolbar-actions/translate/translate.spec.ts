@@ -846,20 +846,33 @@ describe('TranslateAction', () => {
       expect(popupContent().buttons.at(-1)).toBe('Try pictures again');
     });
 
-    it('names what could not be downloaded: the language, or else the picture reader', async () => {
+    it('names what could not be downloaded, the language or else the picture reader, and why', async () => {
       const failedFiles = { kind: 'failed', reason: 'network' } as const;
       const fixture = await renderPictures(
         { phase: 'failed', from: 'ja', problem: 'files' },
         withReader({ files: { kind: 'absent' } }, { files: failedFiles }),
       );
       await openPopup(fixture);
-      expect(popupContent().lines.at(-1)).toBe('Japanese could not be downloaded.');
+      expect(popupContent().lines.at(-1)).toBe(
+        'Japanese could not be downloaded. The connection was lost.',
+      );
       expect(popupContent().buttons.at(-1)).toBe('Try pictures again');
 
       mockBridge().set('languages', withReader({ files: failedFiles }));
       await settle(fixture);
       expect(popupContent().lines.at(-1)).toBe(
-        'The picture reader for Japanese could not be downloaded.',
+        'The picture reader for Japanese could not be downloaded. The connection was lost.',
+      );
+    });
+
+    it('names the part main names, and says a refusal in its own words', async () => {
+      const fixture = await renderPictures(
+        { phase: 'failed', from: 'ja', problem: 'files', part: 'language' },
+        withReader({ files: { kind: 'absent' } }, { files: { kind: 'failed', reason: 'refused' } }),
+      );
+      await openPopup(fixture);
+      expect(popupContent().lines.at(-1)).toBe(
+        'Japanese could not be downloaded. The server would not give the files.',
       );
     });
 
@@ -975,6 +988,49 @@ describe('TranslateAction', () => {
           pictures: pictures({ phase: 'failed', from: 'ja', problem: 'reader' }),
         });
         expect(said).toEqual(['Reading pictures stopped']);
+      });
+
+      it('says which part could not be downloaded, and why', async () => {
+        const fixture = await renderPictures(
+          { phase: 'fetching', from: 'ja', part: 'language' },
+          withReader(
+            { files: { kind: 'absent' } },
+            { files: { kind: 'failed', reason: 'refused' } },
+          ),
+        );
+        await patchTab(fixture, {
+          pictures: pictures({ phase: 'failed', from: 'ja', problem: 'files', part: 'language' }),
+        });
+        expect(said).toEqual([
+          'Japanese could not be downloaded. The server would not give the files',
+        ]);
+      });
+
+      it('names the part that is downloading in the line and the bar, and what comes next', async () => {
+        const fixture = await renderPictures(
+          { phase: 'fetching', from: 'ja', part: 'language' },
+          withReader(
+            { files: { kind: 'absent' } },
+            { files: { kind: 'downloading', receivedBytes: 0 } },
+          ),
+        );
+        await openPopup(fixture);
+        expect(popupContent().lines.at(-1)).toBe(
+          'Downloading Japanese… The picture reader for Japanese comes next.',
+        );
+        expect(popupContent().progress).toBe('Downloading Japanese');
+
+        mockBridge().set(
+          'languages',
+          withReader({ files: { kind: 'downloading', receivedBytes: 0 } }),
+        );
+        await patchTab(fixture, {
+          pictures: pictures({ phase: 'fetching', from: 'ja', part: 'reader' }),
+        });
+        expect(popupContent().lines.at(-1)).toBe('Downloading the picture reader for Japanese…');
+        expect(popupContent().progress).toBe('Downloading the picture reader for Japanese');
+        // Progress is not news.
+        expect(said).toEqual([]);
       });
 
       it('says the news of the text and of the pictures together, as one message', async () => {

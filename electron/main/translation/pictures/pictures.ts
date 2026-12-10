@@ -11,7 +11,9 @@
  *   once. A download already under way (started in Settings) is waited for, not started again. The tab goes on
  *   by itself when both are here. A failure of the download it waits for is `failed` with `files`; a cancel of
  *   it, from the popup or from Settings, sends the tab back to rest: `none`, or `done` with its counts where
- *   the boxes of an earlier run are still there.
+ *   the boxes of an earlier run are still there. The tab says which part it is about (`part`): while `fetching`,
+ *   the one downloading now; with `failed` and `files`, the one that failed, or the first that is missing where
+ *   nothing may be fetched.
  * - **Lines add up** over the runs of one document. A run that fails takes away every box of the document, as
  *   Show original does: a failed tab offers no Show original, and keeps nothing on the page. Both send `clear`
  *   whenever a run has begun in the document since the last one, whether or not a line was counted.
@@ -21,7 +23,12 @@
  *
  * Nothing a page or a picture says is trusted or logged. Pure: no Electron, no Node.
  */
-import { NO_PICTURES, type PictureReader, type TabPictures } from '@oriel/contract';
+import {
+  NO_PICTURES,
+  type PictureReader,
+  type PicturesPart,
+  type TabPictures,
+} from '@oriel/contract';
 
 import { permissionOrigin } from '../../permissions/origin';
 import { TARGET } from '../translation';
@@ -54,10 +61,10 @@ interface Tab {
   touched: boolean;
 }
 
-/** A download a tab waits for. */
+/** A download a tab waits for: the language's files, or the reader's. */
 interface Waiting {
   readonly from: string;
-  readonly part: 'pair' | 'reader';
+  readonly part: PicturesPart;
 }
 
 type Problem = NonNullable<TabPictures['problem']>;
@@ -71,7 +78,8 @@ function sameState(one: TabPictures, other: TabPictures): boolean {
     one.lines === other.lines &&
     one.skipped === other.skipped &&
     one.more === other.more &&
-    one.problem === other.problem
+    one.problem === other.problem &&
+    one.part === other.part
   );
 }
 
@@ -132,12 +140,26 @@ export function createPictures(deps: PicturesDeps): Pictures {
     void page.call(ALWAYS, () => deps.script.clear(page.door, page.token)).catch(() => undefined);
   };
 
-  /** The tab has failed: it stops, and its document keeps no box. */
-  const fail = (tab: Tab, from: string, problem: Problem): void => {
+  /**
+   * The tab has failed: it stops, and its document keeps no box. `part` goes with `files` alone: the part that
+   * failed, or the first that is missing.
+   */
+  const fail = (
+    tab: Tab,
+    from: string,
+    problem: Problem,
+    part: PicturesPart | null = null,
+  ): void => {
     const boxes = tab.touched;
     stopRun(tab);
     tab.lines = 0;
-    setState(tab, { ...NO_PICTURES, phase: 'failed', from, problem });
+    setState(tab, {
+      ...NO_PICTURES,
+      phase: 'failed',
+      from,
+      problem,
+      part: problem === 'files' ? part : null,
+    });
     if (boxes) {
       clearPage(tab);
     }
@@ -230,8 +252,12 @@ export function createPictures(deps: PicturesDeps): Pictures {
       .catch(() => undefined);
   };
 
-  const filesOf = (part: Waiting['part'], from: string): string | undefined =>
-    part === 'pair' ? pairFiles(from) : readerFiles(from);
+  const filesOf = (part: PicturesPart, from: string): string | undefined =>
+    part === 'language' ? pairFiles(from) : readerFiles(from);
+
+  /** The first part of `from`'s that is not ready, the language's before the reader's, or `null` for none. */
+  const missing = (from: string): PicturesPart | null =>
+    pairFiles(from) !== 'ready' ? 'language' : readerFiles(from) !== 'ready' ? 'reader' : null;
 
   /** Where a cancelled download sends the tab: `done` with its counts while its boxes are there, else `none`. */
   const rest = (tab: Tab): TabPictures =>
@@ -246,16 +272,17 @@ export function createPictures(deps: PicturesDeps): Pictures {
    */
   const step = (tab: Tab, from: string): void => {
     tab.waiting = null;
-    const part: Waiting['part'] | null =
-      pairFiles(from) !== 'ready' ? 'pair' : readerFiles(from) !== 'ready' ? 'reader' : null;
+    const part = missing(from);
     if (part === null) {
       startRun(tab, from);
       return;
     }
+    // The tab says which part it fetches now: the language's, and then the reader's.
+    setState(tab, { ...tab.state, part });
     const { state } = tab;
     if (filesOf(part, from) !== 'downloading') {
       // While the store is told, the tab waits for nothing: what the store says at once is read below.
-      if (part === 'pair') {
+      if (part === 'language') {
         deps.packs.download(from);
       } else {
         deps.readers.download(from);
@@ -272,7 +299,7 @@ export function createPictures(deps: PicturesDeps): Pictures {
       step(tab, from);
     } else {
       // It failed at once, or nothing was started.
-      fail(tab, from, 'files');
+      fail(tab, from, 'files', part);
     }
   };
 
@@ -285,7 +312,7 @@ export function createPictures(deps: PicturesDeps): Pictures {
     if (files === 'ready') {
       step(tab, waiting.from);
     } else if (files === 'failed') {
-      fail(tab, waiting.from, 'files');
+      fail(tab, waiting.from, 'files', waiting.part);
     } else {
       // Cancelled, from the popup or from Settings, or the reader or the pair is gone.
       tab.waiting = null;
@@ -302,11 +329,18 @@ export function createPictures(deps: PicturesDeps): Pictures {
       (!readerHere && !deps.readers.writable) ||
       (!pairHere && !deps.packs.writable)
     ) {
-      fail(tab, from, 'files');
+      // Nothing is fetched: the tab names the first part that is missing.
+      fail(tab, from, 'files', missing(from));
       return;
     }
     tab.before = tab.state;
-    setState(tab, { ...NO_PICTURES, phase: 'fetching', from, lines: tab.lines });
+    setState(tab, {
+      ...NO_PICTURES,
+      phase: 'fetching',
+      from,
+      lines: tab.lines,
+      part: missing(from),
+    });
     step(tab, from);
   };
 

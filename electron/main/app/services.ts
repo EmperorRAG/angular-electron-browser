@@ -18,6 +18,7 @@ import { pickDoubtful } from '../ai/check-rules';
 import { loadLimitOf, pingEveryOf } from '../ai/host-supervisor';
 import { createModelLines } from '../ai/job-line';
 import { createModelStore } from '../ai/model-store';
+import { BROWSER_HOP, languageHop } from '../ai/hop-identity';
 import { createNetHop } from '../ai/net-hop';
 import { cloneFor, readModelHead, sweepOwnFiles } from '../ai/own-files';
 import { createOwnStore } from '../ai/own-store';
@@ -198,7 +199,7 @@ export function createServices(deps: ServicesDeps): Services {
               model,
               folder: path.join(storageFolder, 'models'),
               record: storage.file('ai'),
-              hop: createNetHop(),
+              hop: createNetHop(BROWSER_HOP),
               rule: { loopbackHttp: catalogue.test },
               freeBytes,
               lines,
@@ -260,7 +261,9 @@ export function createServices(deps: ServicesDeps): Services {
     pairs: languages.pairs,
     folder: storageFolder === null ? null : path.join(storageFolder, 'translation'),
     record: translationFile,
-    hop: createNetHop(),
+    // Mozilla's server refuses a client that names itself as Chrome does: language files are asked for under
+    // Oriel's own name and version, in a session of their own (`hop-identity.ts`).
+    hop: createNetHop(languageHop(app.getVersion())),
     rule: { loopbackHttp: languages.test },
     freeBytes,
   });
@@ -299,7 +302,7 @@ export function createServices(deps: ServicesDeps): Services {
     specs: pictureCatalogue.specs,
     folder: storageFolder === null ? null : path.join(storageFolder, 'pictures'),
     record: storage.file('pictures'),
-    hop: createNetHop(),
+    hop: createNetHop(BROWSER_HOP),
     rule: pictureRule,
     freeBytes,
   });

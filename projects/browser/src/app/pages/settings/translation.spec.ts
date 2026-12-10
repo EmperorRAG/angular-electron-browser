@@ -298,6 +298,8 @@ describe('TranslationLanguages', () => {
     it('says that a download failed, and why, and offers to download again', async () => {
       const cases = [
         ['network', 'The connection was lost.'],
+        ['refused', 'The server would not give the files.'],
+        ['gone', 'The server no longer offers the files.'],
         ['mismatch', 'The files that arrived were not the right ones, so they were deleted.'],
         ['space', 'The disk has too little free space for the files.'],
         ['disk', 'The files could not be saved.'],
@@ -815,6 +817,8 @@ describe('TranslationLanguages', () => {
     it('says that a download failed, and why, and offers to download again', async () => {
       const cases = [
         ['network', 'The connection was lost.'],
+        ['refused', 'The server would not give the files.'],
+        ['gone', 'The server no longer offers the files.'],
         ['mismatch', 'The files that arrived were not the right ones, so they were deleted.'],
         ['space', 'The disk has too little free space for the files.'],
         ['disk', 'The files could not be saved.'],

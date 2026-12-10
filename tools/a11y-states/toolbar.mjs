@@ -33,7 +33,7 @@ const GERMAN = {
 const JAPANESE = {
   from: 'ja',
   to: 'en',
-  sizeBytes: 31_000_000,
+  sizeBytes: 45_905_120,
   files: { kind: 'absent' },
   always: false,
 };
@@ -59,6 +59,7 @@ const NO_PICTURES = {
   skipped: 0,
   more: false,
   problem: null,
+  part: null,
 };
 /** Japanese and its picture reader, both on this computer. */
 const READER_HERE = {
@@ -270,6 +271,19 @@ export const STATES = [
     proof: `${TRANSLATE_POPUP} >> text=German could not be downloaded.`,
   },
   {
+    // The server would not give the files: the line says why, and "Try again" stays.
+    name: 'translate popup, failed: files, refused by the server',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      translatePopup(
+        page,
+        mock,
+        { phase: 'failed', problem: 'files' },
+        { german: { files: { kind: 'failed', reason: 'refused' } } },
+      ),
+    proof: `${TRANSLATE_POPUP} >> text="German could not be downloaded. The server would not give the files."`,
+  },
+  {
     name: 'translate popup, failed: engine',
     skip: OVER_WEB_PAGE,
     steps: async (page, mock) => translatePopup(page, mock, { phase: 'failed', problem: 'engine' }),
@@ -374,6 +388,36 @@ export const STATES = [
     proof: `${TRANSLATE_POPUP} >> role=button[name="Download the picture reader for Japanese (160.5 MB) and translate pictures"s]`,
   },
   {
+    // The reader is here and the language is not: the button names the language alone, and its size.
+    name: 'translate popup, pictures: the language is not here',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      translatePopup(page, mock, { phase: 'offered' }, { reader: { files: { kind: 'ready' } } }),
+    proof: `${TRANSLATE_POPUP} >> role=button[name="Download Japanese (45.9 MB) and translate pictures"s]`,
+  },
+  {
+    // Neither is here: one button names both, and the size of both.
+    name: 'translate popup, pictures: neither the language nor the reader is here',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => translatePopup(page, mock, { phase: 'offered' }),
+    proof: `${TRANSLATE_POPUP} >> role=button[name="Download Japanese and its picture reader (206.4 MB) and translate pictures"s]`,
+  },
+  {
+    // Neither is here, in a private window: the line names the language, which main would fetch first.
+    name: 'translate popup, pictures: neither is here, private window',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) => {
+      await makePrivate(mock);
+      await picturesPopup(
+        page,
+        mock,
+        { phase: 'failed', from: 'ja', problem: 'files', part: 'language' },
+        { canChange: false },
+      );
+    },
+    proof: `${TRANSLATE_POPUP} >> text=Pictures in Japanese cannot be read here: Japanese is not on this computer. A private window downloads nothing.`,
+  },
+  {
     // No control at all, and focus on the heading.
     name: 'translate popup, pictures: the reader is not here, private window',
     skip: OVER_WEB_PAGE,
@@ -402,13 +446,26 @@ export const STATES = [
       picturesPopup(
         page,
         mock,
-        { phase: 'fetching', from: 'ja' },
+        { phase: 'fetching', from: 'ja', part: 'reader' },
         {
           japanese: { files: { kind: 'ready' } },
           reader: { files: { kind: 'downloading', receivedBytes: 40_114_658 } },
         },
       ),
     proof: `${TRANSLATE_POPUP} >> role=progressbar[name="Downloading the picture reader for Japanese"]`,
+  },
+  {
+    // The language's files come first, and the line says that the reader's come next.
+    name: 'translate popup, pictures: fetching the language, the reader next',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(
+        page,
+        mock,
+        { phase: 'fetching', from: 'ja', part: 'language' },
+        { japanese: { files: { kind: 'downloading', receivedBytes: 9_000_000 } } },
+      ),
+    proof: `${TRANSLATE_POPUP} >> text="Downloading Japanese… The picture reader for Japanese comes next."`,
   },
   {
     // Two downloads at once, each with a bar of its own name.
@@ -483,10 +540,28 @@ export const STATES = [
       picturesPopup(
         page,
         mock,
-        { phase: 'failed', from: 'ja', problem: 'files' },
-        { reader: { files: { kind: 'failed', reason: 'network' } } },
+        { phase: 'failed', from: 'ja', problem: 'files', part: 'reader' },
+        {
+          japanese: { files: { kind: 'ready' } },
+          reader: { files: { kind: 'failed', reason: 'network' } },
+        },
       ),
-    proof: `${TRANSLATE_POPUP} >> text=The picture reader for Japanese could not be downloaded.`,
+    proof: `${TRANSLATE_POPUP} >> text="The picture reader for Japanese could not be downloaded. The connection was lost."`,
+  },
+  {
+    name: 'translate popup, pictures failed: files of the reader, refused by the server',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(
+        page,
+        mock,
+        { phase: 'failed', from: 'ja', problem: 'files', part: 'reader' },
+        {
+          japanese: { files: { kind: 'ready' } },
+          reader: { files: { kind: 'failed', reason: 'refused' } },
+        },
+      ),
+    proof: `${TRANSLATE_POPUP} >> text="The picture reader for Japanese could not be downloaded. The server would not give the files."`,
   },
   {
     // The language's files come first: where they failed, the line names the language.
@@ -496,10 +571,10 @@ export const STATES = [
       picturesPopup(
         page,
         mock,
-        { phase: 'failed', from: 'ja', problem: 'files' },
+        { phase: 'failed', from: 'ja', problem: 'files', part: 'language' },
         { japanese: { files: { kind: 'failed', reason: 'network' } } },
       ),
-    proof: `${TRANSLATE_POPUP} >> text="Japanese could not be downloaded."`,
+    proof: `${TRANSLATE_POPUP} >> text="Japanese could not be downloaded. The connection was lost."`,
   },
   {
     name: 'translate popup, pictures failed: reader',
