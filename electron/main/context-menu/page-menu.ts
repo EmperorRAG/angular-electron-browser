@@ -4,7 +4,7 @@
  * what the person chooses.
  *
  * An agent's right-click gets no native menu: it is offered the same items as data (`PageMenu.offered`), without
- * the clipboard's, "Inspect", the private window and printing, and chooses one by its index.
+ * the clipboard's, "Add to dictionary", "Inspect", the private window and printing, and chooses one by its index.
  */
 import {
   type BaseWindow,
@@ -82,7 +82,8 @@ export interface PageMenu {
 
 /**
  * What an agent is never offered: every item that copies, cuts or pastes (an agent never touches the clipboard),
- * "Inspect", a private window, and printing, which leaves the browser.
+ * "Add to dictionary" (it writes to the profile's own dictionary, which outlasts the run: a lasting change to the
+ * person's profile is the person's), "Inspect", a private window, and printing, which leaves the browser.
  */
 const NOT_OFFERED: ReadonlySet<PageMenuAction> = new Set<PageMenuAction>([
   'selection.copy',
@@ -93,6 +94,7 @@ const NOT_OFFERED: ReadonlySet<PageMenuAction> = new Set<PageMenuAction>([
   'link.copyAddress',
   'image.copy',
   'image.copyAddress',
+  'spelling.add',
   'inspect',
   'link.openPrivateWindow',
   'page.print',

@@ -47,6 +47,18 @@ describe('pointerInputs', () => {
     ]);
   });
 
+  // On Linux the middle button's release in an editable field pastes the PRIMARY selection, which holds what the
+  // person last selected in any program: refused on every system, before any event is made.
+  it.each(['click', 'drag', 'move'] as const)('refuses the middle button for a %s', (action) => {
+    expect(() =>
+      pointerInputs(
+        action,
+        { x: 5, y: 6 },
+        { ...LEFT, button: 'middle', ...(action === 'drag' ? { from: { x: 0, y: 0 } } : {}) },
+      ),
+    ).toThrow(RangeError);
+  });
+
   it('a hover is one move', () => {
     expect(pointerInputs('move', { x: 3, y: 4 }, { ...LEFT, modifiers: ['alt'] })).toEqual([
       { kind: 'move', x: 3, y: 4, held: [], modifiers: ['alt'] },
@@ -162,6 +174,12 @@ describe('Held', () => {
     expect(held.release()).toEqual([]);
   });
 
+  it('never holds a middle button, so never releases one', () => {
+    const held = createHeld();
+    held.note({ kind: 'down', x: 2, y: 3, button: 'middle', clicks: 1, modifiers: [] });
+    expect(held.release()).toEqual([]);
+  });
+
   it('forgets what was let go', () => {
     const held = createHeld();
     for (const event of pointerInputs('click', { x: 1, y: 1 }, LEFT)) {
@@ -233,6 +251,46 @@ describe('sendAll', () => {
       'aborted',
     );
     expect(sent).toEqual([]);
+  });
+
+  it.each<[string, ViewInput]>([
+    ['a middle press', { kind: 'down', x: 1, y: 1, button: 'middle', clicks: 1, modifiers: [] }],
+    ['a middle release', { kind: 'up', x: 1, y: 1, button: 'middle', clicks: 1, modifiers: [] }],
+    [
+      'a move holding the middle button',
+      { kind: 'move', x: 1, y: 1, held: ['middle'], modifiers: [] },
+    ],
+    ['Control and C', { kind: 'keyDown', keyCode: 'C', modifiers: ['control'] }],
+    ['Meta and v', { kind: 'keyUp', keyCode: 'v', modifiers: ['meta'] }],
+    ['Control, Shift and X', { kind: 'keyDown', keyCode: 'X', modifiers: ['shift', 'control'] }],
+    ['Shift and Insert', { kind: 'keyDown', keyCode: 'Insert', modifiers: ['shift'] }],
+    ['Control and Insert', { kind: 'keyDown', keyCode: 'Insert', modifiers: ['control'] }],
+    ['Shift and Delete', { kind: 'keyDown', keyCode: 'Delete', modifiers: ['shift'] }],
+    ['a char of c with Control', { kind: 'char', keyCode: 'c', modifiers: ['control'] }],
+  ])('refuses %s among other events, before anything is sent', (_, event) => {
+    const sent: ViewInput[] = [];
+    const held = createHeld();
+    const events: ViewInput[] = [{ kind: 'keyDown', keyCode: 'A', modifiers: [] }, event];
+    expect(() =>
+      sendAll((e) => (sent.push(e), true), events, held, new AbortController().signal),
+    ).toThrow(RangeError);
+    expect(sent).toEqual([]);
+    expect(held.release()).toEqual([]);
+  });
+
+  it('sends a C, an X, a V, Insert and Delete that copy, cut and paste nothing', () => {
+    const sent: ViewInput[] = [];
+    const events: ViewInput[] = [
+      { kind: 'keyDown', keyCode: 'C', modifiers: ['shift'] },
+      { kind: 'char', keyCode: 'v', modifiers: [] },
+      { kind: 'keyDown', keyCode: 'X', modifiers: ['alt'] },
+      { kind: 'keyDown', keyCode: 'Insert', modifiers: [] },
+      { kind: 'keyDown', keyCode: 'Delete', modifiers: ['control'] },
+    ];
+    expect(
+      sendAll((e) => (sent.push(e), true), events, createHeld(), new AbortController().signal),
+    ).toBe('sent');
+    expect(sent).toEqual(events);
   });
 
   it('lets go of a held key too', () => {

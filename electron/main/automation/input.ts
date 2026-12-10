@@ -1,6 +1,10 @@
 /**
  * Pointer and wheel input as a view's events, and what is held down, so that Stop and a time limit let go of it.
  * Pure: events go out through a door's `input`. Nothing here focuses anything or waits on a timer.
+ *
+ * The middle button is never pressed, on any system: on Linux its release in an editable field pastes the PRIMARY
+ * selection, which holds whatever the person last selected in any program, and an agent never pastes. Refused
+ * everywhere, as the clipboard's chords are, so that no platform lets one through.
  */
 import { AUTOMATION_LIMITS } from '../../extension-host/api-automation';
 import type { Button, Modifier, ViewInput } from './doors';
@@ -20,6 +24,35 @@ export interface Held {
 
 /** A drag's moves when the caller names none. */
 const DRAG_STEPS = 10;
+
+/**
+ * Whether an event copies, cuts or pastes on some system: any press, release or hold of the middle button (Linux
+ * pastes the PRIMARY selection with it), and a key event of C, X or V with Control or Meta, of Insert with Shift or
+ * Control, or of Delete with Shift (`isClipboardChord`'s rule, read off the event).
+ */
+function pastes(event: ViewInput): boolean {
+  switch (event.kind) {
+    case 'down':
+    case 'up':
+      return event.button === 'middle';
+    case 'move':
+      return event.held.includes('middle');
+    case 'keyDown':
+    case 'keyUp':
+    case 'char': {
+      const key = event.keyCode.toUpperCase();
+      const has = (modifier: Modifier): boolean => event.modifiers.includes(modifier);
+      return (
+        ((key === 'C' || key === 'X' || key === 'V') && (has('control') || has('meta'))) ||
+        (key === 'INSERT' && (has('shift') || has('control'))) ||
+        (key === 'DELETE' && has('shift'))
+      );
+    }
+    case 'wheel':
+    case 'edit':
+      return false;
+  }
+}
 
 /** `0 <= x < width`, `0 <= y < height`, finite. */
 export function inside(point: Point, size: Size): boolean {
@@ -45,7 +78,8 @@ function finitePoint(point: Point, what: string): void {
  * The events of a press: `move` hovers; `click` moves there, then goes down and up `clicks` times with a rising
  * count (a right-click is a click with the right button); `drag` moves to `from`, goes down there, moves `steps`
  * times evenly to `at` with the button held, and comes up at `at`. Throws on a coordinate that is not finite, a
- * drag without `from`, and steps that are not a whole number from 1 to `AUTOMATION_LIMITS.dragSteps`.
+ * drag without `from`, steps that are not a whole number from 1 to `AUTOMATION_LIMITS.dragSteps`, and the middle
+ * button (above).
  */
 export function pointerInputs(
   action: 'move' | 'click' | 'drag',
@@ -60,6 +94,9 @@ export function pointerInputs(
 ): readonly ViewInput[] {
   finitePoint(at, 'target');
   const { button, modifiers } = options;
+  if (button !== 'left' && button !== 'right') {
+    throw new RangeError('Only the left and the right button are pressed.');
+  }
   if (options.clicks !== 1 && options.clicks !== 2 && options.clicks !== 3) {
     throw new RangeError('A click is single, double or triple.');
   }
@@ -149,7 +186,10 @@ export function createHeld(): Held {
           return;
         case 'down':
           at = { x: event.x, y: event.y };
-          buttons.add(event.button);
+          // A middle button is never held, so that no release of it is ever sent (above).
+          if (event.button !== 'middle') {
+            buttons.add(event.button);
+          }
           return;
         case 'up':
           at = { x: event.x, y: event.y };
@@ -188,7 +228,8 @@ export function createHeld(): Held {
 /**
  * Sends the events in order through `input` (a door's `input`), noting each; stops at the first `false` (`gone`)
  * or when the signal is aborted (`aborted`), and then lets go of what it held, through the same `input` and as
- * best it can. Synchronous: it never waits and never focuses anything.
+ * best it can. Synchronous: it never waits and never focuses anything. Throws, before it sends anything, when an
+ * event copies, cuts or pastes (`pastes`): the functions above never make one, so that is a fault upstream.
  */
 export function sendAll(
   input: (event: ViewInput) => boolean,
@@ -196,9 +237,14 @@ export function sendAll(
   held: Held,
   signal: AbortSignal,
 ): 'sent' | 'gone' | 'aborted' {
+  if (events.some(pastes)) {
+    throw new RangeError('An event that copies, cuts or pastes is never sent.');
+  }
   const letGo = (outcome: 'gone' | 'aborted'): 'gone' | 'aborted' => {
     for (const event of held.release()) {
-      input(event);
+      if (!pastes(event)) {
+        input(event);
+      }
     }
     return outcome;
   };

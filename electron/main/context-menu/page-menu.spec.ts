@@ -172,10 +172,20 @@ const NEVER_OFFERED = [
   'link.copyAddress',
   'image.copy',
   'image.copyAddress',
+  'spelling.add',
   'inspect',
   'link.openPrivateWindow',
   'page.print',
 ];
+
+/** A right-click on a misspelled word in a field, with two suggestions. */
+const MISSPELLED = params({
+  isEditable: true,
+  formControlType: 'input-text',
+  misspelledWord: 'recieve',
+  dictionarySuggestions: ['receive', 'relieve'],
+  editFlags: EDIT_FLAGS,
+});
 
 beforeEach(() => {
   electron.popup.mockReset();
@@ -225,6 +235,25 @@ describe('the offer', () => {
       label: 'Redo',
       enabled: false,
     });
+  });
+
+  it('offers the spelling suggestions but never adds a word to the profile’s dictionary', () => {
+    const fake = fakes();
+    const { offered } = menuOf(fake, MISSPELLED);
+    const ids = offered.items.map((item) => item.id);
+    expect(ids.slice(0, 2)).toEqual(['spelling.replace', 'spelling.replace']);
+    expect(ids).not.toContain('spelling.add');
+    expect(offered.choose(0)).toBe(true);
+    expect(fake.contents['replaceMisspelling']).toHaveBeenCalledWith('receive');
+    // A person's menu still has it.
+    menuOf(fake, MISSPELLED).popup();
+    const add = lastTemplate().find((entry) => entry.label === 'Add to dictionary');
+    expect(add).toBeDefined();
+    add?.click?.(undefined as never, undefined, undefined as never);
+    const session = fake.contents.session as unknown as {
+      addWordToSpellCheckerDictionary: ReturnType<typeof vi.fn>;
+    };
+    expect(session.addWordToSpellCheckerDictionary).toHaveBeenCalledWith('recieve');
   });
 
   it('a private window offers no private window either', () => {

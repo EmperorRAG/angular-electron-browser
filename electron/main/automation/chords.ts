@@ -9,6 +9,10 @@
  * does not add Shift), or one of the names of `NAMED_KEYS` in any case. Nothing else is a chord: no white space, no
  * empty part, nothing outside ASCII, nothing over `AUTOMATION_LIMITS.chord` characters. What reaches Electron is
  * only ever a key code and a text from the closed lists below, never the chord's own text.
+ *
+ * A character that Shift types on a US keyboard (`!`, `{`, `_`, and `Plus` for `+`) holds Shift, named or not:
+ * Electron's `sendInputEvent` adds Shift itself to the key it sends for one (`KeyboardCodeFromStr`), so `Mod+!` goes
+ * down as `Ctrl+Shift+1`, and the chord says so, for the command it is matched to as for the events it becomes.
  */
 import { COMMAND_IDS, type CommandId, commandKeys, type OrielPlatform } from '@oriel/contract';
 import { AUTOMATION_LIMITS } from '../../extension-host/api-automation';
@@ -158,8 +162,16 @@ const SHIFTED: ReadonlyMap<string, string> = new Map([
   ['`', '~'],
 ]);
 
+/** The characters Shift types on a US keyboard: one of them as a key holds Shift. */
+const SHIFTED_CHARACTERS: ReadonlySet<string> = new Set(SHIFTED.values());
+
 const ASCII_LETTER = /^[A-Za-z]$/;
 const ASCII_DIGIT = /^[0-9]$/;
+/**
+ * A chord's whole text: visible ASCII only. Checked before any part is read, since a lower-case conversion turns
+ * some characters outside ASCII into ASCII letters (the Kelvin sign U+212A into `k`).
+ */
+const CHORD_TEXT = /^[\x21-\x7e]+$/;
 
 /** The key part of a chord, as a key, or null when it is not one of the grammar's. */
 function readKey(part: string): NamedKey | null {
@@ -180,7 +192,12 @@ function readKey(part: string): NamedKey | null {
 
 /** One chord of the grammar, or null when it is not one. */
 export function parseChord(text: string, platform: OrielPlatform): Chord | null {
-  if (typeof text !== 'string' || text.length === 0 || text.length > AUTOMATION_LIMITS.chord) {
+  if (
+    typeof text !== 'string' ||
+    text.length === 0 ||
+    text.length > AUTOMATION_LIMITS.chord ||
+    !CHORD_TEXT.test(text)
+  ) {
     return null;
   }
   const parts = text.split('+');
@@ -204,20 +221,26 @@ export function parseChord(text: string, platform: OrielPlatform): Chord | null 
   if (key === null) {
     return null;
   }
+  // A shifted character holds Shift, as Electron sends it (above).
+  if (SHIFTED_CHARACTERS.has(key.key)) {
+    held.add('shift');
+  }
   const modifiers = MODIFIER_ORDER.filter((modifier) => held.has(modifier));
   const shift = held.has('shift');
   // Only Shift may be held for a key to type; a letter with Shift types its capital.
   const types = !held.has('control') && !held.has('alt') && !held.has('meta');
   // A letter with Shift types its capital, and a digit or punctuation what Shift gives it on a US keyboard, as
-  // Electron's key down of it already says (`Shift+1` goes down as `!`).
+  // Electron's key down of it already says (`Shift+1` goes down as `!`); the key is named by what it types, as
+  // `KeyboardEvent.key` names it.
   const capital = shift && ASCII_LETTER.test(last);
+  const shifted = shift && !capital ? SHIFTED.get(key.key) : undefined;
   const typed = capital
     ? key.types?.toUpperCase()
     : shift && key.types !== null
-      ? (SHIFTED.get(key.types) ?? key.types)
+      ? (shifted ?? key.types)
       : key.types;
   return {
-    key: capital ? key.key.toUpperCase() : key.key,
+    key: capital ? key.key.toUpperCase() : (shifted ?? key.key),
     code: key.code,
     keyCode: key.keyCode,
     modifiers,

@@ -45,9 +45,20 @@ describe('parseChord: the names of the grammar', () => {
     ['F1', 'F1', 'F1', 'F1'],
     ['F12', 'F12', 'F12', 'F12'],
     ['F24', 'F24', 'F24', 'F24'],
-    ['Plus', '+', 'Equal', 'Plus'],
   ])('%s is a key', (text, key, code, keyCode) => {
     expect(parseChord(text, 'linux')).toMatchObject({ key, code, keyCode, modifiers: [] });
+  });
+
+  // Electron's `sendInputEvent` adds Shift to the key it sends for `Plus` (`KeyboardCodeFromStr`).
+  it('Plus is a key that holds Shift, as Electron sends it', () => {
+    expect(parseChord('Plus', 'linux')).toEqual({
+      key: '+',
+      code: 'Equal',
+      keyCode: 'Plus',
+      modifiers: ['shift'],
+      text: '+',
+    });
+    expect(parseChord('Shift+Plus', 'linux')).toEqual(parseChord('Plus', 'linux'));
   });
 
   it('reads key names in any case', () => {
@@ -68,7 +79,13 @@ describe('parseChord: the names of the grammar', () => {
       text: '7',
     });
     expect(chord(',')).toEqual({ key: ',', code: 'Comma', keyCode: ',', modifiers: [], text: ',' });
-    expect(chord('!')).toMatchObject({ key: '!', code: 'Digit1', keyCode: '!', text: '!' });
+    expect(chord('!')).toMatchObject({
+      key: '!',
+      code: 'Digit1',
+      keyCode: '!',
+      modifiers: ['shift'],
+      text: '!',
+    });
     expect(chord('~')).toMatchObject({ code: 'Backquote', text: '~' });
     for (let c = 0x21; c <= 0x7e; c++) {
       const text = String.fromCodePoint(c);
@@ -99,7 +116,12 @@ describe('parseChord: the names of the grammar', () => {
     expect(chord('Option+a').modifiers).toEqual(['alt']);
     expect(chord('Cmd+a').modifiers).toEqual(['meta']);
     expect(chord('COMMAND+a').modifiers).toEqual(['meta']);
-    expect(chord('Mod+Plus', 'linux')).toMatchObject({ key: '+', keyCode: 'Plus', text: null });
+    expect(chord('Mod+Plus', 'linux')).toMatchObject({
+      key: '+',
+      keyCode: 'Plus',
+      modifiers: ['shift', 'control'],
+      text: null,
+    });
   });
 
   it.each([
@@ -123,11 +145,27 @@ describe('parseChord: the names of the grammar', () => {
     ['a non-ASCII key', 'é'],
     ['a non-ASCII letter that looks like one', 'а'],
     ['a fullwidth letter', 'Ａ'],
+    // The Kelvin sign (U+212A) lowercases to an ASCII k: the only character from U+0080 to U+FFFF that turns into
+    // an ASCII letter of a key's name.
+    ['a name with a Kelvin sign for its k', 'Bac\u212Aspace'],
+    ['a modifier before a name with a Kelvin sign', 'Ctrl+Bac\u212Aspace'],
+    ['a modifier outside ASCII', 'Ｃtrl+a'],
     ['F0', 'F0'],
     ['F25', 'F25'],
     ['a control character', 'Ctrl+\u0007'],
   ])('refuses %s', (_, text) => {
     expect(parseChord(text, 'mac')).toBeNull();
+  });
+
+  it('checks the whole chord for ASCII before it lowercases a name', () => {
+    // What the refusal above guards against: lowercased, the Kelvin sign's name is Backspace's.
+    expect('Bac\u212Aspace'.toLowerCase()).toBe('backspace');
+    expect(parseChord('Bac\u212Aspace', 'linux')).toBeNull();
+    expect(readChords(['a', 'Bac\u212Aspace'], 'linux')).toEqual({
+      ok: false,
+      why: 'invalid',
+      index: 1,
+    });
   });
 
   it('takes Mod and Meta together where Mod is Control', () => {
@@ -262,10 +300,50 @@ describe('createChordCommands: commands found', () => {
     }
   });
 
+  // Dvorak has the comma where a US keyboard has W: a chord names the character it types, and a person's comma
+  // there is "Settings" too (`createKeyMatcher`), never "Close tab".
   it('Mod+, is Settings and never Close tab, whatever its place', () => {
     for (const platform of PLATFORMS) {
-      expect(commandOf('Mod+,', platform)).not.toBe('tab.close');
+      const mod = platform === 'mac' ? 'meta' : 'control';
+      const commandsOf = createChordCommands(platform);
+      const dvorakComma: Chord = {
+        key: ',',
+        code: 'KeyW',
+        keyCode: ',',
+        modifiers: [mod],
+        text: null,
+      };
+      expect(commandsOf(dvorakComma), platform).toBe('open.settings');
+      // A W at the comma's place is still "Close tab": the character decides, not the place.
+      const wAtComma: Chord = {
+        key: 'w',
+        code: 'Comma',
+        keyCode: 'W',
+        modifiers: [mod],
+        text: null,
+      };
+      expect(commandsOf(wAtComma), platform).toBe('tab.close');
     }
+  });
+
+  // Electron adds Shift to the key it sends for a shifted character, so Oriel's own `before-input-event` sees
+  // `Ctrl+Shift+1` for `Mod+!`: the chord is matched as that, and is no command the unshifted key is.
+  it('a shifted character is matched with Shift held, as Electron sends it', () => {
+    for (const platform of PLATFORMS) {
+      expect(commandOf('Mod+1', platform), platform).toBe('tab.select1');
+      expect(commandOf('Mod+!', platform), platform).toBeUndefined();
+      expect(commandOf('Mod+-', platform), platform).toBe('zoom.out');
+      expect(commandOf('Mod+_', platform), platform).toBeUndefined();
+      expect(commandOf('Mod+=', platform), platform).toBe('zoom.in');
+      expect(commandOf('Mod+Shift+=', platform), platform).toBe('zoom.in');
+      expect(commandOf('Mod+Plus', platform), platform).toBe('zoom.in');
+    }
+    expect(commandOf('Meta+[', 'mac')).toBe('nav.back');
+    expect(commandOf('Meta+{', 'mac')).toBeUndefined();
+    expect(chordInputs(chord('Mod+!', 'linux'), 'linux')).toEqual([
+      { kind: 'keyDown', keyCode: '!', modifiers: ['shift', 'control'] },
+      { kind: 'keyUp', keyCode: '!', modifiers: ['shift', 'control'] },
+    ]);
   });
 });
 
@@ -287,7 +365,7 @@ describe('chordInputs: the events', () => {
   });
 
   it('Shift with a digit or punctuation types what it gives on a US keyboard', () => {
-    expect(chord('Shift+1').text).toBe('!');
+    expect(chord('Shift+1')).toMatchObject({ key: '!', code: 'Digit1', keyCode: '1', text: '!' });
     expect(chord('Shift+,').text).toBe('<');
     expect(chord('Shift+=').text).toBe('+');
     expect(chord('Shift+!').text).toBe('!');
@@ -339,9 +417,9 @@ describe('chordInputs: the events', () => {
       modifiers: [],
     });
     expect(chordInputs(chord('Plus'), 'mac')).toEqual([
-      { kind: 'keyDown', keyCode: 'Plus', modifiers: [] },
-      { kind: 'char', keyCode: '+', modifiers: [] },
-      { kind: 'keyUp', keyCode: 'Plus', modifiers: [] },
+      { kind: 'keyDown', keyCode: 'Plus', modifiers: ['shift'] },
+      { kind: 'char', keyCode: '+', modifiers: ['shift'] },
+      { kind: 'keyUp', keyCode: 'Plus', modifiers: ['shift'] },
     ]);
     expect(chordInputs(chord('Up'), 'mac')[0]).toEqual({
       kind: 'keyDown',
