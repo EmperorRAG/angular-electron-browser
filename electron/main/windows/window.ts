@@ -409,9 +409,13 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     },
     onPageLeft: (tabId) => services.prompts.cancelForTab(tabId),
     windowFocused: () => !base.isDestroyed() && base.isFocused(),
+    // How automation names this window. `automation` and `seeded` come with U2's `deps.control()`: until the
+    // wiring passes them, no tab gets a door.
+    windowId,
     onKeyboardLeft: (tabId) => {
-      // The view that had the keyboard is hidden: without this, every key would go to a page nobody sees.
-      if (!ui.webContents.isDestroyed()) {
+      // The view that had the keyboard is hidden: without this, every key would go to a page nobody sees. The
+      // controller holds this back while the window is behind others (AM-6), and the check stays here too.
+      if (!ui.webContents.isDestroyed() && !base.isDestroyed() && base.isFocused()) {
         ui.webContents.focus();
         emit('page', { kind: 'left', tabId });
       }
@@ -428,8 +432,9 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       }
       return takeKey(input, 'page');
     },
-    onInput: (tabId, input) => {
-      if (notice.showing && tabId === tabs.activeId() && isPress(input)) {
+    onInput: (tabId, input, agent) => {
+      // Automation's press is not the person's: it never takes the notice away.
+      if (!agent && notice.showing && tabId === tabs.activeId() && isPress(input)) {
         pressed();
       }
     },
