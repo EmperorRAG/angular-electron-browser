@@ -1,18 +1,26 @@
 import {
+  type LanguageFailure,
+  type LanguageFiles,
   type LanguagePair,
   type LanguagesState,
   NO_PICTURES,
   NO_TRANSLATION,
   type PictureReader,
+  type PicturesPart,
   type TabPictures,
+  type TabState,
   type TabTranslation,
 } from '@oriel/contract';
 import {
   picturesNews,
   picturesRead,
   type PicturesSeen,
+  picturesSeen,
   type TranslateFacts,
   translateView,
+  translationNews,
+  type TranslationSeen,
+  translationSeen,
 } from './translate-view';
 
 const TAB = 'tab-1';
@@ -106,25 +114,79 @@ describe('translateView, the part for the pictures', () => {
       ]);
     });
 
-    it('offers to download first what is missing, and says its size', () => {
-      const download = (bytes: number) => [
-        {
-          label: `Download the picture reader for Japanese ([${bytes}]) and translate pictures`,
-          request: readJapanese,
-        },
-      ];
+    it('offers to download first what is missing, names it, and says its size', () => {
+      const download = (label: string) => [{ label, request: readJapanese }];
       expect(pictures({ reader: { files: { kind: 'absent' } } })?.buttons).toEqual(
-        download(160_000_000),
+        download('Download the picture reader for Japanese ([160000000]) and translate pictures'),
       );
       expect(pictures({ japanese: { files: { kind: 'absent' } } })?.buttons).toEqual(
-        download(31_000_000),
+        download('Download Japanese ([31000000]) and translate pictures'),
       );
       expect(
         pictures({
           reader: { files: { kind: 'failed', reason: 'network' } },
           japanese: { files: { kind: 'downloading', receivedBytes: 5 } },
         })?.buttons,
-      ).toEqual(download(191_000_000));
+      ).toEqual(
+        download('Download Japanese and its picture reader ([191000000]) and translate pictures'),
+      );
+    });
+
+    it('names the part over every combination of the language and the reader: here, missing, failed', () => {
+      const states: readonly (readonly [string, LanguageFiles])[] = [
+        ['here', { kind: 'ready' }],
+        ['missing', { kind: 'absent' }],
+        ['failed', { kind: 'failed', reason: 'refused' }],
+      ];
+      const labels: Readonly<Record<string, string>> = {
+        'here here': 'Translate pictures from Japanese',
+        'here missing':
+          'Download the picture reader for Japanese ([160000000]) and translate pictures',
+        'here failed':
+          'Download the picture reader for Japanese ([160000000]) and translate pictures',
+        'missing here': 'Download Japanese ([31000000]) and translate pictures',
+        'failed here': 'Download Japanese ([31000000]) and translate pictures',
+        'missing missing':
+          'Download Japanese and its picture reader ([191000000]) and translate pictures',
+        'missing failed':
+          'Download Japanese and its picture reader ([191000000]) and translate pictures',
+        'failed missing':
+          'Download Japanese and its picture reader ([191000000]) and translate pictures',
+        'failed failed':
+          'Download Japanese and its picture reader ([191000000]) and translate pictures',
+      };
+      for (const [languageIs, language] of states) {
+        for (const [readerIs, reader] of states) {
+          const label = `${languageIs} ${readerIs}`;
+          expect(
+            pictures({ japanese: { files: language }, reader: { files: reader } })?.buttons,
+            label,
+          ).toEqual([{ label: labels[label], request: readJapanese }]);
+        }
+      }
+    });
+
+    it('says the sizes of the plan for Japanese: 45.9 MB, 160.5 MB and both, 206.4 MB', () => {
+      const megabytes = (bytes: number): string => `${(bytes / 1_000_000).toFixed(1)} MB`;
+      const japanese = (language: LanguageFiles, reader: LanguageFiles) =>
+        translateView({
+          ...facts({
+            japanese: { sizeBytes: 45_905_120, files: language },
+            reader: { sizeBytes: 160_458_632, files: reader },
+          }),
+          bytes: megabytes,
+        }).pictures?.buttons.map((button) => button.label);
+      const absent = { kind: 'absent' } as const;
+      const ready = { kind: 'ready' } as const;
+      expect(japanese(absent, ready)).toEqual([
+        'Download Japanese (45.9 MB) and translate pictures',
+      ]);
+      expect(japanese(ready, absent)).toEqual([
+        'Download the picture reader for Japanese (160.5 MB) and translate pictures',
+      ]);
+      expect(japanese(absent, absent)).toEqual([
+        'Download Japanese and its picture reader (206.4 MB) and translate pictures',
+      ]);
     });
 
     it('says why pictures cannot be read where nothing may be fetched, and offers nothing', () => {
@@ -144,6 +206,17 @@ describe('translateView, the part for the pictures', () => {
       expect(
         pictures({ japanese: { files: { kind: 'absent' } }, canChange: false, privateWindow: true })
           ?.lines,
+      ).toEqual([
+        'Pictures in Japanese cannot be read here: Japanese is not on this computer. A private window downloads nothing.',
+      ]);
+      // Neither is here: the first part main would fetch is named, the language's.
+      expect(
+        pictures({
+          japanese: { files: { kind: 'absent' } },
+          reader: { files: { kind: 'absent' } },
+          canChange: false,
+          privateWindow: true,
+        })?.lines,
       ).toEqual([
         'Pictures in Japanese cannot be read here: Japanese is not on this computer. A private window downloads nothing.',
       ]);
@@ -289,14 +362,60 @@ describe('translateView, the part for the pictures', () => {
         }),
       ).pictures;
       expect(part).toEqual({
-        lines: ['Downloading the picture reader for Japanese…'],
+        lines: ['Downloading Japanese… The picture reader for Japanese comes next.'],
         progress: {
-          label: 'Downloading the picture reader for Japanese',
+          label: 'Downloading Japanese',
           percent: 50,
           valueText: '[15500000] of [31000000]',
         },
         buttons: [{ label: 'Cancel download', request: cancelLanguage, look: 'text' }],
       });
+    });
+
+    it('names the part main says is downloading, and what comes next', () => {
+      const downloading = { kind: 'downloading', receivedBytes: 1 } as const;
+      const absent = { kind: 'absent' } as const;
+      const cases: readonly (readonly [PicturesPart, Given, string, string])[] = [
+        // Both parts are missing: the language's come first, and the line says the reader's come next.
+        [
+          'language',
+          { japanese: { files: downloading }, reader: { files: absent } },
+          'Downloading Japanese… The picture reader for Japanese comes next.',
+          'Downloading Japanese',
+        ],
+        // Only the language's are missing.
+        [
+          'language',
+          { japanese: { files: downloading } },
+          'Downloading Japanese…',
+          'Downloading Japanese',
+        ],
+        // Then the reader's.
+        [
+          'reader',
+          { reader: { files: downloading } },
+          'Downloading the picture reader for Japanese…',
+          'Downloading the picture reader for Japanese',
+        ],
+        // Main's word goes before what the files say: both arrive, the reader's for Settings.
+        [
+          'reader',
+          { japanese: { files: downloading }, reader: { files: downloading } },
+          'Downloading the picture reader for Japanese…',
+          'Downloading the picture reader for Japanese',
+        ],
+      ];
+      for (const [part, given, line, label] of cases) {
+        const view = pictures({ ...given, pictures: { ...fetching, part } });
+        expect(view?.lines, line).toEqual([line]);
+        expect(view?.progress?.label, line).toBe(label);
+        expect(view?.buttons, line).toEqual([
+          {
+            label: 'Cancel download',
+            request: part === 'language' ? cancelLanguage : cancelReader,
+          },
+        ]);
+      }
     });
 
     it("follows the reader's files once the language's are here, and cancels theirs", () => {
@@ -430,14 +549,15 @@ describe('translateView, the part for the pictures', () => {
     it("names the language where its files are what stopped the run, in the words of the page's part", () => {
       const failedFiles = { kind: 'failed', reason: 'network' } as const;
       const absent = { kind: 'absent' } as const;
-      const language = 'Japanese could not be downloaded.';
+      const language = 'Japanese could not be downloaded. The connection was lost.';
       const reader = 'The picture reader for Japanese could not be downloaded.';
+      const readerLost = `${reader} The connection was lost.`;
       const cases: readonly (readonly [Given, string])[] = [
         // Main fetches the language's files first: the reader's were never asked for.
         [{ japanese: { files: failedFiles }, reader: { files: absent } }, language],
         [{ japanese: { files: failedFiles } }, language],
         // The language's files went while the reader's are here, as when they are removed during a run.
-        [{ japanese: { files: absent } }, language],
+        [{ japanese: { files: absent } }, 'Japanese could not be downloaded.'],
         [
           {
             japanese: { files: failedFiles },
@@ -446,8 +566,8 @@ describe('translateView, the part for the pictures', () => {
           language,
         ],
         // The reader's files are to blame wherever they failed, and where neither is here.
-        [{ reader: { files: failedFiles } }, reader],
-        [{ japanese: { files: failedFiles }, reader: { files: failedFiles } }, reader],
+        [{ reader: { files: failedFiles } }, readerLost],
+        [{ japanese: { files: failedFiles }, reader: { files: failedFiles } }, readerLost],
         [{ japanese: { files: absent }, reader: { files: absent } }, reader],
         [{}, reader],
       ];
@@ -458,6 +578,51 @@ describe('translateView, the part for the pictures', () => {
           buttons: again,
         });
       }
+    });
+
+    it('names the part main says failed, and why, in each of the six reasons', () => {
+      const reasons: readonly (readonly [LanguageFailure, string])[] = [
+        ['network', 'The connection was lost.'],
+        ['refused', 'The server would not give the files.'],
+        ['gone', 'The server no longer offers the files.'],
+        ['mismatch', 'The files that arrived were not the right ones, so they were deleted.'],
+        ['space', 'The disk has too little free space for the files.'],
+        ['disk', 'The files could not be saved.'],
+      ];
+      for (const [reason, words] of reasons) {
+        const files = { kind: 'failed', reason } as const;
+        expect(
+          pictures({
+            japanese: { files },
+            reader: { files: { kind: 'absent' } },
+            pictures: { phase: 'failed', from: 'ja', problem: 'files', part: 'language' },
+          }),
+          reason,
+        ).toEqual({
+          lines: [`Japanese could not be downloaded. ${words}`],
+          progress: null,
+          buttons: again,
+        });
+        expect(
+          pictures({
+            reader: { files },
+            pictures: { phase: 'failed', from: 'ja', problem: 'files', part: 'reader' },
+          })?.lines,
+          reason,
+        ).toEqual([`The picture reader for Japanese could not be downloaded. ${words}`]);
+      }
+    });
+
+    it("goes by main's part before what the files say", () => {
+      // Both failed, the language's first: main stopped at the language, and names it.
+      const failedFiles = { kind: 'failed', reason: 'refused' } as const;
+      expect(
+        pictures({
+          japanese: { files: failedFiles },
+          reader: { files: { kind: 'failed', reason: 'network' } },
+          pictures: { phase: 'failed', from: 'ja', problem: 'files', part: 'language' },
+        })?.lines,
+      ).toEqual(['Japanese could not be downloaded. The server would not give the files.']);
     });
 
     it('offers no "Try pictures again" for files that may not be fetched, and says why', () => {
@@ -537,6 +702,30 @@ describe('translateView, the part for the pictures', () => {
   });
 });
 
+describe("translateView, the part for the page's own text", () => {
+  it('says why the language could not be downloaded, after one request', () => {
+    const view = translateView(
+      facts({
+        translation: { phase: 'failed', from: 'ja', problem: 'files' },
+        japanese: { files: { kind: 'failed', reason: 'refused' } },
+      }),
+    );
+    expect(view.lines).toEqual([
+      'Japanese could not be downloaded. The server would not give the files.',
+    ]);
+    expect(view.buttons.map((button) => button.label)).toEqual(['Try again']);
+    // Files that did not fail, as when the download was stopped, have no reason to say.
+    expect(
+      translateView(
+        facts({
+          translation: { phase: 'failed', from: 'ja', problem: 'files' },
+          japanese: { files: { kind: 'absent' } },
+        }),
+      ).lines,
+    ).toEqual(['Japanese could not be downloaded.']);
+  });
+});
+
 describe('picturesRead', () => {
   it('counts the pictures a run went through, but for those it could not read', () => {
     expect(picturesRead({ ...NO_PICTURES, done: 12, total: 12, skipped: 2 })).toBe(10);
@@ -551,7 +740,29 @@ describe('picturesNews', () => {
     phase: 'working',
     from: 'ja',
     read: 0,
+    problem: null,
+    part: null,
+    reason: null,
     ...patch,
+  });
+
+  it('names the part that could not be downloaded, and why', () => {
+    const fetching = seen({ phase: 'fetching' });
+    const files = { phase: 'failed', problem: 'files' } as const;
+    expect(picturesNews(fetching, seen({ ...files, part: 'language', reason: 'refused' }))).toBe(
+      'Japanese could not be downloaded. The server would not give the files',
+    );
+    expect(picturesNews(fetching, seen({ ...files, part: 'reader', reason: 'gone' }))).toBe(
+      'The picture reader for Japanese could not be downloaded. The server no longer offers the files',
+    );
+    expect(picturesNews(fetching, seen({ ...files, part: 'reader' }))).toBe(
+      'The picture reader for Japanese could not be downloaded',
+    );
+    // A failure of another kind, or one whose part is not known, is said as before.
+    expect(picturesNews(fetching, seen({ ...files }))).toBe('Reading pictures stopped');
+    expect(picturesNews(seen(), seen({ phase: 'failed', problem: 'engine' }))).toBe(
+      'Reading pictures stopped',
+    );
   });
 
   it('says once that the pictures were translated, that none was read, or that reading stopped', () => {
@@ -581,5 +792,70 @@ describe('picturesNews', () => {
     expect(
       picturesNews(seen({ url: 'https://example.org/next' }), seen({ phase: 'done', read: 3 })),
     ).toBeNull();
+  });
+});
+
+describe('what a screen reader is told of a failed download', () => {
+  /** A tab of the facts, as the state has it: only what the news reads of it. */
+  const tab = (given: Given): TabState => {
+    const { translation, pictures } = facts(given);
+    return { id: TAB, url: 'https://example.org/', translation, pictures } as TabState;
+  };
+  const languagesOf = (given: Given): LanguagesState => facts(given).languages;
+
+  it("takes the part from main, or from the files where main named none, and the reason from that part's files", () => {
+    const refused = { kind: 'failed', reason: 'refused' } as const;
+    const given: Given = {
+      japanese: { files: refused },
+      reader: { files: { kind: 'absent' } },
+      pictures: { phase: 'failed', from: 'ja', problem: 'files', part: 'language' },
+    };
+    expect(picturesSeen(tab(given), languagesOf(given))).toEqual({
+      tabId: TAB,
+      url: 'https://example.org/',
+      phase: 'failed',
+      from: 'ja',
+      read: 0,
+      problem: 'files',
+      part: 'language',
+      reason: 'refused',
+    });
+    const guessed: Given = { ...given, pictures: { ...given.pictures, part: null } };
+    expect(picturesSeen(tab(guessed), languagesOf(guessed))).toMatchObject({
+      part: 'language',
+      reason: 'refused',
+    });
+    // A run that stopped for another reason names no part.
+    const engine: Given = { pictures: { phase: 'failed', from: 'ja', problem: 'engine' } };
+    expect(picturesSeen(tab(engine), languagesOf(engine))).toMatchObject({
+      part: null,
+      reason: null,
+    });
+  });
+
+  it("says the page's language could not be downloaded, and why", () => {
+    const refused: Given = {
+      translation: { phase: 'failed', from: 'ja', problem: 'files' },
+      japanese: { files: { kind: 'failed', reason: 'refused' } },
+    };
+    const now = translationSeen(tab(refused), languagesOf(refused));
+    expect(now).toEqual({
+      tabId: TAB,
+      url: 'https://example.org/',
+      phase: 'failed',
+      from: 'ja',
+      problem: 'files',
+      reason: 'refused',
+    });
+    const before: TranslationSeen = { ...now, phase: 'fetching', problem: null, reason: null };
+    expect(translationNews(before, now)).toBe(
+      'Japanese could not be downloaded. The server would not give the files',
+    );
+    expect(translationNews(before, { ...now, reason: null })).toBe(
+      'Japanese could not be downloaded',
+    );
+    expect(translationNews(before, { ...now, problem: 'engine', reason: null })).toBe(
+      'Translation stopped',
+    );
   });
 });

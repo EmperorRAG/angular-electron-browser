@@ -1,13 +1,19 @@
 import type {
+  LanguageFailure,
   LanguageFiles,
   LanguagePair,
   LanguagesState,
   PictureReader,
+  PicturesPart,
   PicturesPhase,
+  PicturesProblem,
   TabPictures,
+  TabState,
   TabTranslation,
   TranslationPhase,
+  TranslationProblem,
 } from '@oriel/contract';
+import { filesFailure } from '../../../shared/download-failure';
 import { languageName } from '../../../shared/language-name';
 
 const COUNT = new Intl.NumberFormat('en');
@@ -90,6 +96,17 @@ function counted(count: number, one: string, other: string): string {
 
 function sentences(count: number): string {
   return counted(count, 'sentence', 'sentences');
+}
+
+/** Why a download failed, where `files` failed: the reason in a sentence, or `null`. */
+function failureOf(files: LanguageFiles | undefined): LanguageFailure | null {
+  return files?.kind === 'failed' ? files.reason : null;
+}
+
+/** "Japanese could not be downloaded. The server would not give the files.": what failed, and why where known. */
+function notDownloaded(what: string, reason: LanguageFailure | null): string {
+  const line = `${what} could not be downloaded.`;
+  return reason === null ? line : `${line} ${filesFailure(reason)}`;
 }
 
 /** Files that are downloaded: a language's or a picture reader's. */
@@ -235,7 +252,7 @@ function pageView(facts: TranslateFacts): PageView {
         case 'files':
           // Where nothing may be fetched, trying again gets the same answer.
           return languages.canChange
-            ? view([`${name} could not be downloaded.`], [tryAgain])
+            ? view([notDownloaded(name, failureOf(pair?.files))], [tryAgain])
             : view([notHere], []);
         case 'page':
           return view(['This page could not be translated.'], []);
@@ -271,16 +288,73 @@ function missingOf({ reader, pair }: Offer): readonly Download[] {
   return [reader, pair].filter((part) => part.files.kind !== 'ready');
 }
 
+/** The files of one part of an offer. */
+function filesOf({ reader, pair }: Offer, part: PicturesPart): LanguageFiles {
+  return part === 'language' ? pair.files : reader.files;
+}
+
+/** The part as the popup names it: "Japanese", or "the picture reader for Japanese" (`capital` to begin a line). */
+function partName(part: PicturesPart, from: string, capital = false): string {
+  const name = languageName(from);
+  if (part === 'language') {
+    return name;
+  }
+  return `${capital ? 'The' : 'the'} picture reader for ${name}`;
+}
+
 /**
- * Whether a run that stopped for want of files stopped at the language's and not at the reader's. Main fetches
+ * The first part that is not here, in the order main fetches them, the language's files first; `null` where
+ * both are here.
+ */
+function firstMissing(offer: Offer): PicturesPart | null {
+  if (offer.pair.files.kind !== 'ready') {
+    return 'language';
+  }
+  return offer.reader.files.kind !== 'ready' ? 'reader' : null;
+}
+
+/**
+ * The part a run that stopped for want of files stopped at, where main did not name it (`part`). Main fetches
  * the language's files first, so the reader is not to blame where those failed, or where they are not here while
  * the reader's are; a reader's files that failed are always to blame.
  */
-function languageFailed({ reader, pair }: Offer): boolean {
-  return (
-    reader.files.kind !== 'failed' &&
+function guessedFailure({ reader, pair }: Offer): PicturesPart {
+  return reader.files.kind !== 'failed' &&
     (pair.files.kind === 'failed' || (pair.files.kind !== 'ready' && reader.files.kind === 'ready'))
-  );
+    ? 'language'
+    : 'reader';
+}
+
+/**
+ * The part that stopped a run of `pictures` for want of files, as main names it, or as the files say where it
+ * named none; `null` where the run did not stop for files, or Oriel reads no pictures in its language.
+ */
+function failedPart(pictures: TabPictures, languages: LanguagesState): PicturesPart | null {
+  if (pictures.phase !== 'failed' || pictures.problem !== 'files') {
+    return null;
+  }
+  const offer = offersOf(languages).find((each) => each.reader.from === pictures.from);
+  return pictures.part ?? (offer ? guessedFailure(offer) : null);
+}
+
+/**
+ * The part a download before reading pictures fetches now, as main names it (`part`), or where it named none,
+ * as the files say: the language's while they arrive, or while they are still to come and none of the reader's
+ * arrive.
+ */
+function fetchingPart(
+  pictures: TabPictures,
+  reader: PictureReader | undefined,
+  pair: LanguagePair | undefined,
+): PicturesPart {
+  if (pictures.part !== null) {
+    return pair === undefined ? 'reader' : pictures.part;
+  }
+  return pair !== undefined &&
+    (pair.files.kind === 'downloading' ||
+      (pair.files.kind !== 'ready' && reader?.files.kind !== 'downloading'))
+    ? 'language'
+    : 'reader';
 }
 
 /** Lines and buttons of the pictures' part, before they are put together. */
@@ -296,10 +370,13 @@ const readPictures = (id: string, from: string): TranslateRequest => ({
   arg: { id, from },
 });
 
-/** Why pictures in this language cannot be read from this window, where nothing may be fetched. */
-function cannotRead({ reader }: Offer, privateWindow: boolean): string {
-  const name = languageName(reader.from);
-  const what = reader.files.kind === 'ready' ? name : 'the picture reader';
+/**
+ * Why pictures in this language cannot be read from this window, where nothing may be fetched: the first part
+ * that is not here, the language's files before the reader's, as main would have fetched them.
+ */
+function cannotRead(offer: Offer, privateWindow: boolean): string {
+  const name = languageName(offer.reader.from);
+  const what = firstMissing(offer) === 'language' ? name : 'the picture reader';
   const why = privateWindow
     ? 'A private window downloads nothing.'
     : 'Oriel cannot save files on this computer.';
@@ -320,11 +397,17 @@ function offerPart(offer: Offer, facts: TranslateFacts, busy: boolean): Part {
   if (busy) {
     return NOTHING;
   }
-  const size = missing.reduce((sum, part) => sum + part.sizeBytes, 0);
+  const size = facts.bytes(missing.reduce((sum, part) => sum + part.sizeBytes, 0));
+  const language = offer.pair.files.kind !== 'ready';
+  const reader = offer.reader.files.kind !== 'ready';
   const label =
-    missing.length > 0
-      ? `Download the picture reader for ${name} (${facts.bytes(size)}) and translate pictures`
-      : `Translate pictures from ${name}`;
+    language && reader
+      ? `Download ${name} and its picture reader (${size}) and translate pictures`
+      : language
+        ? `Download ${name} (${size}) and translate pictures`
+        : reader
+          ? `Download the picture reader for ${name} (${size}) and translate pictures`
+          : `Translate pictures from ${name}`;
   return {
     lines: [],
     buttons: [{ label, request: readPictures(facts.tabId, offer.reader.from), look: 'outlined' }],
@@ -371,31 +454,30 @@ function doneLines(pictures: TabPictures): string[] {
 
 /**
  * What a download before reading pictures shows. Main fetches the language's files first, then the picture
- * reader's: the bar and "Cancel download" follow the one that is downloading now.
+ * reader's: the line, the bar and "Cancel download" name the part that is downloading now, and while it is the
+ * language's, the line says that the reader's come next where they are not here.
  */
 function fetchingView(
+  pictures: TabPictures,
   from: string,
   languages: LanguagesState,
   bytes: TranslateFacts['bytes'],
 ): PicturesView {
-  const name = languageName(from);
   const reader = languages.readers.find((each) => each.from === from);
   const pair = languages.pairs.find((each) => each.from === from);
-  // The language's files while they arrive, or while they are still to come and none of the reader's arrive.
-  const language =
-    pair !== undefined &&
-    (pair.files.kind === 'downloading' ||
-      (pair.files.kind !== 'ready' && reader?.files.kind !== 'downloading'));
-  const cancel: TranslateRequest = language
-    ? { channel: 'languages:cancel', arg: { from } }
-    : { channel: 'readers:cancel', arg: { from } };
+  const part = fetchingPart(pictures, reader, pair);
+  const what = partName(part, from);
+  const next =
+    part === 'language' && reader !== undefined && reader.files.kind !== 'ready'
+      ? ` ${partName('reader', from, true)} comes next.`
+      : '';
+  const cancel: TranslateRequest =
+    part === 'language'
+      ? { channel: 'languages:cancel', arg: { from } }
+      : { channel: 'readers:cancel', arg: { from } };
   return {
-    lines: [`Downloading the picture reader for ${name}…`],
-    progress: progressOf(
-      `Downloading the picture reader for ${name}`,
-      language ? pair : reader,
-      bytes,
-    ),
+    lines: [`Downloading ${what}…${next}`],
+    progress: progressOf(`Downloading ${what}`, part === 'language' ? pair : reader, bytes),
     buttons: [{ label: 'Cancel download', request: cancel, look: 'text' }],
   };
 }
@@ -438,12 +520,10 @@ function failedView(
       if (from === null) {
         return null;
       }
-      const name = languageName(from);
       // The language is named in the words of the page's part, where its files are what stopped the run.
+      const part = pictures.part ?? (offer ? guessedFailure(offer) : 'reader');
       return again(
-        offer && languageFailed(offer)
-          ? `${name} could not be downloaded.`
-          : `The picture reader for ${name} could not be downloaded.`,
+        notDownloaded(partName(part, from, true), failureOf(offer && filesOf(offer, part))),
       );
     }
     case 'engine':
@@ -516,7 +596,7 @@ function picturesView(facts: TranslateFacts, page: PageView): PicturesView | nul
         buttons: showOriginal,
       };
     case 'fetching':
-      return from === null ? null : fetchingView(from, languages, facts.bytes);
+      return from === null ? null : fetchingView(pictures, from, languages, facts.bytes);
     case 'failed':
       return failedView(facts, offers, from);
   }
@@ -537,7 +617,25 @@ export interface TranslationSeen {
   readonly url: string;
   readonly phase: TranslationPhase;
   readonly from: string | null;
+  /** Set with `failed`. */
+  readonly problem: TranslationProblem | null;
+  /** With `failed` and `files`: why the language's files failed, where they did. */
+  readonly reason: LanguageFailure | null;
 }
+
+/** What a screen reader is told of the active tab's translation, from the tab and the `languages` slice. */
+export function translationSeen(tab: TabState, languages: LanguagesState): TranslationSeen {
+  const { id, url, translation } = tab;
+  const { phase, from, problem } = translation;
+  const files =
+    phase === 'failed' && problem === 'files'
+      ? languages.pairs.find((pair) => pair.from === from)?.files
+      : undefined;
+  return { tabId: id, url, phase, from, problem, reason: failureOf(files) };
+}
+
+/** A piece of news, without its last full stop: pieces are joined as sentences ("A. B"). */
+const headline = (words: string): string => words.replace(/\.$/, '');
 
 const SHOWING_TRANSLATION: readonly TranslationPhase[] = ['working', 'translated'];
 const SHOWING_ORIGINAL: readonly TranslationPhase[] = ['offered', 'none'];
@@ -563,7 +661,10 @@ export function translationNews(
     return now.from ? `Translated from ${languageName(now.from)}` : null;
   }
   if (now.phase === 'failed') {
-    return 'Translation stopped';
+    // A language's files that could not be downloaded are said as the popup says them, with why.
+    return now.problem === 'files' && now.from
+      ? headline(notDownloaded(languageName(now.from), now.reason))
+      : 'Translation stopped';
   }
   if (SHOWING_TRANSLATION.includes(before.phase) && SHOWING_ORIGINAL.includes(now.phase)) {
     return 'Showing the original';
@@ -579,11 +680,35 @@ export interface PicturesSeen {
   readonly from: string | null;
   /** `picturesRead`. */
   readonly read: number;
+  /** Set with `failed`. */
+  readonly problem: PicturesProblem | null;
+  /** With `failed` and `files`: the part that could not be downloaded, as main names it or the files say. */
+  readonly part: PicturesPart | null;
+  /** With `part`: why its files failed, where they did. */
+  readonly reason: LanguageFailure | null;
+}
+
+/** What a screen reader is told of the active tab's pictures, from the tab and the `languages` slice. */
+export function picturesSeen(tab: TabState, languages: LanguagesState): PicturesSeen {
+  const { id, url, pictures } = tab;
+  const part = failedPart(pictures, languages);
+  const offer = offersOf(languages).find((each) => each.reader.from === pictures.from);
+  return {
+    tabId: id,
+    url,
+    phase: pictures.phase,
+    from: pictures.from,
+    read: picturesRead(pictures),
+    problem: pictures.problem,
+    part,
+    reason: part !== null && offer ? failureOf(filesOf(offer, part)) : null,
+  };
 }
 
 /**
  * The words said once to a screen reader when the active tab's pictures change phase, or `null`: that their
- * text was translated, that none was read, or that reading them stopped. As for the page's text, nothing is
+ * text was translated, that none was read, that a part of their files could not be downloaded and why, or that
+ * reading them stopped. As for the page's text, nothing is
  * said for progress, for another tab, or for a tab that went to another page.
  */
 export function picturesNews(before: PicturesSeen | undefined, now: PicturesSeen): string | null {
@@ -601,5 +726,11 @@ export function picturesNews(before: PicturesSeen | undefined, now: PicturesSeen
     }
     return now.from ? `Pictures translated from ${languageName(now.from)}` : null;
   }
-  return now.phase === 'failed' ? 'Reading pictures stopped' : null;
+  if (now.phase !== 'failed') {
+    return null;
+  }
+  // Files that could not be downloaded are said as the popup says them: which part, and why.
+  return now.problem === 'files' && now.part !== null && now.from
+    ? headline(notDownloaded(partName(now.part, now.from, true), now.reason))
+    : 'Reading pictures stopped';
 }

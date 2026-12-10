@@ -32,13 +32,14 @@ import { TOOLBAR_POPUP, ToolbarPopup } from '../popup/popup';
 import { tooltipSide } from '../tooltip-side';
 import {
   picturesNews,
-  picturesRead,
   type PicturesSeen,
+  picturesSeen,
   type TranslateButton,
   type TranslateRequest,
   translateView,
   translationNews,
   type TranslationSeen,
+  translationSeen,
 } from './translate-view';
 
 let nextId = 0;
@@ -128,24 +129,17 @@ export class TranslateAction {
   /**
    * The phases, where they were seen last: a change of one on the same page is news to a screen reader. Each
    * look is a value of its own, so that the same words are said again when they are news again. The words of
-   * both go out as one message: a second one would take the place of the first before it was read.
+   * both go out as one message: a second one would take the place of the first before it was read. A failed
+   * download is said with its part and its reason, which the `languages` slice holds.
    */
   private readonly news = linkedSignal<
     { readonly text: TranslationSeen; readonly pictures: PicturesSeen },
     { readonly words: string | null }
   >({
     source: () => {
-      const { id, url, translation, pictures } = this.tab();
-      return {
-        text: { tabId: id, url, phase: translation.phase, from: translation.from },
-        pictures: {
-          tabId: id,
-          url,
-          phase: pictures.phase,
-          from: pictures.from,
-          read: picturesRead(pictures),
-        },
-      };
+      const tab = this.tab();
+      const languages = this.state.languages();
+      return { text: translationSeen(tab, languages), pictures: picturesSeen(tab, languages) };
     },
     computation: (now, before) => {
       const said = [
