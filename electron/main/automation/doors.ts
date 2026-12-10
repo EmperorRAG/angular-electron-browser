@@ -114,6 +114,11 @@ export interface ViewDoor<M extends PageMethod> {
   capture(): Promise<Picture | null>;
   /** Marks the input as automation's before it is sent. `false`: the view is gone. */
   input(event: ViewInput): boolean;
+  /**
+   * The window UI's door alone: keeps the view drawing until the function it answers is called (`ui-wait.ts`). A
+   * window UI that has drawn nothing has not said where the page area is, and its tabs have no size until it does.
+   */
+  readonly keepDrawing?: () => () => void;
 }
 
 /** One tab of a window that is not private, handed to the automation service alone by its tab controller. */

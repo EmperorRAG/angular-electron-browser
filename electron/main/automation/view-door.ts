@@ -670,6 +670,7 @@ export function createViewDoor<M extends PageMethod>(deps: ViewDoorDeps<M>): Mar
     protocol,
     marks,
     size,
+    ...(deps.keepDrawing ? { keepDrawing: deps.keepDrawing } : {}),
     zoom: () => contents.getZoomFactor(),
     async capture(): Promise<Picture | null> {
       if (contents.isDestroyed()) {

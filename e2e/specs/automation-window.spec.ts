@@ -375,11 +375,20 @@ test.describe('automation of Oriel’s own window', () => {
         pictureAt(app, settled.data, grid),
       ]);
       // JPEG at 80 moves a colour by a few steps; the menu half grown in moves it by far more.
+      // What the next reader needs when it fails: both pictures' sizes, the menu's box, and every point's colours.
+      const seen = [
+        `pictures ${opening.width}×${opening.height} at once and ${settled.width}×${settled.height} a second later`,
+        `the menu's box ${JSON.stringify(box)} in a window ${contentWidth} wide`,
+        ...late.map(
+          (colour, i) =>
+            `point ${i} (${Math.round(grid[i]?.x ?? -1)}, ${Math.round(grid[i]?.y ?? -1)}): at once ${JSON.stringify(early[i])}, later ${JSON.stringify(colour)}`,
+        ),
+      ].join('\n');
       for (const [i, colour] of late.entries()) {
         for (const channel of [0, 1, 2]) {
           expect(
             Math.abs((early[i]?.[channel] ?? 0) - (colour[channel] ?? 0)),
-            `point ${i}, channel ${channel}`,
+            `point ${i}, channel ${channel}\n${seen}`,
           ).toBeLessThanOrEqual(24);
         }
       }

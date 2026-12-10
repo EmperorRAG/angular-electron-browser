@@ -1317,12 +1317,67 @@ describe("a picture of the window right after automation's input opened an overl
     expect(answered).toBe(false);
     await rig.clock.advance(100);
     expect(await picture).toMatchObject({ ok: true });
-    // With nothing raised the picture is taken at once (a second later: two pictures a second at most).
+    // Long after the input the picture is taken at once (a second later: two pictures a second at most).
     await rig.clock.advance(1_000);
-    rig.window.state.account = { ...rig.window.state.account, raised: false };
+    expect(await rig.call('capture', shot({ window: 'w1' }))).toMatchObject({ ok: true });
+  });
+
+  it('does not hang on the raise: one that comes while the picture waits gives the overlay its whole time', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    expect(await rig.call('capture', shot({ window: 'w1' }))).toMatchObject({ ok: true });
+    await rig.clock.advance(1_000);
     expect(await rig.call('keys', { target: { window: 'w1' }, chords: ['Enter'] })).toMatchObject({
       ok: true,
     });
-    expect(await rig.call('capture', shot({ window: 'w1' }))).toMatchObject({ ok: true });
+    // The press has gone, and the interface has not said yet that it is raised: a slow renderer's raise comes
+    // after the picture's call.
+    let answered = false;
+    const picture = rig.call('capture', shot({ window: 'w1' })).then((answer) => {
+      answered = true;
+      return answer;
+    });
+    await rig.clock.advance(200);
+    expect(answered).toBe(false);
+    rig.window.state.account = { ...rig.window.state.account, raised: true };
+    await rig.clock.advance(OPENING_MS - 100);
+    expect(answered).toBe(false);
+    await rig.clock.advance(150);
+    expect(await picture).toMatchObject({ ok: true });
+  });
+});
+
+describe('a picture of a tab whose window has not measured its page area', () => {
+  it('keeps the window UI drawing until the tab has its size, and takes the picture then', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    door.state.size = null;
+    let kept = 0;
+    let released = 0;
+    Object.assign(rig.window.ui, {
+      keepDrawing: () => {
+        kept += 1;
+        return () => {
+          released += 1;
+        };
+      },
+    });
+    const picture = rig.call('capture', shot({ tab: 't1' }));
+    await rig.clock.advance(100);
+    door.state.size = { width: 800, height: 600 };
+    await rig.clock.advance(100);
+    expect(await picture).toMatchObject({ ok: true });
+    expect([kept, released]).toEqual([1, 1]);
+  });
+
+  it('answers busy, not gone, for a tab that is there and still has no size', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    door.state.size = null;
+    door.capture = () => Promise.resolve(null);
+    expect(await rig.call('capture', shot({ tab: 't1' }))).toEqual({
+      ok: false,
+      error: 'busy',
+      detail: 'busy',
+    });
   });
 });

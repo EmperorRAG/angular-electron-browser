@@ -768,6 +768,8 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     zoom: () => uiDoor.zoom(),
     capture: () => uiDoor.capture(),
     input: (event) => uiDoor.input(event),
+    // A picture of a tab whose page area this UI has not measured yet keeps the UI drawing until it does.
+    keepDrawing: () => uiWait.keepDrawing(),
   };
   /** The window's door for automation, made once, for a window that is not private alone. */
   const windowDoor: WindowDoor | null = profile.private

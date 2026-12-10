@@ -350,6 +350,11 @@ const SETTLE_POINT_MS = 500;
  * taken in the middle shows it half drawn and away from where it settles.
  */
 export const OPENING_MS = 300;
+/**
+ * How long a picture of a tab waits, keeping its window's interface drawing, for the page area the interface has
+ * not measured yet: a window that opened behind the others may have drawn nothing, and its tabs have no size.
+ */
+export const MEASURE_MS = 2_000;
 /** How long `menu` waits for the page's menu after its right-click. */
 const MENU_WAIT_MS = 2_000;
 /** A right-click marks its tab as taking its menu for this long, at most. */
@@ -644,6 +649,28 @@ type Landing = Spot | { readonly covered: string; readonly view: 'ui' | 'page' }
 async function fitIfHidden(tab: TabEntry, ctx: CallContext): Promise<void> {
   if (!ctx.signal.aborted && !tab.door.onShow()) {
     await tab.door.fit();
+  }
+}
+
+/**
+ * A tab without a size, in a window whose interface has not said where the page area is: that interface measures
+ * the page area only once it draws, and one that opened behind the others may draw nothing (`page-area.ts` shows
+ * no page and fits none until then). It is kept drawing until the tab has its size, `MEASURE_MS` at most.
+ */
+async function measured(w: World, ctx: CallContext, tab: TabEntry): Promise<void> {
+  const keep = w.window(tab.door.windowId)?.door.ui.keepDrawing;
+  if (!keep) {
+    return;
+  }
+  const release = keep();
+  try {
+    const until = w.timers.now() + MEASURE_MS;
+    while (tab.door.size() === null && w.timers.now() < until && !ctx.signal.aborted) {
+      await w.sleep(POLL_MS, ctx.signal);
+      await fitIfHidden(tab, ctx);
+    }
+  } finally {
+    release();
   }
 }
 
@@ -1209,12 +1236,19 @@ async function windowPicture(
 ): Promise<{ picture: Picture; notes: string[] } | Code> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     // An overlay of the window UI that automation's input has just opened is still growing in: wait until it
-    // has been drawn whole, so that the picture shows it where it settles.
-    const opening = win.uiInputAt + OPENING_MS - w.timers.now();
-    if (opening > 0 && win.door.account().raised) {
-      await w.sleep(opening, ctx.signal);
+    // has been drawn whole, so that the picture shows it where it settles. The wait does not hang on the raise:
+    // the UI says it is raised only once its renderer has handled the press, and a slow one says so after this
+    // call has come. A raise seen while waiting gives the overlay its whole time from then.
+    let raised = win.door.account().raised;
+    let grown = win.uiInputAt + OPENING_MS;
+    while (w.timers.now() < grown) {
+      await w.sleep(Math.min(POLL_MS, grown - w.timers.now()), ctx.signal);
       if (ctx.signal.aborted) {
         return 'busy';
+      }
+      if (!raised && win.door.account().raised) {
+        raised = true;
+        grown = Math.max(grown, w.timers.now() + OPENING_MS);
       }
     }
     const until = w.timers.now() + SETTLE_POINT_MS;
@@ -1287,13 +1321,18 @@ const capture: Operation<CaptureArgs> = async (w, ctx, args) => {
       return failure('gone');
     }
     await fitIfHidden(tab, ctx);
+    if (tab.door.size() === null) {
+      await measured(w, ctx, tab);
+    }
     let shot = await tab.door.capture();
     if (shot === null && !ctx.signal.aborted) {
       await tab.door.fit();
       shot = await tab.door.capture();
     }
     if (shot === null) {
-      return failure(tab.door.size() === null ? 'gone' : 'busy');
+      // A tab without a size is not a closed one: its window's page area may not be measured yet. `gone` is for a
+      // tab that is no longer there.
+      return failure(w.tab(args.target.tab) === undefined ? 'gone' : 'busy');
     }
     picture = toDip(w, shot);
     const size = tab.door.size();

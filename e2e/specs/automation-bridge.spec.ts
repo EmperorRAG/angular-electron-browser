@@ -384,7 +384,14 @@ test('the command line runs one journey from launch to quit, and quit ends only 
       ['computer', JSON.stringify({ action: 'screenshot', tabId: tab }), '--out', shots],
       env,
     );
-    expect(shot.code, shot.stdout + shot.stderr).toBe(0);
+    if (shot.code !== 0) {
+      // What the next reader needs: the tabs as the command line lists them right after, ids and addresses.
+      const listed = await agent(['tabs_context_mcp', '{}'], env);
+      expect(
+        shot.code,
+        `${shot.stdout}${shot.stderr}\nThe tabs right after (exit ${String(listed.code)}):\n${listed.stdout}${listed.stderr}`,
+      ).toBe(0);
+    }
     const files = (await readdir(shots)).filter((name) => name !== '.DS_Store');
     expect(files).toHaveLength(1);
     const file = path.join(shots, files[0] ?? '');
