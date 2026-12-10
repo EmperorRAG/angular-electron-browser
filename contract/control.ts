@@ -30,3 +30,40 @@ export interface ControlState {
 }
 
 export const NO_CONTROL: ControlState = { tabs: {}, window: null, stopped: [] };
+
+/**
+ * One row of the band above the page, in Appendix C's words:
+ * - `window`: "{name} is controlling this window." with Stop;
+ * - `tab`: "{name} is controlling this tab." with Stop;
+ * - `handed`: "You let {name} use this tab." with Take back.
+ */
+export type BandRow =
+  | { readonly kind: 'window'; readonly holder: ControlHolder }
+  | { readonly kind: 'tab'; readonly holder: ControlHolder; readonly tabId: string }
+  | { readonly kind: 'handed'; readonly holder: ControlHolder; readonly tabId: string };
+
+/**
+ * The band's rows for a window and its active tab, the window's first. A tab an extension opened is left out
+ * when the same extension controls the window, whose Stop says it all; a tab the person handed over never is,
+ * since its row carries Take back. Whether the extension is acting this moment changes no word: the words say
+ * how the tab was taken. A tab id that names something of every object (`__proto__`) reads nothing.
+ */
+export function bandRows(control: ControlState, activeTabId: string | null): readonly BandRow[] {
+  const rows: BandRow[] = [];
+  const whole = control.window;
+  if (whole) {
+    rows.push({ kind: 'window', holder: whole });
+  }
+  const held =
+    activeTabId !== null && Object.hasOwn(control.tabs, activeTabId)
+      ? control.tabs[activeTabId]
+      : undefined;
+  if (held && activeTabId !== null) {
+    if (held.how === 'handed') {
+      rows.push({ kind: 'handed', holder: held.holder, tabId: activeTabId });
+    } else if (whole?.extensionId !== held.holder.extensionId) {
+      rows.push({ kind: 'tab', holder: held.holder, tabId: activeTabId });
+    }
+  }
+  return rows;
+}

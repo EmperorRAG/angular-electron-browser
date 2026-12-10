@@ -124,7 +124,7 @@ export const COMMANDS = {
   'open.extensions': { label: 'Extensions', handler: 'main' },
   // Reserved, so that no page and no part of the window UI can keep the person from stopping an extension.
   'control.stop': {
-    label: "Stop extensions' control",
+    label: 'Stop extensions’ control',
     keys: 'Shift+Escape',
     reserved: true,
     handler: 'main',
