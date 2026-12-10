@@ -33,7 +33,7 @@ const GERMAN = {
 const JAPANESE = {
   from: 'ja',
   to: 'en',
-  sizeBytes: 31_000_000,
+  sizeBytes: 45_905_120,
   files: { kind: 'absent' },
   always: false,
 };
@@ -393,14 +393,14 @@ export const STATES = [
     skip: OVER_WEB_PAGE,
     steps: async (page, mock) =>
       translatePopup(page, mock, { phase: 'offered' }, { reader: { files: { kind: 'ready' } } }),
-    proof: `${TRANSLATE_POPUP} >> role=button[name="Download Japanese (31 MB) and translate pictures"s]`,
+    proof: `${TRANSLATE_POPUP} >> role=button[name="Download Japanese (45.9 MB) and translate pictures"s]`,
   },
   {
     // Neither is here: one button names both, and the size of both.
     name: 'translate popup, pictures: neither the language nor the reader is here',
     skip: OVER_WEB_PAGE,
     steps: async (page, mock) => translatePopup(page, mock, { phase: 'offered' }),
-    proof: `${TRANSLATE_POPUP} >> role=button[name="Download Japanese and its picture reader (191.5 MB) and translate pictures"s]`,
+    proof: `${TRANSLATE_POPUP} >> role=button[name="Download Japanese and its picture reader (206.4 MB) and translate pictures"s]`,
   },
   {
     // Neither is here, in a private window: the line names the language, which main would fetch first.

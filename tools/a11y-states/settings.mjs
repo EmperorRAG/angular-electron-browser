@@ -598,11 +598,20 @@ export const STATES = [
     },
     `${TRANSLATION} >> text="The disk has too little free space for the files."`,
   ),
-  // The two reasons a server gives at once: it would not give the files, or no longer offers them.
+  // The two reasons a server gives at once: it would not give the files, or no longer offers them. Each is a
+  // state of its own, so that each proof holds its own row's words.
   translation(
-    'a download the server refused, and one it no longer offers',
+    'a download the server refused',
     {
       de: language('de', { kind: 'failed', reason: 'refused' }),
+      ja: language('ja', { kind: 'absent' }),
+    },
+    `${TRANSLATION} >> text="The server would not give the files."`,
+  ),
+  translation(
+    'a download the server no longer offers',
+    {
+      de: language('de', { kind: 'absent' }),
       ja: language('ja', { kind: 'failed', reason: 'gone' }),
     },
     `${TRANSLATION} >> text="The server no longer offers the files."`,
