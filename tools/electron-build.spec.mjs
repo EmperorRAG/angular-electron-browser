@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { build } from 'esbuild';
-import { afterEach, describe, expect, it } from 'vitest';
-import { copyEngines, targets } from './electron-build.mjs';
-import { ORT, ORT_FOLDER } from './ort-files.mjs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { copyEngines, copyEnginesOrExit, targets } from './electron-build.mjs';
+import { ORT, ORT_FOLDER, readOrtFiles } from './ort-files.mjs';
 
 const made = [];
 afterEach(() => {
@@ -19,6 +19,26 @@ const temporary = () => {
   made.push(root);
   return root;
 };
+
+/** A copy of the installed package's manifest and ONNX Runtime's two files, in a folder of the spec's own. */
+function copyOfOrt() {
+  const ort = temporary();
+  fs.copyFileSync(path.join(ORT_FOLDER, 'package.json'), path.join(ort, 'package.json'));
+  for (const pin of ORT.files) {
+    fs.mkdirSync(path.dirname(path.join(ort, pin.from)), { recursive: true });
+    fs.copyFileSync(path.join(ORT_FOLDER, pin.from), path.join(ort, pin.from));
+  }
+  return ort;
+}
+
+/** Flips one bit in the middle of a file. */
+function spoil(file) {
+  const bytes = fs.readFileSync(file);
+  bytes[bytes.length >> 1] ^= 1;
+  fs.writeFileSync(file, bytes);
+}
+
+const [ORT_SCRIPT] = ORT.files;
 
 describe('targets', () => {
   it('builds the page script without a source map, in development too', () => {
@@ -116,19 +136,59 @@ describe('copyEngines', () => {
   });
 
   it('stops before it copies anything when one of ONNX Runtime’s files is not as pinned', () => {
-    const ort = temporary();
-    fs.copyFileSync(path.join(ORT_FOLDER, 'package.json'), path.join(ort, 'package.json'));
-    for (const pin of ORT.files) {
-      fs.mkdirSync(path.dirname(path.join(ort, pin.from)), { recursive: true });
-      fs.copyFileSync(path.join(ORT_FOLDER, pin.from), path.join(ort, pin.from));
-    }
-    const [script] = ORT.files;
-    const file = path.join(ort, script.from);
-    const bytes = fs.readFileSync(file);
-    bytes[bytes.length >> 1] ^= 1;
-    fs.writeFileSync(file, bytes);
+    const ort = copyOfOrt();
+    spoil(path.join(ort, ORT_SCRIPT.from));
     const out = path.join(temporary(), 'engines');
     expect(() => copyEngines({ ort, out })).toThrow(`It is not the file Oriel ships as ort.js`);
     expect(fs.existsSync(out)).toBe(false);
+  });
+
+  it('writes the bytes it checked, also when the package’s file changes after the check', () => {
+    const ort = copyOfOrt();
+    const out = path.join(temporary(), 'engines');
+    copyEngines({
+      ort,
+      out,
+      read: (folder) => {
+        const checked = readOrtFiles(folder);
+        spoil(path.join(folder, ORT_SCRIPT.from));
+        return checked;
+      },
+    });
+    expect(fs.readFileSync(path.join(out, ORT_SCRIPT.as))).toEqual(
+      fs.readFileSync(path.join(ORT_FOLDER, ORT_SCRIPT.from)),
+    );
+  });
+});
+
+describe('copyEnginesOrExit', () => {
+  /** An exit that, like the process's own, never returns to its caller. */
+  const exitInto = (codes) => (code) => {
+    codes.push(code);
+    throw new Error('exited');
+  };
+
+  it('stops the build with 1, and says why, when ONNX Runtime’s files are not as pinned', () => {
+    const ort = copyOfOrt();
+    spoil(path.join(ort, ORT_SCRIPT.from));
+    const out = path.join(temporary(), 'engines');
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const codes = [];
+    expect(() =>
+      copyEnginesOrExit({ copy: () => copyEngines({ ort, out }), exit: exitInto(codes) }),
+    ).toThrow('exited');
+    expect(codes).toEqual([1]);
+    expect(said).toHaveBeenCalledWith(
+      expect.stringMatching(/^electron-build: .*It is not the file Oriel ships as ort\.js/),
+    );
+    expect(fs.existsSync(out)).toBe(false);
+  });
+
+  it('lets the build go on when the files are copied', () => {
+    const out = path.join(temporary(), 'engines');
+    const codes = [];
+    copyEnginesOrExit({ copy: () => copyEngines({ out }), exit: exitInto(codes) });
+    expect(codes).toEqual([]);
+    expect(fs.existsSync(path.join(out, 'ort.wasm'))).toBe(true);
   });
 });
