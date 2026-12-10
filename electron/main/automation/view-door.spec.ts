@@ -7,6 +7,7 @@ import {
   createViewDoor,
   type DebuggerLike,
   paramsAllowed,
+  pastesSelection,
   refusalOf,
   type SentInput,
 } from './view-door';
@@ -101,7 +102,7 @@ function fakeContents() {
   return { contents, state, image, debuggerFake, openDevTools };
 }
 
-function setUp(methods: readonly PageMethod[] = PAGE_METHODS) {
+function setUp(methods: readonly PageMethod[] = PAGE_METHODS, platform = 'darwin') {
   const fake = fakeContents();
   const bounds = { x: 0, y: 0, width: 2, height: 1 };
   let clock = 1_000;
@@ -109,6 +110,7 @@ function setUp(methods: readonly PageMethod[] = PAGE_METHODS) {
     view: { getBounds: () => bounds, webContents: fake.contents },
     methods,
     now: () => clock,
+    platform,
   });
   return {
     ...fake,
@@ -309,6 +311,23 @@ describe('the protocol door: attaching and letting go', () => {
     expect(heard).toEqual([]);
   });
 
+  it('attaches again after the debugger let go without a word, and hears each event once', async () => {
+    const { door, debuggerFake } = setUp();
+    const heard: string[] = [];
+    door.protocol.onEvent((method) => heard.push(method));
+    door.protocol.attach();
+    debuggerFake.hold();
+    const pending = door.protocol.send('Page.enable', {}, 5_000).catch((e: unknown) => e);
+    // The debugger lets go, and no `detach` event comes.
+    debuggerFake.setAttached(false);
+    expect(door.protocol.attach()).toBe('attached');
+    expect(refusalOf(await pending)).toBe('detached');
+    debuggerFake.debug.emit('message', {}, 'Log.entryAdded', {}, '');
+    expect(heard).toEqual(['Log.entryAdded']);
+    expect(debuggerFake.debug.listenerCount('message')).toBe(1);
+    expect(debuggerFake.debug.listenerCount('detach')).toBe(1);
+  });
+
   it('lets go when the developer tools open: rejects what is pending, detaches, says devtools (AM-5)', async () => {
     const { door, debuggerFake, openDevTools } = setUp();
     const reasons: string[] = [];
@@ -461,6 +480,67 @@ describe('the view door: input', () => {
     expect(door.marks.take({ type: 'mouseDown' })).toBe(false);
   });
 
+  it('drops the mark of a key or a press that did not arrive inside its call', () => {
+    // A key that `before-input-event` kept from the page never reaches `input-event`: the person's next key of
+    // that type is still the person's.
+    const { door } = setUp();
+    door.input({ kind: 'keyDown', keyCode: 'B', modifiers: [] });
+    door.input({ kind: 'down', x: 1, y: 1, button: 'left', clicks: 1, modifiers: [] });
+    door.input({ kind: 'move', x: 1, y: 1, held: [], modifiers: [] });
+    expect(door.marks.take({ type: 'rawKeyDown' })).toBe(false);
+    expect(door.marks.take({ type: 'mouseDown' })).toBe(false);
+    expect(door.marks.take({ type: 'mouseMove' })).toBe(false);
+  });
+
+  it("keeps a wheel's mark past its call, for its mouseWheel may come after it", () => {
+    const { door, tick } = setUp();
+    door.input({ kind: 'wheel', x: 1, y: 1, dx: 0, dy: 1, modifiers: [] });
+    tick(10);
+    expect(door.marks.take({ type: 'mouseWheel' })).toBe(true);
+  });
+
+  it('drops the mark when sending throws', () => {
+    const { door, contents } = setUp();
+    contents.sendInputEvent.mockImplementationOnce(() => {
+      throw new Error('gone');
+    });
+    expect(() => door.input({ kind: 'keyDown', keyCode: 'B', modifiers: [] })).toThrow();
+    expect(door.marks.take({ type: 'rawKeyDown' })).toBe(false);
+  });
+
+  it.each<ViewInput>([
+    { kind: 'down', x: 1, y: 1, button: 'middle', clicks: 1, modifiers: [] },
+    { kind: 'up', x: 1, y: 1, button: 'middle', clicks: 1, modifiers: [] },
+  ])('on Linux never sends %j: a middle release pastes the primary selection', (event) => {
+    const { door, contents } = setUp(PAGE_METHODS, 'linux');
+    expect(() => door.input(event)).toThrow(TypeError);
+    expect(contents.sendInputEvent).not.toHaveBeenCalled();
+    expect(door.marks.take({ type: event.kind === 'down' ? 'mouseDown' : 'mouseUp' })).toBe(false);
+  });
+
+  it('sends a middle press on macOS and Windows, and the left and right ones on Linux', () => {
+    const middle = {
+      kind: 'down',
+      x: 1,
+      y: 1,
+      button: 'middle',
+      clicks: 1,
+      modifiers: [],
+    } as const;
+    for (const platform of ['darwin', 'win32']) {
+      const { door, contents } = setUp(PAGE_METHODS, platform);
+      expect(door.input(middle)).toBe(true);
+      expect(contents.sendInputEvent).toHaveBeenCalledTimes(1);
+    }
+    const { door, contents } = setUp(PAGE_METHODS, 'linux');
+    expect(door.input({ ...middle, button: 'left' })).toBe(true);
+    expect(door.input({ ...middle, kind: 'up', button: 'right' })).toBe(true);
+    expect(door.input({ kind: 'move', x: 1, y: 1, held: ['middle'], modifiers: [] })).toBe(true);
+    expect(contents.sendInputEvent).toHaveBeenCalledTimes(3);
+    expect(pastesSelection(middle, 'linux')).toBe(true);
+    expect(pastesSelection(middle, 'darwin')).toBe(false);
+  });
+
   it.each(['selectAll', 'undo', 'redo'] as const)(
     'edits by the contents own %s, and sends no event',
     (command) => {
@@ -604,6 +684,19 @@ describe('input marks', () => {
     tick(999);
     m.expect(down);
     tick(1);
+    expect(m.take({ type: 'mouseDown' })).toBe(true);
+    expect(m.take({ type: 'mouseDown' })).toBe(false);
+  });
+
+  it('drops one mark alone, and nothing once it was taken', () => {
+    const { marks: m } = marks();
+    const dropFirst = m.expect(down);
+    const dropSecond = m.expect(down);
+    dropFirst();
+    expect(m.take({ type: 'mouseDown' })).toBe(true);
+    dropSecond();
+    m.expect(down);
+    dropSecond();
     expect(m.take({ type: 'mouseDown' })).toBe(true);
     expect(m.take({ type: 'mouseDown' })).toBe(false);
   });

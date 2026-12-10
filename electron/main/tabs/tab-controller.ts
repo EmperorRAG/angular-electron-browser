@@ -54,6 +54,7 @@ import {
   dialogPreferences,
   fullscreenVerdict,
   getsDoor,
+  givingBack,
   heldAs,
   leaveWithoutAsking,
   popupFrom,
@@ -309,6 +310,12 @@ interface Tab {
    * `settle`). `null`: it knows.
    */
   leftScreenAt: number | null;
+  /**
+   * When its page, under control, was given the whole screen back as it took it (`fullscreenVerdict`). For
+   * `GIVE_BACK_MS` after that it is not shown as having the screen: no notice and no full page flash for a screen
+   * it is leaving. `null`: it was not given back, or it has left.
+   */
+  givenBackAt: number | null;
   /** The tab was asked to close: what to keep of it for "Reopen closed tab" once its page has gone. */
   closing: ClosedTab | null;
   /** Which of its requests may go on past a certificate problem, and whether its warning may be passed. */
@@ -337,6 +344,12 @@ const POPUP_GRACE_MS = 5000;
  * to move a window into full screen, and as long again to bring it out.
  */
 const FULLSCREEN_SETTLE_MS = 3000;
+/**
+ * How long a page under control that was given the whole screen back may take to leave it before it is shown as
+ * having it, notice and all: the Escape that gives it back is answered at once, so a page still there after this
+ * kept it some other way, and the person must see that.
+ */
+const GIVE_BACK_MS = 1000;
 
 /**
  * What every tab's page runs with. A page opened by another page gets the same, whatever it asked for. A seeded
@@ -524,7 +537,10 @@ export function createTabController(deps: TabControllerDeps): TabController {
       shownPage = page;
       page?.shownListeners.forEach((listener) => listener());
     }
-    const full = page?.fullscreen ?? false;
+    const full = page
+      ? !givingBack({ givenBackAt: page.givenBackAt, now: now(), wait: GIVE_BACK_MS }) &&
+        page.fullscreen
+      : false;
     if (full !== fullscreen) {
       fullscreen = full;
       deps.onPageFullscreen(full, full && page ? page.url : null);
@@ -881,14 +897,27 @@ export function createTabController(deps: TabControllerDeps): TabController {
     contents.on('enter-html-full-screen', () => {
       tab.fullscreen = true;
       tab.leftScreenAt = null;
-      // A page under control is given the screen back at once: it may not take the person's screen.
+      tab.givenBackAt = null;
+      // A page under control is given the screen back at once: it may not take the person's screen. Electron has
+      // already begun to take the window into full screen when it says so; denying the permission would stop that
+      // sooner, and is the permissions service's. Here the page is not shown as having the screen while it leaves
+      // it (no notice, no full page), and is shown so if it is still there after `GIVE_BACK_MS`.
       if (fullscreenVerdict(deps.automation?.pageFullscreen(tab.id) ?? false) === 'give-back') {
+        tab.givenBackAt = now();
         exitFullscreen(tab);
+        setTimeout(() => {
+          if (disposed || !tabs.includes(tab) || tab.givenBackAt === null) {
+            return;
+          }
+          tab.givenBackAt = null;
+          sync();
+        }, GIVE_BACK_MS);
       }
       sync();
     });
     contents.on('leave-html-full-screen', () => {
       tab.fullscreen = false;
+      tab.givenBackAt = null;
       tab.leftScreenAt = deps.animatesFullscreen ? now() : null;
       sync();
     });
@@ -1046,6 +1075,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       failed: [],
       fullscreen: false,
       leftScreenAt: null,
+      givenBackAt: null,
       closing: null,
       certificates: createCertificateGate(deps.certificateExceptions),
       documents: 0,

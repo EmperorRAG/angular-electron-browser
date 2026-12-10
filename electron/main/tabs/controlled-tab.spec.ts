@@ -4,6 +4,7 @@ import {
   dialogPreferences,
   fullscreenVerdict,
   getsDoor,
+  givingBack,
   heldAs,
   isPagePress,
   leaveWithoutAsking,
@@ -123,6 +124,15 @@ describe('the screen given back', () => {
 
   it('lets any other page keep it', () => {
     expect(fullscreenVerdict(false)).toBe('keep');
+  });
+
+  it('does not show a page given back as having the screen while it leaves, and shows it so if it stays', () => {
+    const wait = 1_000;
+    expect(givingBack({ givenBackAt: NOW, now: NOW, wait })).toBe(true);
+    expect(givingBack({ givenBackAt: NOW, now: NOW + 999, wait })).toBe(true);
+    expect(givingBack({ givenBackAt: NOW, now: NOW + 1_000, wait })).toBe(false);
+    // A page that was not given back is shown as it is.
+    expect(givingBack({ givenBackAt: null, now: NOW, wait })).toBe(false);
   });
 });
 

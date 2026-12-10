@@ -232,6 +232,11 @@ export function createProtocolDoor<M extends PageMethod>(
       if (attached && debug.isAttached()) {
         return 'attached';
       }
+      if (attached) {
+        // The debugger let go without a `detach` event: what was out will never be answered, and the old
+        // listeners go before new ones come, so that nothing is heard twice.
+        letGo('detached');
+      }
       if (debug.isAttached()) {
         return 'busy';
       }
@@ -308,15 +313,20 @@ export function createProtocolDoor<M extends PageMethod>(
 /**
  * Which input now arriving is automation's. The door records, before it sends an event, the `input-event` type
  * it will arrive as; the view's `input-event` listener takes the mark. Keys and the mouse's move, down and up
- * arrive inside the call (S1), and a wheel's first `mouseWheel` too, so a mark is taken at once. A mark older than
- * a second is no one's.
+ * arrive inside the call (S1, AM-8), so the door drops their mark when the call returns, whether it was taken or
+ * not (a key that `before-input-event` kept from the page never arrives). Only a wheel's mark outlives its call,
+ * for its `mouseWheel` may come after it, and a mark older than a second is no one's.
  *
- * A person who presses in the same instant, with the same kind of event, may take the mark of automation's press:
- * that only makes one press of the person's count as automation's, never one of automation's as the person's.
+ * A person whose event of the same type arrives inside automation's call, or while a wheel's mark waits, may take
+ * that mark: that only makes one event of the person's count as automation's, never one of automation's as the
+ * person's.
  */
 export interface InputMarks {
-  /** Records the event as automation's before it is sent. */
-  expect(event: ViewInput): void;
+  /**
+   * Records the event as automation's before it is sent. Answers a function that drops this one mark if it is
+   * still there (nothing when it was taken).
+   */
+  expect(event: ViewInput): () => void;
   /** `true`: the input is automation's, and its mark is used up. */
   take(input: { readonly type: string }): boolean;
   clear(): void;
@@ -347,8 +357,13 @@ export function arrivesAs(event: ViewInput): readonly string[] {
   }
 }
 
+interface Mark {
+  readonly types: readonly string[];
+  readonly at: number;
+}
+
 export function createInputMarks(deps: { now(): number }): InputMarks {
-  let marks: readonly { readonly types: readonly string[]; readonly at: number }[] = [];
+  let marks: readonly Mark[] = [];
   const fresh = (): void => {
     const now = deps.now();
     marks = marks.filter((mark) => now - mark.at < MARK_MS && now >= mark.at);
@@ -356,10 +371,16 @@ export function createInputMarks(deps: { now(): number }): InputMarks {
   return {
     expect(event) {
       const types = arrivesAs(event);
-      if (types.length) {
-        fresh();
-        marks = [...marks, { types, at: deps.now() }];
+      if (!types.length) {
+        return () => undefined;
       }
+      fresh();
+      // Each mark is its own object, so that dropping one never drops another of the same type and time.
+      const mark: Mark = { types, at: deps.now() };
+      marks = [...marks, mark];
+      return () => {
+        marks = marks.filter((each) => each !== mark);
+      };
     },
     take(input) {
       fresh();
@@ -475,6 +496,21 @@ export function isClipboardKey(event: ViewInput): boolean {
   );
 }
 
+/**
+ * A press that would paste the person's primary selection: on Linux (X11, and Wayland with a primary selection)
+ * Blink pastes what the person last selected, in any app, at a middle button's release over editable text, and an
+ * event `sendInputEvent` sends reaches Blink as a person's does. So a middle button's down and up are never sent
+ * there, as the clipboard's chords are not: the page could then read the selection. macOS and Windows have no
+ * primary selection.
+ */
+export function pastesSelection(event: ViewInput, platform: string): boolean {
+  return (
+    platform === 'linux' &&
+    (event.kind === 'down' || event.kind === 'up') &&
+    event.button === 'middle'
+  );
+}
+
 type ElectronModifier = Modifier | 'leftbuttondown' | 'middlebuttondown' | 'rightbuttondown';
 
 const HELD_FLAG: Readonly<Record<Button, ElectronModifier>> = {
@@ -584,6 +620,8 @@ export interface ViewDoorDeps<M extends PageMethod> {
   readonly methods: readonly M[];
   readonly now?: () => number;
   readonly timers?: DoorTimers;
+  /** `process.platform` by default: on Linux a middle press is refused (`pastesSelection`). */
+  readonly platform?: string;
 }
 
 /**
@@ -596,6 +634,7 @@ export type MarkedViewDoor<M extends PageMethod> = ViewDoor<M> & { readonly mark
 export function createViewDoor<M extends PageMethod>(deps: ViewDoorDeps<M>): MarkedViewDoor<M> {
   const contents = deps.view.webContents;
   const marks = createInputMarks({ now: deps.now ?? Date.now });
+  const platform = deps.platform ?? process.platform;
   const protocol = createProtocolDoor<M>({
     debugger: contents.debugger,
     isDestroyed: () => contents.isDestroyed(),
@@ -669,9 +708,20 @@ export function createViewDoor<M extends PageMethod>(deps: ViewDoorDeps<M>): Mar
         }
         return true;
       }
+      if (pastesSelection(event, platform)) {
+        throw new TypeError('A middle press is never sent where it pastes the selection.');
+      }
       // The mark is set before the event goes: its `input-event` fires inside the call.
-      marks.expect(event);
-      contents.sendInputEvent(toSentInput(event));
+      const drop = marks.expect(event);
+      try {
+        contents.sendInputEvent(toSentInput(event));
+      } finally {
+        // Keys and the mouse's move, down and up arrive inside the call (AM-8): a mark they did not take is
+        // dropped, so that no later event of the person's can take it. A wheel's `mouseWheel` may come after.
+        if (event.kind !== 'wheel') {
+          drop();
+        }
+      }
       return true;
     },
   };

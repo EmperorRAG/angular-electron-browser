@@ -87,6 +87,19 @@ export function fullscreenVerdict(underControl: boolean): 'keep' | 'give-back' {
 }
 
 /**
+ * A page that was given the whole screen back is on its way out of it until `wait` has passed: it is not shown as
+ * having the screen meanwhile. After that, a page that still has it is shown so, with the notice.
+ */
+export function givingBack(page: {
+  /** When it was given the screen back; `null`: it was not. */
+  readonly givenBackAt: number | null;
+  readonly now: number;
+  readonly wait: number;
+}): boolean {
+  return page.givenBackAt !== null && page.now - page.givenBackAt < page.wait;
+}
+
+/**
  * Whether an event the page received is a press, in the sense that lets a page open a window or ask for another
  * app: a button or a finger coming down, or a key going down. Escape does not count: it is how a person, or the
  * browser for them, takes the screen back from a page.

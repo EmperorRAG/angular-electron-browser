@@ -161,8 +161,11 @@ export function createTabDoor(deps: TabDoorDeps): TabDoor {
     close: () => deps.close(),
     leaveFullscreen: () => deps.leaveFullscreen(),
     async isolated(code) {
+      // The document the call begins in. Electron runs the script only once a loading page has stopped, so it
+      // may run in a later document: the answer is taken only if the tab still holds this one. (`TabDoor` gives
+      // no way to name the caller's own document; the interfaces' keeper has the defect.)
       const at = deps.documents();
-      if (deps.gone() || deps.documents() !== at) {
+      if (deps.gone()) {
         throw new Error('The page has gone.');
       }
       // Oriel's fixed script as it is given: nothing is added to it.

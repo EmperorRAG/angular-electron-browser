@@ -218,11 +218,12 @@ describe('the tab door: isolated', () => {
     expect(vi.mocked(deps.runIsolated).mock.calls.every(([world]) => world !== 1999)).toBe(true);
   });
 
-  it('rejects when the document changed before the call, and runs nothing', async () => {
-    const documents = vi.fn().mockReturnValueOnce(3).mockReturnValue(4);
-    const { door, deps } = setUp({ documents });
-    await expect(door.isolated('1')).rejects.toThrow();
-    expect(deps.runIsolated).not.toHaveBeenCalled();
+  it('holds to the document of the call: one that comes before the deferred script runs refuses its answer', async () => {
+    // Electron runs the script only once a loading page has stopped: the tab may be in its next document then.
+    const { door, state } = setUp();
+    const answer = door.isolated('1');
+    state.documents += 1;
+    await expect(answer).rejects.toThrow();
   });
 
   it('rejects when the document changed while the script ran', async () => {

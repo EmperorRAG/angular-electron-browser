@@ -126,10 +126,7 @@ export interface TabDoor extends ViewDoor<PageMethod> {
   url(): string;
   title(): string;
   onShow(): boolean;
-  /**
-   * Gives a page not on show the page area's size: its bounds, one visible moment, and with the protocol attached
-   * the metrics override (AM-3).
-   */
+  /** Gives a page not on show the page area's size: its bounds, one visible moment, and with the protocol attached the metrics override (AM-3). */
   fit(): Promise<void>;
   navigate(url: string): void;
   back(): void;
