@@ -561,7 +561,13 @@ export function createServices(deps: ServicesDeps): Services {
       file: isPrivate ? null : storage.file('permissions'),
       private: isPrivate,
       // In a tab under an extension's control a kept allow is not used, and nothing is kept (A.7).
-      ...(isPrivate ? {} : { controlled: (tabId: string) => automation.controlled(tabId) }),
+      // There the whole screen and the pointer lock are refused, and a refused screen goes on the tab's list.
+      ...(isPrivate
+        ? {}
+        : {
+            controlled: (tabId: string) => automation.controlled(tabId),
+            screenRefused: (tabId: string) => void automation.pageFullscreen(tabId),
+          }),
     });
     permissions.watch(session, deps.ownerOf);
     // The profile's pages may reach the model, each by what this profile's person allows its site.

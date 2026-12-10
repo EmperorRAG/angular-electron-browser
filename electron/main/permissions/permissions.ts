@@ -3,7 +3,7 @@ import type { OriPermissionKind, PermissionSetting, SitePermissionsState } from 
 import type { JsonFile, Permissions, PromptQueue, TabOwner } from '../services';
 import { createStore } from '../store';
 import { permissionOrigin } from './origin';
-import { isTrustworthyOrigin, planCheck, planRequest } from './policy';
+import { isTrustworthyOrigin, planCheck, planRequest, refusedUnderControl } from './policy';
 import {
   keepsAnswersFor,
   NO_SITE_PERMISSIONS,
@@ -22,9 +22,15 @@ export interface PermissionsDeps {
   /**
    * Whether an extension holds this tab, or controls the window that shows it (`Automation.controlled`). In such a
    * tab a kept `allow` is not used: the request asks the person again, and that answer is not kept; a check
-   * answers no. Absent: no tab is under control.
+   * answers no. The whole screen and the pointer lock are refused there, asked or checked. Absent: no tab is
+   * under control.
    */
   readonly controlled?: (tabId: string) => boolean;
+  /**
+   * Told when a page under control was refused the whole screen by its request (`Automation.pageFullscreen`, which
+   * puts it on the tab's refused list). A throw in it changes nothing: the request stays refused.
+   */
+  readonly screenRefused?: (tabId: string) => void;
 }
 
 type Owner = (contents: WebContents) => TabOwner | undefined;
@@ -151,6 +157,17 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
       tabUrl: tab?.url,
       frameOrigins: askingOrigins(contents, details),
     });
+    // Under control the whole screen and the pointer lock are refused before anything else is weighed.
+    if (tab && refusedUnderControl(permission) && held(tab.tabId)) {
+      if (permission === 'fullscreen') {
+        try {
+          deps.screenRefused?.(tab.tabId);
+        } catch {
+          // Only the report is lost; the page is refused all the same.
+        }
+      }
+      return false;
+    }
     if (plan.action !== 'ask' || !tab) {
       return plan.action === 'allow';
     }
@@ -208,6 +225,9 @@ export function createPermissions(deps: PermissionsDeps): Permissions {
       session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
         try {
           const tab = contents ? owner(contents) : undefined;
+          if (tab && refusedUnderControl(permission) && held(tab.tabId)) {
+            return false;
+          }
           const plan = planCheck({
             permission,
             mediaType: details.mediaType,

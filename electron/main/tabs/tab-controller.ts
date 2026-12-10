@@ -903,10 +903,10 @@ export function createTabController(deps: TabControllerDeps): TabController {
       tab.fullscreen = true;
       tab.leftScreenAt = null;
       tab.givenBackAt = null;
-      // A page under control is given the screen back at once: it may not take the person's screen. Electron has
-      // already begun to take the window into full screen when it says so; denying the permission would stop that
-      // sooner, and is the permissions service's. Here the page is not shown as having the screen while it leaves
-      // it (no notice, no full page), and is shown so if it is still there after `GIVE_BACK_MS`.
+      // A page under control may not take the person's screen: the permissions service refuses its request
+      // (`refusedUnderControl`), so this is for a page whose request was granted just before its tab came under
+      // control. It is given the screen back at once, is not shown as having it while it
+      // leaves it (no notice, no full page), and is shown so if it is still there after `GIVE_BACK_MS`.
       if (fullscreenVerdict(deps.automation?.pageFullscreen(tab.id) ?? false) === 'give-back') {
         tab.givenBackAt = now();
         exitFullscreen(tab);
