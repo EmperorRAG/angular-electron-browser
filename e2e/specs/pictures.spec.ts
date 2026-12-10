@@ -191,6 +191,7 @@ test.describe('picture translation', () => {
       skipped: 0,
       more: false,
       problem: null,
+      part: null,
     });
     expect(await overlaysOf(page)).toEqual([
       { after: 'first', lang: 'en', lines: ['hello', 'world', 'cat'] },
@@ -279,6 +280,7 @@ test.describe('picture translation', () => {
       skipped: 1,
       more: false,
       problem: null,
+      part: null,
     });
     await expect(overlayHosts(page)).toHaveCount(0);
     await expect(await showPopup(ui)).toContainText('1 picture could not be read.');
@@ -327,6 +329,7 @@ test.describe('picture translation', () => {
       skipped: 1,
       more: false,
       problem: null,
+      part: null,
     });
     expect(await overlaysOf(page)).toEqual([
       { after: 'first', lang: 'en', lines: ['hello', 'world', 'cat'] },
@@ -364,6 +367,7 @@ test.describe('picture translation', () => {
         skipped: 0,
         more: false,
         problem: null,
+        part: null,
       });
     expect(await overlaysOf(page)).toEqual([
       { after: 'first', lang: 'en', lines: ['hello', 'world', 'cat'] },
@@ -660,6 +664,7 @@ test.describe('picture translation', () => {
       skipped: 0,
       more: true,
       problem: null,
+      part: null,
     });
     await expect(overlayHosts(page)).toHaveCount(24);
     const popup = await showPopup(ui);
@@ -680,6 +685,7 @@ test.describe('picture translation', () => {
         skipped: 0,
         more: false,
         problem: null,
+        part: null,
       });
     expect((await overlaysOf(page)).map((overlay) => overlay.after)).toEqual(
       Array.from({ length: 30 }, (_, index) => `many-${index + 1}`),

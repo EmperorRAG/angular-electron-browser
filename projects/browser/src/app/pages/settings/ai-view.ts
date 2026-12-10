@@ -109,6 +109,8 @@ function downloadFailure(reason: AiDownloadFailure, source: string | null): stri
       return source ? `${source} no longer offers this file.` : 'The file is no longer offered.';
     case 'mismatch':
       return 'The file that arrived was not the right one, so it was deleted.';
+    case 'refused':
+      return 'The server would not give the file.';
   }
 }
 
@@ -122,6 +124,7 @@ function copyFailure(reason: AiDownloadFailure): string {
     case 'disk':
     case 'network':
     case 'gone':
+    case 'refused':
       return 'The file could not be copied.';
   }
 }

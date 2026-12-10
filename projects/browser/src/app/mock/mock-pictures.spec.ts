@@ -210,6 +210,7 @@ describe('the mock bridge and a tab’s pictures', () => {
       skipped: 1,
       more: false,
       problem: null,
+      part: null,
     });
     expect(picturesOf(mock, 'mock-2')).toEqual(mockPicturesRead('ja'));
     expect(picturesOf(mock, 'mock-1')).toEqual(NO_PICTURES);

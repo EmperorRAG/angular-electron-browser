@@ -128,6 +128,8 @@ export function sameChoices(a: AlwaysChoices, b: AlwaysChoices): boolean {
 /** Why a download failed, said after "Download failed", in the words of the on-device AI section. */
 const FAILURES: Readonly<Record<LanguageFailure, string>> = {
   network: 'The connection was lost.',
+  refused: 'The server would not give the files.',
+  gone: 'The server no longer offers the files.',
   mismatch: 'The files that arrived were not the right ones, so they were deleted.',
   space: 'The disk has too little free space for the files.',
   disk: 'The files could not be saved.',

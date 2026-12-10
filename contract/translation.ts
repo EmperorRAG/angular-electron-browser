@@ -3,6 +3,7 @@
  * which languages' files are on the computer. The engine, the files and a page's text stay in main.
  */
 import type { PictureReader } from './pictures';
+import type { AiDownloadFailure } from './state';
 
 /** A language by its primary subtag, in lower case: `de`, `ja`, `en`. */
 export const isLanguageCode = (value: unknown): value is string =>
@@ -53,7 +54,8 @@ export const NO_TRANSLATION: TabTranslation = {
   problem: null,
 };
 
-export type LanguageFailure = 'network' | 'mismatch' | 'space' | 'disk';
+/** Why a download of a language's files, or a picture reader's, stopped: the same words as a model's, `gone` its own. */
+export type LanguageFailure = AiDownloadFailure;
 
 export type LanguageFiles =
   | { readonly kind: 'absent' }
