@@ -1,50 +1,47 @@
+/**
+ * The automation service over the real modules it is made of (`hit.ts`, `input.ts`, `chords.ts`, `refs.ts`,
+ * `outline.ts`, `capture.ts`, `picture.ts`, …): nothing of Oriel's own is mocked. The fakes stand only at the true
+ * edges: the doors, the extensions service, the image kit and the timers (`automationRig`).
+ */
 import { NO_CONTROL } from '@oriel/contract';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   automationRig,
   EPOCH,
   type FakeTabDoor,
-  resetStandIn,
+  fakeMenu,
   type Rig,
   settleMicrotasks,
-  standIn,
 } from '../../testing/automation-fakes';
 import { siteQuestion } from '../extensions/questions';
 import { createAutomation } from './automation';
-
-vi.mock('./hit', async () => (await import('../../testing/automation-fakes')).STAND_INS.hit);
-vi.mock('./input', async () => (await import('../../testing/automation-fakes')).STAND_INS.input);
-vi.mock('./chords', async () => (await import('../../testing/automation-fakes')).STAND_INS.chords);
-vi.mock('./refs', async () => (await import('../../testing/automation-fakes')).STAND_INS.refs);
-vi.mock(
-  './outline',
-  async () => (await import('../../testing/automation-fakes')).STAND_INS.outline,
-);
-vi.mock(
-  './page-text',
-  async () => (await import('../../testing/automation-fakes')).STAND_INS.pageText,
-);
-vi.mock(
-  './form-value',
-  async () => (await import('../../testing/automation-fakes')).STAND_INS.formValue,
-);
-vi.mock(
-  './capture',
-  async () => (await import('../../testing/automation-fakes')).STAND_INS.capture,
-);
-vi.mock(
-  './picture',
-  async () => (await import('../../testing/automation-fakes')).STAND_INS.picture,
-);
-vi.mock(
-  '../../extension-host/json-value',
-  async () => (await import('../../testing/automation-fakes')).STAND_INS.json,
-);
+import type { ViewInput } from './doors';
 
 const SITE = 'https://example.com';
 /** A tab's first settle, with a poll to spare. */
 const QUIET = 600;
-const TREE = { nodes: [{ role: 'button', name: 'Go', backendNodeId: 5 }] };
+/** `Accessibility.getFullAXTree`'s answer as the protocol gives it: a root web area with one button under it. */
+const TREE = {
+  nodes: [
+    {
+      nodeId: '1',
+      ignored: false,
+      role: { type: 'internalRole', value: 'RootWebArea' },
+      name: { type: 'computedString', value: '' },
+      childIds: ['2'],
+      backendDOMNodeId: 1_000,
+    },
+    {
+      nodeId: '2',
+      parentId: '1',
+      ignored: false,
+      role: { type: 'role', value: 'button' },
+      name: { type: 'computedString', value: 'Go' },
+      childIds: [],
+      backendDOMNodeId: 5,
+    },
+  ],
+};
 
 function rigged(options: Parameters<typeof automationRig>[1] = {}): Rig {
   return automationRig(createAutomation, options);
@@ -53,6 +50,73 @@ function rigged(options: Parameters<typeof automationRig>[1] = {}): Rig {
 function answerPage(door: FakeTabDoor): void {
   door.protocol.answers.set('Page.getFrameTree', { frameTree: { frame: { id: 'main' } } });
   door.protocol.answers.set('Accessibility.getFullAXTree', TREE);
+}
+
+/**
+ * A press that stays in flight for as long as its call lasts: the tab is not on show, and its door's `fit`, which
+ * every press of a tab not on show awaits first (AM-3), never ends. (A page that never answers the protocol does
+ * not keep a press in flight: each protocol step has five seconds, and `nodeAt` without an answer lets it go on.)
+ */
+function hangPresses(door: FakeTabDoor): void {
+  door.state.onShow = false;
+  door.fit = () => {
+    door.calls.push('fit');
+    return new Promise<void>(() => undefined);
+  };
+}
+
+/**
+ * A press held in flight as `hangPresses` holds it, until the test lets the tab's `fit` end: the page's late answer,
+ * which comes after the call has been answered, so that the test can see it press nothing.
+ */
+function stallPresses(door: FakeTabDoor): () => void {
+  door.state.onShow = false;
+  let release = (): void => undefined;
+  door.fit = () => {
+    door.calls.push('fit');
+    return new Promise<void>((resolve) => (release = resolve));
+  };
+  return () => release();
+}
+
+/**
+ * The view refuses the first event `when` picks by throwing, as Electron's `sendInputEvent` may: what went down
+ * before it stays held (`input.ts` notes an event once it is sent), for Stop, a time limit or the next holder to
+ * let go of.
+ */
+function breakAt(door: FakeTabDoor, when: (event: ViewInput) => boolean): void {
+  const input = door.input.bind(door);
+  let broken = false;
+  door.input = (event) => {
+    if (!broken && when(event)) {
+      broken = true;
+      throw new Error('The view refused the event.');
+    }
+    return input(event);
+  };
+}
+
+/** Leaves the key A held on the tab: its key down went, its character did not. */
+async function holdKey(rig: Rig, door: FakeTabDoor, tab = 't1'): Promise<void> {
+  breakAt(door, (event) => event.kind === 'char');
+  expect(await rig.call('keys', { target: { tab }, chords: ['a'] })).toEqual({
+    ok: false,
+    error: 'failed',
+    detail: 'gone',
+  });
+}
+
+/** Leaves the left button held on the tab: a drag whose first move with the button down did not go. */
+async function holdButton(rig: Rig, door: FakeTabDoor, tab = 't1'): Promise<void> {
+  breakAt(door, (event) => event.kind === 'move' && event.held.includes('left'));
+  expect(
+    await rig.call('pointer', {
+      target: { tab },
+      action: 'drag',
+      from: { x: 1, y: 1 },
+      at: { x: 5, y: 5 },
+    }),
+  ).toEqual({ ok: false, error: 'failed', detail: 'gone' });
 }
 
 /** A tab of `w1` handed to `ext`, its site allowed for it. */
@@ -76,10 +140,6 @@ const shot = (target: object): object => ({
   target,
   fit: { maxEdge: 1_568, maxTokens: 1_568 },
   format: 'jpeg',
-});
-
-beforeEach(() => {
-  resetStandIn();
 });
 
 describe('each call, step by step', () => {
@@ -397,10 +457,28 @@ describe("Stop's order", () => {
     await rig.clock.advance(1_000);
     const opened = await opening;
     expect(opened).toMatchObject({ ok: true, value: { tab: 'new1' } });
-    // A key and a button held.
-    expect(await rig.call('keys', { target: { tab: 't1' }, chords: ['Hold'] })).toMatchObject({
+    // A menu its page offered after automation's right-click.
+    expect(
+      await rig.call('pointer', {
+        target: { tab: 'new1' },
+        action: 'click',
+        at: { x: 5, y: 5 },
+        button: 'right',
+      }),
+    ).toEqual({ ok: true, value: { reached: 'page' } });
+    expect(rig.automation.takesMenu('new1')).toBe(true);
+    const menu = fakeMenu(['Back', 'Reload']);
+    rig.automation.offerMenu('new1', menu);
+    expect(await rig.call('menu', { target: { tab: 'new1' } })).toMatchObject({
       ok: true,
+      value: { items: [{ label: 'Back' }, { label: 'Reload' }] },
     });
+    rig.automation.offerMenu('new1', menu);
+    // A key and a button held: two calls the view broke off between a key's down and its up, and a drag's down
+    // and its up.
+    await holdKey(rig, t1);
+    await holdButton(rig, t1);
+    expect(t1.inputs.map((event) => event.kind)).toEqual(['keyDown', 'move', 'down']);
     // An open site question, in a window of its own (the box keeps every call out of its window).
     const w2 = rig.addWindow('w2');
     const t3 = rig.addTab('t3', { url: 'https://asked.test/', windowId: 'w2' });
@@ -410,7 +488,7 @@ describe("Stop's order", () => {
     expect(await rig.call('tree', tree({ tab: 't3' }))).toMatchObject({ detail: 'site-asked' });
     const question = w2.asks[0];
     // A press in flight.
-    standIn.nodeAt = 'hang';
+    hangPresses(t1);
     const press = rig.call('pointer', {
       target: { tab: 't1' },
       action: 'click',
@@ -432,6 +510,11 @@ describe("Stop's order", () => {
     const released = Math.max(at('input:t1:keyUp'), at('input:t1:up'));
     expect(at('input:t1:keyUp')).toBeGreaterThanOrEqual(0);
     expect(at('input:t1:up')).toBeGreaterThanOrEqual(0);
+    // Let go through `input.ts`'s own record: the button where the pointer last was, then the key, once each.
+    expect(t1.inputs.slice(3)).toEqual([
+      { kind: 'up', x: 1, y: 1, button: 'left', clicks: 1, modifiers: [] },
+      { kind: 'keyUp', keyCode: 'A', modifiers: [] },
+    ]);
     const focus = at('send:t1:Emulation.setFocusEmulationEnabled');
     const metrics = at('send:t1:Emulation.clearDeviceMetricsOverride');
     const detached = at('detach:t1');
@@ -465,6 +548,17 @@ describe("Stop's order", () => {
     rig.automation.allowAgain('claude');
     expect(await rig.call('targets', {})).toMatchObject({ ok: true, value: { stopped: false } });
     expect(rig.automation.control('w1')).toBe(NO_CONTROL);
+    // The offered menu went with the Stop: handed over again, the tab offers nothing, and nothing was chosen.
+    rig.automation.handOver('new1', 'claude');
+    await rig.clock.advance(QUIET);
+    expect(await rig.call('menu', { target: { tab: 'new1' } })).toEqual({
+      ok: true,
+      value: { items: [] },
+    });
+    expect(await rig.call('menu', { target: { tab: 'new1' }, choose: 0 })).toMatchObject({
+      ok: false,
+    });
+    expect(menu.chosen).toEqual([]);
   });
 
   it('stops every extension when no id is given', async () => {
@@ -531,8 +625,8 @@ describe('a crash, and the developer tools', () => {
 describe('a close', () => {
   it('answers a call in flight gone when its tab goes', async () => {
     const rig = rigged();
-    await handed(rig);
-    standIn.nodeAt = 'hang';
+    const door = await handed(rig);
+    hangPresses(door);
     const press = rig.call('pointer', {
       target: { tab: 't1' },
       action: 'click',
@@ -579,10 +673,9 @@ describe('time limits', () => {
   it('ends an operation whose door never answers at its limit, with timeout, the held input let go', async () => {
     const rig = rigged();
     const door = await handed(rig);
-    expect(await rig.call('keys', { target: { tab: 't1' }, chords: ['Hold'] })).toMatchObject({
-      ok: true,
-    });
-    standIn.nodeAt = 'hang';
+    await holdKey(rig, door);
+    await holdButton(rig, door);
+    const late = stallPresses(door);
     const press = rig.call('pointer', {
       target: { tab: 't1' },
       action: 'click',
@@ -594,7 +687,22 @@ describe('time limits', () => {
     expect(answered).toBe(false);
     await rig.clock.advance(1);
     expect(await press).toEqual({ ok: false, error: 'timeout', detail: 'timeout' });
-    expect(door.inputs.slice(-2).map((event) => event.kind)).toEqual(['up', 'keyUp']);
+    expect(door.inputs.slice(-2)).toEqual([
+      { kind: 'up', x: 1, y: 1, button: 'left', clicks: 1, modifiers: [] },
+      { kind: 'keyUp', keyCode: 'A', modifiers: [] },
+    ]);
+    // Nothing more is held, and nothing of the press that timed out was sent, even once the page answers late.
+    expect(door.calls).toContain('fit');
+    late();
+    await settleMicrotasks();
+    await rig.clock.advance(10_000);
+    expect(door.inputs.map((event) => event.kind)).toEqual([
+      'keyDown',
+      'move',
+      'down',
+      'up',
+      'keyUp',
+    ]);
   });
 
   it.each([
@@ -616,8 +724,8 @@ describe('time limits', () => {
 
   it("ends an operation when the caller's signal aborts", async () => {
     const rig = rigged();
-    await handed(rig);
-    standIn.nodeAt = 'hang';
+    const door = await handed(rig);
+    const late = stallPresses(door);
     const caller = new AbortController();
     const press = rig.call(
       'pointer',
@@ -627,12 +735,18 @@ describe('time limits', () => {
     await settleMicrotasks();
     caller.abort();
     expect(await press).toEqual({ ok: false, error: 'timeout', detail: 'timeout' });
+    // The page's late answer presses nothing.
+    expect(door.calls).toContain('fit');
+    late();
+    await settleMicrotasks();
+    await rig.clock.advance(10_000);
+    expect(door.inputs).toEqual([]);
   });
 
   it('answers the fifth call at once busy', async () => {
     const rig = rigged();
-    await handed(rig);
-    standIn.nodeAt = 'hang';
+    const door = await handed(rig);
+    hangPresses(door);
     const press = { target: { tab: 't1' }, action: 'click', at: { x: 1, y: 1 } };
     const four = [1, 2, 3, 4].map(() => rig.call('pointer', press));
     await settleMicrotasks();
@@ -781,8 +895,8 @@ describe('opening, handing over, taking back', () => {
 
   it('takes a tab back: calls in flight answer not-yours, and the tab is let go of', async () => {
     const rig = rigged();
-    await handed(rig);
-    standIn.nodeAt = 'hang';
+    const door = await handed(rig);
+    hangPresses(door);
     const press = rig.call('pointer', {
       target: { tab: 't1' },
       action: 'click',

@@ -1,16 +1,23 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+/**
+ * The automation service's operations over the real modules it is made of (`hit.ts`, `input.ts`, `chords.ts`,
+ * `refs.ts`, `outline.ts`, `page-text.ts`, `form-value.ts`, `capture.ts`, `picture.ts`, `json-value.ts`): nothing
+ * of Oriel's own is mocked. The fakes stand only at the true edges: the doors, the extensions service, the image
+ * kit and the timers (`automationRig`). Where a real module reads the protocol, the page answers through a small
+ * model of it here (`modelPage`), in the protocol's own shapes.
+ */
+import { COMMAND_IDS, commandKeys, type OrielPlatform } from '@oriel/contract';
+import { describe, expect, it } from 'vitest';
 import { AUTOMATION } from '../../extension-host/api-automation';
 import type { Answer } from '../../extension-host/ext-protocol';
 import {
   automationRig,
+  type FakeProtocolDoor,
   type FakeTabDoor,
   fakeMenu,
-  resetStandIn,
   type Rig,
   settleMicrotasks,
-  standIn,
 } from '../../testing/automation-fakes';
-import { type Automation, createAutomation } from './automation';
+import { type Automation, type AutomationDeps, createAutomation } from './automation';
 import {
   answerOf,
   automationHandlers,
@@ -22,48 +29,181 @@ import {
   readDialogEvent,
   readEvaluate,
 } from './automation-ops';
-
-vi.mock('./hit', async () => (await import('../../testing/automation-fakes')).STAND_INS.hit);
-vi.mock('./input', async () => (await import('../../testing/automation-fakes')).STAND_INS.input);
-vi.mock('./chords', async () => (await import('../../testing/automation-fakes')).STAND_INS.chords);
-vi.mock('./refs', async () => (await import('../../testing/automation-fakes')).STAND_INS.refs);
-vi.mock(
-  './outline',
-  async () => (await import('../../testing/automation-fakes')).STAND_INS.outline,
-);
-vi.mock(
-  './page-text',
-  async () => (await import('../../testing/automation-fakes')).STAND_INS.pageText,
-);
-vi.mock(
-  './form-value',
-  async () => (await import('../../testing/automation-fakes')).STAND_INS.formValue,
-);
-vi.mock(
-  './capture',
-  async () => (await import('../../testing/automation-fakes')).STAND_INS.capture,
-);
-vi.mock(
-  './picture',
-  async () => (await import('../../testing/automation-fakes')).STAND_INS.picture,
-);
-vi.mock(
-  '../../extension-host/json-value',
-  async () => (await import('../../testing/automation-fakes')).STAND_INS.json,
-);
+import type { ImageKit } from './capture';
+import { readChords } from './chords';
+import type { PageMethod, Picture } from './doors';
+import { FORM_VALUE_FUNCTION } from './form-value';
+import { MASK_GREY } from './picture';
+import { INSIDE_FUNCTION, KIND_FUNCTION, RECENTRE_FUNCTION } from './refs';
 
 const SITE = 'https://example.com';
 /** A tab's first settle, with a poll to spare. */
 const QUIET = 600;
-const TREE = {
-  nodes: [
-    { role: 'button', name: 'Go', backendNodeId: 5 },
-    { role: 'textbox', name: 'Email', backendNodeId: 6 },
-  ],
-};
 
-function rigged(options: Parameters<typeof automationRig>[1] = {}): Rig {
-  return automationRig(createAutomation, options);
+/**
+ * `Accessibility.getFullAXTree`'s answer as the protocol gives it: a root web area and, under it, one node for
+ * each `[role, name, backendDOMNodeId]`.
+ */
+function axTree(...children: readonly (readonly [string, string, number])[]): object {
+  return {
+    nodes: [
+      {
+        nodeId: '1',
+        ignored: false,
+        role: { type: 'internalRole', value: 'RootWebArea' },
+        name: { type: 'computedString', value: '' },
+        childIds: children.map((_, index) => String(index + 2)),
+        backendDOMNodeId: 1_000,
+      },
+      ...children.map(([role, name, backendDOMNodeId], index) => ({
+        nodeId: String(index + 2),
+        parentId: '1',
+        ignored: false,
+        role: { type: 'role', value: role },
+        name: { type: 'computedString', value: name },
+        childIds: [],
+        backendDOMNodeId,
+      })),
+    ],
+  };
+}
+
+const TREE = axTree(['button', 'Go', 5], ['textbox', 'Email', 6]);
+
+interface Box {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** What a modelled page holds; a test changes it between calls. */
+interface PageModel {
+  /** Each node's box in the viewport's CSS pixels; a later node is drawn over an earlier one. */
+  readonly boxes: Map<number, Box>;
+  /** Each node's local name and, for an input, its type; a node not named here is a `div`. */
+  readonly kinds: Map<number, { readonly localName: string; readonly type: string }>;
+  /** Nodes the protocol no longer knows. */
+  readonly gone: Set<number>;
+  /** What the field's fixed function answers; `undefined`: the value it was given, set. */
+  form: unknown;
+}
+
+const VIEWPORT = { pageX: 0, pageY: 0, clientWidth: 800, clientHeight: 600 };
+
+/**
+ * Answers the protocol's methods that `refs.ts` and `form-value.ts` send as Chromium would for a page of boxes:
+ * `DOM.getNodeForLocation` finds the topmost box under the point, a function called on a node runs on the model,
+ * and a node that is gone is refused in the protocol's own words.
+ */
+function modelPage(protocol: FakeProtocolDoor<PageMethod>): PageModel {
+  const model: PageModel = { boxes: new Map(), kinds: new Map(), gone: new Set(), form: undefined };
+  const known = (id: unknown): number => {
+    if (typeof id !== 'number' || model.gone.has(id)) {
+      throw new Error('No node with given id found');
+    }
+    return id;
+  };
+  const nodeOf = (objectId: unknown): number =>
+    known(Number(String(objectId).replace(/^node:/, '')));
+  protocol.answers.set('Page.getLayoutMetrics', { cssLayoutViewport: VIEWPORT });
+  protocol.answers.set('DOM.scrollIntoViewIfNeeded', (params: { backendNodeId: unknown }) => {
+    known(params.backendNodeId);
+    return {};
+  });
+  protocol.answers.set('DOM.resolveNode', (params: { backendNodeId: unknown }) => ({
+    object: { type: 'object', objectId: `node:${known(params.backendNodeId)}` },
+  }));
+  protocol.answers.set('DOM.getContentQuads', (params: { backendNodeId: unknown }) => {
+    const box = model.boxes.get(known(params.backendNodeId));
+    if (box === undefined) {
+      throw new Error('Could not compute content quads.');
+    }
+    const { x, y, width, height } = box;
+    return { quads: [[x, y, x + width, y, x + width, y + height, x, y + height]] };
+  });
+  protocol.answers.set('DOM.getNodeForLocation', (params: { x: number; y: number }) => {
+    const under = [...model.boxes].filter(
+      ([, box]) =>
+        params.x >= box.x &&
+        params.x < box.x + box.width &&
+        params.y >= box.y &&
+        params.y < box.y + box.height,
+    );
+    const top = under.at(-1);
+    if (top === undefined) {
+      throw new Error('No node found at given location');
+    }
+    return { backendNodeId: top[0], frameId: 'main' };
+  });
+  protocol.answers.set(
+    'Runtime.callFunctionOn',
+    (params: {
+      objectId: string;
+      functionDeclaration: string;
+      arguments?: readonly { readonly objectId?: string; readonly value?: unknown }[];
+    }) => {
+      const node = nodeOf(params.objectId);
+      switch (params.functionDeclaration) {
+        case KIND_FUNCTION:
+          return {
+            result: {
+              type: 'object',
+              value: model.kinds.get(node) ?? { localName: 'div', type: '' },
+            },
+          };
+        case INSIDE_FUNCTION:
+          return {
+            result: { type: 'boolean', value: nodeOf(params.arguments?.[0]?.objectId) === node },
+          };
+        case RECENTRE_FUNCTION:
+          return { result: { type: 'undefined' } };
+        case FORM_VALUE_FUNCTION: {
+          const given = params.arguments?.[0]?.value;
+          return {
+            result: {
+              type: 'object',
+              value: model.form ?? {
+                ok: true,
+                value: typeof given === 'boolean' ? given : String(given),
+              },
+            },
+          };
+        }
+        default:
+          throw new Error('Not a function of Oriel’s.');
+      }
+    },
+  );
+  protocol.answers.set('Runtime.releaseObject', {});
+  return model;
+}
+
+function rigged(
+  options: Parameters<typeof automationRig>[1] = {},
+  change: (deps: AutomationDeps) => AutomationDeps = (deps) => deps,
+): Rig {
+  return automationRig((deps) => createAutomation(change(deps)), options);
+}
+
+/** The rig on another system: the chords and their events are that system's. */
+function riggedOn(platform: OrielPlatform, options: Parameters<typeof automationRig>[1] = {}): Rig {
+  return rigged(options, (deps) => ({ ...deps, platform }));
+}
+
+/** An image kit that keeps every picture it was asked to encode. */
+function keeping(kit: ImageKit, encoded: Picture[]): ImageKit {
+  return {
+    resize: (picture, size) => kit.resize(picture, size),
+    jpeg: (picture, quality) => (encoded.push(picture), kit.jpeg(picture, quality)),
+    png: (picture) => (encoded.push(picture), kit.png(picture)),
+  };
+}
+
+/** The four bytes of one pixel of a picture (BGRA). */
+function pixel(picture: Picture, x: number, y: number): number[] {
+  const at = (y * picture.width + x) * 4;
+  return [...picture.bitmap.subarray(at, at + 4)];
 }
 
 async function handed(rig: Rig, tabId = 't1', url = `${SITE}/`): Promise<FakeTabDoor> {
@@ -86,27 +226,96 @@ function value(answer: Answer): Record<string, unknown> {
 
 const WINDOW = { window: 'w1' };
 
-beforeEach(() => {
-  resetStandIn();
-});
-
 describe('keys', () => {
-  it('refuses the clipboard chords on both targets, before anything is sent', async () => {
+  /** Copy, cut and paste as each system writes them, and as any other writes them too. */
+  const CLIPBOARD = [
+    'Mod+C',
+    'Mod+X',
+    'Mod+V',
+    'mod+c',
+    'Mod+Shift+V',
+    'Mod+Alt+V',
+    'Ctrl+C',
+    'Control+X',
+    'Ctrl+V',
+    'Ctrl+Shift+V',
+    'Cmd+C',
+    'Command+X',
+    'Meta+V',
+    'Shift+Insert',
+    'Ctrl+Insert',
+    'Shift+Delete',
+    'Ctrl+Shift+Delete',
+  ];
+
+  it.each(['mac', 'windows', 'linux'] as const)(
+    'refuses copy, cut and paste on %s, on both targets, before anything is sent',
+    async (platform) => {
+      const rig = riggedOn(platform, { granted: { claude: ['automation', 'interface'] } });
+      const door = await handed(rig);
+      rig.window.state.activeTab = 't1';
+      for (const chord of CLIPBOARD) {
+        // The real chords refuse it as the clipboard's, not as a chord they cannot read.
+        expect(readChords([chord], platform)).toEqual({ ok: false, why: 'clipboard', index: 0 });
+        expect(await rig.call('keys', { target: { tab: 't1' }, chords: ['a', chord] })).toEqual({
+          ok: false,
+          error: 'permission',
+          detail: 'not-allowed',
+        });
+        expect(await rig.call('keys', { target: WINDOW, chords: ['a', chord] })).toEqual({
+          ok: false,
+          error: 'permission',
+          detail: 'not-allowed',
+        });
+      }
+      // The press that sends the window's keys to its page, then the same again: nothing reaches either view.
+      expect(
+        await rig.call('pointer', { target: WINDOW, action: 'click', at: { x: 50, y: 150 } }),
+      ).toEqual({ ok: true, value: { reached: 'page' } });
+      for (const chord of CLIPBOARD) {
+        expect(await rig.call('keys', { target: WINDOW, chords: [chord] })).toMatchObject({
+          detail: 'not-allowed',
+        });
+      }
+      const keyed = (event: { readonly kind: string }): boolean =>
+        ['keyDown', 'char', 'keyUp', 'edit'].includes(event.kind);
+      expect(door.inputs.filter(keyed)).toEqual([]);
+      expect(rig.window.ui.inputs.filter(keyed)).toEqual([]);
+      expect(door.protocol.sent.map((call) => call.method)).not.toContain('Input.insertText');
+    },
+  );
+
+  it('sends select all as the edit of the contents on macOS, to a tab and to the window', async () => {
     const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
     const door = await handed(rig);
-    for (const chord of ['Mod+C', 'Mod+X', 'Mod+V']) {
-      expect(await rig.call('keys', { target: { tab: 't1' }, chords: ['a', chord] })).toEqual({
-        ok: false,
-        error: 'permission',
-        detail: 'not-allowed',
-      });
-      expect(await rig.call('keys', { target: WINDOW, chords: [chord] })).toMatchObject({
-        detail: 'not-allowed',
-      });
-    }
-    expect(door.inputs).toEqual([]);
-    expect(rig.window.ui.inputs).toEqual([]);
+    rig.window.state.keyboard = 'ui';
+    expect(value(await rig.call('keys', { target: { tab: 't1' }, chords: ['Mod+A'] }))).toEqual({
+      sent: 1,
+      commands: [],
+    });
+    expect(door.inputs).toEqual([{ kind: 'edit', command: 'selectAll' }]);
+    expect(value(await rig.call('keys', { target: WINDOW, chords: ['Mod+A'] }))).toEqual({
+      sent: 1,
+      commands: [],
+    });
+    expect(rig.window.ui.inputs).toEqual([{ kind: 'edit', command: 'selectAll' }]);
   });
+
+  it.each(['windows', 'linux'] as const)(
+    'sends select all on %s as its chord: Control and A, typing nothing',
+    async (platform) => {
+      const rig = riggedOn(platform);
+      const door = await handed(rig);
+      expect(value(await rig.call('keys', { target: { tab: 't1' }, chords: ['Mod+A'] }))).toEqual({
+        sent: 1,
+        commands: [],
+      });
+      expect(door.inputs).toEqual([
+        { kind: 'keyDown', keyCode: 'A', modifiers: ['control'] },
+        { kind: 'keyUp', keyCode: 'A', modifiers: ['control'] },
+      ]);
+    },
+  );
 
   it('refuses a chord it cannot read as invalid', async () => {
     const rig = rigged();
@@ -129,17 +338,48 @@ describe('keys', () => {
     expect(door.inputs).toEqual([]);
   });
 
+  it.each(['mac', 'windows', 'linux'] as const)(
+    "refuses every command's chord on a tab target on %s, reserved or not (AM-6), and sends nothing",
+    async (platform) => {
+      const rig = riggedOn(platform);
+      const door = await handed(rig);
+      const chords = COMMAND_IDS.flatMap((id) =>
+        commandKeys(id, platform)
+          .split(' ')
+          .filter((keys) => keys !== ''),
+      );
+      // The whole table, none left out: every chord of it is one the real chords read, or one they refuse as the
+      // clipboard's (Clear browsing data's Mod+Shift+Delete holds Shift+Delete), which answers not-allowed too.
+      expect(chords.length).toBeGreaterThan(40);
+      for (const chord of chords) {
+        const read = readChords([chord], platform);
+        expect(read.ok || read.why === 'clipboard').toBe(true);
+      }
+      for (const chord of chords) {
+        expect(await rig.call('keys', { target: { tab: 't1' }, chords: [chord] })).toEqual({
+          ok: false,
+          error: 'permission',
+          detail: 'not-allowed',
+        });
+      }
+      expect(door.inputs).toEqual([]);
+    },
+  );
+
   it('sends plain keys to a tab', async () => {
     const rig = rigged();
     const door = await handed(rig);
     expect(
       value(await rig.call('keys', { target: { tab: 't1' }, chords: ['a', 'Enter'] })),
     ).toEqual({ sent: 2, commands: [] });
-    expect(door.inputs.map((event) => event.kind)).toEqual([
-      'keyDown',
-      'keyUp',
-      'keyDown',
-      'keyUp',
+    // Each key types what it types: a `char` between its down and its up, Enter's a carriage return (chords.ts).
+    expect(door.inputs).toEqual([
+      { kind: 'keyDown', keyCode: 'A', modifiers: [] },
+      { kind: 'char', keyCode: 'a', modifiers: [] },
+      { kind: 'keyUp', keyCode: 'A', modifiers: [] },
+      { kind: 'keyDown', keyCode: 'Enter', modifiers: [] },
+      { kind: 'char', keyCode: '\r', modifiers: [] },
+      { kind: 'keyUp', keyCode: 'Enter', modifiers: [] },
     ]);
   });
 
@@ -239,7 +479,11 @@ describe('keys', () => {
     await rig.call('pointer', { target: WINDOW, action: 'click', at: { x: 50, y: 150 } });
     const before = door.inputs.length;
     await rig.call('keys', { target: WINDOW, chords: ['a'] });
-    expect(door.inputs.length).toBe(before + 2);
+    expect(door.inputs.slice(before).map((event) => event.kind)).toEqual([
+      'keyDown',
+      'char',
+      'keyUp',
+    ]);
     rig.window.state.activeTab = null;
     await rig.call('keys', { target: WINDOW, chords: ['a'] });
     expect(rig.window.ui.inputs.at(-1)?.kind).toBe('keyUp');
@@ -411,13 +655,15 @@ describe('captures', () => {
       }),
     );
     expect(door.calls[0]).toBe('fit');
+    // Taken to the page's 800 × 600 DIP, then fitted by the vision rule (`fitSize`): an edge of 400 holds 14
+    // patches of 28 pixels, 392, and the height keeps the aspect.
     expect(answer).toEqual({
       mime: 'image/png',
-      data: Buffer.from('PNG:400x300').toString('base64'),
-      width: 400,
-      height: 300,
+      data: Buffer.from('PNG:392x294').toString('base64'),
+      width: 392,
+      height: 294,
       viewport: { width: 800, height: 600 },
-      scale: 0.5,
+      scale: 392 / 800,
       notes: [],
     });
   });
@@ -437,8 +683,17 @@ describe('captures', () => {
   });
 
   it("paints a window's page grey when its site is not allowed, and says why", async () => {
-    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
-    rig.addTab('person', { url: 'https://private-bank.test/' });
+    const encoded: Picture[] = [];
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } }, (deps) => ({
+      ...deps,
+      image: keeping(deps.image, encoded),
+    }));
+    const person = rig.addTab('person', { url: 'https://private-bank.test/' });
+    let taken = 0;
+    person.capture = () => {
+      taken += 1;
+      return Promise.resolve(person.state.picture);
+    };
     rig.window.state.activeTab = 'person';
     const answer = value(
       await rig.call('capture', {
@@ -448,12 +703,27 @@ describe('captures', () => {
         quality: 60,
       }),
     );
-    expect(standIn.grey).toBe(true);
     expect(answer['notes']).toEqual([
       'The page is grey: the extension may not use https://private-bank.test yet.',
     ]);
     expect(rig.window.asks).toEqual([]);
     expect(answer['data']).toBe(Buffer.from('JPEG60:1000x700').toString('base64'));
+    // The page was never taken, and its rectangle (y 100 and below) is opaque grey; the UI above it is its own.
+    expect(taken).toBe(0);
+    expect(person.protocol.attaches).toBe(0);
+    const [picture] = encoded;
+    expect(picture).toBeDefined();
+    if (picture) {
+      expect([picture.width, picture.height]).toEqual([1_000, 700]);
+      for (const [x, y] of [
+        [0, 100],
+        [500, 400],
+        [999, 699],
+      ] as const) {
+        expect(pixel(picture, x, y)).toEqual([MASK_GREY, MASK_GREY, MASK_GREY, 0xff]);
+      }
+      expect(pixel(picture, 500, 99)).toEqual([0, 0, 0, 0]);
+    }
   });
 });
 
@@ -552,7 +822,7 @@ describe('the other operations', () => {
     expect(value(await going)).toMatchObject({ settled: false });
   });
 
-  it('tree: frame by frame, a reference to press, too large answers failed with invalid', async () => {
+  it('tree: frame by frame, each child frame under the Iframe that owns it (AM-11)', async () => {
     const rig = rigged();
     const door = await handed(rig);
     door.protocol.answers.set('Page.getFrameTree', {
@@ -560,25 +830,48 @@ describe('the other operations', () => {
     });
     door.protocol.answers.set('Accessibility.getFullAXTree', (params: { frameId?: string }) =>
       params.frameId === 'child'
-        ? { nodes: [{ role: 'link', name: 'In frame', backendNodeId: 9 }] }
-        : TREE,
+        ? axTree(['link', 'In frame', 9])
+        : axTree(['button', 'Go', 5], ['textbox', 'Email', 6], ['Iframe', '', 8]),
     );
+    door.protocol.answers.set('DOM.getFrameOwner', (params: { frameId?: string }) => {
+      if (params.frameId !== 'child') {
+        throw new Error('Frame with the given id was not found.');
+      }
+      return { backendNodeId: 8 };
+    });
     const answer = value(
       await rig.call('tree', { target: { tab: 't1' }, filter: 'all', depth: 5, maxChars: 1_000 }),
-    );
-    expect(answer['outline']).toBe(
-      [
-        'page "Example" "https://example.com/"',
-        '- button "Go" [ref_1]',
-        '- textbox "Email" [ref_2]',
-        '- link "In frame" [ref_3]',
-      ].join('\n'),
     );
     expect(
       door.protocol.sent.some(
         (call) => call.method === 'DOM.getFrameOwner' && call.params['frameId'] === 'child',
       ),
     ).toBe(true);
+    // AM-11: the frame's tree is placed under its owner's `Iframe` node; only an `Iframe` that owns no frame read
+    // is out of reach.
+    expect(answer['outline']).toMatch(
+      /^page "Example" "https:\/\/example\.com\/"\n- button "Go" \[ref_1\]\n- textbox "Email" \[ref_2\]\n- Iframe[^\n]*\n {2}- link "In frame" \[ref_\d+\]$/,
+    );
+    expect(answer['outline']).not.toContain('out of reach');
+  });
+
+  it('tree: a reference to press, stale once the document moves; too large answers failed with invalid', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    const page = modelPage(door.protocol);
+    page.boxes.set(5, { x: 10, y: 10, width: 80, height: 20 });
+    page.kinds.set(5, { localName: 'button', type: '' });
+    expect(
+      value(
+        await rig.call('tree', { target: { tab: 't1' }, filter: 'all', depth: 5, maxChars: 1_000 }),
+      )['outline'],
+    ).toBe(
+      [
+        'page "Example" "https://example.com/"',
+        '- button "Go" [ref_1]',
+        '- textbox "Email" [ref_2]',
+      ].join('\n'),
+    );
     expect(
       value(
         await rig.call('pointer', { target: { tab: 't1' }, action: 'click', at: { ref: 'ref_1' } }),
@@ -586,6 +879,12 @@ describe('the other operations', () => {
     ).toEqual({
       reached: 'page',
     });
+    // The button's centre, found by its own quad and held to it by the hit there.
+    expect(door.inputs.map((event) => event.kind)).toEqual(['move', 'down', 'up']);
+    expect(door.inputs[1]).toMatchObject({ kind: 'down', x: 50, y: 20, button: 'left' });
+    expect(
+      door.protocol.sent.find((call) => call.method === 'DOM.getNodeForLocation')?.params,
+    ).toEqual({ x: 50, y: 20, includeUserAgentShadowDOM: false });
     door.moveDocument();
     expect(
       await rig.call('pointer', { target: { tab: 't1' }, action: 'click', at: { ref: 'ref_1' } }),
@@ -594,8 +893,13 @@ describe('the other operations', () => {
       error: 'failed',
       detail: 'stale-ref',
     });
+    expect(door.inputs).toHaveLength(3);
     door.protocol.answers.set('Accessibility.getFullAXTree', {
-      nodes: Array.from({ length: 50_001 }, () => ({ role: 'generic' })),
+      nodes: Array.from({ length: 50_001 }, (_, index) => ({
+        nodeId: String(index + 1),
+        ignored: false,
+        role: { type: 'role', value: 'generic' },
+      })),
     });
     expect(
       await rig.call('tree', { target: { tab: 't1' }, filter: 'all', depth: 5, maxChars: 1_000 }),
@@ -608,23 +912,45 @@ describe('the other operations', () => {
 
   it("tree: a window's outline leaves out a page whose site is not allowed", async () => {
     const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
-    rig.window.ui.protocol.answers.set('Accessibility.getFullAXTree', {
-      nodes: [{ role: 'button', name: 'Back', backendNodeId: 1 }],
-    });
+    rig.window.ui.protocol.answers.set(
+      'Accessibility.getFullAXTree',
+      axTree(['button', 'Back', 1], ['region', 'Page content', 2]),
+    );
     const person = rig.addTab('person', { url: 'https://private-bank.test/' });
     person.protocol.answers.set('Accessibility.getFullAXTree', TREE);
     rig.window.state.activeTab = 'person';
     const answer = value(
       await rig.call('tree', { target: WINDOW, filter: 'all', depth: 5, maxChars: 1_000 }),
     );
-    expect(answer['outline']).toBe('window w1\n- button "Back" [ref_1]');
+    expect(answer['outline']).toBe(
+      ['window w1', '- button "Back" [ref_1]', '- region "Page content" [ref_2]'].join('\n'),
+    );
     expect(person.protocol.sent).toEqual([]);
+    // Allowed, the page joins under the page area.
+    rig.extensions.sites.set('claude https://private-bank.test', 'allow');
+    person.protocol.answers.set('Page.getFrameTree', { frameTree: { frame: { id: 'main' } } });
+    expect(
+      value(await rig.call('tree', { target: WINDOW, filter: 'all', depth: 5, maxChars: 1_000 }))[
+        'outline'
+      ],
+    ).toBe(
+      [
+        'window w1',
+        'page "Example" "https://private-bank.test/"',
+        '- button "Back" [ref_1]',
+        '- region "Page content" [ref_2]',
+        '  - button "Go" [ref_3]',
+        '  - textbox "Email" [ref_4]',
+      ].join('\n'),
+    );
   });
 
   it('pointer: refuses a press on a <select> or a colour input as out of reach', async () => {
     const rig = rigged();
     const door = await handed(rig);
-    standIn.nodeAt = { localName: 'select', type: '' };
+    const page = modelPage(door.protocol);
+    page.boxes.set(7, { x: 0, y: 0, width: 100, height: 30 });
+    page.kinds.set(7, { localName: 'select', type: '' });
     expect(
       await rig.call('pointer', { target: { tab: 't1' }, action: 'click', at: { x: 5, y: 5 } }),
     ).toEqual({
@@ -632,33 +958,61 @@ describe('the other operations', () => {
       error: 'failed',
       detail: 'out-of-reach',
     });
-    standIn.nodeAt = { localName: 'input', type: 'color' };
+    page.kinds.set(7, { localName: 'input', type: 'color' });
     expect(
       await rig.call('pointer', { target: { tab: 't1' }, action: 'click', at: { x: 5, y: 5 } }),
     ).toMatchObject({
       detail: 'out-of-reach',
     });
     expect(door.inputs).toEqual([]);
+    // Told by the local name, never the role: a text input there is pressed.
+    page.kinds.set(7, { localName: 'input', type: 'text' });
+    expect(
+      value(
+        await rig.call('pointer', { target: { tab: 't1' }, action: 'click', at: { x: 5, y: 5 } }),
+      ),
+    ).toEqual({ reached: 'page' });
+    expect(door.inputs.map((event) => event.kind)).toEqual(['move', 'down', 'up']);
   });
 
   it('pointer: a point outside the view is out of reach; a covered reference presses nothing', async () => {
     const rig = rigged();
     const door = await handed(rig);
+    const page = modelPage(door.protocol);
     expect(
       await rig.call('pointer', { target: { tab: 't1' }, action: 'move', at: { x: 800, y: 1 } }),
     ).toMatchObject({
       detail: 'out-of-reach',
     });
     await rig.call('tree', { target: { tab: 't1' }, filter: 'all', depth: 5, maxChars: 1_000 });
-    standIn.pointOf = { covered: 'banner ""' };
+    // The button lies under the text box, which is drawn over the whole top of the page.
+    page.boxes.set(5, { x: 10, y: 10, width: 80, height: 20 });
+    page.boxes.set(6, { x: 0, y: 0, width: 800, height: 60 });
+    const from = door.protocol.sent.length;
     expect(
       value(
         await rig.call('pointer', { target: { tab: 't1' }, action: 'click', at: { ref: 'ref_1' } }),
       ),
     ).toEqual({
       reached: 'page',
-      covered: 'banner ""',
+      covered: 'textbox "Email"',
     });
+    // It looked twice, before and after the page's own recentring, which it asked for once, and only then said
+    // covered (AM-11): its searches, the recentring, its searches again.
+    const steps = door.protocol.sent
+      .slice(from)
+      .flatMap((call) =>
+        call.method === 'DOM.getNodeForLocation'
+          ? ['look']
+          : call.method === 'Runtime.callFunctionOn' &&
+              call.params['functionDeclaration'] === RECENTRE_FUNCTION
+            ? ['recentre']
+            : [],
+      );
+    const recentred = steps.indexOf('recentre');
+    expect(steps.filter((step) => step === 'recentre')).toHaveLength(1);
+    expect(steps.slice(0, recentred)).toContain('look');
+    expect(steps.slice(recentred + 1)).toContain('look');
     expect(door.inputs).toEqual([]);
   });
 
@@ -701,6 +1055,7 @@ describe('the other operations', () => {
   it('scroll and reveal', async () => {
     const rig = rigged();
     const door = await handed(rig);
+    const page = modelPage(door.protocol);
     expect(
       value(
         await rig.call('scroll', { target: { tab: 't1' }, at: { x: 5, y: 5 }, dx: 0, dy: 300 }),
@@ -708,13 +1063,31 @@ describe('the other operations', () => {
     ).toEqual({
       reached: 'page',
     });
-    expect(door.inputs.at(-1)).toMatchObject({ kind: 'wheel', dy: 300 });
+    expect(door.inputs.at(-1)).toEqual({
+      kind: 'wheel',
+      x: 5,
+      y: 5,
+      dx: 0,
+      dy: 300,
+      modifiers: [],
+    });
     await rig.call('tree', { target: { tab: 't1' }, filter: 'all', depth: 5, maxChars: 1_000 });
     expect(value(await rig.call('reveal', { target: { tab: 't1' }, ref: 'ref_2' }))).toEqual({
       revealed: true,
     });
+    expect(
+      door.protocol.sent.filter((call) => call.method === 'DOM.scrollIntoViewIfNeeded').at(-1)
+        ?.params,
+    ).toEqual({ backendNodeId: 6 });
     expect(await rig.call('reveal', { target: { tab: 't1' }, ref: 'ref_77' })).toMatchObject({
       detail: 'invalid',
+    });
+    // A node the protocol no longer knows.
+    page.gone.add(6);
+    expect(await rig.call('reveal', { target: { tab: 't1' }, ref: 'ref_2' })).toEqual({
+      ok: false,
+      error: 'failed',
+      detail: 'stale-ref',
     });
   });
 
@@ -736,21 +1109,38 @@ describe('the other operations', () => {
 
   it('setValue: a file input not-allowed, no option and not a field invalid, a disabled field out of reach', async () => {
     const rig = rigged();
-    await handed(rig);
+    const door = await handed(rig);
+    const page = modelPage(door.protocol);
     await rig.call('tree', { target: { tab: 't1' }, filter: 'all', depth: 5, maxChars: 1_000 });
     const set = { target: { tab: 't1' }, ref: 'ref_2', value: 'a@b.c' };
     expect(value(await rig.call('setValue', set))).toEqual({ value: 'a@b.c' });
-    const codes: [typeof standIn.form, string][] = [
+    // Oriel's one fixed function on the reference's node, with the value as its argument and nothing else.
+    const sent = door.protocol.sent.find(
+      (call) =>
+        call.method === 'Runtime.callFunctionOn' &&
+        call.params['functionDeclaration'] === FORM_VALUE_FUNCTION,
+    );
+    expect(sent?.params).toEqual({
+      functionDeclaration: FORM_VALUE_FUNCTION,
+      objectId: 'node:6',
+      arguments: [{ value: 'a@b.c' }],
+      returnByValue: true,
+      awaitPromise: false,
+      silent: true,
+    });
+    const codes: [unknown, string][] = [
       [{ ok: false, why: 'file' }, 'not-allowed'],
       [{ ok: false, why: 'no-option' }, 'invalid'],
       [{ ok: false, why: 'not-a-field' }, 'invalid'],
       [{ ok: false, why: 'disabled' }, 'out-of-reach'],
-      ['gone', 'stale-ref'],
     ];
     for (const [form, detail] of codes) {
-      standIn.form = form;
+      page.form = form;
       expect(await rig.call('setValue', set)).toMatchObject({ ok: false, detail });
     }
+    page.form = undefined;
+    page.gone.add(6);
+    expect(await rig.call('setValue', set)).toMatchObject({ ok: false, detail: 'stale-ref' });
   });
 
   it('console: entries from the three events, capped, read and cleared', async () => {

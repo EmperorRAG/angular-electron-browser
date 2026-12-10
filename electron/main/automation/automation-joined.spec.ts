@@ -1,7 +1,8 @@
 /**
  * The automation service over the real modules it is made of (`refs.ts`, `hit.ts`, `input.ts`, `chords.ts`,
- * `outline.ts`, `capture.ts`, …), where `automation.spec.ts` and `automation-ops.spec.ts` replace them with stand-ins:
- * what the joining of the parts must keep. No module is mocked here.
+ * `outline.ts`, `capture.ts`, …): what the joining of the parts must keep, found at the seam of the wiring (a table of
+ * references that reads its window's documents as it is made). No module is mocked here, nor in
+ * `automation.spec.ts` and `automation-ops.spec.ts`.
  */
 import { NO_CONTROL } from '@oriel/contract';
 import { describe, expect, it } from 'vitest';
