@@ -1150,6 +1150,17 @@ const DRAWINGS = {
   strip: { width: 200, height: 2000, regions: [{ colour: 'red', x: 20, y: 100, w: 160, h: 200 }] },
   // White alone: read, and no line in it.
   blank: { width: 240, height: 180, regions: [] },
+  // "hello", "world", "cat" in three thin bands 9 pixels apart, for a page that shows it at a third of its size:
+  // boxes as tall as their text, centred on bands 3 screen pixels apart, would cover each other.
+  crowded: {
+    width: 480,
+    height: 480,
+    regions: [
+      { colour: 'red', x: 40, y: 180, w: 400, h: 24 },
+      { colour: 'green', x: 40, y: 213, w: 400, h: 24 },
+      { colour: 'blue', x: 40, y: 246, w: 400, h: 24 },
+    ],
+  },
   // "cat" alone, at `three`'s size: what a page swaps `three` for, or draws over it.
   swapped: {
     width: 480,
@@ -1219,9 +1230,10 @@ const runOf = (url) => {
 
 /**
  * `<img>` of a drawing at its own size, with the run in its address: from this site, or from `host` (`http://…`).
- * `n` makes the address of each copy of one drawing its own; `corp` asks for a `Cross-Origin-Resource-Policy`.
+ * `n` makes the address of each copy of one drawing its own; `corp` asks for a `Cross-Origin-Resource-Policy`;
+ * `style` is the element's own.
  */
-function drawing(name, run, { id, host = '', n, corp } = {}) {
+function drawing(name, run, { id, host = '', n, corp, style } = {}) {
   const { width, height } = DRAWINGS[name];
   const query = [
     run === null ? '' : `run=${run}`,
@@ -1231,7 +1243,8 @@ function drawing(name, run, { id, host = '', n, corp } = {}) {
     .filter(Boolean)
     .join('&');
   const src = `${host}/pictures/img/${name}.png${query ? `?${query}` : ''}`;
-  return `<img id="${id}" src="${src}" width="${width}" height="${height}" alt="">`;
+  const own = style === undefined ? '' : ` style="${style}"`;
+  return `<img id="${id}" src="${src}" width="${width}" height="${height}"${own} alt="">`;
 }
 
 /** A Japanese page of pictures, with the text a page translation changes: "cat、hello、world。". */
@@ -1326,6 +1339,11 @@ const PICTURE_PAGES = {
   shared: (run, other) =>
     picturesIn(
       `<p>${drawing('three', run, { id: 'first', host: other, corp: 'cross-origin' })}</p>`,
+    ),
+  // `crowded` shown 160 pixels wide: its three lines' boxes must be moved apart.
+  crowded: (run) =>
+    picturesIn(
+      `<p>${drawing('crowded', run, { id: 'first', style: 'width: 160px; height: auto' })}</p>`,
     ),
   // Each picture in an offset parent of its own, away from the page's corner: `three` in a table's cell
   // (`#celled`), `green` in a <picture> that its own offsets move (`#placed`, around `#pictured`), inside a

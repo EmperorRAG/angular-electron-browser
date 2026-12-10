@@ -1,4 +1,5 @@
 import { NO_PICTURES } from '@oriel/contract';
+import type { Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -139,6 +140,33 @@ const sha256Of = (file: string): string =>
   createHash('sha256').update(readFileSync(file)).digest('hex');
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * What is wrong with how the lines of the overlay after `selector` lie: a line outside the picture's left or right
+ * side, or two lines that cover each other. Nothing, when they lie well.
+ */
+async function faultsOf(page: Page, selector: string): Promise<string[]> {
+  const { picture, lines } = await placesOf(page, selector);
+  return lines.flatMap((line, at) => [
+    ...(line.x < picture.x - 0.5 || line.x + line.width > picture.x + picture.width + 0.5
+      ? [`line ${at + 1} is outside the picture's sides`]
+      : []),
+    ...lines
+      .slice(at + 1)
+      .flatMap((other, after) =>
+        overlap(line, other) ? [`lines ${at + 1} and ${at + after + 2} cover each other`] : [],
+      ),
+  ]);
+}
+
+/** Two of the page's frames: what a `ResizeObserver` had to do is done. */
+const twoFrames = (page: Page): Promise<void> =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
 
 test.describe('picture translation', () => {
   test("pictures of the page's own site are read, and each line is shown over its region as text", async ({
@@ -350,6 +378,31 @@ test.describe('picture translation', () => {
     expect((await pictureRequests(run)).filter(byMain)).toHaveLength(2);
   });
 
+  test('a press that finds no more pictures says so, with the lines the page holds', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    await downloadJapanese(ui);
+    const page = await loadPictures(app, ui, picturesPage('own', run));
+    await translatePictures(ui);
+    await expect(await showPopup(ui)).toContainText(
+      '2 pictures read. 4 lines are translated on this page.',
+    );
+
+    // The second press and the third find nothing new; the lines on the page stay counted.
+    for (const press of [2, 3]) {
+      await pressInPopup(ui, TRANSLATE_PICTURES);
+      await expect
+        .poll(() => picturesOf(ui), { ...FETCH, message: `press ${press}` })
+        .toMatchObject({ phase: 'done', done: 0, total: 0, lines: 4 });
+      await expect(await showPopup(ui)).toContainText(
+        'Oriel found no more pictures to read. 4 lines are translated on this page.',
+      );
+    }
+    expect(await overlayTexts(page)).toEqual(OWN_READ);
+  });
+
   test('an <img> that shows another picture at the same size loses its boxes at once, and the next press reads it', async ({
     app,
     ui,
@@ -472,6 +525,29 @@ test.describe('picture translation', () => {
         ).toBe(true);
       }
     }
+  });
+
+  test('boxes whose regions lie too close are moved apart, within the picture, and again when it narrows', async ({
+    app,
+    ui,
+    run,
+  }) => {
+    await downloadJapanese(ui);
+    // Three bands 3 screen pixels apart: boxes as tall as their text, each on its band, would cover each other.
+    const page = await loadPictures(app, ui, picturesPage('crowded', run));
+    expect((await placesOf(page, '#first')).picture.width).toBe(160);
+    await translatePictures(ui);
+    expect(await overlayTexts(page)).toEqual([['hello', 'world', 'cat']]);
+    expect(await faultsOf(page, '#first')).toEqual([]);
+
+    // Narrower still: the boxes are laid out again.
+    await page.locator('#first').evaluate((picture) => {
+      (picture as HTMLElement).style.width = '130px';
+    });
+    await expect.poll(async () => (await placesOf(page, '#first')).picture.width).toBe(130);
+    await twoFrames(page);
+    await expect.poll(() => faultsOf(page, '#first')).toEqual([]);
+    expect(await overlayTexts(page)).toEqual([['hello', 'world', 'cat']]);
   });
 
   test('a canvas the page drew is read, from "Translate page…" on a page whose language Oriel cannot tell', async ({
@@ -613,7 +689,7 @@ test.describe('picture translation', () => {
     await translatePictures(ui);
     expect(await picturesOf(ui)).toMatchObject({ done: 0, total: 0, lines: 0, more: false });
     await expect(await showPopup(ui)).toContainText(
-      'Oriel found no pictures to read on this page.',
+      'Oriel found no pictures to read on this page. If some are still loading, press again.',
     );
     await expect(overlayHosts(page)).toHaveCount(0);
   });
@@ -634,7 +710,7 @@ test.describe('picture translation', () => {
         return now.phase === 'working' && now.done > 0 && now.done < now.total;
       }, FETCH)
       .toBe(true);
-    await expect(await showPopup(ui)).toContainText(/Reading pictures… \d+ of 6/);
+    await expect(await showPopup(ui)).toContainText(/Reading picture [1-6] of 6…/);
     await expect(popupOf(ui).getByRole('button', { name: 'Show original' })).toBeVisible();
     await closePopup(ui);
 

@@ -36,7 +36,8 @@ export type PicturePage =
   | 'empty'
   | 'layout'
   | 'guarded'
-  | 'shared';
+  | 'shared'
+  | 'crowded';
 
 /**
  * A page of pictures, whose pictures carry `run` in their addresses so that the site notes their requests under
