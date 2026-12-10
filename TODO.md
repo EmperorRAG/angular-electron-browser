@@ -107,6 +107,7 @@ Written by Claude Code, last on 10 December 2026, with pull request #6. "I" is C
   - In Settings, Translation, remove Japanese if it is there, then press Download: its three files (45.9 MB) come from Mozilla's server under Oriel's own name and are checked against their pins.
   - On a page with Japanese text in its pictures, with the language missing and the reader there, the popup's button reads "Download Japanese (45.9 MB) and translate pictures"; with both missing, "Download Japanese and its picture reader (206.4 MB) and translate pictures", then "Downloading Japanese…" with "The picture reader for Japanese comes next.", and then "Downloading the picture reader for Japanese…".
   - A failure names its part and its reason, such as "Japanese could not be downloaded. The server would not give the files." A private window without the files says "Pictures in Japanese cannot be read here: {what} is not on this computer. A private window downloads nothing.", where {what} names the part that is missing.
+- [ ] **Load an extension from a folder** (part C). On the Extensions page press "Load from folder…", pick `e2e/fixtures/loadable/notes` in this repository and answer Load: "Notes" is listed off, "Loaded from a folder". Turn it on, press its button in the toolbar's popup ("Add a note") a few times, quit, start again and press once more: the count goes on. Then press Remove on its row.
 
 ## 3. With you at the Mac
 
@@ -265,6 +266,7 @@ In this order. Nothing of it is dropped.
 | One look-up of a picture's host is out at a time, for all tabs, since a look-up cannot be ended: while one that outlived its fetch's 20 seconds is still out, every other fetch that needs one answers `network` at once, and its picture is skipped and counted | Later: a resolver that can be stopped, which reads neither the hosts file nor a VPN's own name servers, is yours to choose |
 | The picture reader's real models were tried on this Mac only; CI starts ONNX Runtime with its self-test model and stops it at files that are no model | By design: no test fetches from outside |
 | The hidden views, the engine's and the reader's, can still reach the network: a script in the page by TURN over TCP and by the look-up of a name through `<link rel="dns-prefetch">`, a renderer taken over whole by more. Their WebRTC is kept off UDP. `e2e/specs/hidden-views.spec.ts` holds the two open ways as `test.fixme` | Yours to decide (section 6) |
+| Extensions loaded from a folder: no signatures, no updates, no store; the pins of a copy are not sealed, so a program with your rights can change a copy and its record together while Oriel is closed; a loaded extension that holds `automation` can still be steered by a page's text inside the sites you allowed it | By design in this version |
 
 ## 8. Clean-up (all optional)
 

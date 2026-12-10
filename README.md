@@ -68,6 +68,21 @@ What translation does not guard against, in this first version:
 - The server of a picture that Oriel fetches again sees a second request for it from this computer, without cookies or a referrer.
 - A failure of the picture reader is counted against the site of the page whose run it ended, whatever caused it, and two leave that site's pictures unread until Oriel starts again; so do two stops of the engine, which a pictures run and a text run count together. Like the text's, these counts are shared by private and other windows.
 
+## Extensions from a folder
+
+An extension of somebody else's, or one of your own, is loaded from a folder: press "Load from folder…" on the Extensions page, pick the folder in the system's dialog, and answer Oriel's question, which names the extension and its version, says who it says made it and what it may do, and has Cancel as its default. Oriel then keeps a copy of its files and lists it, off, beside the built-in ones; it does nothing until you turn it on, which asks once more. `e2e/fixtures/loadable/notes` is a small one to try.
+
+The folder holds `manifest.json` and the scripts it names, and nothing else of it is read:
+
+- `oriel`: `1`. `id`: a lowercase letter, then 1 to 31 lowercase letters, digits or hyphens; not the id of an extension built into Oriel. `name`: printable ASCII, 40 characters at most, without "oriel" in any case. `version`: three numbers of up to four digits, such as `1.2.0`. `author`: printable ASCII, 64 at most. `description`: 200 characters at most, without control or format characters.
+- `permissions`: any of `storage`, `automation`, `interface` and `endpoint`, each once. `storage` is the data it keeps on this computer: one document of its own, 1 MB of UTF-8 and 512 keys at most, values that are plain JSON; a write that would pass either is refused whole (`quota`), and one without the permission is refused (`permission`).
+- `files`: the scripts, 32 at most, each a flat name such as `background.js` (lowercase letters, digits, `_` and `-`, then `.js`; no folders), each a regular file of UTF-8, not empty, not a link and with no second name, 1 MiB at most, and 4 MiB together. `background`: the one of them that runs, as an ES module, which may import the others (`./count.js`).
+- `action`: `null`, or its button in the toolbar, `{ "title": …, "icon": … }` (40 characters, one of Oriel's twelve icons). `commands`: 8 at most, each `{ "id": …, "title": … }`, the buttons its view may show.
+
+What Oriel keeps: its own copy of the files, written from the very bytes it read and checked, under `extensions/<id>/` in its folder, each file pinned by its size and SHA-256 in `extensions.json`. Changing the folder afterwards changes nothing; loading it again, with the same id, replaces the copy after a question of its own, and the new version is off, with what it was allowed forgotten. Sixteen are kept at most. Before every start Oriel reads the copy against its pins: a copy that is not as it was is never started, and the Extensions page says "Its files have changed since Oriel copied them. Load it again, or remove it." Remove, on the extension's row, asks first, then stops it and deletes the copy, its record and the data it kept. A private window loads and removes nothing, and while an extension controls a window, none is loaded or removed from it.
+
+What this does not stop: an extension's own code is a stranger's, and nobody but its author has checked it; what it may do is what you allowed it, and an extension that holds `automation` can be steered by a page's text inside the sites you let it use. The pins are not sealed: a program with your rights can change a copy and its record together while Oriel is closed, and Oriel then starts what they say. There are no signatures, no updates and no store.
+
 ## How it is built
 
 ```
