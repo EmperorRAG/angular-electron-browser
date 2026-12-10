@@ -4,9 +4,10 @@
  *
  * The worker's realm is the extension's: it can change anything in it, so nothing here is a defence, but for one
  * thing done before the extension's script runs (`takeStores`): the stores that would keep what the script writes
- * in Oriel's main process are taken from the realm, getters and all. The host's page and main check every message. The runtime only makes the API pleasant and correct for an extension that
- * behaves: numbered calls that settle promises, listeners that are counted as done, and arguments that are plain
- * JSON before they are posted, so that `postMessage` never throws on a function or a cycle.
+ * in Oriel's main process are taken from the realm, getters and all. The host's page and main check every message.
+ * The runtime only makes the API pleasant and correct for an extension that behaves: numbered calls that settle
+ * promises, listeners that are counted as done, and arguments that are plain JSON before they are posted, so that
+ * `postMessage` never throws on a function or a cycle.
  */
 import { API_TABLE, isEventName } from './api-table';
 import { HOST_LIMITS } from './ext-protocol';
@@ -36,8 +37,8 @@ export const SCOPE_STORES = ['indexedDB', 'caches', 'BroadcastChannel'] as const
 export const NAVIGATOR_STORES = ['storage', 'storageBuckets'] as const;
 
 /**
- * Takes each name from `target` and from every object of its prototype chain: each place that holds the name, an
- * accessor or a value, is made `undefined`, read only and not configurable, and so is `target`'s own. The original
+ * Takes each name away, off `target` and off every object of its prototype chain: each place that holds the name,
+ * an accessor or a value, is made `undefined`, read only and not configurable, and so is `target`'s own. The original
  * getter is kept nowhere, so a script that runs later in the realm cannot call it back. Throws when a place cannot
  * be changed: the runtime then starts no script.
  */
@@ -64,7 +65,7 @@ export function takeAway(target: object, names: readonly string[]): void {
   }
 }
 
-/** Takes the worker's stores (`SCOPE_STORES`, `NAVIGATOR_STORES`) from `scope` and its `navigator`. */
+/** Takes the worker's stores (`SCOPE_STORES`, `NAVIGATOR_STORES`) off `scope` and off its `navigator`. */
 export function takeStores(scope: object): void {
   takeAway(scope, SCOPE_STORES);
   const navigator: unknown = (scope as { readonly navigator?: unknown }).navigator;
