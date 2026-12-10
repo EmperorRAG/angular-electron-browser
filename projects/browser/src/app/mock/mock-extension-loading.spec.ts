@@ -58,12 +58,14 @@ describe('the mock of loading extensions from a folder', () => {
   });
 
   describe('mockLoad', () => {
-    it('adds the extension it loaded, off with every switch off, and says it replaced nothing', () => {
+    it('adds the extension it loaded, off with every switch off and no site, and says it replaced nothing', () => {
       const on: ExtensionItem = {
         ...loaded('helper'),
+        permissions: ['automation', 'interface', 'storage'],
         enabled: true,
         status: { kind: 'running' },
         switches: [{ name: 'interface', on: true }],
+        sites: 3,
       };
       const { state: after, result } = mockLoad(state(BUILT_IN), { kind: 'loaded', item: on });
       expect(result).toEqual({ kind: 'loaded', id: 'helper', replaced: false });
@@ -73,16 +75,28 @@ describe('the mock of loading extensions from a folder', () => {
           ...on,
           enabled: false,
           status: { kind: 'off' },
-          switches: [{ name: 'interface', on: false }],
+          switches: [
+            { name: 'interface', on: false },
+            { name: 'every-site', on: false },
+          ],
+          sites: 0,
         },
       ]);
+    });
+
+    it('lists no switch for an extension whose permissions show none', () => {
+      const { state: after } = mockLoad(state(), {
+        kind: 'loaded',
+        item: { ...loaded('helper'), switches: [{ name: 'interface', on: true }] },
+      });
+      expect(after.items[0]?.switches).toEqual([]);
     });
 
     it('loads Page notes by default, and replaces it in its place, off, when it is loaded again', () => {
       const first = mockLoad(state(BUILT_IN), { kind: 'loaded' });
       expect(first.result).toEqual({ kind: 'loaded', id: 'page-notes', replaced: false });
       const running = state(
-        { ...first.state.items[1], enabled: true, status: { kind: 'running' } },
+        { ...first.state.items[1], enabled: true, status: { kind: 'running' }, sites: 2 },
         BUILT_IN,
       );
       const second = mockLoad(running, {

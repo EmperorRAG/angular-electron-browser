@@ -54,14 +54,26 @@ export const MOCK_PAGE_NOTES: ExtensionItem = {
   },
 };
 
-/** An extension as main lists it once it was loaded: off, with every switch off. */
+/**
+ * An extension as main lists it once it was loaded, new or replacing one: off, nothing granted, no switch on and
+ * no site. Its switches are the ones its permissions show (`interface` for `interface`, `every-site` for
+ * `automation`), each off.
+ */
 function turnedOff(item: ExtensionItem): ExtensionItem {
+  const switches: ExtensionItem['switches'][number][] = [];
+  if (item.permissions.includes('interface')) {
+    switches.push({ name: 'interface', on: false });
+  }
+  if (item.permissions.includes('automation')) {
+    switches.push({ name: 'every-site', on: false });
+  }
   return {
     ...item,
     origin: 'folder',
     enabled: false,
     status: { kind: 'off' },
-    switches: item.switches.map((each) => ({ ...each, on: false })),
+    switches,
+    sites: 0,
   };
 }
 

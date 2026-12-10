@@ -12,6 +12,7 @@ type Fixture = ComponentFixture<RemoveExtension>;
 /** What the live announcer was given, in order. */
 const said: string[] = [];
 let removed: string[] = [];
+let removing: string[] = [];
 
 const BUILT_IN: ExtensionItem = {
   ...MOCK_PAGE_NOTES,
@@ -37,7 +38,9 @@ async function render(
   fixture.componentRef.setInput('item', items[0]);
   fixture.componentRef.setInput('locked', locked);
   removed = [];
+  removing = [];
   fixture.componentInstance.removed.subscribe((id) => removed.push(id));
+  fixture.componentInstance.removing.subscribe((id) => removing.push(id));
   await settled(fixture);
   return fixture;
 }
@@ -80,6 +83,22 @@ function cancelInMainsBox(): void {
       ? (Promise.resolve(undefined) as ReturnType<typeof answer>)
       : answer(asked, ...arg),
   );
+}
+
+/** Holds back main's answer to `extensions:remove` until the test gives it, as main does while its box is open. */
+function holdRemove(): { give: () => void; asked: () => number } {
+  const bridge = mockBridge();
+  const answer = bridge.invoke.bind(bridge);
+  let give: () => void = () => undefined;
+  let asked = 0;
+  vi.spyOn(bridge, 'invoke').mockImplementation((channel, ...arg) => {
+    if (channel === 'extensions:remove') {
+      asked += 1;
+      return new Promise<void>((resolve) => (give = resolve)) as ReturnType<typeof answer>;
+    }
+    return answer(channel, ...arg);
+  });
+  return { give: () => give(), asked: () => asked };
 }
 
 /** Main fails `extensions:remove`. */
@@ -147,14 +166,36 @@ describe('RemoveExtension', () => {
     await press(fixture);
     expect(mockBridge().slice('extensions').items).toEqual([BUILT_IN]);
     expect(said).toEqual(['Removed Page notes.']);
+    expect(removing).toEqual([MOCK_PAGE_NOTES.id]);
     expect(removed).toEqual([MOCK_PAGE_NOTES.id]);
     expect(words(region(fixture))).toBe('');
+  });
+
+  it('tells its page at the press, so that the page can move focus when main lists the removal before it answers', async () => {
+    const fixture = await render([MOCK_PAGE_NOTES, BUILT_IN]);
+    const held = holdRemove();
+    await press(fixture);
+    expect(removing).toEqual([MOCK_PAGE_NOTES.id]);
+    expect(removed).toEqual([]);
+
+    // Main lists the removal, the page's row goes with this part, and only then does main answer.
+    mockBridge().set('extensions', { items: [BUILT_IN], locked: null });
+    fixture.destroy();
+    const warned = vi.spyOn(console, 'warn');
+    held.give();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(said).toEqual(['Removed Page notes.']);
+    expect(removed).toEqual([]);
+    expect(removing).toEqual([MOCK_PAGE_NOTES.id]);
+    expect(warned).not.toHaveBeenCalled();
+    expect(held.asked()).toBe(1);
   });
 
   it('says and emits nothing when the extension is still listed: the person said Cancel in main’s box', async () => {
     const fixture = await render();
     cancelInMainsBox();
     await press(fixture);
+    expect(removing).toEqual([MOCK_PAGE_NOTES.id]);
     expect(said).toEqual([]);
     expect(removed).toEqual([]);
     expect(words(region(fixture))).toBe('');
@@ -184,31 +225,23 @@ describe('RemoveExtension', () => {
       expect(document.activeElement).toBe(remove);
       await press(fixture);
       expect(removals()).toEqual([]);
+      expect(removing).toEqual([]);
       expect(document.activeElement).toBe(remove);
     });
   }
 
   it('is unavailable while main answers, and asks only once', async () => {
     const fixture = await render();
-    const bridge = mockBridge();
-    const answer = bridge.invoke.bind(bridge);
-    let give: () => void = () => undefined;
-    let asked = 0;
-    vi.spyOn(bridge, 'invoke').mockImplementation((channel, ...arg) => {
-      if (channel === 'extensions:remove') {
-        asked += 1;
-        return new Promise<void>((resolve) => (give = resolve)) as ReturnType<typeof answer>;
-      }
-      return answer(channel, ...arg);
-    });
+    const held = holdRemove();
     const remove = button(fixture);
     remove.focus();
     await press(fixture);
     expect(remove.getAttribute('aria-disabled')).toBe('true');
     expect(document.activeElement).toBe(remove);
     await press(fixture);
-    expect(asked).toBe(1);
-    give();
+    expect(held.asked()).toBe(1);
+    expect(removing).toEqual([MOCK_PAGE_NOTES.id]);
+    held.give();
     await settled(fixture);
     expect(remove.getAttribute('aria-disabled')).not.toBe('true');
   });

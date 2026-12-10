@@ -53,7 +53,17 @@ export class RemoveExtension {
   readonly item = input.required<ExtensionItem>();
   /** Why this window may change nothing: `ExtensionsState.locked`. */
   readonly locked = input<ExtensionsState['locked']>(null);
-  /** The extension of this id was removed: the slice no longer lists it. */
+  /**
+   * The person pressed Remove for the extension of this id, and main is asking them. The page keeps the id, and
+   * moves focus once the slice no longer lists it (to the next row's heading, or to "Load from folder…"): main
+   * lists the extension's removal before it answers, so in the app the row, and this part with the button that
+   * had focus, is gone before the answer comes, and `removed` is not emitted then.
+   */
+  readonly removing = output<string>();
+  /**
+   * The extension of this id was removed: the slice no longer lists it. Emitted only while this part is still
+   * drawn when main answers, which in the app it is not (see `removing`).
+   */
   readonly removed = output<string>();
 
   private readonly bridge = inject(ORIEL_BRIDGE);
@@ -79,6 +89,7 @@ export class RemoveExtension {
     const { id, name } = this.item();
     this.busy.set(true);
     this.failure.set(null);
+    this.removing.emit(id);
     try {
       await this.bridge.invoke('extensions:remove', { id });
     } catch {
@@ -91,6 +102,7 @@ export class RemoveExtension {
       // Still listed: the person said no in main's box.
       return;
     }
+    // The root's announcer, which outlives the row: said whether or not this part is still drawn.
     void this.announcer.announce(removedNews(name));
     // The row that held this button may be gone with the extension: its page learns from the slice then.
     if (!this.destroyRef.destroyed) {

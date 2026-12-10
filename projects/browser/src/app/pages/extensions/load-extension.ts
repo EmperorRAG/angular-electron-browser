@@ -22,8 +22,44 @@ let nextId = 0;
 interface Pending {
   readonly id: string;
   readonly replaced: boolean;
-  /** The list as it was when the person pressed: an extension it replaced is listed there under the same id. */
-  readonly before: readonly ExtensionItem[];
+  /** The extension of that id as the slice listed it when the person pressed: the one a replacement replaced. */
+  readonly old: ExtensionItem | undefined;
+  /** The one the slice listed when main answered, if it is what main loaded (see `isLoaded`). */
+  readonly listed: ExtensionItem | null;
+}
+
+/** Off as main lists an extension it has just loaded, new or replacing one. */
+const isOff = (item: ExtensionItem): boolean => !item.enabled && item.status.kind === 'off';
+
+/** What an extension shows of itself, from its manifest. */
+const shown = (item: ExtensionItem): string =>
+  JSON.stringify([
+    item.name,
+    item.version,
+    item.author,
+    item.description,
+    item.permissions,
+    item.action,
+  ]);
+
+/**
+ * Whether `item`, which the slice lists under the id main loaded, is what main loaded rather than what it replaced.
+ * A new id was not listed before. A replacement is listed off, and in a slice that came after the press (the UI
+ * gets each slice anew, so an item of the slice before is the same object). Main lists what it keeps before it
+ * answers, so such an item listed when the answer comes is the new one; after the answer, one that only came
+ * after it counts once it shows otherwise than the old one, or the old one was not off: until main keeps the new
+ * record, the old one may change (its host is ended), but it does not turn itself off. So a replacement of an
+ * extension that was off by one that shows just as it did, answered before the slice lists it, is never told
+ * apart and never announced: main's order rules that out.
+ */
+function isLoaded(item: ExtensionItem, old: ExtensionItem | undefined, answered: boolean): boolean {
+  if (!old) {
+    return true;
+  }
+  if (item === old || !isOff(item)) {
+    return false;
+  }
+  return !answered || !isOff(old) || shown(item) !== shown(old);
 }
 
 /**
@@ -33,8 +69,8 @@ interface Pending {
  * (`aria-disabled`) and keeps focus, so that the person comes back to it.
  *
  * Why main loaded nothing is said here, under the button and in its description, in words that stay until the
- * next press. What it did load is announced once the `extensions` slice lists it, by the name the slice gives:
- * the answer may come before the slice or after it.
+ * next press. What it did load is announced, and `loaded` emitted, once the `extensions` slice lists it, by the
+ * name the slice gives: the answer may come before the slice or after it.
  *
  * While the window may change nothing (`locked`: it is private, or an extension controls it), the button is
  * unavailable, and a press does nothing.
@@ -67,7 +103,7 @@ interface Pending {
 export class LoadExtension {
   /** Why this window may change nothing: `ExtensionsState.locked`. */
   readonly locked = input<ExtensionsState['locked']>(null);
-  /** Main loaded an extension: the `extensions` slice lists it under this id, off. */
+  /** Main loaded an extension, and the `extensions` slice lists it under this id, off: emitted once it does. */
   readonly loaded = output<{ id: string; replaced: boolean }>();
 
   private readonly bridge = inject(ORIEL_BRIDGE);
@@ -89,10 +125,12 @@ export class LoadExtension {
     if (!awaited) {
       return null;
     }
+    if (awaited.listed) {
+      return awaited.listed;
+    }
     const item = this.state.extensions().items.find((each) => each.id === awaited.id);
-    // One that was replaced is listed already, as it was before: its name is read from the slice that follows.
-    const old = awaited.before.find((each) => each.id === awaited.id);
-    return item && item !== old ? item : null;
+    // One that was replaced is listed already, as it was before: its name is read from a slice that follows.
+    return item && isLoaded(item, awaited.old, true) ? item : null;
   });
 
   private readonly news = effect(() => {
@@ -101,9 +139,16 @@ export class LoadExtension {
       return;
     }
     untracked(() => {
-      const replaced = this.awaited()?.replaced ?? false;
+      const awaited = this.awaited();
+      if (!awaited) {
+        return;
+      }
       this.awaited.set(null);
-      void this.announcer.announce(replaced ? replacedNews(item.name) : loadedNews(item.name));
+      // Only now: a page that moves focus to the new row's heading finds the row drawn.
+      this.loaded.emit({ id: awaited.id, replaced: awaited.replaced });
+      void this.announcer.announce(
+        awaited.replaced ? replacedNews(item.name) : loadedNews(item.name),
+      );
     });
   });
 
@@ -118,8 +163,11 @@ export class LoadExtension {
     try {
       const result = await this.bridge.invoke('extensions:load');
       if (result.kind === 'loaded') {
-        this.awaited.set({ id: result.id, replaced: result.replaced, before });
-        this.loaded.emit({ id: result.id, replaced: result.replaced });
+        const { id, replaced } = result;
+        const old = before.find((each) => each.id === id);
+        const now = this.state.extensions().items.find((each) => each.id === id);
+        const listed = now && isLoaded(now, old, false) ? now : null;
+        this.awaited.set({ id, replaced, old, listed });
       } else if (result.kind === 'refused') {
         this.refusal.set(LOAD_REFUSED[result.reason]);
       }

@@ -204,21 +204,23 @@ describe('LoadExtension', () => {
       expect(said).toEqual(['Loaded Page notes. It is off.']);
     });
 
-    it('announces it only once the slice lists it, when the answer comes first, and only once', async () => {
+    it('emits and announces it only once the slice lists it, when the answer comes first, and only once', async () => {
       const fixture = await render();
       const give = holdLoad();
       await press(fixture);
       give({ kind: 'loaded', id: 'helper', replaced: false });
       await settled(fixture);
-      expect(emitted).toEqual([{ id: 'helper', replaced: false }]);
+      expect(emitted).toEqual([]);
       expect(said).toEqual([]);
 
       list({ ...MOCK_PAGE_NOTES, id: 'helper', name: 'Little helper' });
       await settled(fixture);
+      expect(emitted).toEqual([{ id: 'helper', replaced: false }]);
       expect(said).toEqual(['Loaded Little helper. It is off.']);
 
       list({ ...MOCK_PAGE_NOTES, id: 'helper', name: 'Little helper', sites: 1 });
       await settled(fixture);
+      expect(emitted).toEqual([{ id: 'helper', replaced: false }]);
       expect(said).toEqual(['Loaded Little helper. It is off.']);
     });
 
@@ -229,11 +231,67 @@ describe('LoadExtension', () => {
       await press(fixture);
       give({ kind: 'loaded', id: MOCK_PAGE_NOTES.id, replaced: true });
       await settled(fixture);
-      expect(emitted).toEqual([{ id: MOCK_PAGE_NOTES.id, replaced: true }]);
+      expect(emitted).toEqual([]);
       expect(said).toEqual([]);
 
       list(MOCK_PAGE_NOTES);
       await settled(fixture);
+      expect(emitted).toEqual([{ id: MOCK_PAGE_NOTES.id, replaced: true }]);
+      expect(said).toEqual(['Replaced Page notes. It is off.']);
+    });
+
+    it('does not take the one it replaced for it when that one changes while main loads, the answer first', async () => {
+      const old: ExtensionItem = {
+        ...MOCK_PAGE_NOTES,
+        name: 'Old notes',
+        enabled: true,
+        status: { kind: 'running' },
+      };
+      list(old);
+      const fixture = await render();
+      const give = holdLoad();
+      await press(fixture);
+      // Main ends the old one's host before it keeps the new record: the old one is listed anew, still on.
+      list({ ...old, status: { kind: 'stopped', deaths: 0 } });
+      await settled(fixture);
+      give({ kind: 'loaded', id: MOCK_PAGE_NOTES.id, replaced: true });
+      await settled(fixture);
+      list({ ...old, status: { kind: 'idle' } });
+      await settled(fixture);
+      expect(emitted).toEqual([]);
+      expect(said).toEqual([]);
+
+      list(MOCK_PAGE_NOTES);
+      await settled(fixture);
+      expect(emitted).toEqual([{ id: MOCK_PAGE_NOTES.id, replaced: true }]);
+      expect(said).toEqual(['Replaced Page notes. It is off.']);
+    });
+
+    it('does not take an unchanged slice for the one it loaded, when the one it replaced was off', async () => {
+      list({ ...MOCK_PAGE_NOTES, name: 'Old notes' });
+      const fixture = await render();
+      const give = holdLoad();
+      await press(fixture);
+      give({ kind: 'loaded', id: MOCK_PAGE_NOTES.id, replaced: true });
+      await settled(fixture);
+      // The old one listed anew, as it was: not what main loaded.
+      list({ ...MOCK_PAGE_NOTES, name: 'Old notes' });
+      await settled(fixture);
+      expect(emitted).toEqual([]);
+      expect(said).toEqual([]);
+
+      list(MOCK_PAGE_NOTES);
+      await settled(fixture);
+      expect(emitted).toEqual([{ id: MOCK_PAGE_NOTES.id, replaced: true }]);
+      expect(said).toEqual(['Replaced Page notes. It is off.']);
+    });
+
+    it('announces one that replaced an off one that showed just the same, when the slice comes first', async () => {
+      list(MOCK_PAGE_NOTES);
+      const fixture = await render();
+      mockBridge().answerLoad({ kind: 'loaded' });
+      await press(fixture);
+      expect(emitted).toEqual([{ id: MOCK_PAGE_NOTES.id, replaced: true }]);
       expect(said).toEqual(['Replaced Page notes. It is off.']);
     });
 
