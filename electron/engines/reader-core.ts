@@ -24,7 +24,7 @@ import {
   MAX_READ_LINES,
   type PictureMime,
   type ReadLine,
-  READER_SIDE,
+  readingSize,
   type ToReader,
 } from './reader-protocol';
 
@@ -91,23 +91,6 @@ export function refusalOf(data: unknown): Failed | null {
     id:
       what === 'read' && typeof id === 'number' && Number.isSafeInteger(id) && id >= 0 ? id : null,
     from: what !== 'start' && typeof from === 'string' && LANGUAGE.test(from) ? from : null,
-  };
-}
-
-/** The size a picture of `width` by `height` is read at: the same, or smaller so that no side passes `side`. */
-export function readingSize(
-  width: number,
-  height: number,
-  side = READER_SIDE,
-): { readonly width: number; readonly height: number } {
-  const longer = Math.max(width, height);
-  if (longer <= side) {
-    return { width, height };
-  }
-  const scale = side / longer;
-  return {
-    width: Math.min(side, Math.max(1, Math.round(width * scale))),
-    height: Math.min(side, Math.max(1, Math.round(height * scale))),
   };
 }
 

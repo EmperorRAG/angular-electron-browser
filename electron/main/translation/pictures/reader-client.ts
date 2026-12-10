@@ -18,8 +18,10 @@
  *   calls that only waited go to the next view, in their order, each with limits of its own. A call is given
  *   to `MAX_VIEWS_PER_READ` views at most, and then answers `reader`, so that a view that can never start
  *   holds no call for ever.
- * - `unreadable` is `picture`, and the view goes on. A `read` is held to its request: the guard has held its
- *   sides to `READER_SIDE`, its boxes inside them, its lines to `MAX_READ_LINES` and each text to
+ * - `unreadable` is `picture`, and the view goes on. A `read` is held to its request: its sides must be the ones
+ *   the header of the picture sent gives, made smaller by the rule the reader keeps (`readingSize`), and when
+ *   main cannot read that header, or it names another kind or is past the limits, only `unreadable` is taken.
+ *   The guard has held its boxes inside its sides, its lines to `MAX_READ_LINES` and each text to
  *   `MAX_READ_LINE_LENGTH`; here each text is cut of white space at its ends, and an empty one is dropped.
  * - Files that are not there are `files`, and no view is opened for them.
  * - Only the bytes that were meant cross the port: a view into a larger buffer is copied (`exactBytes`).
@@ -28,15 +30,19 @@
  * - A link with nothing to do for `READER_IDLE_MS` is ended, which gives its memory back. `close()` ends
  *   everything and answers what waits `stopped`.
  */
+import { pictureSize } from '../../../engines/picture-header';
 import {
   type FromReader,
   isFromReader,
   isToReader,
+  MAX_PICTURE_PIXELS,
+  MAX_PICTURE_SIDE,
   type ReadLine,
   READER_IDLE_MS,
   READER_LOAD_MS,
   READER_READ_MS,
   READER_START_MS,
+  readingSize,
   type ToReader,
 } from '../../../engines/reader-protocol';
 import { exactBytes } from '../engine-client';
@@ -101,6 +107,27 @@ function heldLines(lines: readonly ReadLine[]): readonly ReadLine[] {
     }
   }
   return held;
+}
+
+/**
+ * The sides a `read` of `picture` must have: the ones its header gives, made smaller as the reader makes them
+ * (`readingSize`). `null` when no `read` is right for it, since the reader must answer `unreadable`: a header
+ * main cannot read, one of another kind than `mime`, or sides or pixels past the limits.
+ */
+function readSides(
+  picture: PictureBytes,
+): { readonly width: number; readonly height: number } | null {
+  const size = pictureSize(picture.bytes);
+  if (
+    size === null ||
+    size.mime !== picture.mime ||
+    size.width > MAX_PICTURE_SIDE ||
+    size.height > MAX_PICTURE_SIDE ||
+    size.width * size.height > MAX_PICTURE_PIXELS
+  ) {
+    return null;
+  }
+  return readingSize(size.width, size.height);
 }
 
 export function createReaderClient(deps: ReaderClientDeps): ReaderClient {
@@ -362,6 +389,7 @@ export function createReaderClient(deps: ReaderClientDeps): ReaderClient {
       }
       const id = nextId;
       nextId += 1;
+      const sides = readSides(call.picture);
       const answer = await ask(
         target,
         {
@@ -372,7 +400,12 @@ export function createReaderClient(deps: ReaderClientDeps): ReaderClient {
           bytes: call.picture.bytes,
         },
         (message) =>
-          (message.type === 'read' || message.type === 'unreadable') && message.id === id,
+          (message.type === 'unreadable' && message.id === id) ||
+          (message.type === 'read' &&
+            message.id === id &&
+            sides !== null &&
+            message.width === sides.width &&
+            message.height === sides.height),
         READER_READ_MS,
         call,
       );

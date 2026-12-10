@@ -28,6 +28,7 @@ function fakeContents(load: () => Promise<void>) {
     loadURL: vi.fn(load),
     setWindowOpenHandler: vi.fn(),
     setBackgroundThrottling: vi.fn(),
+    setWebRTCIPHandlingPolicy: vi.fn(),
     postMessage: vi.fn(),
     isDestroyed: () => destroyed,
     // Electron destroys the contents a little after `close()`, not in the call.
@@ -219,6 +220,24 @@ describe('the two kinds of view', () => {
     });
     engine.end();
     reader.end();
+  });
+
+  it('let WebRTC gather nothing over UDP, set before the page loads, in both kinds', async () => {
+    for (const open of [openEngineView, openReaderView]) {
+      let loaded = (): void => undefined;
+      electron.load = () =>
+        new Promise<void>((resolve) => {
+          loaded = resolve;
+        });
+      const opening = open();
+      const contents = lastContents();
+      expect(contents.setWebRTCIPHandlingPolicy).toHaveBeenCalledWith('disable_non_proxied_udp');
+      expect(contents.setWebRTCIPHandlingPolicy.mock.invocationCallOrder[0]).toBeLessThan(
+        contents.loadURL.mock.invocationCallOrder[0] ?? 0,
+      );
+      loaded();
+      (await opening).end();
+    }
   });
 
   it('go nowhere: every navigation, redirect, webview and new window of the reader is refused', async () => {

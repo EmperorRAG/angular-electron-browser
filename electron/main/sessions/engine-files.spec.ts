@@ -85,6 +85,7 @@ describe('createEngineProtocolHandler', () => {
     expect(response.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-dns-prefetch-control')).toBe('off');
     expect(response.headers.get('content-security-policy')).toBe(engineContentSecurityPolicy());
   });
 
@@ -209,6 +210,7 @@ describe('createReaderProtocolHandler', () => {
       expect(response.headers.get('content-type')).toBe(type);
       expect(response.headers.get('x-content-type-options')).toBe('nosniff');
       expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('x-dns-prefetch-control')).toBe('off');
       expect(response.headers.get('content-security-policy')).toBe(engineContentSecurityPolicy());
     }
   });
@@ -272,5 +274,16 @@ describe('engineContentSecurityPolicy', () => {
     expect(policy.get('form-action')).toBe("'none'");
     expect(policy.get('frame-ancestors')).toBe("'none'");
     expect(engineContentSecurityPolicy()).not.toMatch(/'unsafe-eval'|unsafe-inline|connect-src|\*/);
+  });
+
+  it('names only directives this Chromium knows: not webrtc, which it reports as unknown', () => {
+    expect([...directives().keys()]).toEqual([
+      'default-src',
+      'script-src',
+      'worker-src',
+      'base-uri',
+      'form-action',
+      'frame-ancestors',
+    ]);
   });
 });
