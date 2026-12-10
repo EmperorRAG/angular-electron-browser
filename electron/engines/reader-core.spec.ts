@@ -322,6 +322,9 @@ describe('the reader page’s core', () => {
       () => Promise.reject(new Error('broken')),
       () => Promise.resolve(whiteOf(41, 30)),
       () => Promise.resolve({ width: 40, height: 30, data: new Uint8ClampedArray(4) }),
+      // Another width or height, with the data of the size that was asked for.
+      () => Promise.resolve({ width: 41, height: 30, data: new Uint8ClampedArray(40 * 30 * 4) }),
+      () => Promise.resolve({ width: 40, height: 31, data: new Uint8ClampedArray(40 * 30 * 4) }),
     ];
     for (const decode of decodes) {
       const { core, posted, scriptedBackend } = await loaded({ decode });

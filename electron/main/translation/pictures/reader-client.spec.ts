@@ -198,6 +198,8 @@ function fakeLink(responder: () => Responder): FakeLink {
       gone,
       end() {
         ended = true;
+        // As a real link's does: closing its port and its contents ends the view, and `gone` follows.
+        die();
       },
     },
     posted,
@@ -438,6 +440,28 @@ describe('createReaderClient', () => {
       });
     }
 
+    it('counts a view that overran against the calls that wait: three calls are all answered after two start limits', async () => {
+      const t = setup();
+      t.respond(() => SILENT);
+      const calls = [PNG, JPEG, PNG].map((picture) =>
+        follow(t.client.read('ja', picture, never())),
+      );
+      await settle();
+      t.clock.advance(READER_START_MS);
+      await settle();
+      expect(calls.map((call) => call.value())).toEqual([
+        { ok: false, why: 'reader' },
+        undefined,
+        undefined,
+      ]);
+      t.clock.advance(READER_START_MS);
+      await settle();
+      for (const call of calls) {
+        expect(call.value()).toEqual({ ok: false, why: 'reader' });
+      }
+      expect(t.deps.open).toHaveBeenCalledTimes(2);
+    });
+
     it('the next picture after a link that overran opens a new one', async () => {
       const t = setup();
       t.respond(silentOnPictures);
@@ -652,6 +676,16 @@ describe('createReaderClient', () => {
       }
     });
 
+    it('ends the link when a start is answered loaded, which is not ready', async () => {
+      const t = setup();
+      t.respond((message) =>
+        message.type === 'start' ? { type: 'loaded', from: 'ja' } : working(message),
+      );
+      expect(await t.client.read('ja', PNG, never())).toEqual({ ok: false, why: 'reader' });
+      expect(t.link().ended()).toBe(true);
+      expect(types(t.link().posted)).toEqual(['start']);
+    });
+
     it('ends the link on a loaded of another language than the one it loads', async () => {
       const t = setup();
       t.respond((message) =>
@@ -698,6 +732,20 @@ describe('createReaderClient', () => {
       expect(t.deps.open).toHaveBeenCalledTimes(2);
       expect(types(t.link().posted)).toEqual(['start', 'load', 'read']);
       expect(t.link().posted[2]).toMatchObject({ id: 2, mime: 'image/jpeg' });
+    });
+
+    it('counts a view that broke the rules once against the calls that wait, though its end is heard again when it is gone', async () => {
+      const t = setup();
+      t.respond(silentOnPictures);
+      const first = follow(t.client.read('ja', PNG, never()));
+      const second = follow(t.client.read('ja', JPEG, never()));
+      await settle();
+      t.respond(working);
+      t.link().say('nonsense');
+      await settle();
+      expect(first.value()).toEqual({ ok: false, why: 'reader' });
+      expect(second.value()).toEqual(DOG);
+      expect(t.deps.open).toHaveBeenCalledTimes(2);
     });
 
     it('fails only the picture that breaks the reader, round after round (two tabs, two sites)', async () => {
@@ -821,6 +869,23 @@ describe('createReaderClient', () => {
       t.link().say({ type: 'read', id: 1, width: 100, height: 50, lines: [] });
       await settle();
       expect(first.value()).toEqual({ ok: true, width: 100, height: 50, lines: [] });
+      expect(types(t.link().posted)).toEqual(['start', 'load', 'read']);
+    });
+
+    it('aborted while the call waits its turn, it reads no files', async () => {
+      const t = setup();
+      t.respond(silentOnPictures);
+      const first = follow(t.client.read('ja', PNG, never()));
+      const controller = new AbortController();
+      const second = follow(t.client.read('ko', JPEG, controller.signal));
+      await settle();
+      controller.abort();
+      await settle();
+      expect(second.value()).toEqual({ ok: false, why: 'stopped' });
+      t.link().say({ type: 'read', id: 1, width: 100, height: 50, lines: [] });
+      await settle();
+      expect(first.value()).toEqual({ ok: true, width: 100, height: 50, lines: [] });
+      expect(t.deps.files.mock.calls).toEqual([['ja']]);
       expect(types(t.link().posted)).toEqual(['start', 'load', 'read']);
     });
 
