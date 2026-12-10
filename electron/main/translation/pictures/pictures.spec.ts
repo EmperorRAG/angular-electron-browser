@@ -287,7 +287,7 @@ function fakeReader() {
 
 function fakeEngine() {
   const calls: (readonly string[])[] = [];
-  let answer: (texts: readonly string[]) => EngineAnswer = (texts) => ({
+  let answer: (texts: readonly string[]) => EngineAnswer | Promise<EngineAnswer> = (texts) => ({
     ok: true,
     texts: texts.map((text) => WORDS[text] ?? text),
   });
@@ -536,22 +536,84 @@ describe('translate', () => {
 });
 
 describe('files that are not here', () => {
-  it('are fetched, the reader’s and the pair’s, and the pictures read once both are ready', async () => {
+  it('are fetched one after the other, the language’s first, and the pictures read once both are ready', async () => {
     const t = setup({ readers: [ABSENT], pair: ABSENT });
     t.pages.show('tab1');
     t.pictures.translate('tab1', 'ja');
     expect(t.state('tab1')).toEqual(state({ phase: 'fetching', from: 'ja' }));
-    expect(t.readers.calls).toEqual(['download ja']);
     expect(t.packs.calls).toEqual(['download ja']);
-    t.readers.set('ja', READY);
-    await t.drain();
-    expect(t.state('tab1').phase).toBe('fetching');
+    expect(t.readers.calls).toEqual([]);
     t.packs.set('ja', READY);
+    expect(t.state('tab1')).toEqual(state({ phase: 'fetching', from: 'ja' }));
+    expect(t.readers.calls).toEqual(['download ja']);
+    t.readers.set('ja', READY);
     expect(t.state('tab1').phase).toBe('working');
     await t.drain();
     expect(t.state('tab1')).toEqual(
       state({ phase: 'done', from: 'ja', done: 2, total: 2, lines: 4 }),
     );
+    expect(t.packs.calls).toEqual(['download ja']);
+  });
+
+  it('of the language that fails is failed with files at once: the reader is never asked for', () => {
+    const t = setup({ readers: [ABSENT], pair: ABSENT });
+    t.pages.show('tab1');
+    t.pictures.translate('tab1', 'ja');
+    t.packs.set('ja', FAILED);
+    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'files' }));
+    expect(t.readers.calls).toEqual([]);
+    // Try again asks for the language again, and only for it.
+    t.pictures.translate('tab1', 'ja');
+    expect(t.packs.calls).toEqual(['download ja', 'download ja']);
+    expect(t.readers.calls).toEqual([]);
+  });
+
+  it('cancelled, the language’s or the reader’s, end the wait: nothing more is asked for', async () => {
+    const t = setup({ readers: [ABSENT], pair: ABSENT });
+    t.pages.show('tab1');
+    t.pictures.translate('tab1', 'ja');
+    t.packs.set('ja', ABSENT);
+    expect(t.state('tab1')).toEqual(NO_PICTURES);
+    expect(t.readers.calls).toEqual([]);
+    t.packs.set('ja', READY);
+    await t.drain();
+    expect(t.readers.calls).toEqual([]);
+    expect(t.pages.log).toEqual([]);
+
+    t.pictures.translate('tab1', 'ja');
+    expect(t.readers.calls).toEqual(['download ja']);
+    t.readers.set('ja', ABSENT);
+    expect(t.state('tab1')).toEqual(NO_PICTURES);
+    t.readers.set('ja', READY);
+    await t.drain();
+    expect(t.pages.log).toEqual([]);
+  });
+
+  it('cancelled go back to rest, never to an earlier failure', () => {
+    const t = setup({ readers: [ABSENT] });
+    t.pages.show('tab1');
+    t.pictures.translate('tab1', 'ja');
+    t.readers.set('ja', FAILED);
+    expect(t.state('tab1').phase).toBe('failed');
+    t.pictures.translate('tab1', 'ja');
+    expect(t.state('tab1').phase).toBe('fetching');
+    t.readers.set('ja', ABSENT);
+    expect(t.state('tab1')).toEqual(NO_PICTURES);
+  });
+
+  it('started in Settings are waited for, not asked for again', async () => {
+    const t = setup({ readers: [ABSENT], pair: DOWNLOADING });
+    t.pages.show('tab1');
+    t.pictures.translate('tab1', 'ja');
+    expect(t.packs.calls).toEqual([]);
+    expect(t.readers.calls).toEqual([]);
+    t.readers.set('ja', DOWNLOADING);
+    t.packs.set('ja', READY);
+    expect(t.readers.calls).toEqual([]);
+    expect(t.state('tab1').phase).toBe('fetching');
+    t.readers.set('ja', READY);
+    await t.drain();
+    expect(t.state('tab1').phase).toBe('done');
   });
 
   it('are fetched only where missing, and not twice: a download under way is waited for', async () => {
@@ -591,7 +653,7 @@ describe('files that are not here', () => {
     expect(t.state('tab1').phase).toBe('done');
   });
 
-  it('cancelled send the tab back to where it was', async () => {
+  it('cancelled send the tab back to done with its counts while its boxes are there, else to none', async () => {
     const t = setup();
     t.pages.show('tab1', [1]);
     t.pictures.translate('tab1', 'ja');
@@ -839,6 +901,53 @@ describe('show original', () => {
     expect(t.state('tab1')).toEqual(
       state({ phase: 'done', from: 'ja', done: 1, total: 1, lines: 2 }),
     );
+  });
+
+  it('takes the boxes away wherever a run began, also when no line was counted', async () => {
+    const t = setup();
+    t.pages.show('tab1', [1]);
+    // The page says the overlay was not shown: no line is counted, but a run has begun.
+    t.pages.script.overlay = () => Promise.resolve(false);
+    t.pictures.translate('tab1', 'ja');
+    await t.drain();
+    expect(t.state('tab1')).toEqual(
+      state({ phase: 'done', from: 'ja', done: 1, total: 1, skipped: 1 }),
+    );
+    t.pictures.showOriginal('tab1');
+    await t.drain();
+    expect(t.pages.log.filter((line) => line.startsWith('clear'))).toEqual(['clear t1']);
+    // Once taken away, they are not asked for again.
+    t.pictures.showOriginal('tab1');
+    await t.drain();
+    expect(t.pages.log.filter((line) => line.startsWith('clear'))).toEqual(['clear t1']);
+  });
+
+  it('after an overlay that answered nothing in time, is offered: its lines count, and clear is sent', async () => {
+    const t = setup();
+    t.pages.show('tab1', [1]);
+    t.pages.script.overlay = () => Promise.resolve(null);
+    t.pictures.translate('tab1', 'ja');
+    await t.drain();
+    expect(t.state('tab1')).toEqual(
+      state({ phase: 'done', from: 'ja', done: 1, total: 1, lines: 2 }),
+    );
+    t.pictures.showOriginal('tab1');
+    await t.drain();
+    expect(t.pages.log.at(-1)).toBe('clear t1');
+  });
+
+  it('leaves a site that stays off as it is: failed with site', async () => {
+    const t = setup();
+    t.text.translation.sites.stopped('https://manga.example/');
+    t.text.translation.sites.stopped('https://manga.example/');
+    t.pages.show('tab1');
+    t.pictures.translate('tab1', 'ja');
+    t.changes.length = 0;
+    t.pictures.showOriginal('tab1');
+    await t.drain();
+    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'site' }));
+    expect(t.changes).toEqual([]);
+    expect(t.pages.log).toEqual([]);
   });
 
   it('sends nothing for a tab it does not know, nor where there is no box', async () => {

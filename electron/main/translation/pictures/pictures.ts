@@ -6,10 +6,15 @@
  *
  * - **Never by itself.** Pictures are read only when the person asks (`translate`), and the reader's or the
  *   language's files are fetched only then, never in a private tab nor where Oriel keeps nothing on disk.
- * - **A tab waits for its downloads** and goes on by itself when both the reader and the language are here; a
- *   cancelled download sends it back to where it was, a failed one to `failed` with `files`.
+ * - **A tab's downloads go one after the other**: the language's files first, then the reader's, so a language
+ *   that cannot be fetched fails at once with nothing else under way, and the tab never has two of its own at
+ *   once. A download already under way (started in Settings) is waited for, not started again. The tab goes on
+ *   by itself when both are here. A failure of the download it waits for is `failed` with `files`; a cancel of
+ *   it, from the popup or from Settings, sends the tab back to rest: `none`, or `done` with its counts where
+ *   the boxes of an earlier run are still there.
  * - **Lines add up** over the runs of one document. A run that fails takes away every box of the document, as
- *   Show original does: a failed tab offers no Show original, and keeps nothing on the page.
+ *   Show original does: a failed tab offers no Show original, and keeps nothing on the page. Both send `clear`
+ *   whenever a run has begun in the document since the last one, whether or not a line was counted.
  * - **The reader stops twice for one site**, and that site's pictures are not read again until Oriel starts
  *   anew. Nor are they once the engine has stopped twice for the site: its stops are one count with page
  *   translation's (`sites`), so a site the engine stops for twice is not translated again, text or pictures.
@@ -36,12 +41,23 @@ interface Tab {
   state: TabPictures;
   /** The run, until it ends, is stopped or fails. */
   run: Run | null;
-  /** The language whose files the tab waits for. */
-  waiting: string | null;
-  /** Where a cancelled download goes back to. */
+  /** The download the tab waits for: the language's files (`pair`) or the reader's. */
+  waiting: Waiting | null;
+  /** The state before the press that started the downloads. */
   before: TabPictures;
   /** Lines shown in this document by the runs that ended. */
   lines: number;
+  /**
+   * A run has begun in this document since its boxes were last taken away: it may have left boxes, also where
+   * none was counted (an overlay that landed after main stopped waiting for it).
+   */
+  touched: boolean;
+}
+
+/** A download a tab waits for. */
+interface Waiting {
+  readonly from: string;
+  readonly part: 'pair' | 'reader';
 }
 
 type Problem = NonNullable<TabPictures['problem']>;
@@ -112,12 +128,13 @@ export function createPictures(deps: PicturesDeps): Pictures {
   /** Takes every box of the tab's document away, after the calls to the page that went before. */
   const clearPage = (tab: Tab): void => {
     const { page } = tab;
+    tab.touched = false;
     void page.call(ALWAYS, () => deps.script.clear(page.door, page.token)).catch(() => undefined);
   };
 
   /** The tab has failed: it stops, and its document keeps no box. */
   const fail = (tab: Tab, from: string, problem: Problem): void => {
-    const boxes = tab.lines > 0 || tab.run !== null;
+    const boxes = tab.touched;
     stopRun(tab);
     tab.lines = 0;
     setState(tab, { ...NO_PICTURES, phase: 'failed', from, problem });
@@ -142,6 +159,7 @@ export function createPictures(deps: PicturesDeps): Pictures {
     const { door, token } = page;
     const base = tab.lines;
     tab.run = run;
+    tab.touched = true;
     setState(tab, { ...NO_PICTURES, phase: 'working', from, lines: base });
 
     const progress = (counts: PictureCounts): void => {
@@ -212,32 +230,67 @@ export function createPictures(deps: PicturesDeps): Pictures {
       .catch(() => undefined);
   };
 
-  /** Where a tab that waits for `from`'s files stands now. `first`: the downloads were asked for just now. */
-  const look = (tab: Tab, from: string, first: boolean): void => {
-    const reader = readerFiles(from);
-    const pair = pairFiles(from);
-    if (reader === 'ready' && pair === 'ready') {
-      tab.waiting = null;
+  const filesOf = (part: Waiting['part'], from: string): string | undefined =>
+    part === 'pair' ? pairFiles(from) : readerFiles(from);
+
+  /** Where a cancelled download sends the tab: `done` with its counts while its boxes are there, else `none`. */
+  const rest = (tab: Tab): TabPictures =>
+    tab.before.phase === 'done' && tab.lines > 0
+      ? { ...tab.before, lines: tab.lines }
+      : { ...NO_PICTURES, lines: tab.lines };
+
+  /**
+   * The tab's next step towards `from`'s files, one download at a time: the language's first, then the reader's,
+   * then the run. A download under way is waited for; one that is not is asked for, and one that does not start
+   * at once is `failed` with `files`.
+   */
+  const step = (tab: Tab, from: string): void => {
+    tab.waiting = null;
+    const part: Waiting['part'] | null =
+      pairFiles(from) !== 'ready' ? 'pair' : readerFiles(from) !== 'ready' ? 'reader' : null;
+    if (part === null) {
       startRun(tab, from);
       return;
     }
-    if (reader === 'failed' || pair === 'failed') {
+    const { state } = tab;
+    if (filesOf(part, from) !== 'downloading') {
+      // While the store is told, the tab waits for nothing: what the store says at once is read below.
+      if (part === 'pair') {
+        deps.packs.download(from);
+      } else {
+        deps.readers.download(from);
+      }
+      if (!current(tab) || tab.state !== state || tab.run !== null || tab.waiting !== null) {
+        // The tab moved on while the store was told.
+        return;
+      }
+    }
+    const files = filesOf(part, from);
+    if (files === 'downloading') {
+      tab.waiting = { from, part };
+    } else if (files === 'ready') {
+      step(tab, from);
+    } else {
+      // It failed at once, or nothing was started.
       fail(tab, from, 'files');
+    }
+  };
+
+  /** Where a tab that waits for a download stands now. */
+  const look = (tab: Tab, waiting: Waiting): void => {
+    const files = filesOf(waiting.part, waiting.from);
+    if (files === 'downloading') {
       return;
     }
-    const going = (files: string | undefined): boolean =>
-      files === 'ready' || files === 'downloading';
-    if (going(reader) && going(pair)) {
-      return;
+    if (files === 'ready') {
+      step(tab, waiting.from);
+    } else if (files === 'failed') {
+      fail(tab, waiting.from, 'files');
+    } else {
+      // Cancelled, from the popup or from Settings, or the reader or the pair is gone.
+      tab.waiting = null;
+      setState(tab, rest(tab));
     }
-    if (first) {
-      // Nothing was started.
-      fail(tab, from, 'files');
-      return;
-    }
-    // Cancelled, or the reader or the pair is gone.
-    tab.waiting = null;
-    setState(tab, tab.before);
   };
 
   /** What the tab does about a reader or a language whose files are not ready. */
@@ -253,22 +306,8 @@ export function createPictures(deps: PicturesDeps): Pictures {
       return;
     }
     tab.before = tab.state;
-    const fetching: TabPictures = { ...NO_PICTURES, phase: 'fetching', from, lines: tab.lines };
-    setState(tab, fetching);
-    // The tab waits only once both downloads are asked for: a store that tells at once of the first must not
-    // find the second absent.
-    if (!readerHere && readerFiles(from) !== 'downloading') {
-      deps.readers.download(from);
-    }
-    if (!pairHere && pairFiles(from) !== 'downloading') {
-      deps.packs.download(from);
-    }
-    if (!current(tab) || tab.state !== fetching || tab.run !== null) {
-      // The tab moved on while the stores were told.
-      return;
-    }
-    tab.waiting = from;
-    look(tab, from, true);
+    setState(tab, { ...NO_PICTURES, phase: 'fetching', from, lines: tab.lines });
+    step(tab, from);
   };
 
   /** The tabs that wait for a download, told where it stands. */
@@ -277,9 +316,9 @@ export function createPictures(deps: PicturesDeps): Pictures {
       return;
     }
     for (const tab of [...tabs.values()]) {
-      const from = tab.waiting;
-      if (from !== null && current(tab)) {
-        look(tab, from, false);
+      const { waiting } = tab;
+      if (waiting !== null && current(tab)) {
+        look(tab, waiting);
       }
     }
   };
@@ -338,6 +377,7 @@ export function createPictures(deps: PicturesDeps): Pictures {
           waiting: null,
           before: NO_PICTURES,
           lines: 0,
+          touched: false,
         };
         tabs.set(tabId, tab);
       }
@@ -364,7 +404,11 @@ export function createPictures(deps: PicturesDeps): Pictures {
       if (closed || !tab) {
         return;
       }
-      const boxes = tab.lines > 0 || tab.run !== null;
+      if (tab.state.phase === 'failed' && tab.state.problem === 'site') {
+        // The site stays off: there is no box to take away, and the button would only fail again.
+        return;
+      }
+      const boxes = tab.touched;
       stopRun(tab);
       tab.lines = 0;
       setState(tab, NO_PICTURES);
