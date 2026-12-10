@@ -113,11 +113,53 @@ describe('isToHost', () => {
       ['ok true with an error', { type: 'result', n: 1, ok: true, error: 'failed' }],
       ['ok false with a value', { type: 'result', n: 1, ok: false, value: null }],
       ['an unknown error word', { ...failed, error: 'nope' }],
-      ['a detail, which the type does not carry', { ...failed, detail: null }],
       ['a value that is not JSON', { ...ok, value: undefined }],
       ['an oversized value', { ...ok, value: OVERSIZED }],
     ])('refuses %s', (_, value) => {
       expect(isToHost(value)).toBe(false);
+    });
+
+    it.each<[string, unknown]>([
+      ['null', null],
+      ['true', true],
+      ['a number', 0],
+      ['a string', 'site-asked'],
+      ['an array', [1, 'two', null, [false]]],
+      ['an object', { code: 'stale-ref', more: { left: 0 } }],
+    ])('takes a failed result with a detail that is %s', (_, detail) => {
+      expect(isToHost({ ...failed, detail })).toBe(true);
+    });
+
+    it.each<[string, unknown]>([
+      ['an oversized detail', { ...failed, detail: OVERSIZED }],
+      ['a detail that is a function', { ...failed, detail: () => 'site-asked' }],
+      ['a detail that is undefined', { ...failed, detail: undefined }],
+      ['a detail that holds a function', { ...failed, detail: { code: () => 1 } }],
+      ['a detail and an extra key', { ...failed, detail: 'site-asked', more: 1 }],
+      ['a detail with ok true', { ...ok, detail: 'site-asked' }],
+      ['a detail and an unknown error word', { ...failed, error: 'nope', detail: 'gone' }],
+      ['a detail without n', without({ ...failed, detail: 'gone' }, 'n')],
+    ])('refuses %s', (_, value) => {
+      expect(isToHost(value)).toBe(false);
+    });
+
+    it('measures a detail with the rest of its message', () => {
+      // `type`, `n`, `ok`, `error` and `detail`, keys and values, and the message itself, beside the detail.
+      const rest = 8 + 4 + 6 + 1 + 8 + 2 + 8 + 5 + 'permission'.length + 6;
+      const fits = 'x'.repeat(HOST_LIMITS.message.units - rest);
+      expect(isToHost({ ...failed, detail: fits })).toBe(true);
+      expect(isToHost({ ...failed, detail: `${fits}x` })).toBe(false);
+      const deep = (levels: number): unknown => (levels === 0 ? null : [deep(levels - 1)]);
+      expect(isToHost({ ...failed, detail: deep(HOST_LIMITS.message.depth - 1) })).toBe(true);
+      expect(isToHost({ ...failed, detail: deep(HOST_LIMITS.message.depth) })).toBe(false);
+    });
+
+    it('reads a detail through no getter', () => {
+      const read = vi.fn(() => 'site-asked');
+      const message = { ...failed };
+      Object.defineProperty(message, 'detail', { get: read, enumerable: true });
+      expect(isToHost(message)).toBe(false);
+      expect(read).not.toHaveBeenCalled();
     });
   });
 

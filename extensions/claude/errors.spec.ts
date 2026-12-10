@@ -32,7 +32,7 @@ describe('failureOf', () => {
       [
         'stopped',
         'stopped',
-        'The person stopped Claude in Oriel. Nothing more can be done until they press "Let Claude continue" in Oriel.',
+        'Claude was stopped in Oriel. Nothing more can be done until the person presses "Let Claude continue" in Oriel.',
       ],
       ['failed', 'gone', 'Tab 4 is closed.'],
       ['failed', 'crashed', 'The page in tab 4 crashed; navigate or reload it.'],
@@ -60,6 +60,81 @@ describe('failureOf', () => {
     for (const [error, code, message] of table) {
       expect(failureOf(failure(error, code), tab), code).toEqual({ code, message });
     }
+    expect(table.map(([, code]) => code).sort()).toEqual(
+      [
+        'not-allowed',
+        'not-yours',
+        'site-asked',
+        'site-refused',
+        'stopped',
+        'gone',
+        'crashed',
+        'stale-ref',
+        'busy',
+        'asking',
+        'devtools',
+        'dialog',
+        'out-of-reach',
+        'timeout',
+        'invalid',
+      ].sort(),
+    );
+  });
+
+  it('reads each code from detail as the runtime carries it, whatever the API error beside it', () => {
+    for (const code of [
+      'site-asked',
+      'site-refused',
+      'not-yours',
+      'stale-ref',
+      'dialog',
+      'asking',
+    ]) {
+      const thrown = Object.freeze(
+        Object.assign(new Error('permission'), { error: 'permission', detail: code }),
+      );
+      expect(failureOf(thrown, tab).code, code).toBe(code);
+    }
+  });
+
+  it('says that Claude was stopped, never who pressed Stop', () => {
+    for (const thrown of [failure('stopped', 'stopped'), failure('stopped')]) {
+      const said = failureOf(thrown, tab);
+      expect(said.code).toBe('stopped');
+      expect(said.message.startsWith('Claude was stopped in Oriel.')).toBe(true);
+      expect(said.message).not.toMatch(/The person stopped|they stopped|you stopped/i);
+    }
+  });
+
+  it('words invalid from form_input as a reference Oriel cannot set, to be pressed instead', () => {
+    const setValue: FailureContext = { ...window, op: 'setValue', ref: 'ref_17' };
+    expect(failureOf(failure('arguments', 'invalid'), setValue)).toEqual({
+      code: 'invalid',
+      message:
+        'ref_17 is not a field Oriel can set to that value (no such reference, no form field, or a list box without that option). If it is a control such as a switch, press it instead.',
+    });
+    expect(
+      failureOf(failure('arguments', { code: 'invalid', message: 'not a field' }), {
+        ...setValue,
+        ref: null,
+      }).message.startsWith('That reference is not a field Oriel can set'),
+    ).toBe(true);
+    expect(failureOf(failure('arguments'), setValue)).toEqual({
+      code: 'arguments',
+      message: 'Oriel refused the arguments.',
+    });
+  });
+
+  it('words not-allowed from form_input as a file field, which Claude may not fill', () => {
+    const setValue: FailureContext = { ...tab, op: 'setValue', ref: 'ref_21' };
+    expect(failureOf(failure('permission', 'not-allowed'), setValue)).toEqual({
+      code: 'not-allowed',
+      message:
+        'Claude may not set ref_21: it is a file field, and Claude may not choose a file to upload; or its page is not a web page, or is a file on this computer.',
+    });
+    expect(
+      failureOf(failure('permission', 'not-allowed'), { ...setValue, ref: null }).message,
+    ).toMatch(/^Claude may not set that reference: it is a file field/);
   });
 
   it('words not-allowed from keys as a chord refused', () => {

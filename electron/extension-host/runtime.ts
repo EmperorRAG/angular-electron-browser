@@ -48,9 +48,19 @@ interface Waiting {
 const record = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null;
 
-/** An `OrielFailure`: an `Error` whose message is the error's code, and which carries it as `error`. */
-function failure(error: ApiError): Error {
-  return Object.assign(new Error(error), { error });
+/**
+ * An `OrielFailure`: an `Error` whose message is the error's code, and which carries it as `error`, and what the
+ * operation said as `detail` when main sent one. It is frozen, so the extension's script cannot change either
+ * afterwards (a `detail` that is an object or an array is frozen with it).
+ */
+function failure(error: ApiError, ...detail: [] | [JsonValue]): Error {
+  const made = Object.assign(
+    new Error(error),
+    { error },
+    detail.length === 1 ? { detail: detail[0] } : {},
+  );
+  freezeDeep(made);
+  return made;
 }
 
 /** Freezes `value` and everything reachable from it, functions too. */
@@ -198,7 +208,12 @@ export function createRuntime(deps: RuntimeDeps): Runtime {
         if (data['ok'] === true) {
           found.resolve(data['value'] as JsonValue);
         } else {
-          found.reject(failure(data['error'] as ApiError));
+          const error = data['error'] as ApiError;
+          found.reject(
+            Object.hasOwn(data, 'detail')
+              ? failure(error, data['detail'] as JsonValue)
+              : failure(error),
+          );
         }
       } else if (
         data['type'] === 'event' &&

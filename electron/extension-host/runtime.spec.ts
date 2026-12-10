@@ -234,6 +234,35 @@ describe('calls', () => {
     expect(failure).not.toHaveProperty('code');
   });
 
+  it('reject with an OrielFailure that carries main’s error and detail, frozen', async () => {
+    const { oriel, heard } = started();
+    const one = oriel['endpoint']?.['send']?.({ client: 'a', data: null });
+    const two = oriel['endpoint']?.['send']?.({ client: 'a', data: null });
+    const three = oriel['endpoint']?.['send']?.({ client: 'a', data: null });
+    heard({ type: 'result', n: 1, ok: false, error: 'permission', detail: 'site-asked' });
+    heard({ type: 'result', n: 2, ok: false, error: 'failed', detail: { code: 'gone', at: [1] } });
+    heard({ type: 'result', n: 3, ok: false, error: 'busy', detail: null });
+    const first: unknown = await one?.catch((error: unknown) => error);
+    expect(first).toBeInstanceOf(Error);
+    expect(first).toMatchObject({
+      message: 'permission',
+      error: 'permission',
+      detail: 'site-asked',
+    });
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(() => {
+      (first as { detail: unknown }).detail = 'not-yours';
+    }).toThrow(TypeError);
+    expect((first as { detail: unknown }).detail).toBe('site-asked');
+    const second: unknown = await two?.catch((error: unknown) => error);
+    expect(second).toMatchObject({ error: 'failed', detail: { code: 'gone', at: [1] } });
+    expect(Object.isFrozen((second as { detail: object }).detail)).toBe(true);
+    const third: unknown = await three?.catch((error: unknown) => error);
+    expect(third).toMatchObject({ error: 'busy' });
+    expect(Object.hasOwn(third as object, 'detail')).toBe(true);
+    expect((third as { detail: unknown }).detail).toBeNull();
+  });
+
   it('ignore a result they do not wait for, and a second result of the same call', async () => {
     const { oriel, heard } = started();
     const call = oriel['endpoint']?.['end']?.({ client: 'a' });

@@ -1,8 +1,9 @@
 /**
  * What an operation's failure means, as an `ErrorCode` and one message a model can act on. An operation rejects
  * with an `OrielFailure` (`oriel.d.ts`): `error`, the API's code, and `detail`, which carries A.7's code as a plain
- * string when main gave one. A.7's codes are all codes of the extension's protocol, so a code in `detail` passes
- * through as itself; an API error without one is mapped by its own code.
+ * string when main gave one (the host's `result` carries it, and the runtime sets it on the failure). A.7's codes
+ * are all codes of the extension's protocol, so a code in `detail` passes through as itself; an API error without
+ * one is mapped by its own code.
  *
  * Pure: imports only its own folder.
  */
@@ -119,9 +120,14 @@ function message(code: AutomationCode, context: FailureContext, detail: unknown)
   const site = context.site ?? 'this site';
   switch (code) {
     case 'not-allowed':
-      return context.op === 'keys'
-        ? "That chord is a command of Oriel's, or copy, cut or paste, which Claude may not press in a tab. Use the page's own controls, or the window (windowId) if the person let Claude control it."
-        : 'Claude cannot use this page: it is not a web page, or it is a file on this computer.';
+      if (context.op === 'keys') {
+        return "That chord is a command of Oriel's, or copy, cut or paste, which Claude may not press in a tab. Use the page's own controls, or the window (windowId) if the person let Claude control it.";
+      }
+      // `setValue` answers it for a file field (A.7), and for a page that is no web page, as any call does.
+      if (context.op === 'setValue') {
+        return `Claude may not set ${context.ref ?? 'that reference'}: it is a file field, and Claude may not choose a file to upload; or its page is not a web page, or is a file on this computer.`;
+      }
+      return 'Claude cannot use this page: it is not a web page, or it is a file on this computer.';
     case 'site-asked':
       return `Claude may not use ${site} in ${name(where)} yet. Oriel asked the person in that window; ask them to answer, then call again.`;
     case 'site-refused':
@@ -131,7 +137,7 @@ function message(code: AutomationCode, context: FailureContext, detail: unknown)
         ? `Window ${where.n} is not one Claude may see; call oriel_windows.`
         : `${capitalName(where)} is not one Claude opened or was handed.`;
     case 'stopped':
-      return 'The person stopped Claude in Oriel. Nothing more can be done until they press "Let Claude continue" in Oriel.';
+      return 'Claude was stopped in Oriel. Nothing more can be done until the person presses "Let Claude continue" in Oriel.';
     case 'gone':
       return `${capitalName(where)} is closed.`;
     case 'crashed':
@@ -151,6 +157,9 @@ function message(code: AutomationCode, context: FailureContext, detail: unknown)
     case 'timeout':
       return 'Oriel did not finish that in time; try again.';
     case 'invalid': {
+      if (context.op === 'setValue') {
+        return `${context.ref ?? 'That reference'} is not a field Oriel can set to that value (no such reference, no form field, or a list box without that option). If it is a control such as a switch, press it instead.`;
+      }
       const words = wordsOf(detail);
       return words === null ? 'Oriel refused that.' : `Oriel refused that: ${words}`;
     }

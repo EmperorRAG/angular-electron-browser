@@ -22,12 +22,20 @@ export interface FakeFailure {
 
 const FAILURE = Symbol('failure');
 
-/** A failure as the runtime rejects with it: `error`, the API's code, and `detail` when main gave one. */
+/**
+ * A failure as the runtime rejects with it (`failure` in `electron/extension-host/runtime.ts`): a frozen `Error`
+ * whose message is `error`, the API's code, carrying `error`, and `detail` when main gave one.
+ */
 export function failure(
   error: string,
   detail?: unknown,
-): FakeFailure & { readonly [FAILURE]: true } {
-  return detail === undefined ? { error, [FAILURE]: true } : { error, detail, [FAILURE]: true };
+): Error & FakeFailure & { readonly [FAILURE]: true } {
+  const made = Object.assign(
+    new Error(error),
+    { error, [FAILURE]: true as const },
+    detail === undefined ? {} : { detail },
+  );
+  return Object.freeze(made);
 }
 
 function isFailure(value: unknown): value is FakeFailure {
