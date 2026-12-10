@@ -470,12 +470,16 @@ test.describe('picture translation', () => {
       page.locator('#first').evaluate((picture, value) => {
         (picture as HTMLElement).style.display = value;
       }, display);
+    const box = page.locator('#first + [data-oriel-pictures]');
     await show('none');
-    // Out of sight, and out of what assistive technology reads: `#second`'s group alone is left.
+    // Kept, but out of sight and out of what assistive technology reads: `#second`'s group alone is left.
+    await expect(box).toBeHidden();
+    await expect(overlayHosts(page)).toHaveCount(2);
     await expect(overlayGroups(page)).toHaveCount(1);
     await expect(overlayGroups(page)).toHaveText('world');
 
     await show('');
+    await expect(box).toBeVisible();
     await expect(overlayGroups(page)).toHaveCount(2);
     expect(await overlayTexts(page)).toEqual(OWN_READ);
     // Back over their regions.
