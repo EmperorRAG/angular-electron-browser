@@ -271,6 +271,18 @@ function missingOf({ reader, pair }: Offer): readonly Download[] {
   return [reader, pair].filter((part) => part.files.kind !== 'ready');
 }
 
+/**
+ * Whether a run that stopped for want of files stopped at the language's and not at the reader's. Main fetches
+ * the language's files first, so the reader is not to blame where those failed, or where they are not here while
+ * the reader's are; a reader's files that failed are always to blame.
+ */
+function languageFailed({ reader, pair }: Offer): boolean {
+  return (
+    reader.files.kind !== 'failed' &&
+    (pair.files.kind === 'failed' || (pair.files.kind !== 'ready' && reader.files.kind === 'ready'))
+  );
+}
+
 /** Lines and buttons of the pictures' part, before they are put together. */
 interface Part {
   readonly lines: readonly string[];
@@ -324,13 +336,17 @@ export function picturesRead(pictures: TabPictures): number {
   return Math.max(0, pictures.done - pictures.skipped);
 }
 
-/** What the popup says once a run has gone through the page's pictures. */
+/**
+ * What the popup says once a run has gone through the page's pictures. The pictures are the last run's, the lines
+ * every run's in this document, as main counts them: two sentences, each with its own scope.
+ */
 function doneLines(pictures: TabPictures): string[] {
   if (pictures.total === 0) {
     return ['Oriel found no pictures to read on this page.'];
   }
   const read = counted(picturesRead(pictures), 'picture', 'pictures');
-  const lines = [`${read} read, ${counted(pictures.lines, 'line', 'lines')} translated.`];
+  const shown = counted(pictures.lines, 'line is', 'lines are');
+  const lines = [`${read} read. ${shown} translated on this page.`];
   if (pictures.skipped > 0) {
     lines.push(`${counted(pictures.skipped, 'picture', 'pictures')} could not be read.`);
   }
@@ -341,8 +357,8 @@ function doneLines(pictures: TabPictures): string[] {
 }
 
 /**
- * What a download before reading pictures shows. The bar follows the picture reader's files, and the
- * language's once the reader's are here; "Cancel download" stops the one that the bar follows.
+ * What a download before reading pictures shows. Main fetches the language's files first, then the picture
+ * reader's: the bar and "Cancel download" follow the one that is downloading now.
  */
 function fetchingView(
   from: string,
@@ -352,20 +368,85 @@ function fetchingView(
   const name = languageName(from);
   const reader = languages.readers.find((each) => each.from === from);
   const pair = languages.pairs.find((each) => each.from === from);
-  const languageOnly =
-    reader?.files.kind === 'ready' && pair !== undefined && pair.files.kind !== 'ready';
-  const cancel: TranslateRequest = languageOnly
+  // The language's files while they arrive, or while they are still to come and none of the reader's arrive.
+  const language =
+    pair !== undefined &&
+    (pair.files.kind === 'downloading' ||
+      (pair.files.kind !== 'ready' && reader?.files.kind !== 'downloading'));
+  const cancel: TranslateRequest = language
     ? { channel: 'languages:cancel', arg: { from } }
     : { channel: 'readers:cancel', arg: { from } };
   return {
     lines: [`Downloading the picture reader for ${name}…`],
     progress: progressOf(
       `Downloading the picture reader for ${name}`,
-      languageOnly ? pair : reader,
+      language ? pair : reader,
       bytes,
     ),
     buttons: [{ label: 'Cancel download', request: cancel, look: 'text' }],
   };
+}
+
+/** The page's own text is fetched or written: no button starts reading its pictures. */
+const busyWith = ({ phase }: TabTranslation): boolean =>
+  phase === 'fetching' || phase === 'working';
+
+/** The text's engine stopped twice on this site: it is off for pictures too, and the page's part says so. */
+const siteOffFor = ({ phase, problem }: TabTranslation): boolean =>
+  phase === 'failed' && problem === 'site';
+
+/**
+ * What the popup says after reading pictures in `from` stopped, and where trying again can help, its button. It
+ * offers none while the page's text is fetched or written, nor where the site is off.
+ */
+function failedView(
+  facts: TranslateFacts,
+  offers: readonly Offer[],
+  from: string | null,
+): PicturesView | null {
+  const { tabId: id, pictures, languages, translation } = facts;
+  const siteOff = siteOffFor(translation);
+  const only = (line: string): PicturesView => ({ lines: [line], progress: null, buttons: [] });
+  const again = (line: string): PicturesView => ({
+    lines: [line],
+    progress: null,
+    buttons:
+      busyWith(translation) || siteOff || from === null
+        ? []
+        : [{ label: 'Try pictures again', request: readPictures(id, from), look: 'outlined' }],
+  });
+  switch (pictures.problem) {
+    case 'files': {
+      const offer = offers.find((each) => each.reader.from === from);
+      // Where nothing may be fetched, trying again gets the same answer.
+      if (offer && missingOf(offer).length > 0 && !languages.canChange) {
+        return only(cannotRead(offer, facts.privateWindow));
+      }
+      if (from === null) {
+        return null;
+      }
+      const name = languageName(from);
+      // The language is named in the words of the page's part, where its files are what stopped the run.
+      return again(
+        offer && languageFailed(offer)
+          ? `${name} could not be downloaded.`
+          : `The picture reader for ${name} could not be downloaded.`,
+      );
+    }
+    case 'engine':
+      return again('Translating the pictures stopped.');
+    case 'page':
+      return only("This page's pictures could not be read.");
+    case 'site':
+      // The reader, or the text's engine, stopped twice here. Where the page's part says it, it is said once.
+      return siteOff
+        ? null
+        : only(
+            'Translating pictures stopped twice on this site. It stays off here until Oriel is started again.',
+          );
+    default:
+      return again('Reading the pictures stopped.');
+  }
 }
 
 /**
@@ -375,9 +456,6 @@ function fetchingView(
 function picturesView(facts: TranslateFacts, page: PageView): PicturesView | null {
   const { tabId: id, pictures, languages } = facts;
   const offers = offersOf(languages);
-  const busy = facts.translation.phase === 'fetching' || facts.translation.phase === 'working';
-  // Where the text's engine stopped twice, the site is off for pictures too, and the page's part says so.
-  const siteOff = facts.translation.phase === 'failed' && facts.translation.problem === 'site';
   // "Show original" takes away the pictures' text and puts back the page's: the popup offers it once.
   const showOriginal: readonly TranslateButton[] = page.buttons.some(
     (button) => button.request.channel === 'translation:show-original',
@@ -390,10 +468,10 @@ function picturesView(facts: TranslateFacts, page: PageView): PicturesView | nul
           look: 'outlined',
         },
       ];
-  const offered = siteOff
+  const offered = siteOffFor(facts.translation)
     ? NOTHING
     : offers
-        .map((offer) => offerPart(offer, facts, busy))
+        .map((offer) => offerPart(offer, facts, busyWith(facts.translation)))
         .reduce<Part>(
           (all, part) => ({
             lines: [...all.lines, ...part.lines],
@@ -426,42 +504,8 @@ function picturesView(facts: TranslateFacts, page: PageView): PicturesView | nul
       };
     case 'fetching':
       return from === null ? null : fetchingView(from, languages, facts.bytes);
-    case 'failed': {
-      const only = (line: string): PicturesView => ({ lines: [line], progress: null, buttons: [] });
-      const again = (line: string): PicturesView => ({
-        lines: [line],
-        progress: null,
-        buttons:
-          busy || siteOff || from === null
-            ? []
-            : [{ label: 'Try pictures again', request: readPictures(id, from), look: 'outlined' }],
-      });
-      switch (pictures.problem) {
-        case 'files': {
-          const offer = offers.find((each) => each.reader.from === from);
-          // Where nothing may be fetched, trying again gets the same answer.
-          if (offer && missingOf(offer).length > 0 && !languages.canChange) {
-            return only(cannotRead(offer, facts.privateWindow));
-          }
-          return from === null
-            ? null
-            : again(`The picture reader for ${languageName(from)} could not be downloaded.`);
-        }
-        case 'engine':
-          return again('Translating the pictures stopped.');
-        case 'page':
-          return only("This page's pictures could not be read.");
-        case 'site':
-          // The reader, or the text's engine, stopped twice here. Where the page's part says it, it is said once.
-          return siteOff
-            ? null
-            : only(
-                'Translating pictures stopped twice on this site. It stays off here until Oriel is started again.',
-              );
-        default:
-          return again('Reading the pictures stopped.');
-      }
-    }
+    case 'failed':
+      return failedView(facts, offers, from);
   }
 }
 

@@ -829,7 +829,7 @@ describe('TranslateAction', () => {
       });
       await openPopup(fixture);
       expect(popupContent().lines.slice(1)).toEqual([
-        '10 pictures read, 30 lines translated.',
+        '10 pictures read. 30 lines are translated on this page.',
         '2 pictures could not be read.',
         'This page has more pictures. Press again to read the next ones.',
       ]);
@@ -844,6 +844,23 @@ describe('TranslateAction', () => {
       await openPopup(fixture);
       expect(popupContent().lines.at(-1)).toBe('Translating the pictures stopped.');
       expect(popupContent().buttons.at(-1)).toBe('Try pictures again');
+    });
+
+    it('names what could not be downloaded: the language, or else the picture reader', async () => {
+      const failedFiles = { kind: 'failed', reason: 'network' } as const;
+      const fixture = await renderPictures(
+        { phase: 'failed', from: 'ja', problem: 'files' },
+        withReader({ files: { kind: 'absent' } }, { files: failedFiles }),
+      );
+      await openPopup(fixture);
+      expect(popupContent().lines.at(-1)).toBe('Japanese could not be downloaded.');
+      expect(popupContent().buttons.at(-1)).toBe('Try pictures again');
+
+      mockBridge().set('languages', withReader({ files: failedFiles }));
+      await settle(fixture);
+      expect(popupContent().lines.at(-1)).toBe(
+        'The picture reader for Japanese could not be downloaded.',
+      );
     });
 
     it('follows the pictures while it is open, and keeps focus inside', async () => {
@@ -894,24 +911,31 @@ describe('TranslateAction', () => {
         expect(callsTo('pictures:translate')).toEqual([{ id: TAB, from: 'ja' }]);
       });
 
-      it('"Cancel download" stops the picture reader\'s download', async () => {
+      it('"Cancel download" stops the picture reader\'s download, once the language is here', async () => {
         await press(
           { phase: 'fetching', from: 'ja' },
           'Cancel download',
           withReader({ files: { kind: 'downloading', receivedBytes: 1 } }),
         );
         expect(callsTo('readers:cancel')).toEqual([{ from: 'ja' }]);
+        expect(callsTo('languages:cancel')).toEqual([]);
       });
 
-      it('"Cancel download" stops the language\'s, where the reader is here', async () => {
-        await press(
-          { phase: 'fetching', from: 'ja' },
-          'Cancel download',
-          withReader({}, { files: { kind: 'downloading', receivedBytes: 1 } }),
-        );
-        expect(callsTo('readers:cancel')).toEqual([]);
-        expect(callsTo('languages:cancel')).toEqual([{ from: 'ja' }]);
-      });
+      for (const reader of [
+        { kind: 'absent' },
+        { kind: 'ready' },
+        { kind: 'downloading', receivedBytes: 1 },
+      ] as const) {
+        it(`"Cancel download" stops the language's, which comes first, where the reader is ${reader.kind}`, async () => {
+          await press(
+            { phase: 'fetching', from: 'ja' },
+            'Cancel download',
+            withReader({ files: reader }, { files: { kind: 'downloading', receivedBytes: 1 } }),
+          );
+          expect(callsTo('readers:cancel')).toEqual([]);
+          expect(callsTo('languages:cancel')).toEqual([{ from: 'ja' }]);
+        });
+      }
 
       it('"Show original" takes the text over the pictures away', async () => {
         await press({ phase: 'done', from: 'ja', done: 1, total: 1, lines: 2 }, 'Show original');

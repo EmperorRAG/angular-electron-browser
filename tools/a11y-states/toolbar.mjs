@@ -481,6 +481,19 @@ export const STATES = [
     proof: `${TRANSLATE_POPUP} >> text=The picture reader for Japanese could not be downloaded.`,
   },
   {
+    // The language's files come first: where they failed, the line names the language.
+    name: 'translate popup, pictures failed: files of the language',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(
+        page,
+        mock,
+        { phase: 'failed', from: 'ja', problem: 'files' },
+        { japanese: { files: { kind: 'failed', reason: 'network' } } },
+      ),
+    proof: `${TRANSLATE_POPUP} >> text="Japanese could not be downloaded."`,
+  },
+  {
     name: 'translate popup, pictures failed: reader',
     skip: OVER_WEB_PAGE,
     steps: async (page, mock) =>
