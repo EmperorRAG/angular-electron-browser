@@ -14,6 +14,12 @@ export type Reach = 'free' | 'person-only' | 'vouched' | 'leaves';
 
 type ReachTable = { readonly [K in InvokeChannel]: Reach | ((arg: InvokeArg<K>) => Reach) };
 
+/**
+ * The settings whose change is vouched whatever the value: where a search or the home page goes, and which
+ * model runs. Read with `Object.hasOwn` on the guarded patch, so that a key sent without a value still counts.
+ */
+const VOUCHED_SETTINGS = ['homepage', 'searchEngine', 'customSearchUrl', 'aiModel'] as const;
+
 export const REACH: ReachTable = {
   'state:get': 'free',
   'ui:ready': 'free',
@@ -43,7 +49,8 @@ export const REACH: ReachTable = {
   'popup:open': 'free',
   'translation:translate': 'free',
   'translation:show-original': 'free',
-  // Vouched when it would fetch files: the handler asks the pictures service, which alone knows.
+  // Vouched only when this press would fetch files, which the pictures service alone knows: its handler asks
+  // the service and then goes through the vouching itself (main's side). The table cannot see that here.
   'pictures:translate': 'free',
   'bookmarks:add': 'free',
   'bookmarks:add-folder': 'free',
@@ -67,13 +74,10 @@ export const REACH: ReachTable = {
   'permissions:clear': 'vouched',
   'site:clear-data': 'vouched',
   'settings:set': (patch) =>
-    patch.homepage !== undefined ||
-    patch.searchEngine !== undefined ||
-    patch.customSearchUrl !== undefined ||
-    patch.aiModel !== undefined ||
-    patch.blockThirdPartyCookies === false ||
-    patch.onDeviceAi === true ||
-    patch.translationCheck === true
+    VOUCHED_SETTINGS.some((name) => Object.hasOwn(patch, name)) ||
+    (Object.hasOwn(patch, 'blockThirdPartyCookies') && patch.blockThirdPartyCookies === false) ||
+    (Object.hasOwn(patch, 'onDeviceAi') && patch.onDeviceAi === true) ||
+    (Object.hasOwn(patch, 'translationCheck') && patch.translationCheck === true)
       ? 'vouched'
       : 'free',
   'settings:reset': 'vouched',
@@ -96,7 +100,9 @@ export const REACH: ReachTable = {
   'licences:list': 'free',
   'licences:text': 'free',
   'licences:credits': 'free',
-  // A command's own reach is `reachOfCommand`'s, checked by the command runner whoever pressed.
+  // A command's own class is `reachOfCommand`'s, which the command runner checks for every command whoever
+  // pressed (the menu, a key, this request, automation). Classed here too, a vouched command run from the UI
+  // would be asked about twice.
   'command:run': 'free',
   'extensions:enable': 'person-only',
   'extensions:switch': 'person-only',
@@ -109,12 +115,20 @@ export const REACH: ReachTable = {
   'control:allow-again': 'person-only',
 };
 
+/** The class of one request, read from its guarded argument where the table says it depends on it. */
 export function reachOf<K extends InvokeChannel>(channel: K, arg: InvokeArg<K>): Reach {
   const reach = REACH[channel] as Reach | ((arg: InvokeArg<K>) => Reach);
   return typeof reach === 'function' ? reach(arg) : reach;
 }
 
-const COMMAND_REACH: Partial<Readonly<Record<CommandId, Reach>>> = {
+/**
+ * The commands that are not `free`. A command missing here is `free`, while a channel missing from `REACH` does
+ * not compile: a command only opens or moves things (a tab, a page of Oriel's, a dialog), and whatever would
+ * change the profile from there is a channel of its own, classed above (`data.clear` opens the dialog whose
+ * `data:clear` is vouched; `window.newPrivate` opens a window that no extension ever sees). The few commands
+ * that act at once on what the person holds are classed here.
+ */
+const COMMAND_REACH: { readonly [K in CommandId]?: Reach } = {
   'app.quit': 'vouched',
   'window.close': 'vouched',
   'view.devtools': 'vouched',
@@ -122,6 +136,7 @@ const COMMAND_REACH: Partial<Readonly<Record<CommandId, Reach>>> = {
   'view.fullscreen': 'leaves',
 };
 
+/** The class of a command, whoever pressed: `control.stop` and `open.extensions` among the `free` ones. */
 export function reachOfCommand(id: CommandId): Reach {
-  return COMMAND_REACH[id] ?? 'free';
+  return Object.hasOwn(COMMAND_REACH, id) ? (COMMAND_REACH[id] ?? 'free') : 'free';
 }
