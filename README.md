@@ -149,6 +149,62 @@ reader view         oriel://reader/   text in pictures: one for every window, in
 
 The end-to-end tests need a display. The ones that depend on which window has the keyboard also need a screen that is not locked: on your own machine they skip when the system gives the app no keyboard focus, and on CI they always run. A test that drives the window UI also fails if the UI breaks its Trusted Types policy. `tools/README.md` describes each gate.
 
+## Claude Code, and the bridge
+
+The bridge gives Claude Code, Claude Desktop or any MCP client Claude in Chrome's tools for Oriel: the tabs, a page's
+outline and text, clicks, keys and screenshots, and a few of Oriel's own (`oriel_windows`, `oriel_run_command`,
+`oriel_context_menu`, `oriel_dialog`, `oriel_status`, `oriel_launch`, `oriel_quit`). It is a Node program beside the
+browser, run from this repository after `npm run build`, and never part of a package: an MCP server over stdio
+(`dist/bridge/oriel-mcp.mjs`) and the same tools from a command line (`dist/bridge/oriel-agent.mjs`). It talks to Oriel
+only at the endpoint's socket, through the Claude extension, which must be on in Oriel's Extensions page.
+
+`.mcp.json` names it as the server `oriel` (`node tools/oriel-mcp.mjs`, which says "Run npm run build first" when there
+is no build), and Claude Code asks you to allow it the first time a session starts in this folder.
+
+From the command line, a development Oriel on a throwaway profile, a screenshot of its first tab, and the end:
+
+```sh
+npm run build
+node dist/bridge/oriel-agent.mjs launch '{"fixtures":true}'
+node dist/bridge/oriel-agent.mjs tabs_create_mcp '{"url":"http://127.0.0.1:<port>/hello"}'
+node dist/bridge/oriel-agent.mjs computer '{"action":"screenshot","tabId":1}'
+node dist/bridge/oriel-agent.mjs quit
+```
+
+`launch` starts the repository's own Electron in a new folder under the system's temporary folder, with the Claude
+extension on and asking nothing, behind your other windows, and with `fixtures` the tests' fixture site on a free port,
+which it prints (`<port>` above); `tabs_create_mcp` says the new tab's number. A picture is written to a file of its own,
+whose path is printed. `node dist/bridge/oriel-agent.mjs self-check` checks the MCP server without an Oriel. Exit codes:
+0 done, 1 the tool answered an error, 2 usage, 3 no Oriel to connect to.
+
+Which Oriel the bridge talks to is `ORIEL_PROFILE`, or `--profile` on the command line:
+
+- `launched` (the default): the Oriel that `oriel_launch` started;
+- `default`: your own Oriel, which asks you, in a box of the system's, whether the program may connect;
+- a folder: the Oriel whose profile is that folder (what `ORIEL_USER_DATA_DIR` names).
+
+Claude Desktop, in its configuration file (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "oriel": {
+      "command": "node",
+      "args": ["/path/to/angular-electron-browser/tools/oriel-mcp.mjs"],
+      "env": { "ORIEL_PROFILE": "default" }
+    }
+  }
+}
+```
+
+What stands, and what does not. Oriel writes a new token at each start into `endpoint.json` in its profile, readable
+by you alone, and listens on a socket in a folder that only you may enter; each side proves by an HMAC that it holds the
+token, which never crosses the socket, and the bridge reads neither document if anyone else could. That stops other
+users of the computer, web pages, and programs that can only connect. It does not stop a program that runs as you: it
+can read the profile's files, as it can read any browser's cookies. And inside a site you allowed for the Claude
+extension, a page's own text can steer an agent: the tools mark what they return from a page as the page's, but a model
+may still act on it.
+
 ## Merging
 
 CI runs for pull requests into `main` and for nothing else: a push to a branch starts no run. Test a branch with the scripts above. The ruleset `main` on GitHub makes CI the gate: it requires a pull request and the checks "Build, checks and unit tests", "End to end (ubuntu-24.04)", "End to end (macos-26)" and "End to end (windows-2025)". The workflow names each system by its version and never by `-latest`: a check is required by its name, and a version that moved would move the name with it.

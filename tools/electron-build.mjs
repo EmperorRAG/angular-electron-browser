@@ -39,6 +39,11 @@
 // extension is ONE module of its own, beside a copy of its manifest, in dist/extensions/<id>/, and
 // dist/extensions/index.json pins every file of every built-in by its size and SHA-256 (`builtInIndex`). None of
 // these has a source map, in development either: a map beside them would be a file the index does not pin.
+//
+// The bridge is two ES modules for Node, beside the browser and never inside a package (tools/package.mjs leaves
+// dist/bridge/ out): bridge/mcp.ts -> dist/bridge/oriel-mcp.mjs (`bridgeMcp`, the MCP server over stdio that
+// tools/oriel-mcp.mjs starts) and bridge/agent.ts -> dist/bridge/oriel-agent.mjs (`bridgeAgent`, the same tools
+// from the command line). Each bundles the MCP SDK and zod, so it runs without node_modules beside it.
 import { createHash } from 'node:crypto';
 import {
   copyFileSync,
@@ -346,6 +351,26 @@ export function targets(dev = false) {
       outfile: `${OUT}/page-script.js`,
       // Main runs this file's text: no line of it may name a source map, in development either.
       sourcemap: false,
+    },
+    bridgeMcp: {
+      ...shared,
+      format: 'esm',
+      platform: 'node',
+      target: 'node24',
+      external: [],
+      tsconfig: 'bridge/tsconfig.json',
+      entryPoints: ['bridge/mcp.ts'],
+      outfile: 'dist/bridge/oriel-mcp.mjs',
+    },
+    bridgeAgent: {
+      ...shared,
+      format: 'esm',
+      platform: 'node',
+      target: 'node24',
+      external: [],
+      tsconfig: 'bridge/tsconfig.json',
+      entryPoints: ['bridge/agent.ts'],
+      outfile: 'dist/bridge/oriel-agent.mjs',
     },
   };
 }

@@ -527,3 +527,80 @@ describe('copyEnginesOrExit', () => {
     expect(fs.existsSync(path.join(out, 'ort.wasm'))).toBe(true);
   });
 });
+
+describe('the bridge', () => {
+  /**
+   * The MCP server built into a folder of the spec's own, in the place the build gives it (dist/bridge/), with a
+   * copy of tools/oriel-mcp.mjs beside, in tools/.
+   */
+  async function builtBridge() {
+    const root = temporary();
+    const { outfile: _outfile, ...options } = targets().bridgeMcp;
+    await build({
+      ...options,
+      logLevel: 'silent',
+      outfile: path.join(root, 'dist', 'bridge', 'oriel-mcp.mjs'),
+    });
+    fs.mkdirSync(path.join(root, 'tools'));
+    fs.copyFileSync('tools/oriel-mcp.mjs', path.join(root, 'tools', 'oriel-mcp.mjs'));
+    return root;
+  }
+
+  it('builds the MCP server and the command line as one ES module each for Node, bundling everything', () => {
+    for (const dev of [true, false]) {
+      const { bridgeMcp, bridgeAgent } = targets(dev);
+      for (const target of [bridgeMcp, bridgeAgent]) {
+        expect(target).toMatchObject({
+          bundle: true,
+          format: 'esm',
+          platform: 'node',
+          target: 'node24',
+          external: [],
+          tsconfig: 'bridge/tsconfig.json',
+        });
+        expect(target.banner).toBeUndefined();
+      }
+      expect(bridgeMcp.entryPoints).toEqual(['bridge/mcp.ts']);
+      expect(bridgeMcp.outfile).toBe('dist/bridge/oriel-mcp.mjs');
+      expect(bridgeAgent.entryPoints).toEqual(['bridge/agent.ts']);
+      expect(bridgeAgent.outfile).toBe('dist/bridge/oriel-agent.mjs');
+    }
+  });
+
+  it('passes the self-check, built into a folder of its own, and started by tools/oriel-mcp.mjs', async () => {
+    const { selfCheck } = await import('../bridge/self-check');
+    const root = await builtBridge();
+    expect(await selfCheck(path.join(root, 'dist', 'bridge', 'oriel-mcp.mjs'))).toEqual([]);
+    expect(await selfCheck(path.join(root, 'tools', 'oriel-mcp.mjs'))).toEqual([]);
+  }, 60_000);
+
+  it('fails the self-check for a server that prints a stray line to stdout', async () => {
+    const { selfCheck } = await import('../bridge/self-check');
+    const root = await builtBridge();
+    const noisy = path.join(root, 'dist', 'bridge', 'noisy.mjs');
+    fs.writeFileSync(
+      noisy,
+      "process.stdout.write('starting the bridge\\n');\nawait import('./oriel-mcp.mjs');\n",
+    );
+    const failures = await selfCheck(noisy);
+    expect(failures).toEqual([
+      'the server wrote a line to stdout that is not JSON-RPC: "starting the bridge"',
+    ]);
+  }, 60_000);
+
+  it('says "Run npm run build first" on stderr, and nothing on stdout, when the bundle is not there', async () => {
+    const { spawnSync } = await import('node:child_process');
+    const root = temporary();
+    fs.mkdirSync(path.join(root, 'tools'));
+    fs.copyFileSync('tools/oriel-mcp.mjs', path.join(root, 'tools', 'oriel-mcp.mjs'));
+    // From another working folder: the bundle is found from the file's own place.
+    const run = spawnSync(process.execPath, [path.join(root, 'tools', 'oriel-mcp.mjs')], {
+      cwd: os.tmpdir(),
+      encoding: 'utf8',
+      input: '',
+    });
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe('');
+    expect(run.stderr).toBe('Run npm run build first: dist/bridge/oriel-mcp.mjs is not there.\n');
+  });
+});
