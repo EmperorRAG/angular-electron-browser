@@ -12,6 +12,7 @@ import {
   type ExtensionLoadRefusal,
   type ExtensionLoadResult,
 } from '@oriel/contract';
+import { posesAsBuiltIn, type ExtensionManifest } from './manifest';
 import type {
   CheckedFiles,
   FolderExtensions,
@@ -38,14 +39,17 @@ export function createFolderExtensions(deps: FolderExtensionsDeps): FolderExtens
 
   const recordOf = (id: string) => deps.loaded().find((each) => each.id === id);
 
-  /** The name its copy's manifest gives, or its id when the copy cannot say (damaged, or no store). */
-  const nameOf = (id: string, pins: readonly PinnedFile[]): string => {
+  /** Its copy's manifest, or null when the copy cannot say (damaged, or no store). */
+  const copyOf = (id: string, pins: readonly PinnedFile[]): ExtensionManifest | null => {
     try {
-      return deps.store?.manifestOf(id, pins)?.name ?? id;
+      return deps.store?.manifestOf(id, pins) ?? null;
     } catch {
-      return id;
+      return null;
     }
   };
+
+  /** The name its copy's manifest gives, or its id when the copy cannot say (damaged, or no store). */
+  const nameOf = (id: string, pins: readonly PinnedFile[]): string => copyOf(id, pins)?.name ?? id;
 
   /** Reads the folder; a read that fails in a way of its own is a file that could not be read. */
   const read = (folder: string): Promise<FolderRead> =>
@@ -64,16 +68,23 @@ export function createFolderExtensions(deps: FolderExtensionsDeps): FolderExtens
     if (deps.builtInIds().includes(id)) {
       return refused('built-in');
     }
+    // Main's boxes and the toolbar show the name alone: one that reads as a built-in's would pass for it.
+    if (posesAsBuiltIn(manifest, deps.builtIns?.() ?? [])) {
+      return refused('manifest');
+    }
     if (removing.has(id)) {
       // Its removal is under way: the two would race over its copy and its record.
       return refused('busy');
     }
     const loaded = deps.loaded();
-    const previous = loaded.find((each) => each.id === id)?.version ?? null;
+    const record = loaded.find((each) => each.id === id);
+    const previous = record?.version ?? null;
     if (previous === null && loaded.length >= LOADED_EXTENSIONS_MAX) {
       return refused('full');
     }
-    if (!(await ask.confirm(loadQuestion(manifest, previous)))) {
+    // What it replaces, as its copy says: the question names that one, whose place it takes.
+    const replaced = record === undefined ? null : copyOf(id, record.files);
+    if (!(await ask.confirm(loadQuestion(manifest, previous, replaced?.name ?? id)))) {
       return { kind: 'cancelled' };
     }
     if (previous !== null) {
@@ -82,6 +93,18 @@ export function createFolderExtensions(deps: FolderExtensionsDeps): FolderExtens
         await deps.end(id);
       } catch {
         throw new Error('extensions:load: the extension it replaces could not be stopped');
+      }
+    }
+    // Data kept under the id is passed only to a new version of the extension that kept it, by its name and its
+    // author as its copy says them: a new load finds none (a removal that could not delete it, or a record dropped
+    // at start, left it behind), and another's code that takes the id finds none either.
+    const same =
+      replaced !== null && replaced.name === manifest.name && replaced.author === manifest.author;
+    if (!same) {
+      try {
+        await deps.dropData(id);
+      } catch {
+        return refused('disk');
       }
     }
     try {

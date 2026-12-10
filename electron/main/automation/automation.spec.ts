@@ -313,6 +313,34 @@ describe('the site question', () => {
     expect(await rig.call('tree', tree({ tab: 't1' }))).toMatchObject({ detail: 'site-refused' });
   });
 
+  it('forgets a yes for the run once the code under the id changes or goes, and asks again', async () => {
+    const rig = rigged();
+    await asked(rig);
+    await rig.call('tree', tree({ tab: 't1' }));
+    rig.window.asks[0]?.answer({ yes: true, checked: false });
+    await settleMicrotasks();
+    expect(await rig.call('tree', tree({ tab: 't1' }))).toMatchObject({ ok: true });
+    // Part C: another folder's code now holds the id (or it was removed, and loaded again).
+    rig.automation.forget('claude');
+    expect(await rig.call('tree', tree({ tab: 't1' }))).toMatchObject({ detail: 'site-asked' });
+    expect(rig.window.asks).toHaveLength(2);
+  });
+
+  it('dismisses an open site question when the code changes, and keeps nothing of a late answer', async () => {
+    const rig = rigged();
+    await asked(rig);
+    await rig.call('tree', tree({ tab: 't1' }));
+    const question = rig.window.asks[0];
+    rig.automation.forget('claude');
+    expect(question?.signal?.aborted).toBe(true);
+    // An answer that comes after all is about the code that went.
+    question?.answer({ yes: true, checked: true });
+    await settleMicrotasks();
+    expect(rig.extensions.kept).toEqual([]);
+    expect(await rig.call('tree', tree({ tab: 't1' }))).toMatchObject({ detail: 'site-asked' });
+    expect(rig.window.asks).toHaveLength(2);
+  });
+
   it('asks again after a dismissed question', async () => {
     const rig = rigged();
     await asked(rig);

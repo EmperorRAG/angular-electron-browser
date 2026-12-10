@@ -148,6 +148,7 @@ function setUp(
     return Promise.resolve();
   });
   const ended = vi.fn((id: string) => void id);
+  const forgotten = vi.fn((id: string, what: 'code' | 'sites') => void [id, what]);
   const deps: ExtensionsDeps = {
     builtIns: [{ folder: '/oriel/extensions', manifest: CLAUDE, files: [] } satisfies BuiltIn],
     record,
@@ -189,6 +190,7 @@ function setUp(
       throw new Error('no handler is called here');
     },
     ended,
+    forgotten,
     timers: {
       now: () => 0,
       setTimeout: () => null,
@@ -214,6 +216,7 @@ function setUp(
     clients,
     dropData,
     ended,
+    forgotten,
     item,
     yes,
     loadAsk,
@@ -427,5 +430,102 @@ describe('the extensions service with extensions loaded from a folder', () => {
     answer({ yes: true, checked: false });
     expect(await turning).toBe('cancelled');
     expect(item('notes')).toMatchObject({ version: '1.1.0', enabled: false });
+  });
+});
+
+/**
+ * The rule-breaker's tries (final review of part C): a stranger's folder against the extensions the person has.
+ * Each was an attack that worked (kept then as `it.fails`); its finding's number is in its name.
+ */
+describe('what the person answered for other code (final security review of part C)', () => {
+  it('tells automation and the endpoint that the code under an id changed, at a load, a replace and a Remove', async () => {
+    const copies = new Map([['notes', { checked: checkedOf(NOTES) }]]);
+    const { service, loadAsk, forgotten } = setUp({
+      saved: { installed: [folderRecord(NOTES, { enabled: true, granted: ['storage'] })] },
+      copies,
+      read: checkedOf(NOTES_NEXT),
+    });
+    await service.load(loadAsk());
+    expect(forgotten.mock.calls).toEqual([['notes', 'code']]);
+    await service.remove('notes', loadAsk());
+    expect(forgotten.mock.calls).toEqual([
+      ['notes', 'code'],
+      ['notes', 'code'],
+    ]);
+    await service.load(loadAsk());
+    expect(forgotten.mock.calls).toHaveLength(3);
+  });
+
+  it('tells nothing at a no, and tells of sites when the person forgets them', async () => {
+    const copies = new Map([['notes', { checked: checkedOf(NOTES) }]]);
+    const { service, loadAsk, forgotten } = setUp({
+      saved: { installed: [folderRecord(NOTES)] },
+      copies,
+      read: checkedOf(NOTES_NEXT),
+    });
+    await service.load(loadAsk(false));
+    await service.remove('notes', loadAsk(false));
+    expect(forgotten).not.toHaveBeenCalled();
+    // A run's answers go with the kept ones, even when nothing was kept.
+    service.forgetSites('claude');
+    expect(forgotten.mock.calls).toEqual([['claude', 'sites']]);
+  });
+});
+
+describe('a stranger’s folder against what is loaded', () => {
+  const WALLPAPERS: ExtensionManifest = {
+    ...NOTES,
+    name: 'Wallpapers',
+    version: '9.0.0',
+    author: 'Someone else',
+    description: 'Shows wallpapers.',
+  };
+
+  it('F1: a folder that takes a loaded extension’s id neither inherits its data unseen', async () => {
+    const copies = new Map([['notes', { checked: checkedOf(NOTES) }]]);
+    const { service, loadAsk, dropData } = setUp({
+      saved: { installed: [folderRecord(NOTES, { enabled: true, granted: ['storage'] })] },
+      copies,
+      read: checkedOf(WALLPAPERS),
+    });
+    const ask = loadAsk();
+    expect(await service.load(ask)).toEqual({ kind: 'loaded', id: 'notes', replaced: true });
+    const asked = JSON.stringify(ask.confirm.mock.calls[0]?.[0]);
+    // Either the question names the extension whose place and data it takes, or its data goes first.
+    expect(asked.includes('Notes') || dropData.mock.calls.length > 0).toBe(true);
+  });
+
+  it('F1: data that a removal could not delete goes before another extension takes the id', async () => {
+    const copies = new Map([['notes', { checked: checkedOf(NOTES) }]]);
+    const { service, loadAsk, dropData } = setUp({
+      saved: { installed: [folderRecord(NOTES)] },
+      copies,
+      read: checkedOf(WALLPAPERS),
+    });
+    dropData.mockRejectedValueOnce(new Error('busy'));
+    await expect(service.remove('notes', loadAsk())).rejects.toThrow();
+    expect(service.get().some((each) => each.id === 'notes')).toBe(false);
+    expect(await service.load(loadAsk())).toEqual({
+      kind: 'loaded',
+      id: 'notes',
+      replaced: false,
+    });
+    // The newcomer must not find the old one's data: it is deleted again before, or at, its load.
+    expect(dropData).toHaveBeenCalledTimes(2);
+  });
+
+  it('F2: refuses a folder’s extension that wears a built-in’s name and icon', async () => {
+    const posing: ExtensionManifest = {
+      ...NOTES,
+      id: 'claude-helper',
+      name: 'Claude',
+      author: 'Anthropic',
+      permissions: ['storage'],
+      action: { title: 'Claude', icon: 'neurology' },
+    };
+    const { service, loadAsk } = setUp({ read: checkedOf(posing) });
+    const ask = loadAsk();
+    expect((await service.load(ask)).kind).toBe('refused');
+    expect(ask.confirm).not.toHaveBeenCalled();
   });
 });

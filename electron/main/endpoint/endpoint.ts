@@ -112,6 +112,12 @@ export interface Endpoint {
   sync(): Promise<void>;
   /** That extension's host ended, or the extension went off. */
   ended(extensionId: string): void;
+  /**
+   * The code under that id changed or went (part C's replace and Remove): what the person said of programs for it
+   * ("Don't ask again until Oriel quits", and the pause after a no) was said of other code, and goes; a link of
+   * it that is not yet a client is refused, and a client ended, and an answer still open is kept for nothing.
+   */
+  forget(extensionId: string): void;
   send(extensionId: string, client: string, data: JsonValue): 'sent' | 'gone' | 'too-large';
   /** Ends one client of that extension, or every one (`client: null`). */
   end(extensionId: string, client: string | null, reason: EndReason): void;
@@ -172,6 +178,8 @@ export function createEndpoint(deps: EndpointDeps): Endpoint {
   const refusedAt = new Map<string, number>();
   /** Extensions the person let programs use with the box checked: in memory alone, until Oriel quits. */
   const trusted = new Set<string>();
+  /** How many times the code under each id changed or went (`forget`): an answer given about earlier code keeps nothing. */
+  const forgotten = new Map<string, number>();
   let questionOpen = false;
   let clients = 0;
   let generations = 0;
@@ -289,6 +297,7 @@ export function createEndpoint(deps: EndpointDeps): Endpoint {
     const controller = new AbortController();
     connection.question = controller;
     questionOpen = true;
+    const code = forgotten.get(extension) ?? 0;
     let answer: Awaited<ReturnType<Ask>>;
     try {
       answer = await deps.ask(
@@ -303,7 +312,13 @@ export function createEndpoint(deps: EndpointDeps): Endpoint {
         connection.question = null;
       }
     }
-    // What the person said holds whether or not the program is still there.
+    // What the person said holds whether or not the program is still there, but only for the code it was said of.
+    if ((forgotten.get(extension) ?? 0) !== code) {
+      if (connection.stage === 'asking') {
+        refuse(connection, 'extension');
+      }
+      return false;
+    }
     if (answer && !answer.yes) {
       refusedAt.set(extension, timers.now());
     } else if (answer?.yes && answer.checked) {
@@ -662,6 +677,13 @@ export function createEndpoint(deps: EndpointDeps): Endpoint {
         }
       }
       leaveExtension(extensionId, reason);
+    },
+
+    forget: (extensionId) => {
+      forgotten.set(extensionId, (forgotten.get(extensionId) ?? 0) + 1);
+      trusted.delete(extensionId);
+      refusedAt.delete(extensionId);
+      leaveExtension(extensionId, 'extension-off');
     },
 
     send: (extensionId, client, data) => {

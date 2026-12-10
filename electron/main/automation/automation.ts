@@ -96,6 +96,12 @@ export interface Automation {
   handOver(tabId: string, extensionId: string): void;
   takeBack(tabId: string): void;
   ended(extensionId: string): void;
+  /**
+   * What the person answered about sites for this run, for that extension, goes, and its open site questions are
+   * dismissed: the code under its id changed or went (part C's replace and Remove), or its sites were forgotten.
+   * An answer was given about other code, or about sites the person has since taken back.
+   */
+  forget(extensionId: string): void;
   control(windowId: string): ControlState;
   subscribe(listener: (windowId: string) => void): () => void;
   close(): void;
@@ -1532,6 +1538,20 @@ export function createAutomation(deps: AutomationDeps): Automation {
     },
     ended(extensionId) {
       void finish([extensionId], 'stopped', false);
+    },
+    forget(extensionId) {
+      const answered = runAnswers.delete(extensionId);
+      const questions = asking.get(extensionId);
+      const controllers = [...(questions?.values() ?? [])];
+      // Emptied as well as dropped, so that an answer that arrives late finds its question gone and keeps nothing.
+      questions?.clear();
+      asking.delete(extensionId);
+      for (const controller of controllers) {
+        controller.abort();
+      }
+      if (answered || controllers.length > 0) {
+        changed(extensionId);
+      }
     },
     control,
     subscribe(listener) {

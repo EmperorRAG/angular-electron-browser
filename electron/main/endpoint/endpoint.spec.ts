@@ -875,6 +875,45 @@ describe("the person's question", () => {
     expect(h.asked.length).toBe(2);
   });
 
+  it('forgets a yes with the box checked, and a no’s pause, once the code under the id changes or goes', async () => {
+    const h = harness({ manualAsk: true });
+    await h.listen('claude', 'other');
+    await h.hello();
+    h.asked[0]?.answer.resolve({ yes: true, checked: true });
+    await flush();
+    await h.hello('other');
+    h.asked[1]?.answer.resolve({ yes: false, checked: false });
+    await flush();
+    expect(reasonOf((await h.hello()).link)).toBeUndefined();
+    expect(reasonOf((await h.hello('other')).link)).toBe('paused');
+    expect(h.asked.length).toBe(2);
+    // Part C: another folder's code now holds each id (or it was removed, and loaded again).
+    h.endpoint.forget('claude');
+    h.endpoint.forget('other');
+    await h.hello();
+    expect(h.asked.length).toBe(3);
+    h.asked[2]?.answer.resolve(null);
+    await flush();
+    const other = await h.hello('other');
+    expect(reasonOf(other.link)).toBeUndefined();
+    expect(h.asked.length).toBe(4);
+  });
+
+  it('refuses a hello whose question is open when the code changes, and keeps nothing of a late answer', async () => {
+    const h = harness({ manualAsk: true });
+    await h.listen('claude');
+    const { link } = await h.hello();
+    h.endpoint.forget('claude');
+    expect(reasonOf(link)).toBe('extension');
+    expect(h.asked[0]?.signal?.aborted).toBe(true);
+    // An answer that comes after all was given about the code that went.
+    h.asked[0]?.answer.resolve({ yes: true, checked: true });
+    await flush();
+    expect(h.delivered).toEqual([]);
+    await h.hello();
+    expect(h.asked.length).toBe(2);
+  });
+
   it('a yes without the box asks again next time', async () => {
     const h = harness();
     await h.listen('claude');

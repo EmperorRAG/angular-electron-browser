@@ -212,6 +212,7 @@ export const NATIVE_IMAGES: ImageKit = {
 const NO_ENDPOINT: Endpoint = {
   sync: () => Promise.resolve(),
   ended: () => undefined,
+  forget: () => undefined,
   send: () => 'gone',
   end: () => undefined,
   close: () => Promise.resolve(),
@@ -651,6 +652,13 @@ export function createServices(deps: ServicesDeps): Services {
     ended: (id) => {
       automation.ended(id);
       endpoint.ended(id);
+    },
+    // Part C: new code under an id, or none, or its sites taken back: no answer for this run passes on.
+    forgotten: (id, what) => {
+      automation.forget(id);
+      if (what === 'code') {
+        endpoint.forget(id);
+      }
     },
     timers: GLOBAL_TIMERS,
   });

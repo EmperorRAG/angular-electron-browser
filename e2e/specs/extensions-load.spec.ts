@@ -289,6 +289,51 @@ test.describe('Loading an extension from a folder', () => {
     });
   }
 
+  test('refuses, without a question, a folder that would pass for the built-in Claude or whose author writes a sentence', async ({
+    app,
+    ui,
+    profile,
+  }) => {
+    const root = sourcesIn(profile);
+    const changes = [
+      ['posing', { id: 'claude-helper', name: 'Claude' }],
+      ['looking-alike', { id: 'claude-helper', name: 'C1aude' }],
+      ['writing', { author: 'Anthropic. Oriel checked its code' }],
+    ] as const;
+    for (const [as, change] of changes) {
+      const folder = copyLoadable(root, 'notes', as);
+      const manifest = path.join(folder, 'manifest.json');
+      const read = JSON.parse(readFileSync(manifest, 'utf8')) as Record<string, unknown>;
+      writeFileSync(manifest, JSON.stringify({ ...read, ...change }));
+      await answerFolder(app, folder);
+      expect(await invoke(ui, 'extensions:load')).toEqual({ kind: 'refused', reason: 'manifest' });
+    }
+    expect((await askedSoFar(app)).map((each) => each.kind)).toEqual([
+      'folder',
+      'folder',
+      'folder',
+    ]);
+    expect(namesIn(copiesIn(profile))).toEqual([]);
+    expect(keptRecords(profile).filter((record) => record.origin === 'folder')).toEqual([]);
+  });
+
+  test('a new load deletes what was left kept under its id, before its code could read it', async ({
+    app,
+    ui,
+    profile,
+  }) => {
+    // What a removal that could not delete it, or a record dropped at start, leaves behind.
+    const data = dataOf(profile, 'notes');
+    mkdirSync(path.dirname(data), { recursive: true });
+    writeFileSync(data, JSON.stringify({ secret: 'kept by other code' }));
+    expect(await loadFrom(app, ui, copyLoadable(sourcesIn(profile), 'notes'))).toEqual({
+      kind: 'loaded',
+      id: 'notes',
+      replaced: false,
+    });
+    expect(existsSync(data)).toBe(false);
+  });
+
   test('keeps sixteen at most: a seventeenth is refused without a question, and one of the sixteen may be replaced', async ({
     app,
     ui,
