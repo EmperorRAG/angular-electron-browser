@@ -308,12 +308,19 @@ describe('the page', () => {
     expect(t.log.filter((entry) => entry.startsWith('read'))).toEqual(['read ja image/png 4']);
   });
 
-  it('that does not show an overlay has its picture skipped, and its lines are not counted', async () => {
-    const t = setup({ overlay: (one) => (one.id === 1 ? false : one.id === 2 ? null : true) });
-    t.deps.page.pictures = () => Promise.resolve(listOf([picture(1), picture(2), picture(3)]));
+  it('that says an overlay was not shown has its picture skipped, and its lines are not counted', async () => {
+    const t = setup({ overlay: (one) => (one.id === 1 ? false : true) });
     expect(await t.run()).toEqual({
       ok: true,
-      counts: counts({ done: 3, total: 3, lines: 2, skipped: 2 }),
+      counts: counts({ done: 2, total: 2, lines: 2, skipped: 1 }),
+    });
+  });
+
+  it('that answers nothing in time to an overlay has its lines counted: the overlay may still land', async () => {
+    const t = setup({ overlay: (one) => (one.id === 1 ? null : true) });
+    expect(await t.run()).toEqual({
+      ok: true,
+      counts: counts({ done: 2, total: 2, lines: 4 }),
     });
   });
 });

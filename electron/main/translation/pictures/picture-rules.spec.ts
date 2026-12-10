@@ -8,6 +8,7 @@ import { MAX_ADDRESS_LENGTH } from '../../ai/download-rules';
 import {
   addressesAllowed,
   allowedPicture,
+  FETCH_METADATA,
   isGlobalAddress,
   isLoopbackAddress,
   judgeAnswer,
@@ -284,6 +285,17 @@ describe('allowedPicture', () => {
     }
   });
 
+  it('asks https: at its own port alone, under either rule', () => {
+    expect(allowedPicture('https://pictures.example.org:443/b.png', REAL)).toBe(
+      'https://pictures.example.org/b.png',
+    );
+    for (const port of [22, 25, 80, 444, 6379, 8080, 8443]) {
+      const url = `https://pictures.example.org:${port}/b.png`;
+      expect(allowedPicture(url, REAL), url).toBeNull();
+      expect(allowedPicture(url, TESTS), url).toBeNull();
+    }
+  });
+
   it('asks loopback http: under the tests rule alone', () => {
     expect(allowedPicture('http://127.0.0.1:8080/b.png', TESTS)).toBe(
       'http://127.0.0.1:8080/b.png',
@@ -321,9 +333,18 @@ describe('nextHop', () => {
       'https://router.lan/c.png',
       'file:///etc/hosts',
       'https://user:pw@cdn.example.net/c.png',
+      'https://cdn.example.net:25/c.png',
+      'https://pictures.example.org:8443/c.png',
+      '//pictures.example.org:22/c.png',
     ]) {
       expect(nextHop(from, location, 0, REAL), String(location)).toBeNull();
     }
+  });
+
+  it('keeps the port of the tests loopback', () => {
+    expect(nextHop('http://127.0.0.1:4100/a', 'http://localhost:4100/b.png', 0, TESTS)).toBe(
+      'http://localhost:4100/b.png',
+    );
   });
 });
 
@@ -389,6 +410,49 @@ describe('judgeAnswer', () => {
         why: 'status',
       });
     }
+  });
+
+  it('refuses any answer whose resource policy is not cross-origin, a redirect too', () => {
+    for (const policy of [
+      'same-origin',
+      'same-site',
+      'SAME-ORIGIN',
+      'unknown',
+      '',
+      'cross-origin, same-origin',
+    ]) {
+      for (const status of [200, 302]) {
+        const answer = headers({ 'cross-origin-resource-policy': policy, location: '/c.png' });
+        expect(judgeAnswer(url, 0, status, answer, REAL), `${status} ${policy}`).toEqual({
+          kind: 'refuse',
+          why: 'status',
+        });
+      }
+    }
+    for (const policy of ['cross-origin', ' Cross-Origin ']) {
+      expect(
+        judgeAnswer(url, 0, 200, headers({ 'cross-origin-resource-policy': policy }), REAL),
+      ).toEqual({
+        kind: 'body',
+      });
+      expect(
+        judgeAnswer(
+          url,
+          0,
+          302,
+          headers({ 'cross-origin-resource-policy': policy, location: '/c.png' }),
+          REAL,
+        ),
+      ).toEqual({ kind: 'redirect', url: 'https://pictures.example.org/c.png' });
+    }
+  });
+
+  it('says on every hop what a picture of another site says', () => {
+    expect(FETCH_METADATA).toEqual({
+      'Sec-Fetch-Site': 'cross-site',
+      'Sec-Fetch-Mode': 'no-cors',
+      'Sec-Fetch-Dest': 'image',
+    });
   });
 
   it('refuses any content-encoding, since none was asked for', () => {

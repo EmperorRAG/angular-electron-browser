@@ -1215,6 +1215,33 @@ describe('failures', () => {
     expect(t.state(three.id).phase).toBe('translated');
   });
 
+  it('of the engine are the count the pictures service shares (`sites`): one count, both ways', async () => {
+    const t = setup();
+    t.engine.answerWith(() => ({ ok: false, why: 'engine' }));
+    const again = collected([unit(1, 'Hallo')], true);
+    const one = await t.open({ collects: [again, again] });
+    t.translation.translate(one.id, 'de');
+    await t.drain();
+    expect(t.translation.sites.blocked('https://example.de/')).toBe(false);
+    // A stop that the pictures service counts makes the second.
+    t.translation.sites.stopped('https://example.de/bilder');
+    expect(t.translation.sites.blocked('https://example.de/')).toBe(true);
+    expect(t.translation.sites.blocked('https://example.at/')).toBe(false);
+    t.translation.translate(one.id, 'de');
+    await t.drain();
+    expect(t.state(one.id)).toMatchObject({ phase: 'failed', problem: 'site' });
+    expect(t.script.log.filter((line) => line.startsWith('collect'))).toHaveLength(1);
+    // And two text runs that end with engine block the site for the pictures service.
+    const u = setup();
+    u.engine.answerWith(() => ({ ok: false, why: 'engine' }));
+    const two = await u.open({ collects: [again, again] });
+    for (let round = 0; round < 2; round += 1) {
+      u.translation.translate(two.id, 'de');
+      await u.drain();
+    }
+    expect(u.translation.sites.blocked('https://example.de/anders')).toBe(true);
+  });
+
   it('of the engine count for the site in every tab', async () => {
     const t = setup();
     t.engine.answerWith(() => ({ ok: false, why: 'engine' }));

@@ -28,6 +28,17 @@ export interface TabFacts {
   readonly webContentsId: number;
 }
 
+/**
+ * The engine's stops, counted by site for this run of Oriel: one count for page translation and for pictures,
+ * whose lines go to the same engine.
+ */
+export interface EngineSites {
+  /** The engine stopped twice for this address's site in this run of Oriel. */
+  blocked(url: string): boolean;
+  /** Counts one stop of the engine against this address's site. */
+  stopped(url: string): void;
+}
+
 export interface Translation {
   stateOf(tabId: string): TabTranslation;
   /** A web page has stopped loading in the tab. */
@@ -43,6 +54,8 @@ export interface Translation {
    * own turn, after the translation's. `null` when the tab is not known, or its document has no token yet.
    */
   pageOf(tabId: string): TabPage | null;
+  /** The engine's stops by site: the count a text run's `engine` end adds to, shared with the pictures service. */
+  readonly sites: EngineSites;
   readonly languages: Store<readonly LanguagePair[]>;
   /**
    * `false` where Oriel keeps nothing on disk: no language is fetched or removed there, and "always"
