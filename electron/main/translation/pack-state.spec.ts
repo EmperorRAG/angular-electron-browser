@@ -66,17 +66,12 @@ describe('pairFiles', () => {
     );
   });
 
-  it('is failed when a file failed and nothing runs, with the reason a language has', () => {
+  it('is failed when a file failed and nothing runs, with the download’s own reason', () => {
     expect(
       pairFiles(SIZES, [READY, { kind: 'failed', reason: 'mismatch', receivedBytes: 0 }, ABSENT]),
     ).toEqual({ kind: 'failed', reason: 'mismatch' });
-    expect(
-      pairFiles(SIZES, [{ kind: 'failed', reason: 'gone', receivedBytes: 0 }, ABSENT, ABSENT]),
-    ).toEqual({
-      kind: 'failed',
-      reason: 'network',
-    });
-    for (const reason of ['network', 'space', 'disk'] as const) {
+    // Neither a file gone from its address nor a server's refusal is told as a lost connection.
+    for (const reason of ['network', 'space', 'disk', 'gone', 'refused'] as const) {
       expect(
         pairFiles(SIZES, [{ kind: 'failed', reason, receivedBytes: 0 }, ABSENT, ABSENT]),
       ).toEqual({
@@ -84,6 +79,14 @@ describe('pairFiles', () => {
         reason,
       });
     }
+    // The first file that failed says why.
+    expect(
+      pairFiles(SIZES, [
+        READY,
+        { kind: 'failed', reason: 'refused', receivedBytes: 0 },
+        { kind: 'failed', reason: 'network', receivedBytes: 0 },
+      ]),
+    ).toEqual({ kind: 'failed', reason: 'refused' });
   });
 });
 
