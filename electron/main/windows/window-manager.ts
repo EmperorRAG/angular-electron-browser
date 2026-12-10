@@ -85,7 +85,12 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   let windows: readonly OrielWindow[] = [];
   const control = deps.control ?? (() => NO_WINDOW_CONTROL);
   const behind = deps.startBehind === true;
-  const idOf = (window: OrielWindow): string => String(window.base.id);
+  /**
+   * How automation names each window (`String(base.id)`), taken while the window is alive: a window that has
+   * closed has a destroyed `base`, whose `id` throws.
+   */
+  const ids = new WeakMap<OrielWindow, string>();
+  const idOf = (window: OrielWindow): string | undefined => ids.get(window);
   const byId = (windowId: string): OrielWindow | undefined =>
     windows.find((window) => idOf(window) === windowId);
   /** The control's subscription, from the first window until the last one closes. */
@@ -166,8 +171,9 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
           },
           onClosed(closed) {
             windows = windows.filter((each) => each !== closed);
-            if (kept(closed)) {
-              control().windowGone(idOf(closed));
+            const closedId = idOf(closed);
+            if (kept(closed) && closedId !== undefined) {
+              control().windowGone(closedId);
             }
             if (windows.length === 0 && unsubscribe) {
               unsubscribe();
@@ -185,6 +191,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
           place: onScreen(behind ? withoutFullscreen(place) : place),
         },
       );
+      ids.set(window, String(window.base.id));
       windows = [...windows, window];
       if (!unsubscribe) {
         unsubscribe = control().subscribe((windowId) => byId(windowId)?.publishControl());

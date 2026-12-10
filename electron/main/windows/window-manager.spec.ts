@@ -15,7 +15,7 @@ interface Made {
 
 interface FakeWindow {
   readonly base: {
-    id: number;
+    readonly id: number;
     isVisible: () => boolean;
     isMaximized: () => boolean;
     getNormalBounds: () => { x: number; y: number; width: number; height: number };
@@ -106,7 +106,17 @@ function setUp(options: { control?: WindowControl; startBehind?: boolean; place?
   return { manager };
 }
 
-const close = (entry: Made | undefined): void => entry?.deps.onClosed(entry.window);
+/** Closes a window as Electron does: its `base` is destroyed by then, and reading its `id` throws. */
+const close = (entry: Made | undefined): void => {
+  if (entry) {
+    Object.defineProperty(entry.fake.base, 'id', {
+      get: () => {
+        throw new TypeError('Object has been destroyed');
+      },
+    });
+    entry.deps.onClosed(entry.window);
+  }
+};
 
 beforeEach(() => {
   made.length = 0;
@@ -121,8 +131,9 @@ describe('the window manager and the automation service', () => {
     expect(door).not.toBeNull();
     expect(control.windowOpened).toHaveBeenCalledExactlyOnceWith(door);
 
+    const windowId = String(window.base.id);
     close(made[0]);
-    expect(control.windowGone).toHaveBeenCalledExactlyOnceWith(String(window.base.id));
+    expect(control.windowGone).toHaveBeenCalledExactlyOnceWith(windowId);
   });
 
   it('never hands a private window on', () => {
@@ -152,15 +163,18 @@ describe('the window manager and the automation service', () => {
     const second = manager.open();
     expect(control.subscribe).toHaveBeenCalledOnce();
 
-    changed(String(second.base.id));
+    const firstId = String(first.base.id);
+    const secondId = String(second.base.id);
+    changed(secondId);
     expect(made[1]?.fake.publishControl).toHaveBeenCalledOnce();
     expect(made[0]?.fake.publishControl).not.toHaveBeenCalled();
     changed('no such window');
 
     close(made[1]);
     expect(listeners.size).toBe(1);
-    expect(manager.byId(String(second.base.id))).toBeUndefined();
-    expect(manager.byId(String(first.base.id))).toBe(first);
+    expect(manager.byId(secondId)).toBeUndefined();
+    changed(secondId);
+    expect(manager.byId(firstId)).toBe(first);
     close(made[0]);
     expect(listeners.size).toBe(0);
 
