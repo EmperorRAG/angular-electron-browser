@@ -117,9 +117,9 @@ export async function readerInfo(): Promise<Readonly<Record<string, ReaderFileIn
 
 /**
  * How a run of the fixture site serves the reader's files: as they are, with one byte of the detector changed (only
- * the hash tells), or at 4 KiB a second.
+ * the hash tells), at 4 KiB a second, or refused with a 406 to every request (`refused`).
  */
-export type ReaderRun = 'whole' | 'wrong' | 'slow';
+export type ReaderRun = 'whole' | 'wrong' | 'slow' | 'refused';
 
 /** An id that keeps one test's requests for the reader's files apart from every other's. */
 export const newReaderRun = (how: ReaderRun = 'whole'): string =>
@@ -159,10 +159,11 @@ export async function readerCatalogueFor(
   return { ORIEL_PICTURE_CATALOGUE: file };
 }
 
-/** A request the fixture site's reader routes got: the file's name, and its `Range`. */
+/** A request the fixture site's reader routes got: the file's name, its `Range` and its `User-Agent`. */
 export interface ReaderRequest {
   readonly path: string;
   readonly range: string | null;
+  readonly userAgent: string | null;
 }
 
 /** What the site's reader routes were asked in run `run`, oldest first. */
@@ -238,9 +239,16 @@ export async function downloadJapanese(ui: Page): Promise<void> {
 /** The popup's button that reads the pictures, when the reader and the language are here. */
 export const TRANSLATE_PICTURES = 'Translate pictures from Japanese';
 
-/** The popup's button that fetches what is missing first. */
-export const DOWNLOAD_AND_TRANSLATE =
+/** The popup's button that fetches the reader first, where the language's files are here. */
+export const DOWNLOAD_READER =
   /^Download the picture reader for Japanese \(.+\) and translate pictures$/;
+
+/** The popup's button that fetches the language's files first, where the reader is here. */
+export const DOWNLOAD_LANGUAGE = /^Download Japanese \(.+\) and translate pictures$/;
+
+/** The popup's button that fetches the language's files and then the reader's, where neither is here. */
+export const DOWNLOAD_BOTH =
+  /^Download Japanese and its picture reader \(.+\) and translate pictures$/;
 
 /** Presses "Translate pictures from Japanese" in the popup, and waits until the run is done. */
 export async function translatePictures(ui: Page): Promise<void> {
