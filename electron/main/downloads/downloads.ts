@@ -91,7 +91,10 @@ export interface DownloadsDeps {
   /**
    * Who controls the page that started a download (Electron's `webContents` of `will-download`, as it is):
    * an extension holds its tab (`tab`), or controls the window that shows it (`window`); `null` when nobody
-   * does or the download came from no page. Absent: nobody controls anything.
+   * does or the download came from no page. Absent: nobody controls anything. It is asked about every
+   * download but the person's own retry from the list, so `contents` may be `null` or `undefined`: Electron
+   * names no page when the one that started the download went away before the item was made. It must answer
+   * for that too, and not throw (a throw refuses the download without a word).
    */
   readonly controlledBy?: (
     contents: unknown,
@@ -608,6 +611,13 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
     return undefined;
   }
 
+  /** Whether a retry from the list waits for this address. Claims nothing: `claim` does that afterwards. */
+  function retryWaitsFor(asked: string): boolean {
+    return entries.some(
+      (each) => each.waiting !== undefined && sameAddress(each.waiting.url, asked),
+    );
+  }
+
   /**
    * Refuses a download that a page under an extension's control started, unless the run is seeded. Asked
    * before anything else: no entry, no place, no file. `true` when it was refused.
@@ -617,11 +627,17 @@ export function createDownloads(deps: DownloadsDeps): ProfileDownloads {
     item: DownloadItemLike,
     contents: unknown,
   ): boolean {
-    // A download that came from no page (one the person starts again from the list) is nobody's to control.
-    if (deps.seeded === true || contents === undefined || contents === null) {
+    if (deps.seeded === true || deps.controlledBy === undefined) {
       return false;
     }
-    const holder = deps.controlledBy?.(contents);
+    // The person's own retry from the list comes from no page, and is nobody's to control. Any other download
+    // that names no page is asked about all the same: Electron names none, too, when the page that started it
+    // went away before the item was made (a held tab that closed at once), and `controlledBy` decides that.
+    const fromNoPage = contents === undefined || contents === null;
+    if (fromNoPage && retryWaitsFor(item.getURLChain()[0] ?? item.getURL())) {
+      return false;
+    }
+    const holder = deps.controlledBy(contents);
     if (!holder) {
       return false;
     }

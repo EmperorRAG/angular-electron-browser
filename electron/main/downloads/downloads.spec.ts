@@ -1667,23 +1667,57 @@ describe('a download from a page under an extension’s control', () => {
     expect(list()).toEqual([]);
   });
 
-  it('goes through from an ordinary tab, and when no page started it', () => {
-    // A controlledBy that would name a holder for any page at all.
-    const controlledBy = vi.fn(() => ({ name: 'Claude', what: 'tab' as const }));
-    const { session, notices, list } = setup({ controlledBy });
+  it('goes through from an ordinary tab, and when the person starts it again from the list', () => {
+    // A controlledBy that would name a holder for any page at all, and for none.
+    const anyone = { name: 'Claude', what: 'tab' as const };
+    const controlledBy = vi.fn((contents: unknown) => (contents === FREE ? null : anyone));
+    const { session, downloads, notices, only } = setup({ controlledBy });
+    const first = fakeItem({ name: 'again.pdf', url: 'https://files.example/again.pdf' });
+    expect(session.start(first, FREE)).toBe(false);
+    expect(first.savePath).toBe(inFolder('again.pdf'));
+    first.emit('done', 'interrupted');
+    expect(only().state).toBe('failed');
+    controlledBy.mockClear();
+    // The failure's own notice ("Could not download …") is the only one so far.
+    const before = notices.length;
+
     // Started again from the Downloads page: Electron names no page.
-    const retried = fakeItem({ name: 'again.pdf' });
+    downloads.retry(only().id);
+    const retried = fakeItem({ name: 'again.pdf', url: 'https://files.example/again.pdf' });
     expect(session.start(retried)).toBe(false);
     expect(retried.savePath).toBe(inFolder('again.pdf'));
     expect(controlledBy).not.toHaveBeenCalled();
-    expect(list().map((each) => each.fileName)).toEqual(['again.pdf']);
-    expect(notices).toEqual([]);
+    expect(only()).toMatchObject({ fileName: 'again.pdf', state: 'in-progress' });
+    expect(notices.slice(before)).toEqual([]);
+  });
 
-    const ordinary = setup({ controlledBy: holder() });
-    const item = fakeItem();
-    expect(ordinary.session.start(item, FREE)).toBe(false);
-    expect(item.savePath).toBe(inFolder('report.txt'));
-    expect(ordinary.list()).toHaveLength(1);
+  it('asks about a download that names no page and is no retry, and refuses it when a holder is named', () => {
+    // Electron names no page when the one that started the download went away before the item was made.
+    const controlledBy = vi.fn((contents: unknown) =>
+      contents === undefined || contents === null ? { name: 'Claude', what: 'tab' as const } : null,
+    );
+    const { session, notices, list, saves } = setup({ controlledBy });
+    const orphan = fakeItem({ name: 'report.pdf' });
+    expect(session.start(orphan)).toBe(true);
+    expect(controlledBy).toHaveBeenCalledWith(undefined);
+    expect(orphan.savePath).toBe('');
+    expect(list()).toEqual([]);
+    expect(saves).toEqual([]);
+    expect(notices).toEqual([
+      {
+        message:
+          'Claude controls this tab, so “report.pdf” was not downloaded. Take the tab back to download it.',
+      },
+    ]);
+    expect(session.start(fakeItem({ name: 'other.pdf' }), null)).toBe(true);
+    expect(controlledBy).toHaveBeenLastCalledWith(null);
+
+    // When nobody is named, it goes through as before.
+    const free = setup({ controlledBy: holder() });
+    const item = fakeItem({ name: 'report.pdf' });
+    expect(free.session.start(item)).toBe(false);
+    expect(item.savePath).toBe(inFolder('report.pdf'));
+    expect(free.list()).toHaveLength(1);
   });
 
   it('starts again from the list while the tab is held, as the person asked', () => {
