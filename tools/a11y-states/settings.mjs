@@ -604,7 +604,7 @@ export const STATES = [
     },
     proof: 'role=alertdialog[name="Remove German?"]',
   },
-  // The picture reader's list says the languages' note too, after their list: the proof is its own, the second.
+  // The languages' note stands once above both lists, and describes the picture readers' list too.
   translation(
     'in a private window',
     {
@@ -614,7 +614,7 @@ export const STATES = [
       canChange: false,
       isPrivate: true,
     },
-    `${TRANSLATION} >> text="Languages cannot be changed from a private window." >> nth=1`,
+    `${TRANSLATION} >> text="Languages cannot be changed from a private window."`,
   ),
   // Oriel keeps nothing on disk in this run: an ordinary window cannot change the languages either.
   translation(
@@ -625,7 +625,7 @@ export const STATES = [
       pictures: reader({ kind: 'failed', reason: 'disk' }),
       canChange: false,
     },
-    `${TRANSLATION} >> text="Languages cannot be changed now. Oriel cannot save files on this computer." >> nth=1`,
+    `${TRANSLATION} >> text="Languages cannot be changed now. Oriel cannot save files on this computer."`,
   ),
   translation(
     'the picture reader not downloaded, the language on the computer',
