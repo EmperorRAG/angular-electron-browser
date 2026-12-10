@@ -1,0 +1,948 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AUTOMATION } from '../../extension-host/api-automation';
+import type { Answer } from '../../extension-host/ext-protocol';
+import {
+  automationRig,
+  type FakeTabDoor,
+  fakeMenu,
+  resetStandIn,
+  type Rig,
+  settleMicrotasks,
+  standIn,
+} from '../../testing/automation-fakes';
+import { type Automation, createAutomation } from './automation';
+import {
+  answerOf,
+  automationHandlers,
+  CODE_ERRORS,
+  childFrames,
+  createRateLimit,
+  evaluateParams,
+  readConsoleEvent,
+  readDialogEvent,
+  readEvaluate,
+} from './automation-ops';
+
+vi.mock('./hit', async () => (await import('../../testing/automation-fakes')).STAND_INS.hit);
+vi.mock('./input', async () => (await import('../../testing/automation-fakes')).STAND_INS.input);
+vi.mock('./chords', async () => (await import('../../testing/automation-fakes')).STAND_INS.chords);
+vi.mock('./refs', async () => (await import('../../testing/automation-fakes')).STAND_INS.refs);
+vi.mock(
+  './outline',
+  async () => (await import('../../testing/automation-fakes')).STAND_INS.outline,
+);
+vi.mock(
+  './page-text',
+  async () => (await import('../../testing/automation-fakes')).STAND_INS.pageText,
+);
+vi.mock(
+  './form-value',
+  async () => (await import('../../testing/automation-fakes')).STAND_INS.formValue,
+);
+vi.mock(
+  './capture',
+  async () => (await import('../../testing/automation-fakes')).STAND_INS.capture,
+);
+vi.mock(
+  './picture',
+  async () => (await import('../../testing/automation-fakes')).STAND_INS.picture,
+);
+vi.mock(
+  '../../extension-host/json-value',
+  async () => (await import('../../testing/automation-fakes')).STAND_INS.json,
+);
+
+const SITE = 'https://example.com';
+const TREE = {
+  nodes: [
+    { role: 'button', name: 'Go', backendNodeId: 5 },
+    { role: 'textbox', name: 'Email', backendNodeId: 6 },
+  ],
+};
+
+function rigged(options: Parameters<typeof automationRig>[1] = {}): Rig {
+  return automationRig(createAutomation, options);
+}
+
+async function handed(rig: Rig, tabId = 't1', url = `${SITE}/`): Promise<FakeTabDoor> {
+  const door = rig.addTab(tabId, { url });
+  door.protocol.answers.set('Page.getFrameTree', { frameTree: { frame: { id: 'main' } } });
+  door.protocol.answers.set('Accessibility.getFullAXTree', TREE);
+  rig.extensions.sites.set(`claude ${new URL(url).origin}`, 'allow');
+  rig.automation.handOver(tabId, 'claude');
+  await settleMicrotasks();
+  return door;
+}
+
+function value(answer: Answer): Record<string, unknown> {
+  if (!answer.ok) {
+    throw new Error(`refused: ${JSON.stringify(answer)}`);
+  }
+  return answer.value as Record<string, unknown>;
+}
+
+const WINDOW = { window: 'w1' };
+
+beforeEach(() => {
+  resetStandIn();
+});
+
+describe('keys', () => {
+  it('refuses the clipboard chords on both targets, before anything is sent', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    const door = await handed(rig);
+    for (const chord of ['Mod+C', 'Mod+X', 'Mod+V']) {
+      expect(await rig.call('keys', { target: { tab: 't1' }, chords: ['a', chord] })).toEqual({
+        ok: false,
+        error: 'permission',
+        detail: 'not-allowed',
+      });
+      expect(await rig.call('keys', { target: WINDOW, chords: [chord] })).toMatchObject({
+        detail: 'not-allowed',
+      });
+    }
+    expect(door.inputs).toEqual([]);
+    expect(rig.window.ui.inputs).toEqual([]);
+  });
+
+  it('refuses a chord it cannot read as invalid', async () => {
+    const rig = rigged();
+    await handed(rig);
+    expect(await rig.call('keys', { target: { tab: 't1' }, chords: ['bad'] })).toEqual({
+      ok: false,
+      error: 'arguments',
+      detail: 'invalid',
+    });
+  });
+
+  it('refuses Mod+T on a tab target, the whole call, and sends nothing', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    expect(await rig.call('keys', { target: { tab: 't1' }, chords: ['a', 'Mod+T'] })).toEqual({
+      ok: false,
+      error: 'permission',
+      detail: 'not-allowed',
+    });
+    expect(door.inputs).toEqual([]);
+  });
+
+  it('sends plain keys to a tab', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    expect(
+      value(await rig.call('keys', { target: { tab: 't1' }, chords: ['a', 'Enter'] })),
+    ).toEqual({ sent: 2, commands: [] });
+    expect(door.inputs.map((event) => event.kind)).toEqual([
+      'keyDown',
+      'keyUp',
+      'keyDown',
+      'keyUp',
+    ]);
+  });
+
+  it('sends a reserved chord as keys to a window, and runs find.open by runCommand while the UI has the keyboard', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    rig.window.state.keyboard = 'ui';
+    const answer = value(await rig.call('keys', { target: WINDOW, chords: ['Mod+T', 'Mod+F'] }));
+    expect(answer).toEqual({
+      sent: 2,
+      commands: [
+        { chord: 'Mod+T', id: 'tab.new', ran: true },
+        { chord: 'Mod+F', id: 'find.open', ran: true },
+      ],
+    });
+    expect(rig.window.ui.inputs.map((event) => event.kind)).toEqual(['keyDown', 'keyUp']);
+    expect(rig.window.commands).toEqual(['find.open']);
+  });
+
+  it('does not run a command while the window is modal: the call answers asking', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    rig.window.state.modal = true;
+    expect(await rig.call('keys', { target: WINDOW, chords: ['Mod+F'] })).toEqual({
+      ok: false,
+      error: 'busy',
+      detail: 'asking',
+    });
+    expect(rig.window.commands).toEqual([]);
+  });
+
+  it('refuses all input with asking while a box of the system is open on the window', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    const door = await handed(rig);
+    rig.window.state.asking = true;
+    for (const [op, args] of [
+      ['keys', { target: WINDOW, chords: ['a'] }],
+      ['keys', { target: { tab: 't1' }, chords: ['a'] }],
+      ['text', { target: { tab: 't1' }, text: 'hi' }],
+      ['pointer', { target: { tab: 't1' }, action: 'click', at: { x: 1, y: 1 } }],
+      ['scroll', { target: WINDOW, at: { x: 1, y: 1 }, dx: 0, dy: 10 }],
+    ] as const) {
+      expect(await rig.call(op, args)).toEqual({ ok: false, error: 'busy', detail: 'asking' });
+    }
+    expect(door.inputs).toEqual([]);
+    expect(rig.window.ui.inputs).toEqual([]);
+  });
+
+  it("sends a window's keys to the view the last press reached, until the active tab changes (AM-6)", async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    const door = await handed(rig);
+    rig.window.state.activeTab = 't1';
+    rig.window.state.keyboard = 'ui';
+    // A press in the page area (y 100 and below is the page).
+    await rig.call('pointer', { target: WINDOW, action: 'click', at: { x: 50, y: 150 } });
+    const before = door.inputs.length;
+    await rig.call('keys', { target: WINDOW, chords: ['a'] });
+    expect(door.inputs.length).toBe(before + 2);
+    rig.window.state.activeTab = null;
+    await rig.call('keys', { target: WINDOW, chords: ['a'] });
+    expect(rig.window.ui.inputs.at(-1)?.kind).toBe('keyUp');
+  });
+});
+
+describe('evaluate', () => {
+  it("sends exactly main's parameters and no other key", async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    door.protocol.answers.set('Runtime.evaluate', { result: { type: 'number', value: 2 } });
+    expect(value(await rig.call('evaluate', { tab: 't1', code: '1+1', timeoutMs: 500 }))).toEqual({
+      result: '2',
+      truncated: false,
+    });
+    const sent = door.protocol.sent.find((call) => call.method === 'Runtime.evaluate');
+    expect(sent?.params).toEqual({
+      expression: '1+1',
+      awaitPromise: true,
+      returnByValue: true,
+      timeout: 500,
+      silent: true,
+      userGesture: false,
+    });
+    expect(Object.keys(evaluateParams('x', 1)).sort()).toEqual(
+      ['awaitPromise', 'expression', 'returnByValue', 'silent', 'timeout', 'userGesture'].sort(),
+    );
+  });
+
+  it('is never run on a window target: the guard takes a tab alone', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    expect(await rig.call('evaluate', { target: WINDOW, code: '1', timeoutMs: 1 })).toMatchObject({
+      error: 'arguments',
+    });
+    expect(await rig.call('evaluate', { tab: 'w1', code: '1', timeoutMs: 1 })).toMatchObject({
+      detail: 'gone',
+    });
+    expect(rig.window.ui.protocol.sent).toEqual([]);
+  });
+
+  it('cuts a result over 50,000 characters and marks it', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    door.protocol.answers.set('Runtime.evaluate', {
+      result: { type: 'string', value: 'x'.repeat(60_000) },
+    });
+    const answer = value(await rig.call('evaluate', { tab: 't1', code: 'big', timeoutMs: 100 }));
+    expect(answer['truncated']).toBe(true);
+    expect((answer['result'] as string).length).toBe(50_000);
+  });
+
+  it("answers an exception's text as a value, at most 2,000 characters", () => {
+    expect(
+      readEvaluate({
+        result: { type: 'object' },
+        exceptionDetails: {
+          text: 'Uncaught',
+          exception: { description: `Error: ${'e'.repeat(3_000)}` },
+        },
+      }),
+    ).toEqual({ exception: `Error: ${'e'.repeat(1_993)}` });
+    expect(readEvaluate({ result: { type: 'undefined' } })).toEqual({
+      result: 'null',
+      truncated: false,
+    });
+    expect(readEvaluate('nonsense')).toBeNull();
+  });
+});
+
+describe('requests', () => {
+  it('enables the network at the first call, reads url, method, status and kind only, and never an ExtraInfo event', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    door.protocol.emit('Network.requestWillBeSent', {
+      requestId: 'r0',
+      request: { url: 'https://example.com/before', method: 'GET' },
+    });
+    expect(value(await rig.call('requests', { tab: 't1', clear: false }))).toEqual({ entries: [] });
+    expect(door.protocol.sent.filter((call) => call.method === 'Network.enable')).toHaveLength(1);
+    door.protocol.emit('Network.requestWillBeSent', {
+      requestId: 'r1',
+      request: {
+        url: 'https://example.com/a',
+        method: 'POST',
+        headers: { Cookie: 'secret=1' },
+        postData: 'body',
+      },
+      type: 'Fetch',
+    });
+    door.protocol.emit('Network.requestWillBeSentExtraInfo', {
+      requestId: 'r1',
+      headers: { Cookie: 'secret=1' },
+      associatedCookies: [{ cookie: { name: 'secret', value: '1' } }],
+    });
+    door.protocol.emit('Network.responseReceivedExtraInfo', {
+      requestId: 'r1',
+      headers: { 'set-cookie': 'a=b' },
+    });
+    door.protocol.emit('Network.responseReceived', {
+      requestId: 'r1',
+      response: { status: 201, headers: { 'set-cookie': 'a=b' } },
+    });
+    const answer = value(await rig.call('requests', { tab: 't1', clear: true }));
+    expect(answer).toEqual({
+      entries: [{ url: 'https://example.com/a', method: 'POST', status: 201, kind: 'Fetch' }],
+    });
+    expect(JSON.stringify(answer)).not.toContain('secret');
+    expect(door.protocol.sent.filter((call) => call.method === 'Network.enable')).toHaveLength(1);
+    expect(value(await rig.call('requests', { tab: 't1', clear: false }))).toEqual({ entries: [] });
+  });
+
+  it('keeps the last 500 of 501 entries', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    await rig.call('requests', { tab: 't1', clear: false });
+    for (let i = 0; i < 501; i += 1) {
+      door.protocol.emit('Network.requestWillBeSent', {
+        requestId: `r${i}`,
+        request: { url: `https://example.com/${i}`, method: 'GET' },
+      });
+    }
+    const entries = value(await rig.call('requests', { tab: 't1', clear: false }))['entries'] as {
+      url: string;
+    }[];
+    expect(entries).toHaveLength(500);
+    expect(entries[0]?.url).toBe('https://example.com/1');
+    expect(entries.at(-1)?.url).toBe('https://example.com/500');
+  });
+
+  it('refuses a window target', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    expect(await rig.call('requests', { target: WINDOW, clear: false })).toMatchObject({
+      detail: 'invalid',
+    });
+  });
+});
+
+describe('captures', () => {
+  it('answers a third capture of one target in one second busy', async () => {
+    const rig = rigged();
+    await handed(rig);
+    const shot = {
+      target: { tab: 't1' },
+      fit: { maxEdge: 1_568, maxTokens: 1_568 },
+      format: 'jpeg',
+    };
+    expect(await rig.call('capture', shot)).toMatchObject({ ok: true });
+    expect(await rig.call('capture', shot)).toMatchObject({ ok: true });
+    expect(await rig.call('capture', shot)).toEqual({ ok: false, error: 'busy', detail: 'busy' });
+    await rig.clock.advance(1_000);
+    expect(await rig.call('capture', shot)).toMatchObject({ ok: true });
+  });
+
+  it('answers the picture with its size, viewport, scale and notes; a tab not on show is fitted first', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    door.state.onShow = false;
+    door.state.picture = {
+      bitmap: new Uint8Array(1600 * 1200 * 4),
+      width: 1600,
+      height: 1200,
+      scale: 2,
+    };
+    const answer = value(
+      await rig.call('capture', {
+        target: { tab: 't1' },
+        fit: { maxEdge: 400, maxTokens: 1_568 },
+        format: 'png',
+      }),
+    );
+    expect(door.calls[0]).toBe('fit');
+    expect(answer).toEqual({
+      mime: 'image/png',
+      data: Buffer.from('PNG:400x300').toString('base64'),
+      width: 400,
+      height: 300,
+      viewport: { width: 800, height: 600 },
+      scale: 0.5,
+      notes: [],
+    });
+  });
+
+  it('fits again once and answers busy for a picture that stays empty', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    door.state.picture = null;
+    expect(
+      await rig.call('capture', {
+        target: { tab: 't1' },
+        fit: { maxEdge: 400, maxTokens: 1_568 },
+        format: 'jpeg',
+      }),
+    ).toEqual({ ok: false, error: 'busy', detail: 'busy' });
+    expect(door.calls.filter((call) => call === 'fit')).toHaveLength(1);
+  });
+
+  it("paints a window's page grey when its site is not allowed, and says why", async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    rig.addTab('person', { url: 'https://private-bank.test/' });
+    rig.window.state.activeTab = 'person';
+    const answer = value(
+      await rig.call('capture', {
+        target: WINDOW,
+        fit: { maxEdge: 1_568, maxTokens: 1_568 },
+        format: 'jpeg',
+        quality: 60,
+      }),
+    );
+    expect(standIn.grey).toBe(true);
+    expect(answer['notes']).toEqual([
+      'The page is grey: the extension may not use https://private-bank.test yet.',
+    ]);
+    expect(rig.window.asks).toEqual([]);
+    expect(answer['data']).toBe(Buffer.from('JPEG60:1000x700').toString('base64'));
+  });
+});
+
+describe('the other operations', () => {
+  it('targets: tabs with their shape, the title only for an allowed site', async () => {
+    const rig = rigged();
+    await handed(rig);
+    const door = rig.addTab('t2', { url: 'https://other.test/' });
+    rig.automation.handOver('t2', 'claude');
+    await settleMicrotasks();
+    door.state.title = 'Secret';
+    const answer = value(await rig.call('targets', {}));
+    expect(answer['tabs']).toEqual([
+      {
+        tab: 't1',
+        window: 'w1',
+        url: `${SITE}/`,
+        title: 'Example',
+        how: 'handed',
+        onShow: true,
+        shows: 'web',
+        size: { width: 800, height: 600 },
+        site: 'allow',
+        refused: [],
+      },
+      {
+        tab: 't2',
+        window: 'w1',
+        url: 'https://other.test/',
+        title: '',
+        how: 'handed',
+        onShow: true,
+        shows: 'web',
+        size: { width: 800, height: 600 },
+        site: 'ask',
+        refused: [],
+      },
+    ]);
+  });
+
+  it('open: asks openTab, waits for the page to settle, attaches, and answers the tab', async () => {
+    const rig = rigged();
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    const opening = rig.call('open', { url: `${SITE}/a`, background: true });
+    await rig.clock.advance(400);
+    let done = false;
+    void opening.then(() => (done = true));
+    await settleMicrotasks();
+    expect(done).toBe(false);
+    await rig.clock.advance(200);
+    expect(value(await opening)).toEqual({
+      tab: 'new1',
+      url: `${SITE}/a`,
+      title: 'Example',
+      settled: true,
+    });
+    expect(rig.opened).toEqual([{ windowId: null, url: `${SITE}/a`, background: true }]);
+    const door = rig.tabs.get('new1');
+    expect(door?.protocol.sent.map((call) => call.method)).toEqual([
+      'Page.enable',
+      'Page.setInterceptFileChooserDialog',
+      'Runtime.enable',
+      'Log.enable',
+      'Emulation.setFocusEmulationEnabled',
+      'Page.getFrameTree',
+    ]);
+    expect(door?.protocol.sent[1]?.params).toEqual({ enabled: true });
+    expect(rig.automation.control('w1').tabs['new1']?.how).toBe('opened');
+  });
+
+  it('open: asks about a site in the last window when no window is named', async () => {
+    const rig = rigged();
+    expect(await rig.call('open', { url: 'https://new.test/' })).toMatchObject({
+      detail: 'site-asked',
+    });
+    expect(rig.window.asks).toHaveLength(1);
+    expect(rig.opened).toEqual([]);
+  });
+
+  it('navigate: through the door, settled by a load event of the main frame', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    const going = rig.call('navigate', { tab: 't1', url: `${SITE}/next` });
+    await settleMicrotasks();
+    door.protocol.emit('Page.loadEventFired', { timestamp: 1 });
+    await rig.clock.advance(50);
+    expect(value(await going)).toMatchObject({ settled: true });
+    expect(door.calls).toContain(`navigate ${SITE}/next`);
+  });
+
+  it('navigate: answers settled false rather than a failure past its deadline', async () => {
+    const rig = rigged();
+    await handed(rig);
+    const going = rig.call('navigate', { tab: 't1', step: 'back' });
+    await rig.clock.advance(35_000);
+    expect(value(await going)).toMatchObject({ settled: false });
+  });
+
+  it('tree: frame by frame, a reference to press, too large answers failed with invalid', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    door.protocol.answers.set('Page.getFrameTree', {
+      frameTree: { frame: { id: 'main' }, childFrames: [{ frame: { id: 'child' } }] },
+    });
+    door.protocol.answers.set('Accessibility.getFullAXTree', (params: { frameId?: string }) =>
+      params.frameId === 'child'
+        ? { nodes: [{ role: 'link', name: 'In frame', backendNodeId: 9 }] }
+        : TREE,
+    );
+    const answer = value(
+      await rig.call('tree', { target: { tab: 't1' }, filter: 'all', depth: 5, maxChars: 1_000 }),
+    );
+    expect(answer['outline']).toBe(
+      [
+        'page "Example" "https://example.com/"',
+        '- button "Go" [ref_1]',
+        '- textbox "Email" [ref_2]',
+        '- link "In frame" [ref_3]',
+      ].join('\n'),
+    );
+    expect(
+      door.protocol.sent.some(
+        (call) => call.method === 'DOM.getFrameOwner' && call.params['frameId'] === 'child',
+      ),
+    ).toBe(true);
+    expect(
+      value(
+        await rig.call('pointer', { target: { tab: 't1' }, action: 'click', at: { ref: 'ref_1' } }),
+      ),
+    ).toEqual({
+      reached: 'page',
+    });
+    door.moveDocument();
+    expect(
+      await rig.call('pointer', { target: { tab: 't1' }, action: 'click', at: { ref: 'ref_1' } }),
+    ).toEqual({
+      ok: false,
+      error: 'failed',
+      detail: 'stale-ref',
+    });
+    door.protocol.answers.set('Accessibility.getFullAXTree', {
+      nodes: Array.from({ length: 50_001 }, () => ({ role: 'generic' })),
+    });
+    expect(
+      await rig.call('tree', { target: { tab: 't1' }, filter: 'all', depth: 5, maxChars: 1_000 }),
+    ).toEqual({
+      ok: false,
+      error: 'failed',
+      detail: 'invalid',
+    });
+  });
+
+  it("tree: a window's outline leaves out a page whose site is not allowed", async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    rig.window.ui.protocol.answers.set('Accessibility.getFullAXTree', {
+      nodes: [{ role: 'button', name: 'Back', backendNodeId: 1 }],
+    });
+    const person = rig.addTab('person', { url: 'https://private-bank.test/' });
+    person.protocol.answers.set('Accessibility.getFullAXTree', TREE);
+    rig.window.state.activeTab = 'person';
+    const answer = value(
+      await rig.call('tree', { target: WINDOW, filter: 'all', depth: 5, maxChars: 1_000 }),
+    );
+    expect(answer['outline']).toBe('window w1\n- button "Back" [ref_1]');
+    expect(person.protocol.sent).toEqual([]);
+  });
+
+  it('pointer: refuses a press on a <select> or a colour input as out of reach', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    standIn.nodeAt = { localName: 'select', type: '' };
+    expect(
+      await rig.call('pointer', { target: { tab: 't1' }, action: 'click', at: { x: 5, y: 5 } }),
+    ).toEqual({
+      ok: false,
+      error: 'failed',
+      detail: 'out-of-reach',
+    });
+    standIn.nodeAt = { localName: 'input', type: 'color' };
+    expect(
+      await rig.call('pointer', { target: { tab: 't1' }, action: 'click', at: { x: 5, y: 5 } }),
+    ).toMatchObject({
+      detail: 'out-of-reach',
+    });
+    expect(door.inputs).toEqual([]);
+  });
+
+  it('pointer: a point outside the view is out of reach; a covered reference presses nothing', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    expect(
+      await rig.call('pointer', { target: { tab: 't1' }, action: 'move', at: { x: 800, y: 1 } }),
+    ).toMatchObject({
+      detail: 'out-of-reach',
+    });
+    await rig.call('tree', { target: { tab: 't1' }, filter: 'all', depth: 5, maxChars: 1_000 });
+    standIn.pointOf = { covered: 'banner ""' };
+    expect(
+      value(
+        await rig.call('pointer', { target: { tab: 't1' }, action: 'click', at: { ref: 'ref_1' } }),
+      ),
+    ).toEqual({
+      reached: 'page',
+      covered: 'banner ""',
+    });
+    expect(door.inputs).toEqual([]);
+  });
+
+  it("pointer: a window's point reaches the UI or the page by the area's account", async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    const door = await handed(rig);
+    rig.window.state.activeTab = 't1';
+    expect(
+      value(await rig.call('pointer', { target: WINDOW, action: 'click', at: { x: 10, y: 10 } })),
+    ).toEqual({
+      reached: 'ui',
+    });
+    expect(rig.window.ui.inputs[1]).toMatchObject({ kind: 'down', x: 10, y: 10 });
+    expect(
+      value(await rig.call('pointer', { target: WINDOW, action: 'click', at: { x: 10, y: 150 } })),
+    ).toEqual({
+      reached: 'page',
+    });
+    expect(door.inputs[1]).toMatchObject({ kind: 'down', x: 10, y: 50 });
+    rig.window.state.activeTab = null;
+    rig.addTab('person', { url: 'https://private-bank.test/' });
+    rig.window.state.activeTab = 'person';
+    expect(
+      await rig.call('pointer', { target: WINDOW, action: 'click', at: { x: 10, y: 150 } }),
+    ).toMatchObject({
+      detail: 'site-asked',
+    });
+  });
+
+  it('text: Input.insertText with the text alone; never the clipboard', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    expect(value(await rig.call('text', { target: { tab: 't1' }, text: 'héllo\n' }))).toEqual({
+      sent: 6,
+    });
+    const sent = door.protocol.sent.find((call) => call.method === 'Input.insertText');
+    expect(sent?.params).toEqual({ text: 'héllo\n' });
+  });
+
+  it('scroll and reveal', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    expect(
+      value(
+        await rig.call('scroll', { target: { tab: 't1' }, at: { x: 5, y: 5 }, dx: 0, dy: 300 }),
+      ),
+    ).toEqual({
+      reached: 'page',
+    });
+    expect(door.inputs.at(-1)).toMatchObject({ kind: 'wheel', dy: 300 });
+    await rig.call('tree', { target: { tab: 't1' }, filter: 'all', depth: 5, maxChars: 1_000 });
+    expect(value(await rig.call('reveal', { target: { tab: 't1' }, ref: 'ref_2' }))).toEqual({
+      revealed: true,
+    });
+    expect(await rig.call('reveal', { target: { tab: 't1' }, ref: 'ref_77' })).toMatchObject({
+      detail: 'invalid',
+    });
+  });
+
+  it('pageText: one fixed script in the isolated world, its answer guarded', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    door.state.isolated = { title: 'T', url: `${SITE}/`, text: 'Hello', truncated: false };
+    expect(value(await rig.call('pageText', { tab: 't1', maxChars: 1_000 }))).toEqual({
+      title: 'T',
+      url: `${SITE}/`,
+      text: 'Hello',
+      truncated: false,
+    });
+    door.state.isolated = { text: 5 };
+    expect(await rig.call('pageText', { tab: 't1', maxChars: 1_000 })).toMatchObject({
+      detail: 'gone',
+    });
+  });
+
+  it('setValue: a file input not-allowed, no option and not a field invalid, a disabled field out of reach', async () => {
+    const rig = rigged();
+    await handed(rig);
+    await rig.call('tree', { target: { tab: 't1' }, filter: 'all', depth: 5, maxChars: 1_000 });
+    const set = { target: { tab: 't1' }, ref: 'ref_2', value: 'a@b.c' };
+    expect(value(await rig.call('setValue', set))).toEqual({ value: 'a@b.c' });
+    const codes: [typeof standIn.form, string][] = [
+      [{ ok: false, why: 'file' }, 'not-allowed'],
+      [{ ok: false, why: 'no-option' }, 'invalid'],
+      [{ ok: false, why: 'not-a-field' }, 'invalid'],
+      [{ ok: false, why: 'disabled' }, 'out-of-reach'],
+      ['gone', 'stale-ref'],
+    ];
+    for (const [form, detail] of codes) {
+      standIn.form = form;
+      expect(await rig.call('setValue', set)).toMatchObject({ ok: false, detail });
+    }
+  });
+
+  it('console: entries from the three events, capped, read and cleared', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    door.protocol.emit('Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [
+        { type: 'string', value: 'hi' },
+        { type: 'number', value: 2 },
+        { type: 'object', description: 'Object' },
+      ],
+    });
+    door.protocol.emit('Runtime.exceptionThrown', {
+      exceptionDetails: { text: 'Uncaught', exception: { description: 'Error: no' } },
+    });
+    door.protocol.emit('Log.entryAdded', { entry: { level: 'warning', text: 'x'.repeat(3_000) } });
+    const entries = value(await rig.call('console', { target: { tab: 't1' }, clear: true }))[
+      'entries'
+    ] as {
+      level: string;
+      text: string;
+    }[];
+    expect(entries.map((entry) => [entry.level, entry.text.length])).toEqual([
+      ['log', 'hi 2 Object'.length],
+      ['error', 'Error: no'.length],
+      ['warning', 2_000],
+    ]);
+    expect(value(await rig.call('console', { target: { tab: 't1' }, clear: false }))).toEqual({
+      entries: [],
+    });
+  });
+
+  it('dialog: the one open now, else the last since the previous call, or null; other operations answer dialog meanwhile', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    expect(
+      value((await rig.call('dialog', { tab: 't1' })) as Answer & { ok: true }) as unknown,
+    ).toBeNull();
+    door.protocol.emit('Page.javascriptDialogOpening', {
+      type: 'confirm',
+      message: 'Sure?',
+      hasBrowserHandler: true,
+    });
+    expect(value(await rig.call('dialog', { tab: 't1' }))).toEqual({
+      type: 'confirm',
+      message: 'Sure?',
+      open: true,
+    });
+    expect(
+      await rig.call('tree', { target: { tab: 't1' }, filter: 'all', depth: 5, maxChars: 1_000 }),
+    ).toEqual({
+      ok: false,
+      error: 'failed',
+      detail: 'dialog',
+    });
+    expect(await rig.call('targets', {})).toMatchObject({ ok: true });
+    door.protocol.emit('Page.javascriptDialogClosed', { result: false });
+    expect(value(await rig.call('dialog', { tab: 't1' })) as unknown).toBeNull();
+    door.protocol.emit('Page.javascriptDialogOpening', { type: 'alert', message: 'Done' });
+    door.protocol.emit('Page.javascriptDialogClosed', {});
+    expect(value(await rig.call('dialog', { tab: 't1' }))).toEqual({
+      type: 'alert',
+      message: 'Done',
+      open: false,
+    });
+    expect(value(await rig.call('dialog', { tab: 't1' })) as unknown).toBeNull();
+  });
+
+  it("menu: a right-click, the page's offer, a choice; nothing offered answers no items", async () => {
+    const rig = rigged();
+    await handed(rig);
+    const asking = rig.call('menu', { target: { tab: 't1' }, at: { x: 5, y: 5 } });
+    await settleMicrotasks();
+    expect(rig.automation.takesMenu('t1')).toBe(true);
+    const offered = fakeMenu(['Back', 'Reload']);
+    rig.automation.offerMenu('t1', offered);
+    await rig.clock.advance(50);
+    expect(value(await asking)).toEqual({
+      items: [
+        { index: 0, id: 'item0', label: 'Back', enabled: true },
+        { index: 1, id: 'item1', label: 'Reload', enabled: true },
+      ],
+    });
+    expect(value(await rig.call('menu', { target: { tab: 't1' } }))['items']).toHaveLength(2);
+    expect(value(await rig.call('menu', { target: { tab: 't1' }, choose: 1 }))).toEqual({
+      chosen: true,
+    });
+    expect(offered.chosen).toEqual([1]);
+    expect(value(await rig.call('menu', { target: { tab: 't1' } }))).toEqual({ items: [] });
+    const nothing = rig.call('menu', { target: { tab: 't1' }, at: { x: 5, y: 5 } });
+    await rig.clock.advance(2_000);
+    expect(value(await nothing)).toEqual({ items: [] });
+  });
+
+  it('menu: an offer is good until the next input, the next document, or 30 seconds', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    rig.automation.offerMenu('t1', fakeMenu(['A']));
+    door.moveDocument();
+    expect(value(await rig.call('menu', { target: { tab: 't1' } }))).toEqual({ items: [] });
+    rig.automation.offerMenu('t1', fakeMenu(['A']));
+    await rig.clock.advance(30_000);
+    expect(value(await rig.call('menu', { target: { tab: 't1' } }))).toEqual({ items: [] });
+    rig.automation.offerMenu('t1', fakeMenu(['A']));
+    await rig.call('keys', { target: { tab: 't1' }, chords: ['a'] });
+    expect(value(await rig.call('menu', { target: { tab: 't1' } }))).toEqual({ items: [] });
+  });
+
+  it("menu: a window's point in the UI presses there and answers drawn ui", async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    expect(value(await rig.call('menu', { target: WINDOW, at: { x: 5, y: 5 } }))).toEqual({
+      items: [],
+      drawn: 'ui',
+    });
+    expect(
+      rig.window.ui.inputs.some((event) => event.kind === 'down' && event.button === 'right'),
+    ).toBe(true);
+  });
+
+  it('command: an id of the table through runCommand; another id invalid', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    expect(value(await rig.call('command', { window: 'w1', id: 'find.open' }))).toEqual({
+      ran: true,
+    });
+    expect(await rig.call('command', { window: 'w1', id: 'nothing.here' })).toMatchObject({
+      detail: 'invalid',
+    });
+    expect(rig.window.commands).toEqual(['find.open']);
+  });
+
+  it("lets go of the page it attached for a window's input when the window's control goes idle", async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    const page = rig.addTab('person', { url: `${SITE}/` });
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    rig.window.state.activeTab = 'person';
+    await rig.call('pointer', { target: WINDOW, action: 'click', at: { x: 10, y: 150 } });
+    expect(page.protocol.attached).toBe(true);
+    await rig.clock.advance(300_000);
+    expect(page.protocol.attached).toBe(false);
+    expect(rig.automation.controlled('person')).toBe(false);
+  });
+
+  it('a window another extension controls answers busy', async () => {
+    const rig = rigged({
+      granted: { claude: ['automation', 'interface'], other: ['automation', 'interface'] },
+    });
+    rig.window.ui.protocol.answers.set('Accessibility.getFullAXTree', TREE);
+    await rig.call(
+      'tree',
+      { target: WINDOW, filter: 'all', depth: 5, maxChars: 1_000 },
+      { ext: 'other' },
+    );
+    expect(await rig.call('command', { window: 'w1', id: 'find.open' })).toEqual({
+      ok: false,
+      error: 'busy',
+      detail: 'busy',
+    });
+  });
+});
+
+describe('the pieces', () => {
+  it('maps each code to its ApiError, with the code as the detail', () => {
+    expect(CODE_ERRORS).toEqual({
+      'not-allowed': 'permission',
+      'not-yours': 'permission',
+      'site-asked': 'permission',
+      'site-refused': 'permission',
+      stopped: 'stopped',
+      timeout: 'timeout',
+      invalid: 'arguments',
+      busy: 'busy',
+      asking: 'busy',
+      gone: 'failed',
+      crashed: 'failed',
+      'stale-ref': 'failed',
+      devtools: 'failed',
+      dialog: 'failed',
+      'out-of-reach': 'failed',
+    });
+    expect(answerOf({ ok: false, code: 'gone' })).toEqual({
+      ok: false,
+      error: 'failed',
+      detail: 'gone',
+    });
+  });
+
+  it('reads dialogs and console events through guards', () => {
+    expect(readDialogEvent({ type: 'prompt', message: 'x' })).toEqual({
+      type: 'prompt',
+      message: 'x',
+    });
+    expect(readDialogEvent({ type: 'other', message: 'x' })).toBeNull();
+    expect(readDialogEvent({ type: 'alert', message: 5 })).toBeNull();
+    expect(readDialogEvent({ type: 'alert', message: 'm'.repeat(3_000) })?.message).toHaveLength(
+      2_000,
+    );
+    expect(readConsoleEvent('Runtime.consoleAPICalled', { type: 'log', args: 'x' }, 1)).toBeNull();
+    expect(readConsoleEvent('Log.entryAdded', null, 1)).toBeNull();
+    expect(
+      readConsoleEvent(
+        'Runtime.consoleAPICalled',
+        { type: 'log', args: [{ type: 'object', value: null }] },
+        1,
+      ),
+    ).toEqual({
+      level: 'log',
+      text: 'null',
+      at: 1,
+    });
+  });
+
+  it('reads child frames, 32 at most', () => {
+    const many = Array.from({ length: 40 }, (_, i) => ({ frame: { id: `f${i}` } }));
+    const read = childFrames({ frameTree: { frame: { id: 'main' }, childFrames: many } });
+    expect(read.main).toBe('main');
+    expect(read.children).toHaveLength(32);
+    expect(childFrames(null)).toEqual({ main: null, children: [] });
+  });
+
+  it('limits a key to so many a second', () => {
+    let now = 0;
+    const may = createRateLimit(() => now, 2);
+    expect([may('a'), may('a'), may('a'), may('b')]).toEqual([true, true, false, true]);
+    now = 999;
+    expect(may('a')).toBe(false);
+    now = 1_000;
+    expect(may('a')).toBe(true);
+  });
+
+  it("hands every operation of the table to automation.call with the caller's id and signal", async () => {
+    const seen: unknown[][] = [];
+    const automation = {
+      call: (...args: unknown[]) => (seen.push(args), Promise.resolve({ ok: true, value: null })),
+    } as unknown as Automation;
+    const handlers = automationHandlers(automation);
+    expect(Object.keys(handlers).sort()).toEqual(Object.keys(AUTOMATION).sort());
+    const signal = new AbortController().signal;
+    await handlers.targets({}, { id: 'claude', signal });
+    expect(seen).toEqual([['claude', 'targets', {}, signal]]);
+  });
+});

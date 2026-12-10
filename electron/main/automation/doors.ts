@@ -14,13 +14,13 @@ export const PAGE_METHODS = [
   'Page.enable',
   'Page.getFrameTree',
   'Page.getLayoutMetrics',
-  'Page.handleJavaScriptDialog',
   'Page.setInterceptFileChooserDialog',
   'Accessibility.getFullAXTree',
   'DOM.getContentQuads',
   'DOM.getBoxModel',
   'DOM.scrollIntoViewIfNeeded',
   'DOM.getNodeForLocation',
+  'DOM.getFrameOwner',
   'DOM.resolveNode',
   'Runtime.callFunctionOn',
   'Runtime.releaseObject',
@@ -30,6 +30,8 @@ export const PAGE_METHODS = [
   'Network.enable',
   'Input.insertText',
   'Emulation.setFocusEmulationEnabled',
+  'Emulation.setDeviceMetricsOverride',
+  'Emulation.clearDeviceMetricsOverride',
 ] as const;
 export type PageMethod = (typeof PAGE_METHODS)[number];
 
@@ -124,8 +126,8 @@ export interface TabDoor extends ViewDoor<PageMethod> {
   url(): string;
   title(): string;
   onShow(): boolean;
-  /** Gives a page not on show the page area's bounds, hidden. */
-  fit(): void;
+  /** Gives a page not on show the page area's size: its bounds, one visible moment, and with the protocol attached the metrics override (AM-3). */
+  fit(): Promise<void>;
   navigate(url: string): void;
   back(): void;
   forward(): void;
