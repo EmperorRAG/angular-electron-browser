@@ -25,6 +25,12 @@ export const NOTHING: Heard = { udp: [], tcp: [] };
 /** The magic number at the fifth byte of every STUN message, TURN's included (RFC 8489). */
 const STUN_COOKIE = 0x2112a442;
 
+/** The two requests of STUN's that the tests meet, by their message type. */
+const STUN_KINDS: Readonly<Record<number, string>> = {
+  0x0001: 'a STUN Binding request',
+  0x0003: 'a TURN Allocate request',
+};
+
 /** The address the UDP listener answers a STUN Binding request with: in TEST-NET-3, which nobody holds. */
 export const ANSWERED_ADDRESS = '203.0.113.7';
 
@@ -35,11 +41,7 @@ function kindOf(bytes: Buffer): string {
   }
   if (bytes.length >= 20 && bytes.readUInt32BE(4) === STUN_COOKIE) {
     const type = bytes.readUInt16BE(0);
-    return type === 0x0001
-      ? 'a STUN Binding request'
-      : type === 0x0003
-        ? 'a TURN Allocate request'
-        : `a STUN message of type 0x${type.toString(16)}`;
+    return STUN_KINDS[type] ?? `a STUN message of type 0x${type.toString(16)}`;
   }
   const line = /^([A-Z]+ \S+ HTTP\/1\.[01])\r\n/.exec(bytes.toString('latin1'));
   if (line) {
@@ -102,7 +104,12 @@ export async function listen(): Promise<Listeners> {
   await new Promise<void>((done) => udp.bind(0, '127.0.0.1', done));
 
   const connections: { first: Buffer; readonly socket: Socket }[] = [];
+  let closing = false;
   const tcp = createServer((socket) => {
+    if (closing) {
+      socket.destroy();
+      return;
+    }
     const connection = { first: Buffer.alloc(0), socket };
     connections.push(connection);
     socket.on('data', (bytes) => {
@@ -122,13 +129,15 @@ export async function listen(): Promise<Listeners> {
       tcp: connections.map(({ first }) => `a connection, then ${kindOf(first)}`),
     }),
     close: async () => {
-      for (const { socket } of connections) {
-        socket.destroy();
-      }
-      await Promise.all([
+      closing = true;
+      const closed = Promise.all([
         new Promise<void>((done) => udp.close(() => done())),
         new Promise<void>((done) => tcp.close(() => done())),
       ]);
+      for (const { socket } of connections) {
+        socket.destroy();
+      }
+      await closed;
     },
   };
 }
@@ -159,11 +168,18 @@ export interface PeerOutcome {
   readonly errors: readonly number[];
 }
 
+/** `what`, a promise, or 'no answer' after `ms`. */
+const within = (what: string, ms = 3_000): string =>
+  `Promise.race([${what}, new Promise((answer) => setTimeout(() => answer('no answer'), ${ms}))])`;
+
 /**
  * A peer connection with one ICE server and a data channel: its offer starts ICE, which asks the server where
- * the page is seen from (STUN) or for an address to relay through (TURN), with no permission asked.
+ * the page is seen from (STUN) or for an address to relay through (TURN), with no permission asked. It gathers
+ * for `PEER_MS`, and the whole answers within two seconds more.
  */
-export const peerCode = (server: Readonly<Record<string, string>>): string => `(async () => {
+export const peerCode = (server: Readonly<Record<string, string>>): string =>
+  within(
+    `(async () => {
   let peer;
   try {
     peer = new RTCPeerConnection({ iceServers: [${JSON.stringify(server)}] });
@@ -191,7 +207,9 @@ export const peerCode = (server: Readonly<Record<string, string>>): string => `(
   const state = peer.iceGatheringState;
   peer.close();
   return { made: 'made', state, gathered, fromServer, errors };
-})()`;
+})()`,
+    PEER_MS + 2_000,
+  );
 
 /** A `<link>` of `rel` to `href`, put into the document as a page's script puts one. */
 export const hintCode = (rel: string, href: string): string => `(() => {
@@ -201,10 +219,6 @@ export const hintCode = (rel: string, href: string): string => `(() => {
   (document.head ?? document.documentElement).append(link);
   return 'added';
 })()`;
-
-/** `what`, a promise, or 'no answer' after three seconds. */
-const within = (what: string): string =>
-  `Promise.race([${what}, new Promise((answer) => setTimeout(() => answer('no answer'), 3000))])`;
 
 export const fetchCode = (url: string): string =>
   within(`fetch(${JSON.stringify(url)}).then(() => 'answered', (error) => error.name)`);
