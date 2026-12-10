@@ -13,6 +13,7 @@ import type {
   InvokeChannel,
 } from '@oriel/contract';
 import type { ConfirmRequest } from '../../shared/confirm';
+import { fileFailure } from '../../shared/download-failure';
 
 /** Sizes as the Downloads page writes them: "1.2 GB". */
 export type Bytes = (bytes: number) => string;
@@ -95,25 +96,6 @@ export const ADD_REFUSED: Readonly<Record<AiAddRefusal, string>> = {
 /** What the button that adds a file says when the main process did not answer. */
 export const ADD_FAILED = 'The file was not added. Try again.';
 
-/** Why a download failed, after "Download failed.". */
-function downloadFailure(reason: AiDownloadFailure, source: string | null): string {
-  switch (reason) {
-    case 'network':
-      return 'The connection was lost.';
-    case 'space':
-      return 'The disk has too little free space for the file.';
-    case 'disk':
-      return 'The file could not be saved.';
-    case 'gone':
-      // Only a file that is fetched can be gone; one that came with Oriel has no site to name.
-      return source ? `${source} no longer offers this file.` : 'The file is no longer offered.';
-    case 'mismatch':
-      return 'The file that arrived was not the right one, so it was deleted.';
-    case 'refused':
-      return 'The server would not give the file.';
-  }
-}
-
 /** Why the copy of a file the person added failed, after "Copy failed.". */
 function copyFailure(reason: AiDownloadFailure): string {
   switch (reason) {
@@ -133,7 +115,7 @@ function copyFailure(reason: AiDownloadFailure): string {
 function failureOf(model: AiModel, reason: AiDownloadFailure, of = ''): string {
   return model.origin === 'added'
     ? `Copy${of} failed. ${copyFailure(reason)}`
-    : `Download${of} failed. ${downloadFailure(reason, model.source)}`;
+    : `Download${of} failed. ${fileFailure(reason, model.source)}`;
 }
 
 /** How much of the model's file is on this computer. */

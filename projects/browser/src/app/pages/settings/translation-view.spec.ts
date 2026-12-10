@@ -74,6 +74,8 @@ describe('languageView', () => {
   it('says that a download failed, why, and offers Download again', () => {
     const cases = [
       ['network', 'The connection was lost.'],
+      ['refused', 'The server would not give the files.'],
+      ['gone', 'The server no longer offers the files.'],
       ['mismatch', 'The files that arrived were not the right ones, so they were deleted.'],
       ['space', 'The disk has too little free space for the files.'],
       ['disk', 'The files could not be saved.'],
@@ -171,6 +173,16 @@ describe('languagesNews', () => {
     expect(
       news({ kind: 'downloading', receivedBytes: 5 }, { kind: 'failed', reason: 'space' }),
     ).toBe('Download of German failed. The disk has too little free space for the files.');
+    expect(
+      news({ kind: 'downloading', receivedBytes: 0 }, { kind: 'failed', reason: 'refused' }),
+    ).toBe('Download of German failed. The server would not give the files.');
+    expect(
+      news({ kind: 'downloading', receivedBytes: 0 }, { kind: 'failed', reason: 'gone' }),
+    ).toBe('Download of German failed. The server no longer offers the files.');
+    // A refusal after a lost connection is news of its own: the reason is part of where the files stand.
+    expect(news({ kind: 'failed', reason: 'network' }, { kind: 'failed', reason: 'refused' })).toBe(
+      'Download of German failed. The server would not give the files.',
+    );
     expect(
       news({ kind: 'failed', reason: 'network' }, { kind: 'downloading', receivedBytes: 0 }),
     ).toBe('Downloading German');
@@ -316,6 +328,8 @@ describe('readerView', () => {
   it('says that a download failed, why, and offers Download again', () => {
     const cases = [
       ['network', 'The connection was lost.'],
+      ['refused', 'The server would not give the files.'],
+      ['gone', 'The server no longer offers the files.'],
       ['mismatch', 'The files that arrived were not the right ones, so they were deleted.'],
       ['space', 'The disk has too little free space for the files.'],
       ['disk', 'The files could not be saved.'],
@@ -418,6 +432,11 @@ describe('readersNews', () => {
       news({ kind: 'downloading', receivedBytes: 5 }, { kind: 'failed', reason: 'mismatch' }),
     ).toBe(
       'Download of the picture reader for Japanese failed. The files that arrived were not the right ones, so they were deleted.',
+    );
+    expect(
+      news({ kind: 'downloading', receivedBytes: 0 }, { kind: 'failed', reason: 'refused' }),
+    ).toBe(
+      'Download of the picture reader for Japanese failed. The server would not give the files.',
     );
     expect(
       news({ kind: 'failed', reason: 'network' }, { kind: 'downloading', receivedBytes: 0 }),

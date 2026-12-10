@@ -5,13 +5,13 @@
  */
 import type {
   InvokeChannel,
-  LanguageFailure,
   LanguageFiles,
   LanguagePair,
   LanguagesState,
   PictureReader,
 } from '@oriel/contract';
 import type { ConfirmRequest } from '../../shared/confirm';
+import { filesFailure } from '../../shared/download-failure';
 import type { Bytes } from './ai-view';
 
 /** A language's name for people, from its code: `de` gives "German". */
@@ -125,16 +125,6 @@ export function sameChoices(a: AlwaysChoices, b: AlwaysChoices): boolean {
   return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
 }
 
-/** Why a download failed, said after "Download failed", in the words of the on-device AI section. */
-const FAILURES: Readonly<Record<LanguageFailure, string>> = {
-  network: 'The connection was lost.',
-  refused: 'The server would not give the files.',
-  gone: 'The server no longer offers the files.',
-  mismatch: 'The files that arrived were not the right ones, so they were deleted.',
-  space: 'The disk has too little free space for the files.',
-  disk: 'The files could not be saved.',
-};
-
 /** What a language's files and its picture reader's have in common: the language, the size, where they stand. */
 type Files = Pick<PictureReader, 'from' | 'sizeBytes' | 'files'>;
 
@@ -206,7 +196,7 @@ function filesView(entry: Files, canChange: boolean, name: LanguageName, bytes: 
     name: name(entry.from),
     size: bytes(entry.sizeBytes),
     state: stateOf(files, entry.sizeBytes),
-    reason: files.kind === 'failed' ? FAILURES[files.reason] : null,
+    reason: files.kind === 'failed' ? filesFailure(files.reason) : null,
     actions: canChange ? [actionOf(files)] : [],
   };
 }
@@ -310,7 +300,7 @@ function changeNews(words: NewsWords, was: LanguageFiles, now: LanguageFiles): s
     case 'ready':
       return words.ready;
     case 'failed':
-      return `${words.failed} ${FAILURES[now.reason]}`;
+      return `${words.failed} ${filesFailure(now.reason)}`;
     case 'absent':
       if (was.kind === 'downloading') {
         return words.stopped;

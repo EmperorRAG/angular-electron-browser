@@ -771,6 +771,12 @@ describe('OnDeviceAi', () => {
         actions: [['Try again', 'ai:download']],
       },
       {
+        name: 'failed: refused',
+        status: { kind: 'failed', reason: 'refused', receivedBytes: 0 },
+        line: 'Download failed. The server would not give the file.',
+        actions: [['Try again', 'ai:download']],
+      },
+      {
         name: 'failed: mismatch',
         status: { kind: 'failed', reason: 'mismatch', receivedBytes: 0 },
         line: 'Download failed. The file that arrived was not the right one, so it was deleted.',
