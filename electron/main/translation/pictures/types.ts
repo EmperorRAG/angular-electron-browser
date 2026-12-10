@@ -5,7 +5,7 @@ import type { PictureMime, ReadLine, ToReader } from '../../../engines/reader-pr
 import type { PictureList, Shown } from '../../../page-script/picture-shapes';
 import type { Timers } from '../../ipc/throttle';
 import type { Store } from '../../store';
-import type { EngineClient, Packs, PageDoor, TabFacts } from '../types';
+import type { EngineClient, EngineSites, Packs, PageDoor, TabFacts } from '../types';
 
 // ---------------------------------------------------------------------------------------------------------
 // The page.
@@ -176,6 +176,8 @@ export interface PicturesDeps {
   readonly packs: Pick<Packs, 'get' | 'has' | 'download' | 'cancel' | 'subscribe' | 'writable'>;
   readonly reader: ReaderClient;
   readonly engine: Pick<EngineClient, 'translate'>;
+  /** `Translation.sites`: the engine's stops by site, one count with page translation. */
+  readonly sites: EngineSites;
   readonly fetch: PictureFetch;
   readonly timers: Timers;
 }

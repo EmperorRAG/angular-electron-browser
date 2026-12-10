@@ -10,7 +10,8 @@ import type { ReadLine } from '../../../engines/reader-protocol';
 import type { PictureList, Shown } from '../../../page-script/picture-shapes';
 import type { Timers } from '../../ipc/throttle';
 import { createStore } from '../../store';
-import type { EngineAnswer, PackState, PageDoor, TabFacts } from '../types';
+import { createTranslation } from '../translation';
+import type { EngineAnswer, PackState, PageDoor, PageScript, TabFacts } from '../types';
 import { createPictures } from './pictures';
 import type {
   Fetched,
@@ -305,6 +306,56 @@ function fakeEngine() {
   };
 }
 
+/**
+ * Page translation, made for its count of the engine's stops (`sites`), which the pictures service shares: a
+ * page in German, which it translates with an engine that answers at once, and the calls its script was asked.
+ */
+function textTranslation(timers: Timers) {
+  const calls: string[] = [];
+  const packs = createStore<readonly PackState[]>([
+    { from: 'de', to: 'en', sizeBytes: 1, files: READY },
+  ]);
+  const script: PageScript = {
+    probe: () =>
+      Promise.resolve({ fresh: true, lang: 'de', sample: 'Hallo Welt, das ist ein Haus' }),
+    find: () => Promise.resolve(null),
+    collect: () => {
+      calls.push('collect');
+      return Promise.resolve({ units: [], done: true, partial: false });
+    },
+    apply: () => Promise.resolve({ written: 0, lost: 0 }),
+    restore: () => Promise.resolve(true),
+  };
+  const translation = createTranslation({
+    settings: { offer: () => false, check: () => false },
+    packs: {
+      get: packs.get,
+      subscribe: packs.subscribe,
+      writable: true,
+      has: (from) => from === 'de',
+      download: () => undefined,
+      cancel: () => undefined,
+      remove: () => undefined,
+      files: () => Promise.resolve(null),
+      close: () => undefined,
+    },
+    engine: {
+      translate: (_from, _to, texts) => {
+        calls.push('translate');
+        return Promise.resolve({ ok: true, texts });
+      },
+      close: () => undefined,
+    },
+    script,
+    check: null,
+    doubtful: () => [],
+    always: { get: () => [], set: () => undefined },
+    timers,
+    token: () => 'text',
+  });
+  return { translation, calls };
+}
+
 interface Options {
   readonly readers?: readonly LanguageFiles[];
   readonly pair?: LanguageFiles;
@@ -329,6 +380,7 @@ function setup(options: Options = {}) {
   const engine = fakeEngine();
   const fetches: { readonly url: string; readonly referrer: string | null }[] = [];
   const readersDeps: Readers = { ...readers.parts, files: () => Promise.resolve(null) };
+  const text = textTranslation(clock.timers);
   const pictures = createPictures({
     pageOf: pages.pageOf,
     script: pages.script,
@@ -336,6 +388,7 @@ function setup(options: Options = {}) {
     packs: packs.parts,
     reader: reader.client,
     engine: engine.client,
+    sites: text.translation.sites,
     fetch: (url, referrer): Promise<Fetched> => {
       fetches.push({ url, referrer });
       return Promise.resolve({ ok: false, why: 'status' });
@@ -359,6 +412,7 @@ function setup(options: Options = {}) {
     packs,
     reader,
     engine,
+    text,
     fetches,
     changes,
     drain,
@@ -606,23 +660,22 @@ describe('failures', () => {
     expect(t.state('tab3').phase).toBe('done');
   });
 
-  it('of the engine, the page and the files are failed with those, and not counted for the site', async () => {
+  it('of the page and the files are failed with those, and counted for no site', async () => {
     const t = setup();
     t.pages.show('tab1', [1]);
-    t.engine.answerWith(() => ({ ok: false, why: 'engine' }));
-    for (let round = 0; round < 3; round += 1) {
+    t.engine.answerWith(() => ({ ok: false, why: 'files' }));
+    for (let round = 0; round < 2; round += 1) {
       t.pictures.translate('tab1', 'ja');
       await t.drain();
-      expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'engine' }));
+      expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'files' }));
     }
-    t.engine.answerWith(() => ({ ok: false, why: 'files' }));
-    t.pictures.translate('tab1', 'ja');
-    await t.drain();
-    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'files' }));
     t.pages.script.pictures = () => Promise.resolve(null);
-    t.pictures.translate('tab1', 'ja');
-    await t.drain();
-    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'page' }));
+    for (let round = 0; round < 2; round += 1) {
+      t.pictures.translate('tab1', 'ja');
+      await t.drain();
+      expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'page' }));
+    }
+    expect(t.text.translation.sites.blocked('https://manga.example/')).toBe(false);
   });
 
   it('take every box of the document away, after the calls that went before', async () => {
@@ -646,6 +699,109 @@ describe('failures', () => {
       state({ phase: 'done', from: 'ja', done: 3, total: 3, lines: 6 }),
     );
     expect(t.reader.reads).toEqual(['ja 1', 'ja 2', 'ja 3', 'ja 1', 'ja 2', 'ja 3']);
+  });
+});
+
+describe('the engine’s stops, one count with page translation’s', () => {
+  const SITE = 'https://manga.example/';
+
+  it('a run that ends with engine counts one: failed with engine, and with site the second time', async () => {
+    const t = setup();
+    t.pages.show('tab1', [1]);
+    t.engine.answerWith(() => ({ ok: false, why: 'engine' }));
+    t.pictures.translate('tab1', 'ja');
+    await t.drain();
+    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'engine' }));
+    expect(t.text.translation.sites.blocked(SITE)).toBe(false);
+    t.pictures.translate('tab1', 'ja');
+    await t.drain();
+    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'site' }));
+    expect(t.text.translation.sites.blocked(SITE)).toBe(true);
+    // Another site is read.
+    t.engine.answerWith((texts) => ({ ok: true, texts }));
+    t.pages.show('tab2', [2], { url: 'https://other.example/' });
+    t.pictures.translate('tab2', 'ja');
+    await t.drain();
+    expect(t.state('tab2').phase).toBe('done');
+  });
+
+  it('a stop counted by page translation and one by a pictures run make two', async () => {
+    const t = setup();
+    t.text.translation.sites.stopped('https://manga.example/chapter/9');
+    t.pages.show('tab1', [1]);
+    t.engine.answerWith(() => ({ ok: false, why: 'engine' }));
+    t.pictures.translate('tab1', 'ja');
+    await t.drain();
+    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'site' }));
+  });
+
+  it('a site the engine stopped for twice gives failed with site at the press: nothing goes to the reader or the engine', async () => {
+    const t = setup();
+    t.text.translation.sites.stopped(SITE);
+    t.text.translation.sites.stopped(SITE);
+    t.pages.show('tab1', [1]);
+    t.pictures.translate('tab1', 'ja');
+    await t.drain();
+    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'site' }));
+    expect(t.pages.log).toEqual([]);
+    expect(t.reader.reads).toEqual([]);
+    expect(t.engine.calls).toEqual([]);
+    // Nor are its files fetched.
+    const u = setup({ readers: [ABSENT] });
+    u.text.translation.sites.stopped(SITE);
+    u.text.translation.sites.stopped(SITE);
+    u.pages.show('tab1', [1]);
+    u.pictures.translate('tab1', 'ja');
+    expect(u.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'site' }));
+    expect(u.readers.calls).toEqual([]);
+  });
+
+  it('a stop by the person counts nothing, whatever the engine answers after it', async () => {
+    const t = setup();
+    t.pages.show('tab1', [1]);
+    for (let round = 0; round < 2; round += 1) {
+      const answering = held<EngineAnswer>();
+      t.engine.answerWith(() => answering.promise);
+      t.pictures.translate('tab1', 'ja');
+      await t.drain();
+      expect(t.engine.calls).toHaveLength(round + 1);
+      t.pictures.showOriginal('tab1');
+      answering.release({ ok: false, why: 'engine' });
+      await t.drain();
+      expect(t.state('tab1')).toEqual(NO_PICTURES);
+    }
+    expect(t.text.translation.sites.blocked(SITE)).toBe(false);
+  });
+
+  it('two stops counted through pictures refuse a text translation on that site', async () => {
+    const t = setup();
+    t.pages.show('tab1', [1]);
+    t.engine.answerWith(() => ({ ok: false, why: 'engine' }));
+    for (let round = 0; round < 2; round += 1) {
+      t.pictures.translate('tab1', 'ja');
+      await t.drain();
+    }
+    const facts: TabFacts = {
+      id: 'tab9',
+      url: 'https://manga.example/about',
+      private: false,
+      webContentsId: 9,
+    };
+    t.text.translation.pageReady(facts, { run: () => Promise.resolve(null) });
+    await t.drain();
+    t.text.translation.translate('tab9', 'de');
+    await t.drain();
+    expect(t.text.translation.stateOf('tab9')).toMatchObject({ phase: 'failed', problem: 'site' });
+    expect(t.text.calls).toEqual([]);
+    // On another site, the text is translated.
+    t.text.translation.pageReady(
+      { ...facts, id: 'tab8', url: 'https://other.example/' },
+      { run: () => Promise.resolve(null) },
+    );
+    await t.drain();
+    t.text.translation.translate('tab8', 'de');
+    await t.drain();
+    expect(t.text.calls).toEqual(['collect']);
   });
 });
 

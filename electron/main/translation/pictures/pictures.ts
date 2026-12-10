@@ -11,7 +11,8 @@
  * - **Lines add up** over the runs of one document. A run that fails takes away every box of the document, as
  *   Show original does: a failed tab offers no Show original, and keeps nothing on the page.
  * - **The reader stops twice for one site**, and that site's pictures are not read again until Oriel starts
- *   anew.
+ *   anew. Nor are they once the engine has stopped twice for the site: its stops are one count with page
+ *   translation's (`sites`), so a site the engine stops for twice is not translated again, text or pictures.
  *
  * Nothing a page or a picture says is trusted or logged. Pure: no Electron, no Node.
  */
@@ -125,8 +126,9 @@ export function createPictures(deps: PicturesDeps): Pictures {
     }
   };
 
-  /** Whether the reader has stopped twice for the tab's site in this run of Oriel. */
-  const siteBlocked = (tab: Tab): boolean => (failures.get(siteOf(tab.page.facts.url)) ?? 0) >= 2;
+  /** Whether the reader, or the engine, has stopped twice for the tab's site in this run of Oriel. */
+  const siteBlocked = (tab: Tab): boolean =>
+    (failures.get(siteOf(tab.page.facts.url)) ?? 0) >= 2 || deps.sites.blocked(tab.page.facts.url);
 
   // ---------------------------------------------------------------------------------------------------------
   // A run.
@@ -174,6 +176,12 @@ export function createPictures(deps: PicturesDeps): Pictures {
         const count = (failures.get(site) ?? 0) + 1;
         failures.set(site, count);
         if (count >= 2) {
+          problem = 'site';
+        }
+      } else if (ended.why === 'engine') {
+        // One count with page translation's: a text run's end adds to it in the same way.
+        deps.sites.stopped(page.facts.url);
+        if (deps.sites.blocked(page.facts.url)) {
           problem = 'site';
         }
       }
