@@ -237,6 +237,11 @@ export interface TabController {
   keyboardHolder(): 'ui' | 'page';
   /** The window UI's view has gained the keyboard: no page has it. */
   keyboardInUi(): void;
+  /**
+   * A command wants the window UI's keyboard while the window is behind others (AM-6): the bookkeeping names the
+   * window UI, and a page held back for the window's focus is dropped. Focuses nothing.
+   */
+  keyboardWantsUi(): void;
   /** The window has become the one the person is working in: the keyboard goes where it belongs by now. */
   settleKeyboard(): void;
   /** Brings a page that has the whole screen back into the window. `false` when none had it. */
@@ -1471,6 +1476,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
     },
     keyboardHolder: () => (keyboard.held() === null ? 'ui' : 'page'),
     keyboardInUi: () => keyboard.uiFocused(),
+    keyboardWantsUi: () => keyboard.wantUi(),
     settleKeyboard() {
       keyboard.settle();
       if (keyboardLeft) {

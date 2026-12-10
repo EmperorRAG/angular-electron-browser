@@ -1,15 +1,20 @@
 /**
  * One extension's hosts across their lives (plan A.2, A.4): its status, a host started at the first event and
  * started again after a death (1, 5 and 30 seconds within ten minutes, `restartDelay`), stopped after the
- * fourth, broken for the run after a breach. Pure.
+ * fourth, broken for the run after a breach. The extensions service (`extensions.ts`) keeps one for each
+ * extension, and holds no rule of this kind itself. Pure.
  *
  * - `off` until `turnOn`; then `idle`, and the first event makes a client (`starting`, `running` at its `ready`).
  * - A client that ends `idle` leaves the watch `idle`. One that is `gone` is a death: `waiting` while the delay
- *   runs (an event then is `busy`; the first after it starts another client), or `stopped` with the deaths of the
- *   window. One that broke the protocol leaves it `broken` for the run: nothing but the person's "Start again"
- *   (`restart`) brings it back, and turning the extension off and on again does not, nor cuts a delay short.
+ *   runs (an event then is `busy`), `idle` again once it has passed (a timer, so that the status says so; an
+ *   event that comes before the timer, at or after the delay's end, starts another client all the same), or
+ *   `stopped` with the deaths of the window. One that broke the protocol leaves it `broken` for the run: nothing
+ *   but the person's "Start again" (`restart`) brings it back, and turning the extension off and on again does
+ *   not, nor cuts a delay short.
  * - A grant that changes (`regrant`) ends the client without a death; the next event starts one with the new grant.
  * - A hold outlives its client: each new client is held while it lasts. A hold starts no client by itself.
+ * - `close` (quit) ends the client and the delay's timer: what was starting, running or waiting is `idle`, and
+ *   nothing changes after it.
  */
 import type { ExtensionBreach, ExtensionStatus } from '@oriel/contract';
 import { RESTART_WINDOW_MS, restartDelay } from '../ai/ai-policy';
@@ -21,6 +26,11 @@ export interface HostWatchDeps {
   readonly timers: Timers;
   /** Makes a client for a new host, which calls `ready` once and `ended` once. */
   client(hooks: { ready(): void; ended(end: HostEnd): void }): HostClient;
+  /**
+   * A client ended by itself (idle, gone, broken), after the status has changed. Never called for a client the
+   * watch let go of (`turnOff`, `regrant`, `close`): whoever asked for that end knows of it already.
+   */
+  ended?(end: HostEnd): void;
 }
 
 export interface HostWatch extends Store<ExtensionStatus> {
@@ -46,6 +56,11 @@ interface Hold {
   release: (() => void) | null;
 }
 
+/** The timer that ends a death's delay; compared by identity, so that an older one never ends a newer delay. */
+interface Wait {
+  readonly handle: unknown;
+}
+
 export function createHostWatch(deps: HostWatchDeps): HostWatch {
   const { timers } = deps;
   const status = createStore<ExtensionStatus>({ kind: 'off' });
@@ -55,11 +70,20 @@ export function createHostWatch(deps: HostWatchDeps): HostWatch {
   let deaths: number[] = [];
   /** While `waiting`: when the next event may start a client. */
   let waitUntil = 0;
+  /** The timer that turns `waiting` into `idle` at `waitUntil`; kept while the extension is off. */
+  let wait: Wait | null = null;
   /** Broken for the run, kept while the extension is off, until `restart`. */
   let broken: ExtensionBreach | null = null;
   /** Stopped after too many deaths, kept while the extension is off, until `restart`. */
   let stopped = false;
   const holds = new Set<Hold>();
+
+  function clearWait(): void {
+    if (wait !== null) {
+      timers.clearTimeout(wait.handle);
+    }
+    wait = null;
+  }
 
   /** Lets go of the client of now: it is ended, and what it says as it ends is no longer heard. */
   function letGo(): void {
@@ -81,12 +105,26 @@ export function createHostWatch(deps: HostWatchDeps): HostWatch {
     const now = timers.now();
     deaths = [...deaths.filter((at) => now - at < RESTART_WINDOW_MS), now];
     const delay = restartDelay(deaths, now);
+    clearWait();
     if (delay === null) {
       stopped = true;
       status.set({ kind: 'stopped', deaths: deaths.length });
       return;
     }
     waitUntil = now + delay;
+    const timer: Wait = {
+      handle: timers.setTimeout(() => {
+        if (wait !== timer) {
+          return;
+        }
+        wait = null;
+        // Off meanwhile: `turnOn` reads `waitUntil` for itself.
+        if (status.get().kind === 'waiting') {
+          status.set({ kind: 'idle' });
+        }
+      }, delay),
+    };
+    wait = timer;
     status.set({ kind: 'waiting' });
   }
 
@@ -101,22 +139,24 @@ export function createHostWatch(deps: HostWatchDeps): HostWatch {
     switch (end.kind) {
       case 'idle':
         status.set({ kind: 'idle' });
-        return;
+        break;
       case 'off':
         status.set({ kind: 'off' });
-        return;
+        break;
       case 'broken':
         broken = end.why;
         status.set({ kind: 'broken', why: end.why });
-        return;
+        break;
       case 'gone':
         died();
-        return;
+        break;
     }
+    deps.ended?.(end);
   }
 
   /** A new client, `starting`; null when it ended as it was made. */
   function start(): HostClient | null {
+    clearWait();
     const current: Life = { client: null };
     life = current;
     status.set({ kind: 'starting' });
@@ -201,7 +241,7 @@ export function createHostWatch(deps: HostWatchDeps): HostWatch {
       } else if (stopped) {
         status.set({ kind: 'stopped', deaths: deaths.length });
       } else if (timers.now() < waitUntil) {
-        // Off and on again does not cut a death's delay short.
+        // Off and on again does not cut a death's delay short; its timer still ends it.
         status.set({ kind: 'waiting' });
       } else {
         status.set({ kind: 'idle' });
@@ -226,6 +266,7 @@ export function createHostWatch(deps: HostWatchDeps): HostWatch {
       if (closed || (kind !== 'stopped' && kind !== 'broken')) {
         return;
       }
+      clearWait();
       deaths = [];
       waitUntil = 0;
       broken = null;
@@ -237,7 +278,12 @@ export function createHostWatch(deps: HostWatchDeps): HostWatch {
         return;
       }
       closed = true;
+      clearWait();
       letGo();
+      const kind = status.get().kind;
+      if (kind === 'starting' || kind === 'running' || kind === 'waiting') {
+        status.set({ kind: 'idle' });
+      }
     },
   };
 }

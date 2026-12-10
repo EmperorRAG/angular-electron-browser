@@ -325,7 +325,8 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   const uiDoor = createViewDoor({ view: ui, methods: UI_METHODS });
   /**
    * A command's wish for the UI's keyboard: at once in the window the person works in, else held back for the
-   * window's focus, and dropped when the keyboard goes elsewhere first (AM-6).
+   * window's focus, as one hold with the tab controller's keyboard: the later of a command's wish and a page's
+   * wins (AM-6).
    */
   const uiFocus = createUiFocusHold({
     windowFocused: () => !base.isDestroyed() && base.isFocused(),
@@ -334,6 +335,9 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
         ui.webContents.focus();
       }
     },
+    // The tab controller is made below; the hold reads it only once a command has come.
+    claim: () => tabs.keyboardWantsUi(),
+    uiHolds: () => tabs.keyboardHolder() === 'ui',
   });
 
   let modal = false;
@@ -640,8 +644,8 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     sendCommand(id, from) {
       if (!ui.webContents.isDestroyed()) {
         // No focus while the window is not focused (AM-6): on macOS it would bring Oriel and the window to the
-        // front over the person's other apps. The UI is focused when the window next is, unless the keyboard
-        // went elsewhere first.
+        // front over the person's other apps. The UI is focused when the window next is, unless a page was
+        // wished the keyboard, or took it, after this.
         uiFocus.want();
         emit('command', { id, from });
       }
@@ -781,7 +785,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   });
   base.on('focus', () => {
     // A command that wanted the UI's focus while the window was not focused (AM-6) has it now, after the
-    // keyboard's own settle, unless the keyboard went elsewhere since.
+    // keyboard's own settle, unless a page was wished the keyboard, or took it, since.
     uiFocus.settle();
   });
   // The UI has the keyboard already: nothing is owed to it.

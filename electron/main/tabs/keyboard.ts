@@ -36,8 +36,14 @@ export interface KeyboardDeps<Page> {
 export interface Keyboard<Page> {
   /** A page's view gained the keyboard: the person clicked in it, or the browser put the keyboard there. */
   pageFocused(page: Page): void;
-  /** The window UI's view gained the keyboard. */
+  /** The window UI's view gained the keyboard: the system says so, also when it took it from a view that went. */
   uiFocused(): void;
+  /**
+   * A command wants the window UI's keyboard while the window is behind others (the window's `sendCommand`, AM-6):
+   * Oriel's bookkeeping names the window UI from now, and a page held back for `settle` is dropped, so that the
+   * later of the two wishes wins. Focuses nothing: the window hands the UI the keyboard at its focus.
+   */
+  wantUi(): void;
   /**
    * `page` is the page on show now; `null` when the window UI draws what the tab shows, or there is no tab.
    * When the keyboard was in a page that is not the one on show any more, it is handed on.
@@ -97,6 +103,11 @@ export function createKeyboard<Page>(deps: KeyboardDeps<Page>): Keyboard<Page> {
           }
         });
       }
+    },
+    wantUi() {
+      holder = null;
+      justLeft = null;
+      owed = null;
     },
     shown(page) {
       onShow = page;

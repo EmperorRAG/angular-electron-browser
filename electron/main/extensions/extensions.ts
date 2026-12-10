@@ -13,7 +13,8 @@
  * - **A host** starts at the first event for an extension that is on, with what the extension holds then. A
  *   change of the window switch ends it, so that the next event starts one with the new grant. A host that dies
  *   is started again after 1, 5 and 30 seconds within ten minutes (`restartDelay`), then the extension stops
- *   until the person presses Start again; a host that breaks the protocol leaves it broken for the run.
+ *   until the person presses Start again; a host that breaks the protocol leaves it broken for the run. Those
+ *   rules are P3's `createHostWatch` (`host-watch.ts`), one for each extension: this service keeps none of its own.
  *
  * Pure: the built-ins, the record, the host's view and client, the clock and the timers come in as `deps`. It
  * never imports `electron`.
@@ -28,12 +29,12 @@ import {
   EXTENSION_SWITCHES,
 } from '@oriel/contract';
 import { HOST_LIMITS } from '../../extension-host/ext-protocol';
-import { restartDelay, RESTART_WINDOW_MS } from '../ai/ai-policy';
 import type { Timers } from '../ipc/throttle';
 import { createStore } from '../store';
 import { createApiCalls } from './api-calls';
 import type { BuiltIn } from './built-ins';
 import { type ExtensionsDocument, type InstalledRecord, MAX_SITES } from './extensions-document';
+import { createHostWatch, type HostWatch } from './host-watch';
 import type { ExtensionManifest } from './manifest';
 import { enableQuestion, switchQuestion } from './questions';
 import type {
@@ -43,7 +44,6 @@ import type {
   ExtensionsService,
   HostClient,
   HostClientDeps,
-  HostEnd,
   HostLink,
   HostStart,
   JsonValue,
@@ -67,7 +67,12 @@ export interface ExtensionsDeps {
   handlers(): ApiHandlers;
   /** An extension's host has ended or the extension went off: `app/services.ts` ends its control (`Automation.ended`), then its programs at the endpoint (`Endpoint.ended`). */
   ended(id: string): void;
+  /** The hosts' watches read their clock here too (`timers.now`). */
   readonly timers: Timers;
+  /**
+   * Read nowhere: the watches take their clock from `timers`. Kept only until `app/services.ts` stops passing it;
+   * drop it there, here and in the spec's set-up in one change.
+   */
   readonly now: () => number;
 }
 
@@ -95,17 +100,6 @@ const MAX_ORIGIN = 2_048;
 
 const EMPTY_VIEW: ActionView = { lines: [], buttons: [], badge: null };
 const OFF: ExtensionStatus = { kind: 'off' };
-const IDLE: ExtensionStatus = { kind: 'idle' };
-
-/** One host while it lives. `client` is `null` only while `deps.client` is making it. */
-interface Host {
-  client: HostClient | null;
-}
-
-/** A hold on an extension's hosts: the release of the hold it took on the host there is now. */
-interface Hold {
-  release: (() => void) | null;
-}
 
 /** One built-in, and all the service knows of it. */
 interface Entry {
@@ -116,14 +110,8 @@ interface Entry {
   readonly switches: Set<ExtensionSwitch>;
   /** The person's answers for this extension alone, in the order they were kept. */
   readonly sites: Map<string, 'allow' | 'block'>;
-  status: ExtensionStatus;
-  host: Host | null;
-  readonly holds: Set<Hold>;
-  /** When its hosts died, within the last ten minutes. */
-  deaths: readonly number[];
-  /** While `waiting`: when the delay has passed, and its timer. */
-  waitUntil: number | null;
-  waitTimer: { readonly handle: unknown } | null;
+  /** Its hosts across their lives: the status, the deaths and their delays, the holds (`host-watch.ts`). */
+  readonly watch: HostWatch;
   /** The last view its host set, or `null` before any. */
   view: ActionView | null;
   /** A question of turning it on, or of a switch, is open. */
@@ -192,25 +180,48 @@ export function hostStartOf(
 }
 
 export function createExtensions(deps: ExtensionsDeps): ExtensionsService & ExtensionsInside {
-  const entries: readonly Entry[] = deps.builtIns.map(({ manifest }) => ({
-    id: manifest.id,
-    manifest,
-    enabled: false,
-    granted: new Set(),
-    switches: new Set(),
-    sites: new Map(),
-    status: OFF,
-    host: null,
-    holds: new Set(),
-    deaths: [],
-    waitUntil: null,
-    waitTimer: null,
-    view: null,
-    asking: false,
-  }));
-  const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const calls = createApiCalls({ handlers: () => deps.handlers() });
   let closed = false;
+
+  /** A client for a new host of the extension, with what it holds now: the watch's `client`. */
+  function clientFor(
+    entry: Entry,
+    hooks: { ready(): void; ended: HostClientDeps['ended'] },
+  ): HostClient {
+    const { manifest, id } = entry;
+    const granted = manifest.permissions.filter((permission) => holdsNow(entry, permission));
+    return deps.client({
+      start: hostStartOf(manifest, granted),
+      open: () => deps.open(id),
+      call: (call, signal) => calls({ id }, call, signal),
+      granted: new Set(granted),
+      timers: deps.timers,
+      limits: HOST_LIMITS,
+      ready: hooks.ready,
+      ended: hooks.ended,
+    });
+  }
+
+  const entries: readonly Entry[] = deps.builtIns.map(({ manifest }) => {
+    const entry: Entry = {
+      id: manifest.id,
+      manifest,
+      enabled: false,
+      granted: new Set(),
+      switches: new Set(),
+      sites: new Map(),
+      watch: createHostWatch({
+        timers: deps.timers,
+        client: (hooks) => clientFor(entry, hooks),
+        // A host that ended by itself (idle, gone, broken): its control and its programs end with it.
+        ended: () => deps.ended(entry.id),
+      }),
+      view: null,
+      asking: false,
+    };
+    return entry;
+  });
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
 
   /** A record read from disk, cut to the manifest: nothing it holds is trusted beyond that. */
   const take = (entry: Entry, record: InstalledRecord): void => {
@@ -236,7 +247,9 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
         entry.sites.set(origin, setting);
       }
     }
-    entry.status = entry.enabled ? IDLE : OFF;
+    if (entry.enabled) {
+      entry.watch.turnOn();
+    }
   };
 
   // A seeded run reads nothing and writes nothing, whatever record it is handed.
@@ -259,7 +272,7 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
     const entry = byId.get(SEEDED_EXTENSION);
     if (entry !== undefined) {
       entry.enabled = true;
-      entry.status = IDLE;
+      entry.watch.turnOn();
       for (const permission of SEEDED_GRANTS) {
         if (entry.manifest.permissions.includes(permission)) {
           entry.granted.add(permission);
@@ -289,7 +302,7 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
         on: entry.switches.has(name),
       })),
       sites: entry.sites.size,
-      status: entry.enabled ? entry.status : OFF,
+      status: entry.enabled ? entry.watch.get() : OFF,
       action:
         manifest.action === null
           ? null
@@ -312,6 +325,15 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
       items.set(next);
     }
   };
+  for (const entry of entries) {
+    entry.watch.subscribe((status) => {
+      // A breach clears the view, and a view of the broken host's never comes back (`setView`).
+      if (status.kind === 'broken') {
+        entry.view = null;
+      }
+      publish();
+    });
+  }
 
   /** The whole document: every built-in that is on or has a site kept. Nothing in a seeded run. */
   const save = (): void => {
@@ -338,134 +360,23 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
     entry.granted.has(permission) &&
     (permission !== 'interface' || entry.switches.has('interface'));
 
-  const clearWait = (entry: Entry): void => {
-    if (entry.waitTimer !== null) {
-      deps.timers.clearTimeout(entry.waitTimer.handle);
-    }
-    entry.waitTimer = null;
-    entry.waitUntil = null;
-  };
-
-  /** Ends the host there is, from main's side: what its client says of its end after this is not heard. */
-  const endHost = (entry: Entry): boolean => {
-    const host = entry.host;
-    if (host === null) {
-      return false;
-    }
-    entry.host = null;
-    for (const hold of entry.holds) {
-      hold.release = null;
-    }
-    host.client?.end();
-    return true;
-  };
-
-  /** A host's process ended: started again after a delay, or the extension stops. */
-  const died = (entry: Entry): void => {
-    const now = deps.now();
-    entry.deaths = [...entry.deaths.filter((at) => now - at < RESTART_WINDOW_MS), now];
-    const delay = restartDelay(entry.deaths, now);
-    if (delay === null) {
-      entry.status = { kind: 'stopped', deaths: entry.deaths.length };
-      return;
-    }
-    entry.status = { kind: 'waiting' };
-    entry.waitUntil = now + delay;
-    const timer = {
-      handle: deps.timers.setTimeout(() => {
-        if (entry.waitTimer === timer) {
-          entry.waitTimer = null;
-          entry.waitUntil = null;
-          entry.status = IDLE;
-          publish();
-        }
-      }, delay),
-    };
-    entry.waitTimer = timer;
-  };
-
-  /** The client of a host said it ended: once for each client. */
-  const hostEnded = (entry: Entry, host: Host, end: HostEnd): void => {
-    if (entry.host !== host) {
-      // Ended from main's side, which has said so already.
-      return;
-    }
-    entry.host = null;
-    for (const hold of entry.holds) {
-      hold.release = null;
-    }
-    switch (end.kind) {
-      case 'idle':
-      case 'off':
-        entry.status = entry.enabled ? IDLE : OFF;
-        break;
-      case 'gone':
-        died(entry);
-        break;
-      case 'broken':
-        entry.status = { kind: 'broken', why: end.why };
-        entry.view = null;
-        break;
-    }
-    deps.ended(entry.id);
-    publish();
-  };
-
-  /** A host for the extension, with what it holds now. */
-  const startHost = (entry: Entry): HostClient | null => {
-    const { manifest, id } = entry;
-    const granted = manifest.permissions.filter((permission) => holdsNow(entry, permission));
-    const host: Host = { client: null };
-    entry.host = host;
-    entry.status = { kind: 'starting' };
-    const client = deps.client({
-      start: hostStartOf(manifest, granted),
-      open: () => deps.open(id),
-      call: (call, signal) => calls({ id }, call, signal),
-      granted: new Set(granted),
-      timers: deps.timers,
-      limits: HOST_LIMITS,
-      ready() {
-        if (entry.host === host) {
-          entry.status = { kind: 'running' };
-          publish();
-        }
-      },
-      ended: (end) => hostEnded(entry, host, end),
-    });
-    if (entry.host !== host) {
-      // It ended while it was being made.
-      return null;
-    }
-    host.client = client;
-    for (const hold of entry.holds) {
-      hold.release = client.hold();
-    }
-    return client;
-  };
-
   /** A grant changed: the host ends, and the next event starts one with the new grant. Not a death. */
   const regrant = (entry: Entry): void => {
-    if (endHost(entry) && (entry.status.kind === 'starting' || entry.status.kind === 'running')) {
-      entry.status = IDLE;
-    }
+    entry.watch.regrant();
     deps.ended(entry.id);
   };
 
   /**
-   * Off: shown `off`, and no host runs. What its hosts came to is kept for when it is turned on again, as P3's
-   * `host-watch.ts` keeps it: broken or stopped until the person presses Start again, waiting until its delay
-   * has passed, with its deaths. Turning it off and on is never a way round Start again or a delay.
+   * Off: shown `off`, and no host runs. What its hosts came to is kept for when it is turned on again, as the
+   * watch keeps it: broken or stopped until the person presses Start again, waiting until its delay has passed,
+   * with its deaths. Turning it off and on is never a way round Start again or a delay.
    */
   const turnOff = (entry: Entry): void => {
     entry.enabled = false;
     entry.granted.clear();
     entry.switches.clear();
     entry.view = null;
-    endHost(entry);
-    if (entry.status.kind === 'starting' || entry.status.kind === 'running') {
-      entry.status = IDLE;
-    }
+    entry.watch.turnOff();
     deps.ended(entry.id);
   };
 
@@ -496,23 +407,13 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
     if (closed || entry === undefined || !entry.enabled) {
       return 'off';
     }
-    const { kind } = entry.status;
-    if (kind === 'stopped' || kind === 'broken') {
-      return 'off';
-    }
-    if (kind === 'waiting') {
-      if (entry.waitUntil !== null && deps.now() < entry.waitUntil) {
-        return 'busy';
-      }
-      clearWait(entry);
-      entry.status = IDLE;
-    }
-    let client = entry.host?.client ?? null;
-    if (entry.host === null) {
-      client = startHost(entry);
-      publish();
-    }
-    return client === null ? 'busy' : client.event(name, data);
+    return entry.watch.deliver(name, data);
+  };
+
+  /** Whether a host of the extension lives now: from its start until it ends or is let go of. */
+  const live = (entry: Entry): boolean => {
+    const { kind } = entry.watch.get();
+    return kind === 'starting' || kind === 'running';
   };
 
   return {
@@ -557,9 +458,7 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
       entry.switches.clear();
       entry.view = null;
       // Idle, or what its hosts came to before it went off (`turnOff`).
-      if (entry.status.kind === 'off') {
-        entry.status = IDLE;
-      }
+      entry.watch.turnOn();
       save();
       publish();
       return 'done';
@@ -621,15 +520,9 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
 
     restart(id) {
       const entry = byId.get(id);
-      if (
-        entry !== undefined &&
-        entry.enabled &&
-        (entry.status.kind === 'stopped' || entry.status.kind === 'broken')
-      ) {
-        entry.deaths = [];
-        clearWait(entry);
-        entry.status = IDLE;
-        publish();
+      // From stopped or broken alone: the watch does nothing else.
+      if (entry !== undefined && entry.enabled) {
+        entry.watch.restart();
       }
     },
 
@@ -648,18 +541,7 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
 
     hold(id) {
       const entry = byId.get(id);
-      if (entry === undefined) {
-        return () => undefined;
-      }
-      const hold: Hold = { release: entry.host?.client?.hold() ?? null };
-      entry.holds.add(hold);
-      return () => {
-        if (entry.holds.delete(hold)) {
-          const release = hold.release;
-          hold.release = null;
-          release?.();
-        }
-      };
+      return entry === undefined ? () => undefined : entry.watch.hold();
     },
 
     name: (id) => byId.get(id)?.manifest.name ?? id,
@@ -705,12 +587,7 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
       const entry = byId.get(id);
       // From a live host alone: the action API's throttle can hand on a view after its host ended, and a broken
       // or stopped extension's view, once cleared, never comes back.
-      if (
-        entry !== undefined &&
-        entry.enabled &&
-        entry.host !== null &&
-        entry.manifest.action !== null
-      ) {
+      if (entry !== undefined && entry.enabled && live(entry) && entry.manifest.action !== null) {
         entry.view = view;
         publish();
       }
@@ -721,14 +598,10 @@ export function createExtensions(deps: ExtensionsDeps): ExtensionsService & Exte
     close() {
       closed = true;
       for (const entry of entries) {
-        clearWait(entry);
-        if (entry.status.kind === 'waiting') {
-          entry.status = IDLE;
-        }
-        if (endHost(entry)) {
-          if (entry.status.kind === 'starting' || entry.status.kind === 'running') {
-            entry.status = IDLE;
-          }
+        const had = live(entry);
+        // Its host ends, and a waiting delay with its timer: starting, running and waiting are idle.
+        entry.watch.close();
+        if (had) {
           deps.ended(entry.id);
         }
       }

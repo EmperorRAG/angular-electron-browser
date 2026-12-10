@@ -307,6 +307,52 @@ describe('keyboard', () => {
       expect(keyboard.held()).toBe('a');
     });
 
+    it('drops the held-back page for a later wish of the window UI’s, said while the window is behind', () => {
+      const { keyboard, sent, window } = setUp(false);
+      keyboard.shown('a');
+      keyboard.pageFocused('a');
+      keyboard.focus('a');
+      // A command wants the UI's keyboard (the window's `sendCommand`, through `keyboardWantsUi`).
+      keyboard.wantUi();
+      expect(keyboard.held()).toBeNull();
+      window.focused = true;
+      keyboard.settle();
+      expect(sent).toEqual([]);
+      expect(keyboard.held()).toBeNull();
+      // A page wished after that wins again.
+      window.focused = false;
+      keyboard.focus('a');
+      window.focused = true;
+      keyboard.settle();
+      expect(sent).toEqual(['a']);
+    });
+
+    it('keeps the held-back page when the system gives the window UI the keyboard while the window is behind', () => {
+      const { keyboard, sent, window } = setUp(false);
+      keyboard.shown('a');
+      keyboard.focus('a');
+      // Another tab's view is destroyed (Windows, Linux): the system hands the window UI the keyboard. That is no
+      // wish of anyone's, and the page's wish stands.
+      keyboard.uiFocused();
+      window.focused = true;
+      keyboard.settle();
+      expect(sent).toEqual(['a']);
+      expect(keyboard.held()).toBe('a');
+    });
+
+    it('takes a command’s wish for the window UI as no hand-over from the page that had the keyboard', () => {
+      const { keyboard, sent, window } = setUp(false);
+      keyboard.shown('a');
+      keyboard.pageFocused('a');
+      keyboard.wantUi();
+      // Another tab comes on show within the same moment: the page that had the keyboard is not given it back.
+      keyboard.shown('b');
+      expect(keyboard.held()).toBeNull();
+      window.focused = true;
+      keyboard.settle();
+      expect(sent).toEqual([]);
+    });
+
     it('gives a held-back page nothing once another is on show, and hands on to that one', () => {
       const { keyboard, sent, window } = setUp(false);
       keyboard.shown('a');

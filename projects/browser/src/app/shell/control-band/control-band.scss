@@ -21,11 +21,14 @@
 }
 
 // One live region for every sentence, laid on the band's own rows, so that each sentence sits beside its
-// button.
+// button. A subgrid is stretched over its rows, so its sentences are centred in them here, on the same line
+// through the middle as their buttons: a sentence of one line beside a button that is taller, and a button
+// beside a sentence that wraps onto more lines (a small window, text at 200 %).
 .control-band__said {
   display: grid;
   grid-column: 1;
   grid-template-rows: subgrid;
+  align-items: center;
   font: var(--mat-sys-body-medium);
 }
 

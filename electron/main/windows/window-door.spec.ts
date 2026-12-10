@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AreaAccount, UiMethod, ViewDoor } from '../automation/doors';
 import { createReservedMatcher } from '../commands/shortcuts';
 import type { Question } from '../extensions/types';
+import { createKeyboard } from '../tabs/keyboard';
 import type { Size } from './layout';
 import {
   answerOf,
@@ -331,10 +332,17 @@ describe('the UI’s held-back focus (AM-6)', () => {
   function setUp(focusedAtFirst: boolean) {
     let focused = focusedAtFirst;
     const focusUi = vi.fn();
-    const hold = createUiFocusHold({ windowFocused: () => focused, focusUi });
+    const claim = vi.fn();
+    const hold = createUiFocusHold({
+      windowFocused: () => focused,
+      focusUi,
+      claim,
+      uiHolds: () => true,
+    });
     return {
       hold,
       focusUi,
+      claim,
       focus: () => {
         focused = true;
         hold.settle();
@@ -346,17 +354,20 @@ describe('the UI’s held-back focus (AM-6)', () => {
   }
 
   it('focuses the UI at once in the window the person works in, and holds nothing', () => {
-    const { hold, focusUi } = setUp(true);
+    const { hold, focusUi, claim } = setUp(true);
     hold.want();
     expect(focusUi).toHaveBeenCalledOnce();
     expect(hold.held()).toBe(false);
+    expect(claim).not.toHaveBeenCalled();
   });
 
   it('focuses nothing while the window is behind, and the UI at the window’s focus, once', () => {
-    const { hold, focusUi, focus, blur } = setUp(false);
+    const { hold, focusUi, claim, focus, blur } = setUp(false);
     hold.want();
     expect(focusUi).not.toHaveBeenCalled();
     expect(hold.held()).toBe(true);
+    // The keyboard's bookkeeping is told that the UI is the last wish.
+    expect(claim).toHaveBeenCalledOnce();
     focus();
     expect(focusUi).toHaveBeenCalledOnce();
     blur();
@@ -391,6 +402,114 @@ describe('the UI’s held-back focus (AM-6)', () => {
     hold.settle();
     expect(focusUi).not.toHaveBeenCalled();
     expect(hold.held()).toBe(true);
+  });
+});
+
+describe('a command’s wish and a page’s, one hold with the keyboard (AM-6)', () => {
+  /** A window whose page `a` had the keyboard before it went behind others; wired as `window.ts` wires them. */
+  function setUp() {
+    const window = { focused: true };
+    /** Every view focused, in order: a page's name, or `ui`. */
+    const focused: string[] = [];
+    const keyboard = createKeyboard<string>({
+      windowFocused: () => window.focused,
+      focusPage: (page) => focused.push(page),
+      // The tab controller hands the keyboard to the UI later, through `onKeyboardLeft`.
+      focusUi: () => focused.push('ui (left)'),
+      afterThisMoment: () => undefined,
+    });
+    const hold = createUiFocusHold({
+      windowFocused: () => window.focused,
+      focusUi: () => focused.push('ui'),
+      claim: () => keyboard.wantUi(),
+      uiHolds: () => keyboard.held() === null,
+    });
+    keyboard.shown('a');
+    keyboard.pageFocused('a');
+    window.focused = false;
+    return {
+      keyboard,
+      hold,
+      focused,
+      /** The window comes forward: as its `focus` does, the keyboard's own settle, then the hold's. */
+      focus: () => {
+        window.focused = true;
+        keyboard.settle();
+        hold.settle();
+      },
+    };
+  }
+
+  it('a command, then a page: nothing is focused while the window is behind, then the page', () => {
+    const { keyboard, hold, focused, focus } = setUp();
+    hold.want();
+    keyboard.focus('a');
+    expect(focused).toEqual([]);
+    focus();
+    expect(focused).toEqual(['a']);
+    expect(keyboard.held()).toBe('a');
+    expect(hold.held()).toBe(false);
+  });
+
+  it('a page, then a command: nothing is focused while the window is behind, then the UI', () => {
+    const { keyboard, hold, focused, focus } = setUp();
+    keyboard.focus('a');
+    hold.want();
+    expect(focused).toEqual([]);
+    focus();
+    expect(focused).toEqual(['ui']);
+    expect(keyboard.held()).toBeNull();
+    expect(hold.held()).toBe(false);
+  });
+
+  it('a command, a page, then a command again: the UI', () => {
+    const { keyboard, hold, focused, focus } = setUp();
+    hold.want();
+    keyboard.focus('a');
+    hold.want();
+    expect(focused).toEqual([]);
+    focus();
+    expect(focused).toEqual(['ui']);
+  });
+
+  it('a page, a command, then another page on show: that page', () => {
+    const { keyboard, hold, focused, focus } = setUp();
+    keyboard.focus('a');
+    hold.want();
+    keyboard.shown('b');
+    keyboard.focus('b');
+    expect(focused).toEqual([]);
+    focus();
+    expect(focused).toEqual(['b']);
+  });
+
+  it('a page, then the system hands the UI the keyboard (a view destroyed): the page, and no command was wished', () => {
+    const { keyboard, hold, focused, focus } = setUp();
+    keyboard.focus('a');
+    // The window's `ui.webContents.on('focus')`, through `keyboardInUi`: the system's report, no wish.
+    keyboard.uiFocused();
+    expect(focused).toEqual([]);
+    focus();
+    expect(focused).toEqual(['a']);
+    expect(hold.held()).toBe(false);
+  });
+
+  it('hands nothing on twice: a second focus of the window focuses nothing more', () => {
+    const { keyboard, hold, focused, focus } = setUp();
+    keyboard.focus('a');
+    hold.want();
+    focus();
+    focus();
+    expect(focused).toEqual(['ui']);
+  });
+
+  it('in the window the person works in, each wish is carried out at once, in order', () => {
+    const { keyboard, hold, focused, focus } = setUp();
+    focus();
+    hold.want();
+    keyboard.focus('a');
+    hold.want();
+    expect(focused).toEqual(['ui', 'a', 'ui']);
   });
 });
 
