@@ -82,7 +82,10 @@ export interface PageScript {
   restore(token: unknown): true | null;
   pictures(token: unknown): PictureList | null;
   pixels(token: unknown, id: unknown): Pixels | null;
-  /** `true`: shown. `false`: the picture has gone, or the document holds as many overlays as it may. */
+  /**
+   * `true`: shown, or hidden until the picture is. `false`: the picture has gone, is not drawn where a host may
+   * go, or the document holds as many overlays as it may.
+   */
   overlay(token: unknown, shown: unknown): boolean | null;
   clear(token: unknown): true | null;
 }
