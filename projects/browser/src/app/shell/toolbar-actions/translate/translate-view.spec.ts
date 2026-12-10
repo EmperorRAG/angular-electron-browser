@@ -12,6 +12,7 @@ import {
   type TabTranslation,
 } from '@oriel/contract';
 import {
+  joinNews,
   picturesNews,
   picturesRead,
   type PicturesSeen,
@@ -743,6 +744,7 @@ describe('picturesNews', () => {
     problem: null,
     part: null,
     reason: null,
+    waiting: false,
     ...patch,
   });
 
@@ -819,6 +821,7 @@ describe('what a screen reader is told of a failed download', () => {
       problem: 'files',
       part: 'language',
       reason: 'refused',
+      waiting: false,
     });
     const guessed: Given = { ...given, pictures: { ...given.pictures, part: null } };
     expect(picturesSeen(tab(guessed), languagesOf(guessed))).toMatchObject({
@@ -846,6 +849,7 @@ describe('what a screen reader is told of a failed download', () => {
       from: 'ja',
       problem: 'files',
       reason: 'refused',
+      waiting: false,
     });
     const before: TranslationSeen = { ...now, phase: 'fetching', problem: null, reason: null };
     expect(translationNews(before, now)).toBe(
@@ -857,5 +861,93 @@ describe('what a screen reader is told of a failed download', () => {
     expect(translationNews(before, { ...now, problem: 'engine', reason: null })).toBe(
       'Translation stopped',
     );
+  });
+
+  it("waits for the files' word when the tab's failure comes before the languages slice says why", () => {
+    // Main publishes the tab and the languages as two messages: here the tab has failed while Japanese's files
+    // still say they arrive.
+    const early: Given = {
+      translation: { phase: 'failed', from: 'ja', problem: 'files' },
+      japanese: { files: { kind: 'downloading', receivedBytes: 1000 } },
+    };
+    const late: Given = { ...early, japanese: { files: { kind: 'failed', reason: 'network' } } };
+    const fetching: TranslationSeen = {
+      ...translationSeen(tab(late), languagesOf(late)),
+      phase: 'fetching',
+      problem: null,
+      reason: null,
+    };
+    const waiting = translationSeen(tab(early), languagesOf(early));
+    expect(waiting).toMatchObject({ reason: null, waiting: true });
+    expect(translationNews(fetching, waiting)).toBeNull();
+    const said = translationSeen(tab(late), languagesOf(late));
+    expect(translationNews(waiting, said)).toBe(
+      'Japanese could not be downloaded. The connection was lost',
+    );
+    // Said once: the next look of the same failure is no news.
+    expect(translationNews(said, said)).toBeNull();
+    // Files that stop arriving without a reason end the wait too, and the failure is said without one.
+    const gone: Given = { ...early, japanese: { files: { kind: 'absent' } } };
+    expect(translationNews(waiting, translationSeen(tab(gone), languagesOf(gone)))).toBe(
+      'Japanese could not be downloaded',
+    );
+    // Another page ends the wait without a word.
+    expect(translationNews(waiting, { ...said, url: 'https://example.org/next' })).toBeNull();
+  });
+
+  it('waits in the same way for the files of the part a pictures run stopped at', () => {
+    const early: Given = {
+      japanese: { files: { kind: 'ready' } },
+      reader: { files: { kind: 'downloading', receivedBytes: 1000 } },
+      pictures: { phase: 'failed', from: 'ja', problem: 'files', part: 'reader' },
+    };
+    const late: Given = { ...early, reader: { files: { kind: 'failed', reason: 'gone' } } };
+    const fetching: PicturesSeen = {
+      ...picturesSeen(tab(late), languagesOf(late)),
+      phase: 'fetching',
+      problem: null,
+      part: null,
+      reason: null,
+    };
+    const waiting = picturesSeen(tab(early), languagesOf(early));
+    expect(waiting).toMatchObject({ part: 'reader', reason: null, waiting: true });
+    expect(picturesNews(fetching, waiting)).toBeNull();
+    const said = picturesSeen(tab(late), languagesOf(late));
+    expect(picturesNews(waiting, said)).toBe(
+      'The picture reader for Japanese could not be downloaded. The server no longer offers the files',
+    );
+    expect(picturesNews(said, said)).toBeNull();
+  });
+});
+
+describe('joinNews', () => {
+  it('joins the news of the text and of the pictures as sentences', () => {
+    expect(joinNews(['Translated from Japanese', 'Pictures translated from Japanese'])).toBe(
+      'Translated from Japanese. Pictures translated from Japanese',
+    );
+    expect(joinNews([null, 'No pictures were read'])).toBe('No pictures were read');
+    expect(joinNews([null, null])).toBeNull();
+  });
+
+  it("says once what both say: the text and the pictures waited for the same language's files", () => {
+    const failed: Given = {
+      translation: { phase: 'failed', from: 'ja', problem: 'files' },
+      japanese: { files: { kind: 'failed', reason: 'refused' } },
+      reader: { files: { kind: 'absent' } },
+      pictures: { phase: 'failed', from: 'ja', problem: 'files', part: 'language' },
+    };
+    const { translation, pictures } = facts(failed);
+    const tabOf = { id: TAB, url: 'https://example.org/', translation, pictures } as TabState;
+    const languages = facts(failed).languages;
+    const text = translationSeen(tabOf, languages);
+    const inPictures = picturesSeen(tabOf, languages);
+    const words = joinNews([
+      translationNews({ ...text, phase: 'fetching', problem: null, reason: null }, text),
+      picturesNews(
+        { ...inPictures, phase: 'fetching', problem: null, part: null, reason: null },
+        inPictures,
+      ),
+    ]);
+    expect(words).toBe('Japanese could not be downloaded. The server would not give the files');
   });
 });

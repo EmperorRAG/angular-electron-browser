@@ -621,7 +621,15 @@ export interface TranslationSeen {
   readonly problem: TranslationProblem | null;
   /** With `failed` and `files`: why the language's files failed, where they did. */
   readonly reason: LanguageFailure | null;
+  /**
+   * With `failed` and `files`: the language's files still say they arrive. Main publishes the tab and the
+   * `languages` slice as messages apart, so the tab's failure may come first; the news waits for the files' word.
+   */
+  readonly waiting: boolean;
 }
+
+/** Whether a part's files still say they arrive, after a run stopped for them: their reason has not come yet. */
+const stillArriving = (files: LanguageFiles | undefined): boolean => files?.kind === 'downloading';
 
 /** What a screen reader is told of the active tab's translation, from the tab and the `languages` slice. */
 export function translationSeen(tab: TabState, languages: LanguagesState): TranslationSeen {
@@ -631,7 +639,40 @@ export function translationSeen(tab: TabState, languages: LanguagesState): Trans
     phase === 'failed' && problem === 'files'
       ? languages.pairs.find((pair) => pair.from === from)?.files
       : undefined;
-  return { tabId: id, url, phase, from, problem, reason: failureOf(files) };
+  return {
+    tabId: id,
+    url,
+    phase,
+    from,
+    problem,
+    reason: failureOf(files),
+    waiting: stillArriving(files),
+  };
+}
+
+/**
+ * Whether `now` is news after `before`: the same tab on the same page, in another phase, or in the same failure
+ * whose files have now said why (the failure was held back while they still said they arrived). A look whose
+ * files still say they arrive is not news yet.
+ */
+function changed(
+  before: {
+    readonly tabId: string;
+    readonly url: string;
+    readonly phase: string;
+    readonly waiting: boolean;
+  },
+  now: {
+    readonly tabId: string;
+    readonly url: string;
+    readonly phase: string;
+    readonly waiting: boolean;
+  },
+): boolean {
+  if (before.tabId !== now.tabId || before.url !== now.url || now.waiting) {
+    return false;
+  }
+  return before.phase !== now.phase || before.waiting;
 }
 
 /** A piece of news, without its last full stop: pieces are joined as sentences ("A. B"). */
@@ -643,18 +684,13 @@ const SHOWING_ORIGINAL: readonly TranslationPhase[] = ['offered', 'none'];
 /**
  * The words said once to a screen reader when the active tab's translation changes phase, or `null`. Nothing
  * is said for progress, for another tab, or for a tab that went to another page: only a change of phase on the
- * same page is news.
+ * same page is news. A failed download is said once its files have said why (`TranslationSeen.waiting`).
  */
 export function translationNews(
   before: TranslationSeen | undefined,
   now: TranslationSeen,
 ): string | null {
-  if (
-    !before ||
-    before.tabId !== now.tabId ||
-    before.url !== now.url ||
-    before.phase === now.phase
-  ) {
+  if (!before || !changed(before, now)) {
     return null;
   }
   if (now.phase === 'translated') {
@@ -686,6 +722,8 @@ export interface PicturesSeen {
   readonly part: PicturesPart | null;
   /** With `part`: why its files failed, where they did. */
   readonly reason: LanguageFailure | null;
+  /** With `part`: its files still say they arrive, so the news waits for their word (`TranslationSeen.waiting`). */
+  readonly waiting: boolean;
 }
 
 /** What a screen reader is told of the active tab's pictures, from the tab and the `languages` slice. */
@@ -693,6 +731,7 @@ export function picturesSeen(tab: TabState, languages: LanguagesState): Pictures
   const { id, url, pictures } = tab;
   const part = failedPart(pictures, languages);
   const offer = offersOf(languages).find((each) => each.reader.from === pictures.from);
+  const files = part !== null && offer ? filesOf(offer, part) : undefined;
   return {
     tabId: id,
     url,
@@ -701,23 +740,19 @@ export function picturesSeen(tab: TabState, languages: LanguagesState): Pictures
     read: picturesRead(pictures),
     problem: pictures.problem,
     part,
-    reason: part !== null && offer ? failureOf(filesOf(offer, part)) : null,
+    reason: failureOf(files),
+    waiting: stillArriving(files),
   };
 }
 
 /**
  * The words said once to a screen reader when the active tab's pictures change phase, or `null`: that their
  * text was translated, that none was read, that a part of their files could not be downloaded and why, or that
- * reading them stopped. As for the page's text, nothing is
- * said for progress, for another tab, or for a tab that went to another page.
+ * reading them stopped. As for the page's text, nothing is said for progress, for another tab, or for a tab
+ * that went to another page, and a failed download waits for its files' word.
  */
 export function picturesNews(before: PicturesSeen | undefined, now: PicturesSeen): string | null {
-  if (
-    !before ||
-    before.tabId !== now.tabId ||
-    before.url !== now.url ||
-    before.phase === now.phase
-  ) {
+  if (!before || !changed(before, now)) {
     return null;
   }
   if (now.phase === 'done') {
@@ -733,4 +768,15 @@ export function picturesNews(before: PicturesSeen | undefined, now: PicturesSeen
   return now.problem === 'files' && now.part !== null && now.from
     ? headline(notDownloaded(partName(now.part, now.from, true), now.reason))
     : 'Reading pictures stopped';
+}
+
+/**
+ * The news of the page's text and of its pictures as one message, or `null`. Words said by both are said once:
+ * the text and the pictures may wait for the same language's files, whose failure each says alike.
+ */
+export function joinNews(said: readonly (string | null)[]): string | null {
+  const words = said.filter(
+    (each, at): each is string => each !== null && said.indexOf(each) === at,
+  );
+  return words.length > 0 ? words.join('. ') : null;
 }
