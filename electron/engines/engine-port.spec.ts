@@ -3,6 +3,7 @@
  * page takes it from there. Both files run here against a stand-in window and a stand-in `ipcRenderer`.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HOST_PORT_CHANNEL } from '../extension-host/ext-protocol';
 import { ENGINE_PORT_CHANNEL } from './engine-protocol';
 
 const ipc = vi.hoisted(() => ({
@@ -10,6 +11,25 @@ const ipc = vi.hoisted(() => ({
   once: vi.fn(),
 }));
 vi.mock('electron', () => ({ ipcRenderer: ipc }));
+
+// The extension host's page takes the engine's preload. The lead commit's guards answer false until P3 writes
+// them: here a `start` and a `result` pass, the worker's `ready` and `call` pass, and plain JSON is measured.
+vi.mock('../extension-host/ext-protocol', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../extension-host/ext-protocol')>();
+  const record = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null;
+  return {
+    ...actual,
+    isToHost: (value: unknown) =>
+      record(value) &&
+      ((value['type'] === 'start' && record(value['extension'])) || value['type'] === 'result'),
+    isFromHost: (value: unknown) =>
+      record(value) && (value['type'] === 'ready' || value['type'] === 'call'),
+  };
+});
+vi.mock('../extension-host/json-value', () => ({
+  measureJson: (value: unknown) => JSON.stringify(value)?.length ?? null,
+}));
 
 type Listener = (event: { source: unknown; data: unknown; ports: readonly unknown[] }) => void;
 
@@ -122,5 +142,98 @@ describe('the engine view’s port', () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
     expect(port.postMessage).toHaveBeenCalledTimes(1);
     expect(root.dataset['state']).toBe('failed');
+  });
+});
+
+describe('the extension host’s port', () => {
+  interface StandInWorker {
+    readonly url: unknown;
+    readonly options: unknown;
+    readonly posted: { data: unknown; rest: unknown[] }[];
+    onmessage: ((event: { data: unknown; ports: readonly unknown[] }) => void) | null;
+    onmessageerror: (() => void) | null;
+    onerror: ((event: { preventDefault(): void }) => void) | null;
+    postMessage(data: unknown, ...rest: unknown[]): void;
+    terminate(): void;
+  }
+
+  /** A stand-in for `Worker`: the page's one `new` of a browser class. */
+  function standInWorkers() {
+    const made: StandInWorker[] = [];
+    const Worker = vi.fn(function (url: unknown, options: unknown) {
+      const worker: StandInWorker = {
+        url,
+        options,
+        posted: [],
+        onmessage: null,
+        onmessageerror: null,
+        onerror: null,
+        postMessage: (data, ...rest) => worker.posted.push({ data, rest }),
+        terminate: vi.fn(),
+      };
+      made.push(worker);
+      return worker;
+    });
+    vi.stubGlobal('Worker', Worker);
+    return made;
+  }
+
+  it('is taken on the same channel as the engine’s, the preload’s text', () => {
+    expect(HOST_PORT_CHANNEL).toBe(ENGINE_PORT_CHANNEL);
+    expect(HOST_PORT_CHANNEL).toBe('engine:port');
+  });
+
+  it('goes from main through the preload to the host’s page, and never on to the worker', async () => {
+    const made = standInWorkers();
+    await import('../preload/engine-preload');
+    await import('../extension-host/host-page');
+    expect(root.dataset['state']).toBe('starting');
+    const [, fromMain] = ipc.on.mock.calls[0] ?? [];
+    const port = fakePort();
+    fromMain?.({ ports: [port] });
+    expect(win.posted).toEqual([{ data: HOST_PORT_CHANNEL, origin: '*', ports: [port] }]);
+    expect(port.onmessage).toBeTypeOf('function');
+    // A second port is not taken.
+    const other = fakePort();
+    fromMain?.({ ports: [other] });
+    expect(other.onmessage).toBeNull();
+
+    const start = {
+      type: 'start',
+      extension: {
+        id: 'sample',
+        name: 'Sample',
+        version: '1.0.0',
+        granted: [],
+        background: 'background.js',
+        commands: [],
+      },
+    };
+    port.onmessage?.({ data: { type: 'event', e: 1, name: 'endpoint.gone', data: {} } });
+    expect(made).toEqual([]);
+    port.onmessage?.({ data: start });
+    port.onmessage?.({ data: { type: 'drop' } });
+    port.onmessage?.({ data: { type: 'result', n: 1, ok: true, value: 2 } });
+    expect(made).toHaveLength(1);
+    const [worker] = made;
+    expect(worker?.url).toBe('runtime.js');
+    expect(worker?.options).toEqual({ type: 'module', name: 'sample' });
+    expect(root.dataset['state']).toBe('running');
+    expect(worker?.posted).toEqual([
+      { data: start, rest: [] },
+      { data: { type: 'result', n: 1, ok: true, value: 2 }, rest: [] },
+    ]);
+
+    worker?.onmessage?.({ data: { type: 'ready' }, ports: [] });
+    expect(port.postMessage.mock.calls).toEqual([[{ type: 'ready' }]]);
+    worker?.onmessage?.({ data: { type: 'ready' }, ports: [other] });
+    expect(port.postMessage.mock.calls).toEqual([
+      [{ type: 'ready' }],
+      [{ type: 'failed', what: 'ports' }],
+    ]);
+    expect(worker?.terminate).toHaveBeenCalledTimes(1);
+    expect(root.dataset['state']).toBe('failed');
+    port.onmessage?.({ data: { type: 'result', n: 2, ok: true, value: 3 } });
+    expect(worker?.posted).toHaveLength(2);
   });
 });
