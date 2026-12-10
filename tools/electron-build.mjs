@@ -29,6 +29,11 @@
 // view's page and Bergamot's two files (vendor/bergamot/, never edited) go beside engine.js, in dist/engines/.
 // The reader's page and ONNX Runtime's two files (tools/ort-files.mjs, never edited) go there too, beside
 // reader.js: the build stops when one of those two is not the file its pin names.
+//
+// The bridge is two ES modules for Node, beside the browser and never inside a package (tools/package.mjs leaves
+// dist/bridge/ out): bridge/mcp.ts -> dist/bridge/oriel-mcp.mjs (`bridgeMcp`, the MCP server over stdio that
+// tools/oriel-mcp.mjs starts) and bridge/agent.ts -> dist/bridge/oriel-agent.mjs (`bridgeAgent`, the same tools
+// from the command line). Each bundles the MCP SDK and zod, so it runs without node_modules beside it.
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { build, context } from 'esbuild';
@@ -162,6 +167,26 @@ export function targets(dev = false) {
       outfile: `${OUT}/page-script.js`,
       // Main runs this file's text: no line of it may name a source map, in development either.
       sourcemap: false,
+    },
+    bridgeMcp: {
+      ...shared,
+      format: 'esm',
+      platform: 'node',
+      target: 'node24',
+      external: [],
+      tsconfig: 'bridge/tsconfig.json',
+      entryPoints: ['bridge/mcp.ts'],
+      outfile: 'dist/bridge/oriel-mcp.mjs',
+    },
+    bridgeAgent: {
+      ...shared,
+      format: 'esm',
+      platform: 'node',
+      target: 'node24',
+      external: [],
+      tsconfig: 'bridge/tsconfig.json',
+      entryPoints: ['bridge/agent.ts'],
+      outfile: 'dist/bridge/oriel-agent.mjs',
     },
   };
 }
