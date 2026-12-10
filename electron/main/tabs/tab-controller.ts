@@ -147,7 +147,7 @@ export interface TabControllerDeps {
    */
   readonly automation?: Pick<
     Automation,
-    'tabOpened' | 'tabGone' | 'pageFullscreen' | 'controlled' | 'control'
+    'tabOpened' | 'tabGone' | 'pageFullscreen' | 'controlled' | 'control' | 'pageHidden'
   >;
   /**
    * A seeded run (unpackaged only): its pages are made with their dialogs turned off, and are left without
@@ -647,8 +647,18 @@ export function createTabController(deps: TabControllerDeps): TabController {
     changed();
   }
 
+  /**
+   * Whether the find band may search the tab's page and show what it found: not while an extension controls the
+   * window and may not see the page (`Automation.pageHidden`). Its counts would otherwise tell that extension,
+   * through the window's interface it may read, what a page of a site it is not allowed on, or a `file:` page,
+   * holds: "1 of 1" or "No matches" for each guess. The band stays open and says it is searching.
+   */
+  function mayFind(tab: Tab): boolean {
+    return deps.automation?.pageHidden(tab.id) !== true;
+  }
+
   function runFind(tab: Tab, forward: boolean, isNew: boolean): void {
-    if (!tab.find?.query || tab.content.kind !== 'web') {
+    if (!tab.find?.query || tab.content.kind !== 'web' || !mayFind(tab)) {
       return;
     }
     tab.findRequest = tab.view.webContents.findInPage(tab.find.query, {
@@ -866,7 +876,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
     contents.on('found-in-page', (_event, result) => {
       // Chromium may report on its way to the answer: only its last report is the answer. And an answer to
       // words or a page the tab has left behind is no answer at all.
-      if (tab.find && result.requestId === tab.findRequest && result.finalUpdate) {
+      if (tab.find && result.requestId === tab.findRequest && result.finalUpdate && mayFind(tab)) {
         tab.find = {
           ...tab.find,
           activeMatch: result.activeMatchOrdinal,

@@ -68,6 +68,12 @@ export interface Automation {
   agentInput(tabId: string): boolean;
   /** An extension holds the tab, or controls the window that shows it. */
   controlled(tabId: string): boolean;
+  /**
+   * An extension controls the window that shows the tab and may not see its page (no web page of a site allowed
+   * for it, a `file:` page included): the window's own interface then tells nothing of the page, and its find
+   * band neither searches it nor counts (final security review, F1).
+   */
+  pageHidden(tabId: string): boolean;
   takesMenu(tabId: string): boolean;
   offerMenu(tabId: string, menu: OfferedMenu): void;
   call(extensionId: string, op: string, args: unknown, signal: AbortSignal): Promise<Answer>;
@@ -1201,6 +1207,16 @@ export function createAutomation(deps: AutomationDeps): Automation {
     return win !== undefined && win.controller !== null && win.door.activeTab() === tabId;
   }
 
+  function pageHidden(tabId: string): boolean {
+    const tab = tabs.get(tabId);
+    const holder = tab ? (windows.get(tab.door.windowId)?.controller ?? null) : null;
+    if (!tab || holder === null) {
+      return false;
+    }
+    const origin = shownSite(tab.door.shows(), tab.door.url());
+    return origin === null || siteState(holder, origin) !== 'allow';
+  }
+
   function newTab(door: TabDoor): TabEntry {
     const entry: TabEntry = {
       door,
@@ -1400,6 +1416,7 @@ export function createAutomation(deps: AutomationDeps): Automation {
       return (tabs.get(tabId)?.inputDepth ?? 0) > 0;
     },
     controlled,
+    pageHidden,
     takesMenu(tabId) {
       const tab = tabs.get(tabId);
       if (!tab || timers.now() >= tab.takesMenuUntil) {

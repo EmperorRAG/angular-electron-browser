@@ -894,6 +894,35 @@ describe('what a call sends reaches only the page its site was checked on', () =
   });
 });
 
+describe('a page the window’s controller may not see', () => {
+  it('is hidden from the window’s own interface: another site, a refused one, a file, Oriel’s own page', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    rig.extensions.sites.set('claude https://bank.test', 'block');
+    rig.addTab('allowed', { url: `${SITE}/` });
+    rig.addTab('asked', { url: 'https://mail.test/inbox' });
+    rig.addTab('refused', { url: 'https://bank.test/' });
+    rig.addTab('file', { url: 'file:///Users/someone/.ssh/id_ed25519' });
+    rig.addTab('settings', { url: 'oriel://settings/', shows: 'internal' });
+    const ids = ['allowed', 'asked', 'refused', 'file', 'settings'];
+    const hidden = (): boolean[] => ids.map((id) => rig.automation.pageHidden(id));
+
+    // Nobody controls the window: the person's find band works on every page.
+    expect(hidden()).toEqual([false, false, false, false, false]);
+
+    rig.window.ui.protocol.answers.set('Accessibility.getFullAXTree', TREE);
+    expect(await rig.call('tree', tree({ window: 'w1' }))).toMatchObject({ ok: true });
+    expect(rig.automation.control('w1').window).toMatchObject({ extensionId: 'claude' });
+    expect(hidden()).toEqual([false, true, true, true, true]);
+
+    // A tab that goes to a site the controller may not use is hidden from then on.
+    rig.tabs.get('allowed')?.moveDocument('https://mail.test/');
+    expect(rig.automation.pageHidden('allowed')).toBe(true);
+    // A tab automation does not know of (a private window's) is none of its business.
+    expect(rig.automation.pageHidden('private-tab')).toBe(false);
+  });
+});
+
 describe('what targets tells of a tab', () => {
   it('tells the whole address only of a site the extension may use; else its origin, or nothing', async () => {
     const rig = rigged();
