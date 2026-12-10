@@ -42,8 +42,11 @@ const KEEPS_PAGE_FULLSCREEN: ReadonlySet<CommandId> = new Set([
 export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
   const carryOut = createCarryOut(deps);
   return (id, window, from) => {
-    // Stop is free whatever the table says: it is never asked about and never refused.
-    const reach = id === 'control.stop' ? 'free' : reachOfCommand(id);
+    // Stop is free whatever the table says: it is never asked about and never refused. Closing the window's last
+    // tab closes the window, so it is classed and worded as `window.close` (`closesWindow` in `register.ts`).
+    const asked: CommandId =
+      id === 'tab.close' && window.gate.lastTab() !== null ? 'window.close' : id;
+    const reach = id === 'control.stop' ? 'free' : reachOfCommand(asked);
     if (reach === 'free') {
       carryOut(id, window, from);
       return;
@@ -61,7 +64,7 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
       case 'refused':
         return;
       case 'ask':
-        void askPerson(window.gate, verdict.holder, commandWords(id))
+        void askPerson(window.gate, verdict.holder, commandWords(asked))
           .then((yes) => {
             if (yes) {
               carryOut(id, window, from);

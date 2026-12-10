@@ -26,6 +26,8 @@ function setUp(
     seeded?: boolean;
     answer?: Answer;
     asking?: boolean;
+    /** The window holds its tab on show alone. */
+    alone?: boolean;
   } = {},
 ) {
   const translation = { showOriginal: vi.fn() };
@@ -45,6 +47,7 @@ function setUp(
     controlled: () => control.holder ?? null,
     seeded: control.seeded ?? false,
     asking: () => open > 0 || control.asking === true,
+    lastTab: () => (control.alone === true ? active : null),
     ask: (question) => {
       questions.push(question);
       open += 1;
@@ -59,6 +62,7 @@ function setUp(
     activeId: () => active,
     print: vi.fn(),
     open: vi.fn(),
+    close: vi.fn(),
   };
   const window = {
     tabs,
@@ -74,6 +78,7 @@ function setUp(
     run,
     window: window as unknown as OrielWindow,
     fake: window,
+    tabs,
     translation,
     pictures,
     quit,
@@ -101,6 +106,40 @@ describe('"Show original"', () => {
 });
 
 describe('the classes of commands while an extension controls the window', () => {
+  it('asks before closing the window’s last tab, in `window.close`’s words, and closes it on a yes', async () => {
+    const { run, window, tabs, questions } = setUp('tab-1', { holder: CLAUDE, alone: true });
+    vi.mocked(vouchedQuestion).mockClear();
+    run('tab.close', window, 'ui');
+    expect(tabs.close).not.toHaveBeenCalled();
+    await settle();
+    const { what, action } = commandWords('window.close');
+    expect(vouchedQuestion).toHaveBeenCalledExactlyOnceWith('Claude', what, action);
+    expect(questions).toHaveLength(1);
+    expect(tabs.close).toHaveBeenCalledExactlyOnceWith('tab-1');
+  });
+
+  it('keeps the window’s last tab on a no', async () => {
+    const { run, window, tabs } = setUp('tab-1', {
+      holder: CLAUDE,
+      alone: true,
+      answer: { yes: false, checked: false },
+    });
+    run('tab.close', window, 'page');
+    await settle();
+    expect(tabs.close).not.toHaveBeenCalled();
+  });
+
+  it('closes a tab that is not the last, or the last while nothing controls the window, without a question', () => {
+    const among = setUp('tab-1', { holder: CLAUDE });
+    among.run('tab.close', among.window, 'ui');
+    expect(among.tabs.close).toHaveBeenCalledExactlyOnceWith('tab-1');
+    expect(among.questions).toEqual([]);
+    const free = setUp('tab-1', { alone: true });
+    free.run('tab.close', free.window, 'ui');
+    expect(free.tabs.close).toHaveBeenCalledExactlyOnceWith('tab-1');
+    expect(free.questions).toEqual([]);
+  });
+
   it('quits at once while nothing controls the window', () => {
     const { run, window, quit, questions } = setUp('tab-1');
     run('app.quit', window, 'ui');

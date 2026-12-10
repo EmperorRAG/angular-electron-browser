@@ -654,6 +654,28 @@ describe('a close', () => {
     expect(rig.tabs.get('new1')?.calls).toContain('close');
   });
 
+  it('leaves an opened tab that is the last of its window open, the person’s, and closes the window by no tab', async () => {
+    const rig = rigged();
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    rig.addWindow('w2');
+    const opening = rig.call('open', { url: `${SITE}/x`, window: 'w2' });
+    await rig.clock.advance(1_000);
+    expect(await opening).toMatchObject({ ok: true, value: { tab: 'new1' } });
+    expect(rig.automation.controlled('new1')).toBe(true);
+    expect(await rig.call('close', { tab: 'new1' })).toEqual({
+      ok: true,
+      value: { closed: false },
+    });
+    expect(rig.tabs.get('new1')?.calls).not.toContain('close');
+    // Released: the tab is the person's now, and no longer the extension's.
+    expect(rig.automation.controlled('new1')).toBe(false);
+    expect(await rig.call('close', { tab: 'new1' })).toEqual({
+      ok: false,
+      error: 'permission',
+      detail: 'not-yours',
+    });
+  });
+
   it("ends the window's control when the window goes", async () => {
     const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
     rig.window.ui.protocol.answers.set('Accessibility.getFullAXTree', TREE);

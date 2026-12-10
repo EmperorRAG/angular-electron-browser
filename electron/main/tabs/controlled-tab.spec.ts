@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { type ControlState, NO_CONTROL } from '@oriel/contract';
 import {
   dialogPreferences,
+  emptiedWindow,
   fullscreenVerdict,
   getsDoor,
   givingBack,
@@ -147,5 +148,17 @@ describe('doors and dialogs', () => {
   it('turns dialogs off in a seeded run alone (AM-2)', () => {
     expect(dialogPreferences(true)).toEqual({ disableDialogs: true });
     expect(dialogPreferences(false)).toEqual({});
+  });
+});
+
+describe('a window whose last tab has gone', () => {
+  it('stays when the page closed itself under an extension’s control', () => {
+    expect(emptiedWindow({ closing: false, underControl: true })).toBe('keep');
+  });
+
+  it('closes after a tab Oriel closed, which went through the classes, and after a page no extension controlled', () => {
+    expect(emptiedWindow({ closing: true, underControl: true })).toBe('close');
+    expect(emptiedWindow({ closing: true, underControl: false })).toBe('close');
+    expect(emptiedWindow({ closing: false, underControl: false })).toBe('close');
   });
 });

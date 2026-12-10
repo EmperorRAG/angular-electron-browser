@@ -345,6 +345,22 @@ describe('tabs_create_mcp and tabs_close_mcp', () => {
     ).not.toContain('refused');
   });
 
+  it('says that main left the last tab of its window open, the person’s, and forgets it', async () => {
+    const world = setUp();
+    world.fake.answer('open', () => ({
+      tab: 'new1',
+      url: 'https://example.com/',
+      title: 'Example',
+    }));
+    await world.run('tabs_create_mcp', { url: 'example.com' });
+    world.fake.answer('close', () => ({ closed: false }));
+    expect(said(await world.run('tabs_close_mcp', { tabId: 1 }))).toBe(
+      'Tab 1 was the last tab of its window, so Oriel left it open and gave it to the person; only the person closes a window.',
+    );
+    expect(world.fake.of('close')).toEqual([{ tab: 'new1' }]);
+    expect(world.sessions.howOf(world.session, 'new1')).toBeNull();
+  });
+
   it('releases a handed tab instead of closing it', async () => {
     const world = await withTab();
     expect(said(await world.run('tabs_close_mcp', { tabId: 1 }))).toBe(

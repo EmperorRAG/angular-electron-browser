@@ -225,8 +225,9 @@ answered an error, 2 usage, 3 no Oriel to connect to.
 
 ### What the token does not stop
 
-Oriel writes a new token at each start into `endpoint.json` in its profile, readable by you alone, and listens on a
-socket in a folder that only you may enter; each side proves by an HMAC that it holds the token, which never crosses
+Oriel listens only while an extension that talks with programs, the Claude extension, is on. Each time it starts to
+listen it writes a new token into `endpoint.json` in its profile, readable by you alone, and it removes the document
+when it stops or quits; it listens on a socket in a folder that only you may enter; each side proves by an HMAC that it holds the token, which never crosses
 the socket, and the bridge reads neither document if anyone else could. With the question at connecting, that stops
 other users of the computer, web pages, and programs that can only connect. It does not stop a program that runs as
 you: it can read the token, as it can read any browser's cookies, and it can change Oriel's files while Oriel is not

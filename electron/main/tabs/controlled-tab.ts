@@ -124,6 +124,21 @@ export function pressOf(input: {
   return input.agent ? 'agent' : 'person';
 }
 
+/**
+ * What becomes of a window whose last tab has gone. Closing a window asks the person while an extension controls it
+ * (the command `window.close` is vouched), and a page that closed itself (`window.close()`, which a caller's script
+ * can run too) while an extension held its tab or controlled its window asked nobody: the window stays, with a new
+ * tab. A tab Oriel closed (`closing`) went through the classes already, and the window closes after it.
+ */
+export function emptiedWindow(gone: {
+  /** Oriel closed the tab: the person's press, a command, or an extension's own tab through its door. */
+  readonly closing: boolean;
+  /** An extension held the tab, or controlled the window that showed it, when its page went. */
+  readonly underControl: boolean;
+}): 'close' | 'keep' {
+  return !gone.closing && gone.underControl ? 'keep' : 'close';
+}
+
 /** A tab gets a door for automation only in a window that is not private, and only where the service is given. */
 export function getsDoor(window: {
   readonly private: boolean;

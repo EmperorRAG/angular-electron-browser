@@ -13,12 +13,13 @@ import type { Ask, Question } from '../extensions/types';
 import {
   type InvokeGate,
   type InvokeHandlers,
+  closesWindow,
   isWindowUi,
   registerInvokeHandlers,
   verdictOf,
   vouch,
 } from './register';
-import { vouchWords } from './vouch-words';
+import { commandWords, vouchWords } from './vouch-words';
 
 // P1 writes the question's words; this spec checks that the gate asks with what `vouchedQuestion` makes of the
 // extension's name and the request's words, whatever those words are.
@@ -141,6 +142,8 @@ function fakeGate(
     seeded?: boolean;
     answer?: Answer;
     asking?: boolean;
+    /** The window's one tab, when it holds one alone. */
+    lastTab?: string | null;
   } = {},
 ) {
   const questions: Question[] = [];
@@ -152,6 +155,7 @@ function fakeGate(
     controlled: () => holder,
     seeded: options.seeded ?? false,
     asking: () => open > 0 || options.asking === true,
+    lastTab: () => options.lastTab ?? null,
     ask: (question) => {
       questions.push(question);
       open += 1;
@@ -626,6 +630,7 @@ describe('registerInvokeHandlers, the classes while an extension controls the wi
       controlled: () => CLAUDE,
       seeded: false,
       asking: () => false,
+      lastTab: () => null,
       ask: () =>
         new Promise((resolve) => {
           answer = resolve;
@@ -638,6 +643,61 @@ describe('registerInvokeHandlers, the classes while an extension controls the wi
     answer({ yes: true, checked: false });
     await expect(pending).resolves.toEqual({ answer: VOUCHED });
     expect(ran).toHaveLength(1);
+  });
+});
+
+describe('closing the window’s last tab while an extension controls the window', () => {
+  it('names a close of the window’s one tab alone', () => {
+    expect(closesWindow('tab:close', { id: 'tab-1' }, { lastTab: () => 'tab-1' })).toBe(true);
+    expect(closesWindow('tab:close', { id: 'tab-2' }, { lastTab: () => 'tab-1' })).toBe(false);
+    expect(closesWindow('tab:close', { id: 'tab-1' }, { lastTab: () => null })).toBe(false);
+    expect(closesWindow('tab:activate', { id: 'tab-1' }, { lastTab: () => 'tab-1' })).toBe(false);
+  });
+
+  it('asks before closing the last tab, in `window.close`’s words, and closes it on a yes', async () => {
+    const fake = fakeGate({ holder: CLAUDE, lastTab: 'tab-1' });
+    const { call, ran } = setUp({}, fake.gate);
+    vi.mocked(vouchedQuestion).mockClear();
+    await expect(call('tab:close', { id: 'tab-1' })).resolves.toEqual({ answer: 'tab:close' });
+    const { what, action } = commandWords('window.close');
+    expect(vouchedQuestion).toHaveBeenCalledExactlyOnceWith('Claude', what, action);
+    expect(fake.questions).toHaveLength(1);
+    expect(ran).toEqual([['tab:close', { id: 'tab-1' }]]);
+  });
+
+  it('keeps the last tab, and so the window, on a no', async () => {
+    const fake = fakeGate({
+      holder: CLAUDE,
+      lastTab: 'tab-1',
+      answer: { yes: false, checked: false },
+    });
+    const { refusal, ran } = setUp({}, fake.gate);
+    expect(await refusal('tab:close', { id: 'tab-1' })).toBe(
+      'tab:close: cancelled, the person did not say yes',
+    );
+    expect(ran).toEqual([]);
+  });
+
+  it('closes another tab without a question, and the last one without a question while nothing controls the window', async () => {
+    const controlled = fakeGate({ holder: CLAUDE, lastTab: 'tab-1' });
+    const first = setUp({}, controlled.gate);
+    await expect(first.call('tab:close', { id: 'tab-2' })).resolves.toEqual({
+      answer: 'tab:close',
+    });
+    expect(controlled.questions).toEqual([]);
+    const free = fakeGate({ holder: null, lastTab: 'tab-1' });
+    const second = setUp({}, free.gate);
+    await expect(second.call('tab:close', { id: 'tab-1' })).resolves.toEqual({
+      answer: 'tab:close',
+    });
+    expect(free.questions).toEqual([]);
+  });
+
+  it('closes the last tab without a question in a seeded run, as `window.close` goes there', async () => {
+    const fake = fakeGate({ holder: CLAUDE, lastTab: 'tab-1', seeded: true });
+    const { call } = setUp({}, fake.gate);
+    await expect(call('tab:close', { id: 'tab-1' })).resolves.toEqual({ answer: 'tab:close' });
+    expect(fake.questions).toEqual([]);
   });
 });
 
@@ -758,6 +818,7 @@ describe('vouch', () => {
       controlled: () => CLAUDE,
       seeded: false,
       asking: () => false,
+      lastTab: () => null,
       ask: () => {
         throw new Error('no box');
       },

@@ -304,6 +304,8 @@ export interface World {
   window(windowId: string): WindowEntry | undefined;
   windows(): Iterable<WindowEntry>;
   ownTabs(ext: string): Iterable<TabEntry>;
+  /** No other tab is in the tab's window: closing it would close the window. */
+  lastInWindow(tab: TabEntry): boolean;
   isStopped(ext: string): boolean;
   /** The verdict on a site, asking the person in `windowId` once when nothing says yet. */
   site(ext: string, origin: string, windowId: string | null): 'allow' | Code;
@@ -924,6 +926,19 @@ function notePress(w: World, target: Target, view: 'ui' | 'page'): void {
 
 type Operation<A> = (w: World, ctx: CallContext, args: A) => Promise<OpResult>;
 
+/**
+ * What `targets` says of a tab's address. A page's address is its content as much as its title (what was searched
+ * for, a mail's subject, a token in a query), so only a site the extension may use is answered whole. Any other is
+ * named by its origin alone, enough to say which site to ask for, and an address that is no `http:` or `https:`
+ * one (a file on this computer, one of Oriel's pages) by nothing.
+ */
+export function addressFor(url: string, site: 'allow' | 'block' | 'ask'): string {
+  if (site === 'allow') {
+    return cap(url, AUTOMATION_LIMITS.url);
+  }
+  return cap(siteOf(url) ?? '', AUTOMATION_LIMITS.url);
+}
+
 const targets: Operation<TargetsArgs> = async (w, ctx) => {
   const tabs: JsonValue[] = [];
   for (const tab of w.ownTabs(ctx.ext)) {
@@ -936,7 +951,7 @@ const targets: Operation<TargetsArgs> = async (w, ctx) => {
     tabs.push({
       tab: door.tabId,
       window: door.windowId,
-      url: site === 'allow' ? cap(door.url(), AUTOMATION_LIMITS.url) : (origin ?? ''),
+      url: origin === null ? '' : addressFor(door.url(), site),
       title: site === 'allow' ? cap(door.title(), TITLE_MAX) : '',
       how: tab.how ?? 'opened',
       onShow: door.onShow(),
@@ -1087,6 +1102,11 @@ const close: Operation<TabArgs> = async (w, ctx, args) => {
   await w.release(tab);
   if (ctx.signal.aborted) {
     return failure('stopped');
+  }
+  // The window's last tab is left open, and the person's now: closing it would close the window, which no
+  // extension does without the person's yes (the command `window.close` is vouched).
+  if (w.lastInWindow(tab)) {
+    return done({ closed: false });
   }
   tab.door.close();
   return done({ closed: true });

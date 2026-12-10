@@ -19,6 +19,7 @@ import {
 } from '../../testing/automation-fakes';
 import { type Automation, type AutomationDeps, createAutomation } from './automation';
 import {
+  addressFor,
   answerOf,
   automationHandlers,
   CODE_ERRORS,
@@ -841,6 +842,30 @@ describe('the other operations', () => {
         refused: [],
       },
     ]);
+  });
+
+  it('targets: the origin alone of a site refused, and no address of a file', async () => {
+    const rig = rigged();
+    rig.extensions.sites.set('claude https://refused.test:8443', 'block');
+    rig.addTab('t1', { url: 'https://refused.test:8443/inbox/42?subject=private' });
+    rig.addTab('t2', { url: 'file:///Users/someone/Documents/letter.html' });
+    rig.automation.handOver('t1', 'claude');
+    rig.automation.handOver('t2', 'claude');
+    await settleMicrotasks();
+    const tabs = value(await rig.call('targets', {}))['tabs'];
+    expect(tabs).toMatchObject([
+      { tab: 't1', url: 'https://refused.test:8443', title: '', site: 'block' },
+      { tab: 't2', url: '', title: '', site: 'block' },
+    ]);
+  });
+
+  it('addressFor: the whole address for an allowed site, else its origin, else nothing', () => {
+    const url = 'https://mail.example/inbox?q=rent';
+    expect(addressFor(url, 'allow')).toBe(url);
+    expect(addressFor(url, 'ask')).toBe('https://mail.example');
+    expect(addressFor(url, 'block')).toBe('https://mail.example');
+    expect(addressFor('file:///etc/hosts', 'block')).toBe('');
+    expect(addressFor('oriel://settings/', 'block')).toBe('');
   });
 
   it('open: asks openTab, waits for the page to settle, attaches, and answers the tab', async () => {
