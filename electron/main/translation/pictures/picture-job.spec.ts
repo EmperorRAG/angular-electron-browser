@@ -106,6 +106,9 @@ function setup(options: Options = {}) {
   const shown: Shown[] = [];
   const engineCalls: (readonly string[])[] = [];
   const fetches: { readonly url: string; readonly referrer: string | null }[] = [];
+  /** The signal each fetch and each engine call was given, in order. */
+  const fetchSignals: AbortSignal[] = [];
+  const engineSignals: AbortSignal[] = [];
   const progress: PictureCounts[] = [];
   const lists = [...(options.lists ?? [listOf([picture(1), picture(2)])])];
 
@@ -134,9 +137,10 @@ function setup(options: Options = {}) {
     from: 'ja',
     to: 'en',
     referrer: options.referrer ?? null,
-    fetch: async (url: string, referrer: string | null): Promise<Fetched> => {
+    fetch: async (url: string, referrer: string | null, signal: AbortSignal): Promise<Fetched> => {
       log.push(`fetch ${url}`);
       fetches.push({ url, referrer });
+      fetchSignals.push(signal);
       await Promise.resolve();
       return options.fetched?.get(url) ?? { ok: false, why: 'status' };
     },
@@ -160,9 +164,11 @@ function setup(options: Options = {}) {
         to: string,
         texts: readonly string[],
         html: boolean,
+        signal: AbortSignal,
       ): Promise<EngineAnswer> => {
         log.push(`translate ${from} ${to} ${html} ${texts.length}`);
         engineCalls.push(texts);
+        engineSignals.push(signal);
         await Promise.resolve();
         return options.engine
           ? options.engine(texts)
@@ -187,7 +193,19 @@ function setup(options: Options = {}) {
     await settle();
     return end;
   };
-  return { deps, run, log, shown, engineCalls, fetches, progress, clock, controller };
+  return {
+    deps,
+    run,
+    log,
+    shown,
+    engineCalls,
+    engineSignals,
+    fetches,
+    fetchSignals,
+    progress,
+    clock,
+    controller,
+  };
 }
 
 const counts = (fields: Partial<PictureCounts>): PictureCounts => ({
@@ -308,6 +326,28 @@ describe('the page', () => {
     expect(t.log.filter((entry) => entry.startsWith('read'))).toEqual(['read ja image/png 4']);
   });
 
+  it('skips a picture with an address that is gone or empty: only one it may not read is fetched again', async () => {
+    const t = setup({
+      lists: [
+        listOf([
+          picture(1, 'https://pictures.example/gone.png'),
+          picture(2, 'https://pictures.example/empty.png'),
+          picture(3),
+        ]),
+      ],
+      pixels: new Map<number, PixelsRead>([
+        [1, { ok: false, why: 'gone' }],
+        [2, { ok: false, why: 'empty' }],
+      ]),
+    });
+    expect(await t.run()).toEqual({
+      ok: true,
+      counts: counts({ done: 3, total: 3, lines: 2, skipped: 2 }),
+    });
+    expect(t.fetches).toEqual([]);
+    expect(t.log.filter((entry) => entry.startsWith('read'))).toEqual(['read ja image/png 3']);
+  });
+
   it('that says an overlay was not shown has its picture skipped, and its lines are not counted', async () => {
     const t = setup({ overlay: (one) => (one.id === 1 ? false : true) });
     expect(await t.run()).toEqual({
@@ -338,6 +378,8 @@ describe('a picture the page may not read', () => {
     });
     expect(await t.run()).toEqual({ ok: true, counts: counts({ done: 1, total: 1, lines: 2 }) });
     expect(t.fetches).toEqual([{ url, referrer: 'https://site.example/' }]);
+    expect(t.fetchSignals).toEqual([t.deps.signal]);
+    expect(t.fetchSignals[0]).toBe(t.deps.signal);
     expect(t.log).toContain('read ja image/webp 9');
   });
 
@@ -446,6 +488,30 @@ describe('the engine', () => {
     }
   });
 
+  it('gets the run’s own signal with every batch, and the run’s stop reaches it', async () => {
+    const t = setup();
+    expect(await t.run()).toMatchObject({ ok: true });
+    expect(t.engineSignals).toHaveLength(2);
+    for (const signal of t.engineSignals) {
+      expect(signal).toBe(t.deps.signal);
+    }
+    const answering = held<EngineAnswer>();
+    const stopped = setup({ engine: () => answering.promise });
+    const ending = runPictureJob(stopped.deps);
+    await settle();
+    expect(stopped.engineSignals.map((signal) => signal.aborted)).toEqual([false]);
+    stopped.controller.abort();
+    expect(stopped.engineSignals.map((signal) => signal.aborted)).toEqual([true]);
+    expect(await ending).toMatchObject({ ok: false, why: 'stopped' });
+  });
+
+  it('whose call rejects has stopped working: the run ends with engine, and shows nothing', async () => {
+    const t = setup({ engine: () => Promise.reject(new Error('gone')) });
+    expect(await t.run()).toEqual({ ok: false, why: 'engine', counts: counts({ total: 2 }) });
+    expect(t.shown).toEqual([]);
+    expect(t.engineCalls).toHaveLength(1);
+  });
+
   it('whose translation is empty leaves that line out; a picture with none left shows nothing', async () => {
     const t = setup({ engine: (texts) => ({ ok: true, texts: texts.map(() => '  ') }) });
     expect(await t.run()).toEqual({ ok: true, counts: counts({ done: 2, total: 2 }) });
@@ -496,10 +562,17 @@ describe('a stop', () => {
       lists: [listOf([picture(1, url)])],
       pixels: new Map<number, PixelsRead>([[1, { ok: false, why: 'tainted' }]]),
     });
-    t.deps.fetch = () => fetching.promise;
+    const given: AbortSignal[] = [];
+    t.deps.fetch = (_url, _referrer, signal) => {
+      given.push(signal);
+      return fetching.promise;
+    };
     const ending = runPictureJob(t.deps);
     await settle();
+    expect(given.map((signal) => signal.aborted)).toEqual([false]);
     t.controller.abort();
+    // The very signal the fetch holds is the one stopped: it can end its request.
+    expect(given.map((signal) => signal.aborted)).toEqual([true]);
     expect(await ending).toMatchObject({ ok: false, why: 'stopped' });
     fetching.release({ ok: true, picture: { mime: 'image/png', bytes: pngOf(1) } });
     await settle();
