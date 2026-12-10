@@ -33,11 +33,7 @@ export interface WindowManagerDeps {
   readonly icon: NativeImage | null;
   /** The services need the windows (which tab asked?) and the windows need the services: this is read late. */
   readonly services: () => Services;
-  readonly runCommand: (
-    id: CommandId,
-    window: OrielWindow,
-    from: 'page' | 'ui',
-  ) => CommandOutcome;
+  readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => CommandOutcome;
   readonly onUiReady?: () => void;
   /**
    * The saved session, which is told what happens to the windows it keeps and knows where the last one was.

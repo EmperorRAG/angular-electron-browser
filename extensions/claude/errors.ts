@@ -121,7 +121,7 @@ function message(code: AutomationCode, context: FailureContext, detail: unknown)
   switch (code) {
     case 'not-allowed':
       if (context.op === 'command') {
-        return "Oriel refused that command in that window: a question is open there already, or it would open something outside Oriel. It did not run.";
+        return 'Oriel refused that command in that window: a question is open there already, or it would open something outside Oriel. It did not run.';
       }
       if (context.op === 'keys') {
         return "That chord is a command of Oriel's, or copy, cut or paste, which Claude may not press in a tab. Use the page's own controls, or the window (windowId) if the person let Claude control it.";
@@ -152,7 +152,7 @@ function message(code: AutomationCode, context: FailureContext, detail: unknown)
     case 'asking':
       // A command that asks the person runs itself on their yes: calling again would ask a second time.
       if (context.op === 'command') {
-        return "Oriel asked the person whether to run that command in that window; it runs if they say yes. Do not call it again; look at the window to see what they chose.";
+        return 'Oriel asked the person whether to run that command in that window; it runs if they say yes. Do not call it again; look at the window to see what they chose.';
       }
       return 'Oriel is asking the person a question in that window; wait for their answer, then call again.';
     case 'devtools':

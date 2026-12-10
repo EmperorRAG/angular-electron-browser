@@ -117,11 +117,7 @@ export interface WindowDeps {
   readonly platform: OrielPlatform;
   /** The window's icon, where the system has none for it (`app-icon.ts`). */
   readonly icon: NativeImage | null;
-  readonly runCommand: (
-    id: CommandId,
-    window: OrielWindow,
-    from: 'page' | 'ui',
-  ) => CommandOutcome;
+  readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => CommandOutcome;
   /** Opens another window, for an address a page's menu sends there. */
   readonly openWindow: (options: WindowOptions & { readonly private: boolean }) => void;
   readonly onFocused: (window: OrielWindow) => void;

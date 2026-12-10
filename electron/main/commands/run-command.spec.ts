@@ -274,11 +274,13 @@ describe('closing the last tab of a window an extension controls (final review, 
     });
     run('tab.close', window, 'ui');
     await settle();
-    expect(questions).toEqual([vouchedQuestion(
-      'Claude',
-      commandWords('window.close').what,
-      commandWords('window.close').action,
-    )]);
+    expect(questions).toEqual([
+      vouchedQuestion(
+        'Claude',
+        commandWords('window.close').what,
+        commandWords('window.close').action,
+      ),
+    ]);
     expect(fake.tabs.close).not.toHaveBeenCalled();
   });
 

@@ -86,7 +86,9 @@ export function createWindowHandlers(deps: WindowHandlerDeps): InvokeHandlers {
    */
   const mayOpen = <T extends string | undefined>(channel: string, url: T): T => {
     if (url !== undefined && !window.mayOpen(url)) {
-      throw new Error(`${channel}: refused, the extension that controls this window may not use that site`);
+      throw new Error(
+        `${channel}: refused, the extension that controls this window may not use that site`,
+      );
     }
     return url;
   };

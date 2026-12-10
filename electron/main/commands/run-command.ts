@@ -54,7 +54,9 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
     // Closing the window's last tab closes the window, and is classed (and asked about) as "Close window" is.
     const active = window.tabs.activeId();
     const classed: CommandId =
-      id === 'tab.close' && active !== null && closesWindow(window.tabs, active) ? 'window.close' : id;
+      id === 'tab.close' && active !== null && closesWindow(window.tabs, active)
+        ? 'window.close'
+        : id;
     // Stop is free whatever the table says: it is never asked about and never refused.
     const reach = id === 'control.stop' ? 'free' : reachOfCommand(classed);
     if (reach === 'free') {

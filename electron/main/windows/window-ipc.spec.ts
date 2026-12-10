@@ -500,11 +500,13 @@ describe('tab:close of the last tab in a window an extension controls (final rev
     });
     await expect(handlers['tab:close']({ id: OWN_TAB })).rejects.toThrow(/tab:close: cancelled/);
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toEqual(vouchedQuestion(
-      'Claude',
-      commandWords('window.close').what,
-      commandWords('window.close').action,
-    ));
+    expect(asked[0]).toEqual(
+      vouchedQuestion(
+        'Claude',
+        commandWords('window.close').what,
+        commandWords('window.close').action,
+      ),
+    );
     expect(window.tabs.close).not.toHaveBeenCalled();
   });
 

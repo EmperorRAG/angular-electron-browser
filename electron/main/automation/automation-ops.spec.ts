@@ -497,7 +497,13 @@ describe('a document a caller’s script ran in (final review, F1)', () => {
     const door = await handed(rig);
     door.protocol.answers.set('Runtime.evaluate', { result: { type: 'number', value: 1 } });
     // The script may leave a timer behind that waits for the tab to be the person's.
-    value(await rig.call('evaluate', { tab: 't1', code: 'setInterval(() => {}, 1000)', timeoutMs: 500 }));
+    value(
+      await rig.call('evaluate', {
+        tab: 't1',
+        code: 'setInterval(() => {}, 1000)',
+        timeoutMs: 500,
+      }),
+    );
     rig.automation.takeBack('t1');
     await rig.clock.advance(0);
     expect(rig.automation.control('w1')).toEqual(NO_CONTROL);

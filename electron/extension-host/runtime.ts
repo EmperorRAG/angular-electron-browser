@@ -49,7 +49,11 @@ export function takeAway(target: object, names: readonly string[]): void {
     configurable: false,
   };
   for (const name of names) {
-    for (let at: object | null = target; at !== null; at = Object.getPrototypeOf(at) as object | null) {
+    for (
+      let at: object | null = target;
+      at !== null;
+      at = Object.getPrototypeOf(at) as object | null
+    ) {
       if (Object.hasOwn(at, name)) {
         Object.defineProperty(at, name, gone);
       }
