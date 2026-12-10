@@ -91,8 +91,8 @@ export function askPerson(
 
 /**
  * For the one request whose class only its handler knows (`pictures:translate`, `vouched` when the press would
- * fetch files): `true` when nothing controls the window or the run is seeded, else the person's yes. The wiring
- * agent calls it from that handler in `window-ipc.ts`.
+ * fetch files): `true` when nothing controls the window or the run is seeded, else the person's yes. That
+ * handler in `window-ipc.ts` calls it.
  */
 export function vouch(gate: InvokeGate, words: VouchWords): Promise<boolean> {
   const verdict = verdictOf('vouched', gate.controlled(), gate.seeded, gate.asking());

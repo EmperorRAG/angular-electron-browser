@@ -49,7 +49,7 @@ export interface WindowManagerDeps {
    * The automation service, as far as the windows read it: each window that is not private is handed on to it,
    * and its control is published in the window it names. Without it: the services' own automation service in a
    * run that is not seeded (`controlOf(services.automation, false)`), so that Stop, the gate and what each window
-   * shows always read the real service. The wiring passes the run's `seeded` here.
+   * shows always read the real service. `main.ts` passes the run's `seeded` here.
    */
   readonly control?: () => WindowControl;
   /**

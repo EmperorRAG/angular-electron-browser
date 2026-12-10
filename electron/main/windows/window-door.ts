@@ -6,14 +6,7 @@
  */
 import { type CommandId, type ControlState, NO_CONTROL } from '@oriel/contract';
 import type { Automation } from '../automation/automation';
-import type {
-  AreaAccount,
-  PageMethod,
-  ProtocolDoor,
-  UiMethod,
-  ViewDoor,
-  WindowDoor,
-} from '../automation/doors';
+import type { AreaAccount, UiMethod, ViewDoor, WindowDoor } from '../automation/doors';
 import { AUTOMATION_LIMITS } from '../../extension-host/api-automation';
 import type { KeyInput } from '../commands/key-match';
 import type { Ask, Question } from '../extensions/types';
@@ -42,7 +35,7 @@ export const NO_WINDOW_CONTROL: WindowControl = {
 /**
  * The automation service as the windows read it, for a run that is seeded or not: what the window manager uses
  * when it is given no `control`, over the services' own automation service, so that Stop always reaches it and
- * the gate, `WindowState.control` and the Extensions page read one source. The wiring passes the run's `seeded`.
+ * the gate, `WindowState.control` and the Extensions page read one source. `main.ts` passes the run's `seeded`.
  */
 export function controlOf(
   automation: Pick<Automation, 'windowOpened' | 'windowGone' | 'control' | 'subscribe' | 'stop'>,
@@ -245,35 +238,4 @@ export function keyAction(
     return { kind: 'none' };
   }
   return { kind: 'run', id };
-}
-
-/** The marks of automation's input on a view (U3's `InputMarks`, as far as the window reads them). */
-export interface InputMarksTaker {
-  /** True, and the mark is used up, when the input arriving is automation's. */
-  take(input: { readonly type: string }): boolean;
-}
-
-/**
- * A stand-in for the window UI's view door until U3's `createViewDoor(…, UI_METHODS)` is joined (the wiring agent
- * replaces it): nothing attaches, nothing is sent, no picture, no input, and no input is automation's.
- */
-export function inertViewDoor<M extends PageMethod>(): ViewDoor<M> & {
-  readonly marks: InputMarksTaker;
-} {
-  const protocol: ProtocolDoor<M> = {
-    attach: () => 'gone',
-    detach: () => undefined,
-    attached: false,
-    send: () => Promise.reject(new Error('the view door is not joined yet')),
-    onEvent: () => () => undefined,
-    onDetached: () => () => undefined,
-  };
-  return {
-    protocol,
-    size: () => null,
-    zoom: () => 1,
-    capture: () => Promise.resolve(null),
-    input: () => false,
-    marks: { take: () => false },
-  };
 }

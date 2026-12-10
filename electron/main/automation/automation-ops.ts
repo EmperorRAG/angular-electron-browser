@@ -395,8 +395,9 @@ export function callProtocol<M extends PageMethod>(
 }
 
 /**
- * A limiter of its own, keyed by target: at most `perSecond` within any 1,000 ms. U4's stub of `capture.ts`
- * exports no `createCaptureLimiter` yet; the wiring swaps this for it.
+ * A limiter keyed by target: at most `perSecond` within any 1,000 ms, the rule of `capture.ts`'s
+ * `createCaptureLimiter`. Kept here because this service assembles its captures itself, and its specs replace
+ * `capture.ts` whole.
  */
 export function createRateLimit(now: () => number, perSecond: number): (key: string) => boolean {
   const times = new Map<string, number[]>();

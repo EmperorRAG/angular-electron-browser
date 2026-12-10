@@ -34,7 +34,7 @@ import type { ExternalRequest, HistoryStore, TabOwner } from '../services';
 import { type NavigationVerdict, navigationVerdict } from '../sessions/url-policy';
 import type { Pictures } from '../translation/pictures/types';
 import type { PageDoor, Translation } from '../translation/types';
-import type { AreaView, PageArea } from '../windows/page-area';
+import type { PageArea } from '../windows/page-area';
 import {
   arrive,
   type Awaited,
@@ -1179,10 +1179,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       url: () => tab.url,
       title: () => tab.title,
       onShow: () => tab.id === activeId && tab.content.kind === 'web',
-      fit: () => {
-        // U2 adds `PageArea.fit`; until the merge it is called when it is there. The wiring removes the cast.
-        (deps.area as PageArea & { fit?(view: AreaView): void }).fit?.(tab.view);
-      },
+      fit: () => deps.area.fit(tab.view),
       navigate: (url) => go(tab, url),
       back: () => controller.back(tab.id),
       forward: () => controller.forward(tab.id),

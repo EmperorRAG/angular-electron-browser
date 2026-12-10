@@ -65,7 +65,7 @@ export interface ExtensionsDeps {
   client(deps: HostClientDeps): HostClient;
   /** Late: the handlers need this service (P3's action API, U7's automation API, E1's endpoint API). */
   handlers(): ApiHandlers;
-  /** An extension's host has ended or the extension went off: the wiring agent joins this to `Automation.ended(id)` and to the endpoint. */
+  /** An extension's host has ended or the extension went off: `app/services.ts` ends its control (`Automation.ended`), then its programs at the endpoint (`Endpoint.ended`). */
   ended(id: string): void;
   readonly timers: Timers;
   readonly now: () => number;

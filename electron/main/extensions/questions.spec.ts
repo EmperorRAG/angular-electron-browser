@@ -1,8 +1,12 @@
 import { EXTENSION_PERMISSIONS } from '@oriel/contract';
 import { describe, expect, it } from 'vitest';
 import {
+  allowAgainQuestion,
   enableQuestion,
+  handOverQuestion,
   permissionWords,
+  QUESTION_TITLE_MAX,
+  questionTitle,
   PERMISSION_WORDS,
   programQuestion,
   siteQuestion,
@@ -117,5 +121,38 @@ describe('the permission words', () => {
     );
     expect(permissionWords(['endpoint', 'endpoint'])).toBe(PERMISSION_WORDS.endpoint);
     expect(permissionWords([])).toBe('');
+  });
+});
+
+describe('the questions of the window’s control', () => {
+  it('asks to hand a tab over in its exact words, the second button the default', () => {
+    expect(handOverQuestion('Claude', 'Tides of the week')).toEqual({
+      message: 'Let Claude use this tab?',
+      detail:
+        'It can then see and control “Tides of the week” where it may use the site, until you take it back.',
+      yes: 'Let it',
+      no: 'Cancel',
+    });
+  });
+
+  it('names a tab’s title without control or format characters, 80 characters at most', () => {
+    expect(questionTitle('A\u0000B‏C‮D\nE\tF')).toBe('ABCDEF');
+    const long = 'ゆ'.repeat(100);
+    expect([...questionTitle(long)]).toHaveLength(QUESTION_TITLE_MAX);
+    expect(QUESTION_TITLE_MAX).toBe(80);
+    // Cut by characters, never inside one: an emoji stays whole.
+    expect(questionTitle(`${'a'.repeat(79)}😀😀`)).toBe(`${'a'.repeat(79)}😀`);
+    expect(handOverQuestion('Claude', `x‮${'y'.repeat(90)}`).detail).toContain(
+      `“x${'y'.repeat(79)}”`,
+    );
+  });
+
+  it('asks to let a stopped extension continue in its exact words', () => {
+    expect(allowAgainQuestion('Claude')).toEqual({
+      message: 'Let Claude continue?',
+      detail: 'You stopped it. It can then control its tabs and windows again, as before.',
+      yes: 'Let it',
+      no: 'Cancel',
+    });
   });
 });

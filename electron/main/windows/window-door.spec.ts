@@ -1,6 +1,6 @@
 import { NO_CONTROL } from '@oriel/contract';
 import { describe, expect, it, vi } from 'vitest';
-import type { AreaAccount } from '../automation/doors';
+import type { AreaAccount, UiMethod, ViewDoor } from '../automation/doors';
 import { createReservedMatcher } from '../commands/shortcuts';
 import type { Question } from '../extensions/types';
 import type { Size } from './layout';
@@ -10,7 +10,6 @@ import {
   createUiFocusHold,
   createWindowDoor,
   fittedSize,
-  inertViewDoor,
   keyAction,
   type KeyState,
   NO_BUTTON,
@@ -30,6 +29,24 @@ const ACCOUNT: AreaAccount = {
   owed: false,
 };
 
+/** A UI view door that reaches nothing: the door's own rules are what this spec tries. */
+function quietUi(): ViewDoor<UiMethod> {
+  return {
+    protocol: {
+      attach: () => 'gone',
+      detach: () => undefined,
+      attached: false,
+      send: () => Promise.reject(new Error('Not in this spec.')),
+      onEvent: () => () => undefined,
+      onDetached: () => () => undefined,
+    },
+    size: () => null,
+    zoom: () => 1,
+    capture: () => Promise.resolve(null),
+    input: () => false,
+  };
+}
+
 /** A window of 1280 by 800 on a work area of 1920 by 1050, with questions that open and close. */
 function fakeWindow(options: { fullscreen?: boolean; workArea?: Size } = {}) {
   let size: Size = { width: 1280, height: 800 };
@@ -43,7 +60,7 @@ function fakeWindow(options: { fullscreen?: boolean; workArea?: Size } = {}) {
   const ask = vi.fn(() => Promise.resolve(null));
   const deps: WindowDoorDeps = {
     windowId: '7',
-    ui: inertViewDoor(),
+    ui: quietUi(),
     account: () => ACCOUNT,
     activeTab: () => 'tab-3',
     keyboard: () => keyboard,
@@ -301,22 +318,12 @@ describe('keyAction', () => {
   });
 });
 
-describe('the stand-ins', () => {
-  it('controls nothing when no automation service is given', () => {
+describe('a window manager given no automation service', () => {
+  it('controls nothing', () => {
     expect(NO_WINDOW_CONTROL.seeded).toBe(false);
     expect(NO_WINDOW_CONTROL.control('1')).toBe(NO_CONTROL);
     const unsubscribe = NO_WINDOW_CONTROL.subscribe(() => undefined);
     expect(unsubscribe()).toBeUndefined();
-  });
-
-  it('has a UI door that reaches nothing and marks nothing', async () => {
-    const door = inertViewDoor();
-    expect(door.protocol.attach()).toBe('gone');
-    await expect(door.protocol.send('Runtime.enable', {}, 1000)).rejects.toThrow();
-    expect(door.size()).toBeNull();
-    await expect(door.capture()).resolves.toBeNull();
-    expect(door.input({ kind: 'edit', command: 'undo' })).toBe(false);
-    expect(door.marks.take({ type: 'mouseDown' })).toBe(false);
   });
 });
 

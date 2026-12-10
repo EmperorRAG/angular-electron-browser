@@ -11,6 +11,7 @@ import { createQuitHold } from './app/quit-hold';
 import { BUILT_IN_FILES, builtInExtensions, createServices, shippedModels } from './app/services';
 import { installAppMenu } from './commands/app-menu';
 import { createCommandRunner } from './commands/run-command';
+import { isAutomationUrl } from './automation/tab-door';
 import { readBuiltInFiles } from './extensions/built-ins';
 import { SMOKE_EXTENSION, smokeExtension } from './extensions/extension-smoke';
 import { extensionRun, hostStartOf } from './extensions/extensions';
@@ -34,7 +35,8 @@ import {
   type TranslationSmoke,
 } from './translation/translation-smoke';
 import { appIcons } from './windows/app-icon';
-import { createWindowManager, type WindowManager } from './windows/window-manager';
+import type { OrielWindow } from './windows/window';
+import { controlOf, createWindowManager, type WindowManager } from './windows/window-manager';
 
 const platform: OrielPlatform =
   process.platform === 'darwin' ? 'mac' : process.platform === 'win32' ? 'windows' : 'linux';
@@ -115,6 +117,11 @@ function reloadUiWhenRebuilt(windows: WindowManager): void {
       }
     }, 250);
   });
+}
+
+/** The normal window the person used last: what automation and the endpoint reach. Never a private one. */
+function lastNormal(windows: WindowManager): OrielWindow | undefined {
+  return windows.all().findLast((window) => !window.profile.private && !window.base.isDestroyed());
 }
 
 /** The model in use and where it stands, once nothing is hashing its file any more. `null`: there is none. */
@@ -258,6 +265,10 @@ async function start(): Promise<void> {
     session: () => session,
     workAreas: () => screen.getAllDisplays().map((display) => display.workArea),
     runCommand: (id, window, from) => runCommand(id, window, from),
+    // The automation service, as every window reads it: one source for the gate, Stop and what each window shows.
+    control: () => controlOf(services.automation, run.seeded),
+    // `ORIEL_START_BEHIND`, read only by an unpackaged Oriel (`extensionRun`): no window takes the keyboard.
+    startBehind: run.behind,
     onUiReady() {
       if (smoke) {
         console.log('oriel:smoke:ok');
@@ -312,6 +323,30 @@ async function start(): Promise<void> {
     ownerOf: (contents) => windows.ownerOf(contents),
     notify: (notice, isPrivate) => windows.notify(notice, isPrivate),
     extensions: { run, builtIns },
+    platform,
+    windows: {
+      openTab(windowId, url, background) {
+        // `http:` and `https:` alone; the tab controller then holds the address to the one address policy.
+        const window = windowId === null ? lastNormal(windows) : windows.byId(windowId);
+        if (!isAutomationUrl(url) || !window || window.profile.private) {
+          return null;
+        }
+        return window.tabs.open(url, {
+          background,
+          afterId: window.tabs.activeId() ?? undefined,
+        });
+      },
+      lastWindow() {
+        const window = lastNormal(windows);
+        return window ? String(window.base.id) : null;
+      },
+      ask: (question, signal) =>
+        lastNormal(windows)?.ask(question, signal) ?? Promise.resolve(null),
+      windowIdOf(contents) {
+        const window = windows.windowOf(contents);
+        return window && !window.base.isDestroyed() ? String(window.base.id) : undefined;
+      },
+    },
   });
   // What the last run left is read here, before this run has a window to write about.
   const session: SessionKeeper = createSessionKeeper({
@@ -378,10 +413,11 @@ async function start(): Promise<void> {
 
   // Quitting waits for whatever is still to be written, however often it is asked for meanwhile.
   const holdsQuit = createQuitHold({
-    save: () => {
+    save: async () => {
       // The windows are still open: as they are now is how the next run finds them.
       session.quitting();
-      return storage.flush();
+      // Meanwhile programs at the endpoint hear `quitting`, and its socket, folder and document go.
+      await Promise.all([storage.flush(), services.endpoint.close().catch(() => undefined)]);
     },
     quit,
     failed: (error) => console.error('Oriel: the last changes were not saved.', error),

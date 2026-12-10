@@ -26,13 +26,14 @@ import {
 } from '@oriel/contract';
 import { movesFocus } from '../commands/key-match';
 import { createReservedMatcher } from '../commands/shortcuts';
-import { showPageMenu } from '../context-menu/page-menu';
+import { buildPageMenu } from '../context-menu/page-menu';
 import { ADD_BUTTON, NOT_ADD_BUTTON } from '../ai/own-models';
 import { CANCEL_BUTTON, OPEN_BUTTON, openQuestion } from '../downloads/open-question';
 import { withBookmarkIcons } from '../favicons/bookmark-icons';
 import { createPublisher } from '../ipc/publisher';
 import { type InvokeGate, registerInvokeHandlers } from '../ipc/register';
-import type { UiMethod, WindowDoor } from '../automation/doors';
+import { UI_METHODS, type ViewDoor, type UiMethod, type WindowDoor } from '../automation/doors';
+import { createViewDoor } from '../automation/view-door';
 import { PRELOAD_PATH } from '../paths';
 import type { AddAsk, Profile, Services } from '../services';
 import {
@@ -55,7 +56,6 @@ import {
   answerOf,
   createUiFocusHold,
   createWindowDoor,
-  inertViewDoor,
   keyAction,
   questionBox,
   type WindowControl,
@@ -255,11 +255,10 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
   /** How automation names this window (`WindowDoor.windowId`). */
   const windowId = String(base.id);
   /**
-   * Whether an extension controls this window's own interface now (`ControlState.window`). The seam is the
-   * automation service's: `automation.control(windowId).window !== null`, republished from `automation.subscribe`
-   * below.
+   * Whether an extension controls this window's own interface now (`ControlState.window`), read from the one source
+   * every window reads (`deps.control()`); the window manager's subscription publishes it anew (`publishControl`).
    */
-  const controlled = (): boolean => services.automation.control(windowId).window !== null;
+  const controlled = (): boolean => deps.control().control(windowId).window !== null;
   const extensionsShown = (): ExtensionsState =>
     extensionsOf(services.extensions.get(), { private: profile.private, controlled: controlled() });
 
@@ -321,10 +320,9 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
 
   /**
    * The window UI's view door: automation's way into the window's own interface, and its marks of the input it
-   * sends. A stand-in until U3's `createViewDoor(ui.webContents, UI_METHODS)` is joined (the wiring agent replaces
-   * it); a private window's is never handed to anything.
+   * sends, which the UI's `input-event` reads. A private window's is never handed to anything.
    */
-  const uiDoor = inertViewDoor<UiMethod>();
+  const uiDoor = createViewDoor({ view: ui, methods: UI_METHODS });
   /**
    * A command's wish for the UI's keyboard: at once in the window the person works in, else held back for the
    * window's focus, and dropped when the keyboard goes elsewhere first (AM-6).
@@ -474,9 +472,11 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     },
     onPageLeft: (tabId) => services.prompts.cancelForTab(tabId),
     windowFocused: () => !base.isDestroyed() && base.isFocused(),
-    // How automation names this window. `automation` and `seeded` come with U2's `deps.control()`: until the
-    // wiring passes them, no tab gets a door.
+    // How automation names this window, and the service each tab's door goes to: never a private window's.
     windowId,
+    ...(profile.private ? {} : { automation: services.automation }),
+    // A seeded run's pages are made without their dialogs, and leave without their question (AM-2).
+    seeded: deps.control().seeded,
     onKeyboardLeft: (tabId) => {
       // The view that had the keyboard is hidden: without this, every key would go to a page nobody sees. The
       // controller holds this back while the window is behind others (AM-6), and the check stays here too.
@@ -546,7 +546,7 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     },
     onContextMenu: (tabId, contents, params, origin) => {
       const tab = tabs.state().tabs.find((each) => each.id === tabId);
-      showPageMenu(contents, params, {
+      const menu = buildPageMenu(contents, params, {
         base,
         origin,
         settings: services.settings,
@@ -567,6 +567,12 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
         forward: () => tabs.forward(tabId),
         reload: () => tabs.reload(tabId),
       });
+      // Automation's right-click is offered the menu as data; a person's pops up as always.
+      if (menu && services.automation.takesMenu(tabId)) {
+        services.automation.offerMenu(tabId, menu.offered);
+      } else {
+        menu?.popup();
+      }
     },
     onEmpty: () => base.close(),
   });
@@ -588,12 +594,6 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     profile.permissions.subscribe((value) => publisher.set('sitePermissions', value)),
     services.ai.subscribe((value) => publisher.set('ai', value)),
     services.extensions.subscribe(publishExtensions),
-    services.automation.subscribe((changed) => {
-      if (changed === windowId) {
-        publishWindow();
-        publishExtensions();
-      }
-    }),
     services.translation.languages.subscribe(publishLanguages),
     services.pictures.readers.subscribe(publishLanguages),
     profile.history.subscribe(() => emit('invalidate', { topic: 'history' })),
@@ -698,19 +698,23 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     }),
   };
 
-  /**
-   * The window's door for automation, made once, for a window that is not private alone. The UI's view door is a
-   * stand-in until U3's `createViewDoor(ui.webContents, UI_METHODS)` is joined (the wiring agent replaces it).
-   */
+  /** The UI's view door as automation gets it: its members by name, without the marks that stay here. */
+  const uiView: ViewDoor<UiMethod> = {
+    protocol: uiDoor.protocol,
+    size: () => uiDoor.size(),
+    zoom: () => uiDoor.zoom(),
+    capture: () => uiDoor.capture(),
+    input: (event) => uiDoor.input(event),
+  };
+  /** The window's door for automation, made once, for a window that is not private alone. */
   const windowDoor: WindowDoor | null = profile.private
     ? null
     : createWindowDoor({
         windowId,
-        ui: uiDoor,
+        ui: uiView,
         account: () => area.account(),
         activeTab: () => tabs.activeId(),
-        // U3's `tabs.keyboardHolder()` replaces this stand-in at the merge (the wiring agent).
-        keyboard: () => 'ui',
+        keyboard: () => tabs.keyboardHolder(),
         isModal: () => modal,
         asking: () => questions.size > 0,
         runCommand: (id, from) => deps.runCommand(id, window, from),

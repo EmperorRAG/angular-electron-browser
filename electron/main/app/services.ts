@@ -1,11 +1,17 @@
-import { app, type Session, shell, type WebContents } from 'electron';
+import {
+  app,
+  type NativeImage,
+  nativeImage,
+  type Session,
+  shell,
+  type WebContents,
+} from 'electron';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { lstat, readFile } from 'node:fs/promises';
 import { totalmem } from 'node:os';
 import path from 'node:path';
-import type { NoticeEvent } from '@oriel/contract';
-import { API_TABLE } from '../../extension-host/api-table';
+import type { NoticeEvent, OrielPlatform } from '@oriel/contract';
 import { type AiService, createAi, type OwnModelParts } from '../ai/ai';
 import { addedRecords } from '../ai/ai-document';
 import {
@@ -33,6 +39,12 @@ import { createNoHistory } from '../history/history-store';
 import { openHistory } from '../history/open-history';
 import { GLOBAL_TIMERS } from '../ipc/throttle';
 import { createAutomation } from '../automation/automation';
+import { automationHandlers } from '../automation/automation-ops';
+import { type ImageKit, RESIZE_QUALITY } from '../automation/capture';
+import type { Picture } from '../automation/doors';
+import type { Endpoint } from '../endpoint/endpoint';
+import { createEndpointApi } from '../endpoint/endpoint-api';
+import { createNodeEndpoint } from '../endpoint/endpoint-node';
 import { createActionApi } from '../extensions/api-action';
 import {
   type BuiltIn,
@@ -53,7 +65,8 @@ import {
 import { createHostClient } from '../extensions/host-client';
 import { openExtensionHost } from '../extensions/host-view';
 import { MANIFEST_LIMITS } from '../extensions/manifest';
-import type { Answer, ExtensionsService, NamespaceHandlers } from '../extensions/types';
+import { programQuestion } from '../extensions/questions';
+import type { Ask, ExtensionsService } from '../extensions/types';
 import { createCredits } from '../licences/credits';
 import { createLicences } from '../licences/licences';
 import {
@@ -99,6 +112,25 @@ export interface ServicesDeps {
    * (`builtInExtensions`).
    */
   readonly extensions: { readonly run: ExtensionRun; readonly builtIns: readonly BuiltIn[] };
+  readonly platform: OrielPlatform;
+  /** The windows, as automation and the endpoint reach them. Read late: the windows look the services up too. */
+  readonly windows: ServicesWindows;
+}
+
+/** What the services need of the windows (`main.ts` answers from the window manager). Never a private window. */
+export interface ServicesWindows {
+  /**
+   * Opens a tab of automation's in a normal window, the given one or the one the person used last, through its tab
+   * controller (and so the address policy), and answers its id: `null` for a private window, one that is not there,
+   * an address that is not `http:` or `https:`, or no normal window at all. It focuses no window.
+   */
+  openTab(windowId: string | null, url: string, background: boolean): string | null;
+  /** The normal window the person used last, as automation names it, or `null`. */
+  lastWindow(): string | null;
+  /** A question in a box of the system's on the normal window used last; `null` (nobody answered) when there is none. */
+  readonly ask: Ask;
+  /** How automation names the window that shows a page (`String(base.id)`), or `undefined`. */
+  windowIdOf(contents: WebContents): string | undefined;
 }
 
 /** The most a built-in's file may hold, its index and manifest among them (P1's reader holds those to less). */
@@ -133,20 +165,47 @@ export function builtInExtensions(run: ExtensionRun): Promise<readonly BuiltIn[]
   return readBuiltIns(BUILT_IN_FILES, folders).catch(() => []);
 }
 
-/**
- * The handlers of a namespace whose service is not joined here yet: every operation answers `unknown`.
- *
- * The seam: the wiring agent replaces `automation` with U7's `automationHandlers(automation)` and `endpoint` with
- * E1's `createEndpointApi({ endpoint })`.
- */
-function unjoined<T extends object>(namespace: T): { readonly [O in keyof T]: () => Answer } {
-  const unknown = (): Answer => ({ ok: false, error: 'unknown' });
-  const handlers = {} as { [O in keyof T]: () => Answer };
-  for (const op of Object.keys(namespace) as (keyof T)[]) {
-    handlers[op] = unknown;
-  }
-  return handlers;
+/** A picture's bytes as `nativeImage` takes them: a `Buffer` over a copy, so that nothing else shares them. */
+function imageOf(picture: Picture): NativeImage {
+  return nativeImage.createFromBitmap(Buffer.from(picture.bitmap), {
+    width: picture.width,
+    height: picture.height,
+    scaleFactor: 1,
+  });
 }
+
+/**
+ * Main's picture tools for automation's captures (`capture.ts`'s `ImageKit`), over `nativeImage`. A picture's
+ * `scale` is its pixels for each DIP of what it shows: a resize keeps what it shows, so the scale follows the width.
+ * A bitmap that comes back of another length than its sides say is refused.
+ */
+export const NATIVE_IMAGES: ImageKit = {
+  resize(picture, size) {
+    const bitmap = imageOf(picture)
+      .resize({ width: size.width, height: size.height, quality: RESIZE_QUALITY })
+      .toBitmap();
+    if (bitmap.length !== size.width * size.height * 4) {
+      throw new RangeError('The resized picture is not as large as it was asked to be.');
+    }
+    return {
+      bitmap: new Uint8Array(bitmap.buffer, bitmap.byteOffset, bitmap.byteLength),
+      width: size.width,
+      height: size.height,
+      scale: picture.width > 0 ? (picture.scale * size.width) / picture.width : picture.scale,
+    };
+  },
+  jpeg: (picture, quality) => new Uint8Array(imageOf(picture).toJPEG(quality)),
+  png: (picture) => new Uint8Array(imageOf(picture).toPNG()),
+};
+
+/** The endpoint where Oriel keeps nothing on disk: it has no folder for its document, so it never listens. */
+const NO_ENDPOINT: Endpoint = {
+  sync: () => Promise.resolve(),
+  ended: () => undefined,
+  send: () => 'gone',
+  end: () => undefined,
+  close: () => Promise.resolve(),
+};
 
 /**
  * Asks for a site's icon. A page names the address, and the main process asks for it: no page is behind the
@@ -309,6 +368,8 @@ export function createServices(deps: ServicesDeps): Services {
       subscribe: (listener) => settings.subscribe((value) => listener(value.onDeviceAi)),
     },
     checking: () => settings.get().translationCheck,
+    // Late: the automation service is made after the model's, and is asked only once a page calls.
+    controlled: (tabId) => automation.controlled(tabId),
     host: createHostParts({
       ownerOf: deps.ownerOf,
       // The engine that answers by rule is for the end-to-end tests. A packaged Oriel never asks for it: whoever
@@ -429,11 +490,42 @@ export function createServices(deps: ServicesDeps): Services {
     sites: storage.file('favicon-sites'),
   });
 
-  // A private profile is given no storage: what it learns is gone with its last window.
+  /**
+   * Who controls the page that started a download (U8's `controlledBy`): the extension that holds its tab, or that
+   * controls the window that shows it. `null` for what is no page of a tab, and for a page nobody controls.
+   */
+  const controlledBy = (contents: unknown): { name: string; what: 'tab' | 'window' } | null => {
+    if (contents === null || contents === undefined) {
+      return null;
+    }
+    const page = contents as WebContents;
+    const tab = deps.ownerOf(page);
+    const windowId = deps.windows.windowIdOf(page);
+    if (!tab || windowId === undefined || !automation.controlled(tab.tabId)) {
+      return null;
+    }
+    const state = automation.control(windowId);
+    const held = state.tabs[tab.tabId]?.holder;
+    if (held) {
+      return { name: held.name, what: 'tab' };
+    }
+    return state.window && { name: state.window.name, what: 'window' };
+  };
+
+  // A private profile is given no storage: what it learns is gone with its last window. No extension sees one, so
+  // neither its permissions nor its downloads are told of control.
   function createProfile(isPrivate: boolean): Profile {
     const session = createBrowsingSession(isPrivate);
     watchCookiePolicy(session, settings);
+    const control = isPrivate
+      ? {}
+      : {
+          controlledBy,
+          // A seeded run keeps a controlled tab's downloads (`ORIEL_AUTOMATION_SEED`, unpackaged only).
+          seeded: run.seeded,
+        };
     const downloads = createDownloads({
+      ...control,
       folder: () => existingFolder(app.getPath('downloads')),
       openPath: (file) => shell.openPath(file),
       showItemInFolder: (file) => shell.showItemInFolder(file),
@@ -450,6 +542,8 @@ export function createServices(deps: ServicesDeps): Services {
       prompts,
       file: isPrivate ? null : storage.file('permissions'),
       private: isPrivate,
+      // In a tab under an extension's control a kept allow is not used, and nothing is kept (A.7).
+      ...(isPrivate ? {} : { controlled: (tabId: string) => automation.controlled(tabId) }),
     });
     permissions.watch(session, deps.ownerOf);
     // The profile's pages may reach the model, each by what this profile's person allows its site.
@@ -488,8 +582,6 @@ export function createServices(deps: ServicesDeps): Services {
     setView: (id, view) => extensions.setView(id, view),
     timers: GLOBAL_TIMERS,
   });
-  const automationApi: NamespaceHandlers<'automation'> = unjoined(API_TABLE.automation);
-  const endpointApi: NamespaceHandlers<'endpoint'> = unjoined(API_TABLE.endpoint);
   const extensions: ExtensionsService & ExtensionsInside = createExtensions({
     builtIns,
     record: run.seeded
@@ -501,14 +593,53 @@ export function createServices(deps: ServicesDeps): Services {
     seeded: run.seeded,
     open: openHost,
     client: createHostClient,
-    handlers: () => ({ action, automation: automationApi, endpoint: endpointApi }),
-    // The seam: the wiring agent passes this on to `automation.ended(id)` and to the endpoint.
-    ended: () => undefined,
+    handlers: () => handlers,
+    // An extension's host ended, or it went off: its control ends first, then its programs at the endpoint.
+    ended: (id) => {
+      automation.ended(id);
+      endpoint.ended(id);
+    },
     timers: GLOBAL_TIMERS,
     now: GLOBAL_TIMERS.now,
   });
-  // What extensions control. Lead commit: a stand-in that holds nothing (U7 makes it).
-  const automation = createAutomation();
+  // What extensions control: one service for every normal window, which hands it its doors.
+  const automation = createAutomation({
+    extensions,
+    openTab: (windowId, url, background) => deps.windows.openTab(windowId, url, background),
+    lastWindow: () => deps.windows.lastWindow(),
+    image: NATIVE_IMAGES,
+    platform: deps.platform,
+    seeded: run.seeded,
+    timers: GLOBAL_TIMERS,
+    now: Date.now,
+  });
+  // Programs on this computer, for the extensions that hold `endpoint`. It needs a folder for its document; it
+  // listens only while an extension listens, and asks the person on the normal window used last.
+  const endpoint: Endpoint =
+    storageFolder === null
+      ? NO_ENDPOINT
+      : createNodeEndpoint({
+          folder: storageFolder,
+          identity: {
+            pid: process.pid,
+            packaged: isPackaged(app.isPackaged),
+            version: app.getVersion(),
+          },
+          seeded: run.seeded,
+          extensions,
+          ask: (question, signal) => deps.windows.ask(question, signal),
+          question: programQuestion,
+          timers: GLOBAL_TIMERS,
+        });
+  const handlers = {
+    action,
+    automation: automationHandlers(automation),
+    endpoint: createEndpointApi({ endpoint }),
+  };
+  // Listens or stops as the extensions that listen change. A failure is the endpoint's own to say (its one line).
+  const sync = (): void => void endpoint.sync().catch(() => undefined);
+  const stopSyncing = extensions.subscribe(sync);
+  sync();
 
   const services: Services = {
     settings,
@@ -521,6 +652,7 @@ export function createServices(deps: ServicesDeps): Services {
     licences,
     extensions,
     automation,
+    endpoint,
     storage,
     uiSession,
     notify: deps.notify,
@@ -551,7 +683,9 @@ export function createServices(deps: ServicesDeps): Services {
       }
     },
     close() {
-      // Extensions' control ends first, and their hosts with it.
+      // Extensions' control ends first, and their hosts with it. The endpoint has closed already, at quit's
+      // hold (`main.ts`).
+      stopSyncing();
       automation.close();
       extensions.close();
       // Every translation stops first, so that none asks the model or the engine for anything more: the

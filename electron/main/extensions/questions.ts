@@ -102,3 +102,36 @@ export function vouchedQuestion(name: string, what: string, action: string): Que
     no: 'Cancel',
   };
 }
+
+/** The longest tab title a question names, in characters. */
+export const QUESTION_TITLE_MAX = 80;
+
+/**
+ * A page's title as a question names it: its control and format characters dropped (a page cannot break the
+ * box's lines or turn its text round), then cut to `QUESTION_TITLE_MAX` characters.
+ */
+export function questionTitle(title: string): string {
+  return [...title.replace(/[\p{Cc}\p{Cf}]/gu, '')].slice(0, QUESTION_TITLE_MAX).join('');
+}
+
+/** `Let {name} use this tab?`: the person hands a tab of theirs to an extension (`control:hand-over`). */
+export function handOverQuestion(name: string, title: string): Question {
+  return {
+    message: `Let ${name} use this tab?`,
+    detail:
+      `It can then see and control “${questionTitle(title)}” where it may use the site, ` +
+      'until you take it back.',
+    yes: 'Let it',
+    no: 'Cancel',
+  };
+}
+
+/** `Let {name} continue?`: the person lets an extension they stopped control again (`control:allow-again`). */
+export function allowAgainQuestion(name: string): Question {
+  return {
+    message: `Let ${name} continue?`,
+    detail: 'You stopped it. It can then control its tabs and windows again, as before.',
+    yes: 'Let it',
+    no: 'Cancel',
+  };
+}

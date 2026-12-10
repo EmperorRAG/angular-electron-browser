@@ -6,12 +6,7 @@
  * it never lists, sees or touches one. Every call goes through the same steps in order (`call`), and Stop always
  * works, in A.7's order with AM-3's metrics override (`stop`). Pure: no `electron` here.
  */
-import {
-  type ControlState,
-  type ExtensionPermission,
-  NO_CONTROL,
-  type OrielPlatform,
-} from '@oriel/contract';
+import { type ControlState, type ExtensionPermission, type OrielPlatform } from '@oriel/contract';
 import { AUTOMATION, AUTOMATION_LIMITS, type Target } from '../../extension-host/api-automation';
 import type { Answer } from '../../extension-host/ext-protocol';
 import type { ExtensionsService } from '../extensions/types';
@@ -136,39 +131,8 @@ const WITHOUT_PROTOCOL: ReadonlySet<OpName> = new Set<OpName>([
   'resize',
 ]);
 
-/** The lead commit's stand-in, while the wiring passes no deps: controls nothing, answers every call `unknown`. */
-function inert(): Automation {
-  return {
-    tabOpened: () => undefined,
-    tabGone: () => undefined,
-    windowOpened: () => undefined,
-    windowGone: () => undefined,
-    pageFullscreen: () => false,
-    agentInput: () => false,
-    controlled: () => false,
-    takesMenu: () => false,
-    offerMenu: () => undefined,
-    call: () => Promise.resolve({ ok: false, error: 'unknown' }),
-    stop: () => undefined,
-    allowAgain: () => undefined,
-    handOver: () => undefined,
-    takeBack: () => undefined,
-    ended: () => undefined,
-    control: () => NO_CONTROL,
-    subscribe: () => () => undefined,
-    close: () => undefined,
-  };
-}
-
-/**
- * The service. Without `deps` (the lead commit's wiring, until the wiring agent passes them) it is the stand-in
- * that controls nothing.
- */
-export function createAutomation(deps?: AutomationDeps): Automation {
-  return deps === undefined ? inert() : createService(deps);
-}
-
-function createService(deps: AutomationDeps): Automation {
+/** The service (the seam: `electron/main/app/services.ts` makes it once). */
+export function createAutomation(deps: AutomationDeps): Automation {
   const { extensions, timers } = deps;
   const tabs = new Map<string, TabEntry>();
   const windows = new Map<string, WindowEntry>();
@@ -1350,6 +1314,8 @@ function createService(deps: AutomationDeps): Automation {
       if (closed || windows.has(door.windowId)) {
         return;
       }
+      // The ref table reads its documents as it is made, before the entry it belongs to exists.
+      let made: WindowEntry | null = null;
       const entry: WindowEntry = {
         door,
         controller: null,
@@ -1359,10 +1325,14 @@ function createService(deps: AutomationDeps): Automation {
         uiDocuments: 0,
         console: [],
         held: createHeld(),
-        refs: createRefTable({ ui: () => entry.uiDocuments, page: () => pageDocument(entry) }),
+        refs: createRefTable({
+          ui: () => made?.uiDocuments ?? 0,
+          page: () => (made === null ? 0 : pageDocument(made)),
+        }),
         names: new Map(),
         lastPress: null,
       };
+      made = entry;
       windows.set(door.windowId, entry);
       unlisten.set(`window:${door.windowId}`, [
         door.ui.protocol.onEvent((method, params) => onUiEvent(entry, method, params)),
