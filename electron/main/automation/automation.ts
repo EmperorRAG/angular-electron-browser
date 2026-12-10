@@ -762,6 +762,7 @@ export function createAutomation(deps: AutomationDeps): Automation {
     openTab: deps.openTab,
     ...(deps.openEmpty ? { openEmpty: deps.openEmpty } : {}),
     lastWindow: deps.lastWindow,
+    seeded: deps.seeded,
     holdsInterface: (ext) => extensions.holds(ext, 'interface'),
     tab: (tabId) => tabs.get(tabId),
     window: (windowId) => windows.get(windowId),

@@ -5,7 +5,7 @@
  * operation a `World`: the targets it was handed, and the few things only the service may do. Every value an
  * operation answers is plain JSON; every text from a page is capped. Pure: no `electron` here.
  */
-import { commandSpec, isCommandId, type OrielPlatform } from '@oriel/contract';
+import { commandSpec, isCommandId, type OrielPlatform, reachOfCommand } from '@oriel/contract';
 import {
   AUTOMATION,
   AUTOMATION_LIMITS,
@@ -293,6 +293,8 @@ export interface World {
   /** Opens the person's own new tab, which shows no web page; absent, `open` without an address is refused. */
   readonly openEmpty?: (windowId: string | null, background: boolean) => string | null;
   readonly lastWindow: () => string | null;
+  /** A seeded run (`ORIEL_AUTOMATION_SEED`): what leaves the browser is refused there. */
+  readonly seeded?: boolean;
   holdsInterface(ext: string): boolean;
   tab(tabId: string): TabEntry | undefined;
   window(windowId: string): WindowEntry | undefined;
@@ -2064,7 +2066,12 @@ const command: Operation<CommandArgs> = async (w, ctx, args) => {
     // The window UI's overlay is open: a command runs no more than its chord would (`keys`).
     return failure('asking');
   }
-  // The command runner checks `reachOfCommand` as for any press.
+  // The command runner checks `reachOfCommand` as for any press, and refuses without a word: the extension, whose
+  // call controls this window, is told what the runner will refuse (person-only, and in a seeded run what leaves).
+  const reach = args.id === 'control.stop' ? 'free' : reachOfCommand(args.id);
+  if (reach === 'person-only' || (reach === 'leaves' && w.seeded === true)) {
+    return failure('not-allowed');
+  }
   win.door.runCommand(args.id);
   return Promise.resolve(done({ ran: true }));
 };

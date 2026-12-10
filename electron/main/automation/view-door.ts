@@ -473,6 +473,9 @@ export function isViewInput(event: unknown): event is ViewInput {
         isCoordinate(e['dx']) &&
         isCoordinate(e['dy'])
       );
+    case 'char':
+      // Enter types a carriage return (`chordInputs`): the one control character a `char` may carry.
+      return e['keyCode'] === '\r' || isKeyCode(e['keyCode']);
     default:
       return isKeyCode(e['keyCode']);
   }

@@ -1360,6 +1360,25 @@ describe('the other operations', () => {
     expect(rig.window.commands).toEqual(['find.open']);
   });
 
+  it('command: what leaves the browser is refused in a seeded run, and the extension is told', async () => {
+    const seeded = automationRig((deps) => createAutomation(deps), {
+      granted: { claude: ['automation', 'interface'] },
+      seeded: true,
+    });
+    for (const id of ['page.print', 'view.fullscreen']) {
+      expect(await seeded.call('command', { window: 'w1', id })).toMatchObject({
+        detail: 'not-allowed',
+      });
+    }
+    expect(seeded.window.commands).toEqual([]);
+    // In a person's run the runner asks the person: the command goes on to it.
+    const person = rigged({ granted: { claude: ['automation', 'interface'] } });
+    expect(value(await person.call('command', { window: 'w1', id: 'page.print' }))).toEqual({
+      ran: true,
+    });
+    expect(person.window.commands).toEqual(['page.print']);
+  });
+
   it("lets go of the page it attached for a window's input when the window's control goes idle", async () => {
     const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
     const page = rig.addTab('person', { url: `${SITE}/` });
