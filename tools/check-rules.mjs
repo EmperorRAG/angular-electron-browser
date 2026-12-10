@@ -9,8 +9,10 @@
 // are scanned as text, comments left out. The rules, by id:
 //
 //   no-constructor        a class with a constructor: field initialisers and inject() do that work
-//   no-class              a class under electron/ or contract/: they hold functions and plain data. One file
-//                         is let off: Electron's hook for a language model takes a subclass of its own class
+//   no-class              a class under electron/, contract/, extensions/ or bridge/: they hold functions and
+//                         plain data. `new` of another's class (Electron's, a Worker, the bridge's McpServer)
+//                         makes no class of one's own and passes. One file is let off: Electron's hook for a
+//                         language model takes a subclass of its own class
 //   no-legacy-decorator   @Input, @Output, @ViewChild, @ViewChildren, @ContentChild, @ContentChildren,
 //                         @HostBinding, @HostListener
 //   no-standalone         `standalone:` in @Component, @Directive or @Pipe metadata (it is the default)
@@ -32,8 +34,21 @@ import fs from 'node:fs';
 import { builtinModules } from 'node:module';
 import ts from 'typescript';
 
-/** The folders the gate covers. The design system's library keeps the same rules, so it is in. */
-const ROOTS = ['projects/browser/src', 'contract', 'electron', 'e2e', 'projects/oriel-ui/src'];
+/**
+ * The folders the gate covers. The design system's library keeps the same rules, so it is in; so are the
+ * built-in extensions' sources and the bridge, the program beside the browser that an agent starts.
+ */
+const ROOTS = [
+  'projects/browser/src',
+  'contract',
+  'electron',
+  'e2e',
+  'projects/oriel-ui/src',
+  'extensions',
+  'bridge',
+];
+/** The folders that hold functions and plain data alone (no-class). */
+const FUNCTIONS_ONLY = ['contract/', 'electron/', 'extensions/', 'bridge/'];
 const BUILD = 'dist/browser';
 /**
  * The one file under electron/ that holds a class: Electron's API there is a class to extend. It is held to
@@ -179,7 +194,8 @@ function checkTypeScript(file) {
   const ambient = (node) => source.isDeclarationFile || (node.flags & ts.NodeFlags.Ambient) !== 0;
   const inBrowser = file.startsWith('projects/browser/');
   const inContract = file.startsWith('contract/');
-  const functionsOnly = (inContract || file.startsWith('electron/')) && file !== ONE_CLASS;
+  const functionsOnly =
+    FUNCTIONS_ONLY.some((folder) => file.startsWith(folder)) && file !== ONE_CLASS;
 
   function checkDecorator(decorator) {
     const name = decoratorName(decorator);
@@ -254,7 +270,11 @@ function checkTypeScript(file) {
       report(node, 'no-constructor', 'A constructor: use field initialisers and inject() instead.');
     }
     if (ts.isClassLike(node) && functionsOnly && !ambient(node)) {
-      report(node, 'no-class', 'A class: electron/ and contract/ hold functions and plain data.');
+      report(
+        node,
+        'no-class',
+        'A class: electron/, contract/, extensions/ and bridge/ hold functions and plain data.',
+      );
     }
     if (ts.isDecorator(node)) {
       checkDecorator(node);
