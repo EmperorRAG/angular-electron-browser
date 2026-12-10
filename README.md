@@ -232,7 +232,11 @@ other users of the computer, web pages, and programs that can only connect. It d
 you: it can read the token, as it can read any browser's cookies, and it can change Oriel's files while Oriel is not
 running. On Windows the bridge's checks of a file's owner and mode do not apply, and the profile's folder's own rights
 are what stand. And inside a site you allowed for the Claude extension, a page's own text can steer an agent: the tools
-mark what they return from a page as the page's, but a model may still act on it.
+mark what they return from a page as the page's, but a model may still act on it. And on such a site, `javascript_tool`
+runs the agent's script in the page as the site's own script runs: it reads what that script can, the site's cookies
+(all but those marked `HttpOnly`) and its storage included, and can fetch the site's other pages with your sign-in.
+Oriel never hands an extension cookies, storage or headers by any other way, and never runs its script on a site you did
+not allow.
 
 ## Merging
 

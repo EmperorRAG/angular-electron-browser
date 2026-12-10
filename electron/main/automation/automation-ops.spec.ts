@@ -490,6 +490,22 @@ describe('keys', () => {
   });
 });
 
+describe("a window's input into its page", () => {
+  it('sends no press into the page on show once it moved to a site the extension may not use', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    const door = await handed(rig);
+    rig.window.state.activeTab = 't1';
+    door.protocol.answers.set('Page.getLayoutMetrics', () => {
+      door.moveDocument('https://other.test/');
+      return {};
+    });
+    expect(
+      await rig.call('pointer', { target: WINDOW, action: 'click', at: { x: 50, y: 150 } }),
+    ).toEqual({ ok: false, error: 'permission', detail: 'site-refused' });
+    expect(door.inputs).toEqual([]);
+  });
+});
+
 describe('evaluate', () => {
   it("sends exactly main's parameters and no other key", async () => {
     const rig = rigged();
@@ -791,10 +807,10 @@ describe('captures', () => {
 });
 
 describe('the other operations', () => {
-  it('targets: tabs with their shape, the title only for an allowed site', async () => {
+  it('targets: tabs with their shape, the title and the whole address only for an allowed site', async () => {
     const rig = rigged();
     await handed(rig);
-    const door = rig.addTab('t2', { url: 'https://other.test/' });
+    const door = rig.addTab('t2', { url: 'https://other.test/inbox?id=7#unread' });
     rig.automation.handOver('t2', 'claude');
     await settleMicrotasks();
     door.state.title = 'Secret';
@@ -815,7 +831,7 @@ describe('the other operations', () => {
       {
         tab: 't2',
         window: 'w1',
-        url: 'https://other.test/',
+        url: 'https://other.test',
         title: '',
         how: 'handed',
         onShow: true,

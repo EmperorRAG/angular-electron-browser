@@ -280,6 +280,12 @@ export interface CallContext {
   readonly deadline: number;
   /** Pages whose content the answer holds through a window target: checked again after the operation. */
   readonly reads: { tabId: string; origin: string }[];
+  /**
+   * The page each tab showed at its site check before, by tab id: its site and its document. Input, a form's
+   * value and a caller's script reach a tab's page only while it still shows that document of a site allowed for
+   * the extension (`stillSeen`): what they do cannot be taken back, as a read can be withheld.
+   */
+  readonly seen: Map<string, { readonly origin: string; readonly document: number }>;
 }
 
 /** What the service gives its operations. */
@@ -643,12 +649,34 @@ async function activePage(w: World, win: WindowEntry, ctx: CallContext): Promise
   if (tab.dialogOpen) {
     return 'dialog';
   }
+  // The first sight of the page in this call is the one input must still find (a second landing keeps it).
+  if (!ctx.seen.has(tab.door.tabId)) {
+    ctx.seen.set(tab.door.tabId, { origin, document: tab.door.document() });
+  }
   const attached = await w.attach(tab, ctx);
   if (attached !== null) {
     return attached;
   }
   ctx.reads.push({ tabId: tab.door.tabId, origin });
   return tab;
+}
+
+/**
+ * Whether what the call sends may still reach the tab's page, asked synchronously right before it is sent: the
+ * page shows the document it showed at the call's site check, of the same site, and that site is still allowed for
+ * the extension (asking nobody). A page that went elsewhere during the call's awaits gets nothing of it. The lag
+ * between the renderer's commit and main hearing of it is not closed by this.
+ */
+export function stillSeen(w: World, ctx: CallContext, tab: TabEntry): Code | null {
+  const origin = shownSite(tab.door.shows(), tab.door.url());
+  if (origin === null) {
+    return 'not-allowed';
+  }
+  const seen = ctx.seen.get(tab.door.tabId);
+  if (seen === undefined || seen.origin !== origin || w.siteState(ctx.ext, origin) !== 'allow') {
+    return 'site-refused';
+  }
+  return tab.door.document() === seen.document ? null : 'stale-ref';
 }
 
 async function waitForView(
@@ -830,22 +858,35 @@ async function land(w: World, ctx: CallContext, target: Target, at: At): Promise
   };
 }
 
-/** The input function of a spot: refused while a box of the system's is open on its window, marked as automation's. */
+/**
+ * The input function of a spot, marked as automation's: refused (`stop.code`) while a box of the system's is open
+ * on its window, and for a page, before each event, unless the page is still the one seen at the site check
+ * (`stillSeen`).
+ */
 function inputOf(
   w: World,
+  ctx: CallContext,
   spot: Spot,
   windowId: string,
-  boxed: { value: boolean },
+  stop: { code: Code | null },
 ): (event: ViewInput) => boolean {
   return (event) => {
+    if (stop.code !== null) {
+      return false;
+    }
     const win = w.window(windowId);
     if (win?.door.asking()) {
-      boxed.value = true;
+      stop.code = 'asking';
       return false;
     }
     const tab = spot.tab;
     if (tab === null) {
       return spot.door.input(event);
+    }
+    const moved = stillSeen(w, ctx, tab);
+    if (moved !== null) {
+      stop.code = moved;
+      return false;
     }
     tab.inputDepth += 1;
     tab.inputs += 1;
@@ -890,10 +931,12 @@ const targets: Operation<TargetsArgs> = async (w, ctx) => {
     const origin = door.shows() === 'web' ? siteOf(door.url()) : null;
     const site = origin === null ? 'block' : w.siteState(ctx.ext, origin);
     const size = door.size();
+    // A site the extension may not use is told by its origin alone, and a page that is no web page not at all:
+    // its address is a read of the page as much as its title is (a sign-in code, a reset link, a file's path).
     tabs.push({
       tab: door.tabId,
       window: door.windowId,
-      url: cap(door.url(), AUTOMATION_LIMITS.url),
+      url: site === 'allow' ? cap(door.url(), AUTOMATION_LIMITS.url) : (origin ?? ''),
       title: site === 'allow' ? cap(door.title(), TITLE_MAX) : '',
       how: tab.how ?? 'opened',
       onShow: door.onShow(),
@@ -1309,10 +1352,10 @@ const pointer: Operation<PointerArgs> = async (w, ctx, args) => {
     landing.tab.takesMenuUntil = w.timers.now() + TAKES_MENU_MS;
     landing.tab.takesMenuFor = ctx.ext;
   }
-  const boxed = { value: false };
+  const stop: { code: Code | null } = { code: null };
   const held = heldOf(w, landing, args.target);
   const sent = sendAll(
-    inputOf(w, landing, windowOf(w, args.target), boxed),
+    inputOf(w, ctx, landing, windowOf(w, args.target), stop),
     events,
     held ?? noHeld(),
     ctx.signal,
@@ -1320,8 +1363,8 @@ const pointer: Operation<PointerArgs> = async (w, ctx, args) => {
   if (args.action !== 'move') {
     notePress(w, args.target, landing.view);
   }
-  if (boxed.value) {
-    return failure('asking');
+  if (stop.code !== null) {
+    return failure(stop.code);
   }
   if (sent === 'gone') {
     return failure('gone');
@@ -1404,8 +1447,8 @@ const keys: Operation<KeysArgs> = async (w, ctx, args) => {
   }
   const win = 'window' in args.target ? w.window(args.target.window) : undefined;
   const commands: JsonValue[] = [];
-  const boxed = { value: false };
-  const input = inputOf(w, spot, windowOf(w, args.target), boxed);
+  const stop: { code: Code | null } = { code: null };
+  const input = inputOf(w, ctx, spot, windowOf(w, args.target), stop);
   const held = heldOf(w, spot, args.target) ?? noHeld();
   let sent = 0;
   for (const chord of read.chords) {
@@ -1426,8 +1469,8 @@ const keys: Operation<KeysArgs> = async (w, ctx, args) => {
       continue;
     }
     const result = sendAll(input, chordInputs(chord, w.platform), held, ctx.signal);
-    if (boxed.value) {
-      return failure('asking');
+    if (stop.code !== null) {
+      return failure(stop.code);
     }
     if (result !== 'sent') {
       return failure(result === 'gone' ? 'gone' : 'stopped');
@@ -1448,6 +1491,10 @@ const typeText: Operation<TextArgs> = async (w, ctx, args) => {
   if (w.window(windowOf(w, args.target))?.door.asking()) {
     return failure('asking');
   }
+  const moved = spot.tab === null ? null : stillSeen(w, ctx, spot.tab);
+  if (moved !== null) {
+    return failure(moved);
+  }
   try {
     await spot.protocol.send('Input.insertText', { text: args.text }, remaining(ctx, w.timers));
   } catch {
@@ -1464,16 +1511,16 @@ const scroll: Operation<ScrollArgs> = async (w, ctx, args) => {
   if ('covered' in landing) {
     return done({ reached: landing.view, covered: cap(landing.covered, LABEL_MAX) });
   }
-  const boxed = { value: false };
+  const stop: { code: Code | null } = { code: null };
   const held = heldOf(w, landing, args.target) ?? noHeld();
   const sent = sendAll(
-    inputOf(w, landing, windowOf(w, args.target), boxed),
+    inputOf(w, ctx, landing, windowOf(w, args.target), stop),
     wheelInputs(landing.point, args.dx, args.dy, []),
     held,
     ctx.signal,
   );
-  if (boxed.value) {
-    return failure('asking');
+  if (stop.code !== null) {
+    return failure(stop.code);
   }
   return sent === 'gone' ? failure('gone') : done({ reached: landing.view });
 };
@@ -1767,6 +1814,10 @@ const setValue: Operation<SetValueArgs> = async (w, ctx, args) => {
   if (typeof found === 'string') {
     return failure(found);
   }
+  const moved = found.tab === null ? null : stillSeen(w, ctx, found.tab);
+  if (moved !== null) {
+    return failure(moved);
+  }
   const result = await setFormValue(
     found.protocol,
     found.entry,
@@ -1832,6 +1883,10 @@ const evaluate: Operation<EvaluateArgs> = async (w, ctx, args) => {
   const tab = w.tab(args.tab);
   if (!tab) {
     return failure('gone');
+  }
+  const moved = stillSeen(w, ctx, tab);
+  if (moved !== null) {
+    return failure(moved);
   }
   let answer: unknown;
   try {
@@ -2019,7 +2074,7 @@ const menu: Operation<MenuArgs> = async (w, ctx, args) => {
     clicks: 1,
     modifiers: [],
   });
-  const boxed = { value: false };
+  const stop: { code: Code | null } = { code: null };
   const tab = landing.tab;
   if (tab) {
     tab.offer = null;
@@ -2027,14 +2082,14 @@ const menu: Operation<MenuArgs> = async (w, ctx, args) => {
     tab.takesMenuFor = ctx.ext;
   }
   const sent = sendAll(
-    inputOf(w, landing, windowOf(w, args.target), boxed),
+    inputOf(w, ctx, landing, windowOf(w, args.target), stop),
     events,
     heldOf(w, landing, args.target) ?? noHeld(),
     ctx.signal,
   );
   notePress(w, args.target, landing.view);
-  if (boxed.value) {
-    return failure('asking');
+  if (stop.code !== null) {
+    return failure(stop.code);
   }
   if (sent === 'gone') {
     return failure('gone');

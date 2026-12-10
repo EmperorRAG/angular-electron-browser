@@ -40,6 +40,16 @@ const WIDENING: { readonly [K in InvokeChannel]?: readonly InvokeArg<K>[] } = {
   ],
 };
 
+/**
+ * The requests the contract classes by their argument between `free` and `person-only` alone, which never ask and
+ * so need no words: a `file:` address, which only the person opens in a window an extension controls. Each
+ * sample is one that refuses.
+ */
+const NEVER_ASKING: { readonly [K in InvokeChannel]?: readonly InvokeArg<K>[] } = {
+  'tab:new': [{ url: 'file:///etc/hosts' }],
+  'nav:go': [{ id: 'tab-1', url: 'file:///etc/hosts', typed: true }],
+};
+
 /** `vouched` or `leaves`: the classes that ask. */
 const asks = (reach: string): boolean => reach === 'vouched' || reach === 'leaves';
 
@@ -81,7 +91,17 @@ function expectFit(words: VouchWords, where: string): void {
 describe('vouchWords', () => {
   it('has a sample for every request the contract classes by its argument', () => {
     for (const channel of INVOKE_CHANNELS) {
-      if (typeof REACH[channel] === 'function') {
+      if (typeof REACH[channel] === 'function' && Object.hasOwn(NEVER_ASKING, channel)) {
+        // Classed by its argument, yet never asking: it is never among the widening ones.
+        expect(Object.hasOwn(WIDENING, channel), channel).toBe(false);
+        const refusing = (NEVER_ASKING[channel] ?? []) as readonly unknown[];
+        expect(refusing.length, channel).toBeGreaterThan(0);
+        for (const arg of refusing) {
+          expect((INVOKE_GUARDS[channel] as (value: unknown) => boolean)(arg), channel).toBe(true);
+          const reach = (reachOf as (channel: InvokeChannel, arg: unknown) => string)(channel, arg);
+          expect(reach, `${channel} ${JSON.stringify(arg)}`).toBe('person-only');
+        }
+      } else if (typeof REACH[channel] === 'function') {
         const samples = (WIDENING[channel] ?? []) as readonly unknown[];
         expect(samples.length, channel).toBeGreaterThan(0);
         for (const arg of samples) {

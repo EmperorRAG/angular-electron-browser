@@ -544,6 +544,32 @@ describe('registerInvokeHandlers, the classes while an extension controls the wi
     expect(fake.questions).toEqual([]);
   });
 
+  it('keeps a page of this computer from the address bar and a new tab, and lets a web address by', async () => {
+    const fake = fakeGate({ holder: CLAUDE });
+    const { call, refusal, ran } = setUp({}, fake.gate);
+    const file = 'file:///Users/someone/.ssh/id_ed25519';
+    expect(await refusal('nav:go', { id: 'tab-1', url: file, typed: true })).toBe(
+      'nav:go: refused, an extension controls this window',
+    );
+    expect(await refusal('tab:new', { url: file })).toBe(
+      'tab:new: refused, an extension controls this window',
+    );
+    expect(ran).toEqual([]);
+    await expect(call('nav:go', { id: 'tab-1', url: 'https://example.com/' })).resolves.toEqual({
+      answer: 'nav:go',
+    });
+    await expect(call('tab:new', { url: 'https://example.com/' })).resolves.toEqual({
+      answer: 'tab:new',
+    });
+    expect(fake.questions).toEqual([]);
+
+    // The person's own window, which no extension controls, opens it as before.
+    const free = setUp({}, fakeGate({ holder: null }).gate);
+    await expect(free.call('nav:go', { id: 'tab-1', url: file })).resolves.toEqual({
+      answer: 'nav:go',
+    });
+  });
+
   it('classes a request by its argument', async () => {
     const fake = fakeGate({ holder: CLAUDE, answer: null });
     const { call, refusal } = setUp({}, fake.gate);
