@@ -8,20 +8,33 @@
  * `pictures` lists, in document order, the pictures that have no overlay and that were not gone through: a
  * picture is gone through once `pixels` was asked for it, whatever it answered, until `clear`. So each run
  * reads the next ones. For an `<img>` the mark holds for the address it was listed with: one that shows
- * another address since (a lazy page swaps its placeholder for the picture) is listed again, under its id.
+ * another address since (a lazy page swaps its placeholder for the picture) is listed again, under its id. A
+ * canvas has no address, and no event tells of its new drawing: one that was gone through or has an overlay is
+ * listed again at every call, after the others while the list has room, and `more` does not count it. `pixels`
+ * for a picture that has an overlay takes that overlay away first, since the picture is read anew.
  *
  * What it makes:
  * - for each `pixels`, a canvas of its own, which never joins the page and is emptied afterwards;
  * - for each `overlay`, one host element after the picture (after its `<picture>` when it has one) with an
  *   open shadow root, which holds the text as text. The root adopts one constructed stylesheet and each box is
- *   placed through CSSOM: no `style` attribute is written as markup, and no `<style>` element is made;
+ *   placed through CSSOM: no `style` attribute is written as markup, and no `<style>` element is made. A host
+ *   is put only where its picture is drawn: never into a parent that draws nothing of what it holds, or reads
+ *   it as something else than an element (`NO_HOST_IN`, and every parent outside HTML's namespace), nor where
+ *   the picture has no box. When the page moves a picture with a host there, the host does not follow: the
+ *   overlay is taken away, and the picture counts as not gone through;
  * - while a host is shown, one `ResizeObserver`, which keeps the hosts over their pictures and removes a host
  *   whose picture has gone;
  * - on each `<img>` that has a host, a `load` and an `error` listener of the script's own, added with the host
  *   and removed with it: an `<img>` that loads another picture (a reader that turns its page by its `src`, at
  *   the same size, which the observer does not see) loses the old picture's host at once.
+ *
+ * A host is hidden, by an attribute of its own that its stylesheet reads, while its picture has no box or is not
+ * shown, and shown again over the picture when it is. The observer sees a picture lose its box (`display: none`,
+ * or a size of nothing) and get it back. A picture that `visibility` or `opacity` hides changes no size and
+ * fires nothing: it is looked at in each call of main's (`pictures`, `pixels`, `overlay`) and at each change the
+ * observer sees, and between such moments its boxes can stay.
  */
-import type { MakeWatch, PictureLayout, SizeWatch } from './layout';
+import type { MakeWatch, PictureLayout, Placement, SizeWatch } from './layout';
 import { PAGE_LIMITS } from './page-shapes';
 import {
   PICTURE_LIMITS,
@@ -37,6 +50,33 @@ const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const PNG_PREFIX = 'data:image/png;base64,';
 /** The attribute that marks a host, whose value is its picture's id. */
 export const HOST_ATTRIBUTE = 'data-oriel-pictures';
+/** The attribute a host has while it is hidden. */
+export const HIDDEN_ATTRIBUTE = 'data-oriel-hidden';
+/**
+ * Parents a host is never put into: they draw nothing of what they hold, or read it as something else than an
+ * element (a script that an insertion starts, a style, a field's text, a template's content).
+ */
+export const NO_HOST_IN: ReadonlySet<string> = new Set([
+  'audio',
+  'canvas',
+  'datalist',
+  'frameset',
+  'head',
+  'iframe',
+  'noembed',
+  'noframes',
+  'noscript',
+  'object',
+  'optgroup',
+  'option',
+  'script',
+  'select',
+  'style',
+  'template',
+  'textarea',
+  'title',
+  'video',
+]);
 /** The name of the group that holds a picture's lines. */
 export const GROUP_NAME = 'Translated text of this picture';
 /** Elements one `pictures` call looks at, at most, and how often it asks the clock. */
@@ -54,9 +94,10 @@ const MEASURE = '12em';
 /**
  * The hosts' and the lines' look. The host keeps the page's styles out (`all: initial`, which wins over the
  * page's own rules from inside the host's shadow root, as `!important` does) and lies over the picture's
- * border box, which it is given in four custom properties: `all` leaves those alone. Each line is centred on
- * its region, in the system's colours, as wide as its text needs between the region's width and a measure,
- * and as tall as its text: it grows and never clips. Nothing takes a pointer.
+ * box, which it is given in four custom properties: `all` leaves those alone. While it has the hidden
+ * attribute it has no box at all. Each line is centred on its region, in the system's colours, as wide as its
+ * text needs between the region's width and a measure, and as tall as its text: it grows and never clips.
+ * Nothing takes a pointer.
  */
 export const SHEET = `
 :host {
@@ -69,6 +110,9 @@ export const SHEET = `
   height: var(--oriel-height) !important;
   pointer-events: none !important;
   color-scheme: light dark !important;
+}
+:host([${HIDDEN_ATTRIBUTE}]) {
+  display: none !important;
 }
 div {
   position: absolute;
@@ -108,7 +152,7 @@ interface Overlay extends Listed {
   readonly host: HTMLElement;
   /** The `load` and `error` listener on an `<img>`. */
   readonly heard: () => void;
-  /** The element the picture's offsets are measured from, watched with the picture. */
+  /** The element the host is placed in (its `offsetParent`), watched with the picture. */
   container: Element | null;
 }
 
@@ -148,6 +192,14 @@ function ownSize(element: PictureElement): { width: number; height: number } | n
 }
 
 const srcOf = (element: PictureElement): string => (isImage(element) ? element.currentSrc : '');
+
+/** The element a host may be put into after `anchor`: its parent, when that is HTML's and draws what it holds. */
+function hostParentOf(anchor: Element): Element | null {
+  const parent = anchor.parentElement;
+  return parent !== null && parent.namespaceURI === HTML_NS && !NO_HOST_IN.has(parent.localName)
+    ? parent
+    : null;
+}
 
 /** The address an `<img>` was loaded from, when it is an `http:` or `https:` one within its length. */
 function addressOf(src: string): string | null {
@@ -301,7 +353,16 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
       : element;
   }
 
-  /** The picture's own size when it may be listed: large enough each way, not a strip, shown, read. */
+  /** The picture has a box with an area: it and every ancestor are displayed, and it has a size. */
+  function hasBox(element: PictureElement): boolean {
+    const size = layout.shownSize(element);
+    return size.width > 0 && size.height > 0;
+  }
+
+  /**
+   * The picture's own size when it may be listed: large enough each way, not a strip, where a host may follow
+   * it, shown, read.
+   */
   function listable(element: PictureElement): { width: number; height: number } | null {
     const own = ownSize(element);
     if (own === null) {
@@ -312,7 +373,7 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     if (!(shorter >= PICTURE_LIMITS.ownSide) || longer > shorter * PICTURE_LIMITS.ratio) {
       return null;
     }
-    if (isClosed(element)) {
+    if (isClosed(element) || hostParentOf(anchorOf(element)) === null) {
       return null;
     }
     const shown = layout.shownSize(element);
@@ -350,6 +411,8 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     }
     const found = document.querySelectorAll('img, canvas');
     const list: Picture[] = [];
+    /** The canvases read before, listed again after the others while there is room. */
+    const again: [PictureElement, { width: number; height: number }][] = [];
     const started = now();
     let more = false;
     for (let index = 0; index < found.length; index += 1) {
@@ -364,12 +427,16 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
       if (element === null) {
         continue;
       }
-      const id = ids.get(element);
-      if ((id !== undefined && overlays.has(id)) || goneThrough.get(element) === srcOf(element)) {
+      const read = wasRead(element);
+      if (read && (isImage(element) || again.length === PICTURE_LIMITS.aCall)) {
         continue;
       }
       const own = listable(element);
       if (own === null) {
+        continue;
+      }
+      if (read) {
+        again.push([element, own]);
         continue;
       }
       if (list.length === PICTURE_LIMITS.aCall) {
@@ -378,7 +445,16 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
       }
       list.push(describe(element, own));
     }
+    for (const [element, own] of again.slice(0, PICTURE_LIMITS.aCall - list.length)) {
+      list.push(describe(element, own));
+    }
     return { pictures: list, more };
+  }
+
+  /** The picture has an overlay, or was gone through as it is shown now. */
+  function wasRead(element: PictureElement): boolean {
+    const id = ids.get(element);
+    return (id !== undefined && overlays.has(id)) || goneThrough.get(element) === srcOf(element);
   }
 
   /** Draws the picture on a canvas of the script's own and answers it as a PNG. */
@@ -414,6 +490,9 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     if (!isId(id)) {
       return null;
     }
+    tidy();
+    // The picture is read anew: new lines bring a new overlay, and no lines leave none.
+    drop(id);
     const picture = listed.get(id);
     if (picture === undefined) {
       return GONE;
@@ -460,19 +539,39 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     watched.clear();
   }
 
-  /** Puts the host over its picture's box, and watches what the box is measured from. */
+  /**
+   * Shows the host over its picture's box and watches what the host is placed in, or hides it while the picture
+   * has no box or is not shown, or the host finds no place.
+   */
   function place(overlay: Overlay): void {
-    const box = layout.offsetBox(overlay.element);
-    const style = overlay.host.style;
-    style.setProperty('--oriel-left', `${box.left}px`);
-    style.setProperty('--oriel-top', `${box.top}px`);
-    style.setProperty('--oriel-width', `${box.width}px`);
-    style.setProperty('--oriel-height', `${box.height}px`);
-    const container = box.parent ?? document.documentElement;
-    if (container !== overlay.container) {
+    const { element, host } = overlay;
+    let placement: Placement | null = null;
+    if (hasBox(element) && layout.isShown(element)) {
+      // The host is measured where it is, and a hidden one has no box: it is shown first.
+      host.toggleAttribute(HIDDEN_ATTRIBUTE, false);
+      placement = layout.placeOver(element, host);
+    }
+    if (placement === null) {
+      host.toggleAttribute(HIDDEN_ATTRIBUTE, true);
+      return;
+    }
+    const style = host.style;
+    style.setProperty('--oriel-left', `${placement.left}px`);
+    style.setProperty('--oriel-top', `${placement.top}px`);
+    style.setProperty('--oriel-width', `${placement.width}px`);
+    style.setProperty('--oriel-height', `${placement.height}px`);
+    if (placement.container !== overlay.container) {
       watchOff(overlay.container);
-      watchOn(container);
-      overlay.container = container;
+      watchOn(placement.container);
+      overlay.container = placement.container;
+    }
+  }
+
+  /** Takes an overlay away, and stops the observer when it was the last. */
+  function drop(id: number): void {
+    remove(id);
+    if (overlays.size === 0) {
+      stopWatching();
     }
   }
 
@@ -490,8 +589,8 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
   }
 
   /**
-   * Removes the hosts whose picture has gone or shows another, forgets the ones the page took away, and puts
-   * the others back after their picture and over its box.
+   * Removes the hosts whose picture has gone or shows another, forgets the ones the page took away, puts the
+   * others back after their picture where it is drawn, and shows or hides each over its picture's box.
    */
   function tidy(): void {
     for (const [id, overlay] of overlays) {
@@ -501,7 +600,15 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
       }
       const anchor = anchorOf(overlay.element);
       if (anchor.nextSibling !== overlay.host) {
-        anchor.parentNode?.insertBefore(overlay.host, anchor.nextSibling);
+        // The picture moved, or the host did. The host follows only to where the picture is drawn; elsewhere
+        // the picture may be read again once it is drawn.
+        const parent = hostParentOf(anchor);
+        if (parent === null || !hasBox(overlay.element)) {
+          remove(id);
+          goneThrough.delete(overlay.element);
+          continue;
+        }
+        parent.insertBefore(overlay.host, anchor.nextSibling);
       }
       place(overlay);
     }
@@ -517,10 +624,7 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
   function heard(id: number, overlay: Overlay): void {
     try {
       if (srcOf(overlay.element) !== overlay.src) {
-        remove(id);
-        if (overlays.size === 0) {
-          stopWatching();
-        }
+        drop(id);
       }
     } catch {
       // The next call or change tidies.
@@ -562,9 +666,11 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     return paragraph;
   }
 
+  /** A host, hidden until it is placed. */
   function hostOf(shown: Shown, styles: CSSStyleSheet): HTMLElement {
     const host = document.createElement('div');
     host.setAttribute(HOST_ATTRIBUTE, String(shown.id));
+    host.setAttribute(HIDDEN_ATTRIBUTE, '');
     const root = host.attachShadow({ mode: 'open' });
     root.adoptedStyleSheets = [styles];
     if (shown.lines.length > 0) {
@@ -598,8 +704,9 @@ export function createPictureScript(deps: PictureDeps): PictureScript {
     }
     const styles = styleSheet();
     const anchor = anchorOf(picture.element);
-    const parent = anchor.parentNode;
-    if (styles === null || parent === null) {
+    const parent = hostParentOf(anchor);
+    // A host is put only where its picture is drawn.
+    if (styles === null || parent === null || !hasBox(picture.element)) {
       return false;
     }
     const host = hostOf(shown, styles);

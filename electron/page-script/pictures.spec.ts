@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Layout, MakeWatch, OffsetBox, PictureLayout } from './layout';
+import type { Layout, MakeWatch, PictureLayout, Placement } from './layout';
 import {
   PICTURE_LIMITS,
   type Picture,
@@ -9,30 +9,48 @@ import {
   type Shown,
   type ShownLine,
 } from './picture-shapes';
-import { GROUP_NAME, HOST_ATTRIBUTE, LOOKS_A_CALL, SHEET } from './pictures';
+import {
+  GROUP_NAME,
+  HIDDEN_ATTRIBUTE,
+  HOST_ATTRIBUTE,
+  LOOKS_A_CALL,
+  NO_HOST_IN,
+  SHEET,
+} from './pictures';
 import { createPageScript, type PageScript } from './script';
+
+/** Numbers written in an attribute, split by `by`. */
+const numbers = (element: Element | null, name: string, fallback: string, by: string): number[] =>
+  (element?.getAttribute(name) ?? fallback).split(by).map(Number);
 
 /**
  * jsdom loads no picture and has no layout, no canvas and no observer. An `<img>` here is complete unless it
  * has `data-loading`, its own pixels are `data-w` by `data-h`, and `currentSrc` is `data-current` or else its
- * `src`. Every element is shown at 300 by 300 unless `data-shown` says otherwise, and shown unless it or an
- * ancestor has `hidden` or `data-unseen`. Its offset box is `data-box` (left, top, width, height).
+ * `src`. Every element is shown at 300 by 300 unless `data-shown` says otherwise (`0x0`: it has no box), and
+ * shown unless it or an ancestor has `hidden` or `data-unseen`. A picture's box on the screen is `data-box`
+ * (left, top, width, height). A host is placed in the nearest `data-container` around it, or else the root,
+ * whose origin on the screen is its `data-origin` (left, top); one that is hidden, or inside `data-unplaced`,
+ * has no box and no place.
  */
 const pictureLayout: PictureLayout = {
   isShown: (element) => element.closest('[hidden], [data-unseen]') === null,
   shownSize(element) {
-    const [width = 0, height = 0] = (element.getAttribute('data-shown') ?? '300x300')
-      .split('x')
-      .map(Number);
+    const [width = 0, height = 0] = numbers(element, 'data-shown', '300x300', 'x');
     return { width, height };
   },
-  offsetBox(element): OffsetBox {
-    const [left = 0, top = 0, width = 0, height = 0] = (
-      element.getAttribute('data-box') ?? '0,0,300,300'
-    )
-      .split(',')
-      .map(Number);
-    return { left, top, width, height, parent: element.closest('[data-container]') };
+  placeOver(element, host): Placement | null {
+    if (host.hasAttribute(HIDDEN_ATTRIBUTE) || host.closest('[data-unplaced]') !== null) {
+      return null;
+    }
+    const container = host.parentElement?.closest('[data-container]') ?? document.documentElement;
+    const [x = 0, y = 0] = numbers(container, 'data-origin', '0,0', ',');
+    const [left = 0, top = 0, width = 0, height = 0] = numbers(
+      element,
+      'data-box',
+      '0,0,300,300',
+      ',',
+    );
+    return { left: left - x, top: top - y, width, height, container };
   },
 };
 const textLayout: Layout = { isBlock: () => true, isShown: () => true };
@@ -164,6 +182,15 @@ const img = (name: string, width = 800, height = 1200, more = ''): string =>
 
 const address = (name: string): string => new URL(`/${name}.png`, document.baseURI).href;
 
+/** The same `<img>`, made by the DOM's own calls, for parents the parser puts none in. */
+function imgElement(name: string): HTMLImageElement {
+  const made = document.createElement('img');
+  made.src = `/${name}.png`;
+  made.dataset['w'] = '800';
+  made.dataset['h'] = '1200';
+  return made;
+}
+
 /** The script with `t` as its token. */
 function script(layout: PictureLayout = pictureLayout, msACall?: number): PageScript {
   const oriel = createPageScript({
@@ -277,9 +304,11 @@ describe('pictures', () => {
         `<div contenteditable="true">${img('editable')}<span contenteditable="false">${img('island')}</span></div>` +
         `<div contenteditable="">${img('empty')}</div>` +
         `<div contenteditable="false">${img('fixed')}</div>` +
-        `<svg><foreignObject>${img('svg')}</foreignObject></svg>` +
+        `<svg><foreignObject>${img('svg')}<div>${img('svgdeep')}</div></foreignObject></svg>` +
+        `<math><mtext><div>${img('math')}</div></mtext></math>` +
         img('plain'),
     );
+    expect(document.images.length).toBe(14);
     expect(names(list(script()))).toEqual(['yes', 'emptyyes', 'island', 'fixed', 'plain']);
   });
 
@@ -309,6 +338,24 @@ describe('pictures', () => {
     document.body.append(frame);
     frame.contentDocument?.body.append(frame.contentDocument.createElement('img'));
     expect(names(list(script()))).toEqual(['own']);
+  });
+
+  it('leaves out a picture whose host could not go after it, in a parent that draws nothing', () => {
+    page(img('a'));
+    for (const name of NO_HOST_IN) {
+      const parent = document.createElement(name);
+      parent.append(imgElement(name));
+      document.body.append(parent);
+    }
+    const foreign = document.createElementNS('urn:oriel:test', 'box');
+    foreign.append(imgElement('foreign'));
+    const picture = document.createElement('picture');
+    picture.append(imgElement('inpicture'));
+    const video = document.createElement('video');
+    video.append(picture);
+    document.body.append(foreign, video);
+    expect(document.images.length).toBe(NO_HOST_IN.size + 3);
+    expect(names(list(script()))).toEqual(['a']);
   });
 
   it('gives an http: or https: address within its length, and no other', () => {
@@ -442,6 +489,74 @@ describe('pictures', () => {
     expect(list(oriel).pictures).toMatchObject([{ id: 1, url: address('b') }]);
     document.images[0]?.setAttribute('data-current', address('a'));
     expect(list(oriel).pictures).toEqual([]);
+  });
+
+  it('lists again a canvas gone through or with an overlay, after the others, and more counts none', () => {
+    const canvas = '<canvas width="800" height="600"></canvas>';
+    page(`${canvas}${img('a')}${canvas}${img('b')}${canvas}`);
+    const oriel = script();
+    expect(names(list(oriel))).toEqual(['canvas', 'a', 'canvas', 'b', 'canvas']);
+    expect(oriel.pixels('t', 1)).toMatchObject({ ok: true });
+    expect(oriel.overlay('t', shown(3))).toBe(true);
+    expect(oriel.pixels('t', 2)).toMatchObject({ ok: true });
+    // The <img> gone through is not listed again; the canvases are, in document order after the others.
+    expect(list(oriel)).toMatchObject({
+      pictures: [{ id: 4 }, { id: 5 }, { id: 1 }, { id: 3 }],
+      more: false,
+    });
+    expect(oriel.pixels('t', 4)).toMatchObject({ ok: true });
+    expect(oriel.pixels('t', 5)).toMatchObject({ ok: true });
+    expect(list(oriel)).toMatchObject({ pictures: [{ id: 1 }, { id: 3 }, { id: 5 }], more: false });
+    expect(oriel.clear('t')).toBe(true);
+    expect(list(oriel).pictures.map((picture) => picture.id)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('lists canvases again only in the room the others leave, and looks at no more than fit', () => {
+    const canvases = (count: number): string =>
+      '<canvas width="800" height="600"></canvas>'.repeat(count);
+    page(`${canvases(1)}${Array.from({ length: 24 }, (_, index) => img(`p${index}`)).join('')}`);
+    const oriel = script();
+    expect(list(oriel).more).toBe(true);
+    oriel.pixels('t', 1);
+    const full = list(oriel);
+    expect(names(full)).toEqual(Array.from({ length: 24 }, (_, index) => `p${index}`));
+    expect(full.more).toBe(false);
+    for (const picture of full.pictures) {
+      oriel.pixels('t', picture.id);
+    }
+    expect(names(list(oriel))).toEqual(['canvas']);
+
+    page(canvases(PICTURE_LIMITS.aCall + 6));
+    let looked = 0;
+    const counting: PictureLayout = {
+      ...pictureLayout,
+      shownSize(element) {
+        looked += 1;
+        return pictureLayout.shownSize(element);
+      },
+    };
+    const many = script(counting);
+    const ids = (answer: PictureList): number[] => answer.pictures.map((picture) => picture.id);
+    const from = (first: number, count: number): number[] =>
+      Array.from({ length: count }, (_, index) => first + index);
+    const first = list(many);
+    expect(ids(first)).toEqual(from(1, 24));
+    expect(first.more).toBe(true);
+    for (const id of ids(first)) {
+      many.pixels('t', id);
+    }
+    const second = list(many);
+    expect(ids(second)).toEqual([...from(25, 6), ...from(1, 18)]);
+    expect(second.more).toBe(false);
+    for (const id of from(25, 6)) {
+      many.pixels('t', id);
+    }
+    // Thirty canvases were read: the first 24 fill the list, and the walk asks nothing of the other six.
+    looked = 0;
+    const third = list(many);
+    expect(ids(third)).toEqual(from(1, 24));
+    expect(third.more).toBe(false);
+    expect(looked).toBe(24);
   });
 
   it('says there may be more when its time is up, and asks the clock only now and then', () => {
@@ -599,6 +714,23 @@ describe('pixels', () => {
     expect(e?.isConnected).toBe(true);
   });
 
+  it('takes away the overlay of a picture it reads anew, an <img>’s or a canvas’s, then stops', () => {
+    page(`${img('a')}<canvas width="800" height="600"></canvas>`);
+    const oriel = script();
+    list(oriel);
+    expect(oriel.overlay('t', shown(1))).toBe(true);
+    expect(oriel.overlay('t', shown(2))).toBe(true);
+    expect(oriel.pixels('t', 1)).toMatchObject({ ok: true });
+    expect(hosts().map((host) => host.getAttribute(HOST_ATTRIBUTE))).toEqual(['2']);
+    expect(watch.disconnected).toBe(0);
+    expect(oriel.pixels('t', 2)).toMatchObject({ ok: true });
+    expect(hosts()).toEqual([]);
+    expect(watch.disconnected).toBe(1);
+    // New lines bring a new overlay.
+    expect(oriel.overlay('t', shown(2, [line('again')]))).toBe(true);
+    expect(hosts().map(texts)).toEqual([['again']]);
+  });
+
   it('answers null for an id that is no id', () => {
     page(img('a'));
     const oriel = script();
@@ -632,6 +764,7 @@ describe('overlay', () => {
     expect(host?.nextElementSibling?.id).toBe('after');
     expect(host?.localName).toBe('div');
     expect(host?.getAttribute(HOST_ATTRIBUTE)).toBe('1');
+    expect(host?.hasAttribute(HIDDEN_ATTRIBUTE)).toBe(false);
     expect(host?.getAttribute('style')).toBe(
       '--oriel-left: 16px; --oriel-top: 40px; --oriel-width: 400px; --oriel-height: 600px;',
     );
@@ -673,6 +806,75 @@ describe('overlay', () => {
     expect(rules).toMatch(/color: canvastext/i);
     expect(SHEET).toContain('all: initial !important');
     expect(SHEET).toContain('border: 1px solid CanvasText');
+  });
+
+  it('puts a host in hidden, and shows it once it is placed', () => {
+    page(img('a'));
+    const oriel = script();
+    list(oriel);
+    const seen = new MutationObserver(() => undefined);
+    seen.observe(document.body, { subtree: true, attributes: true, attributeOldValue: true });
+    expect(oriel.overlay('t', shown(1))).toBe(true);
+    const changes = seen
+      .takeRecords()
+      .filter((record) => record.attributeName === HIDDEN_ATTRIBUTE)
+      .map((record) => record.oldValue);
+    seen.disconnect();
+    expect(changes).toEqual(['']);
+    expect(hosts()[0]?.hasAttribute(HIDDEN_ATTRIBUTE)).toBe(false);
+  });
+
+  it('hides the host of a picture that is not shown, or of a host that finds no place', () => {
+    page(`${img('a')}<div data-unplaced>${img('b')}</div>`);
+    const oriel = script();
+    list(oriel);
+    document.images[0]?.setAttribute('data-unseen', '');
+    expect(oriel.overlay('t', shown(1))).toBe(true);
+    expect(oriel.overlay('t', shown(2))).toBe(true);
+    expect(hosts().map((host) => host.hasAttribute(HIDDEN_ATTRIBUTE))).toEqual([true, true]);
+    const rules = [...(hosts()[0]?.shadowRoot?.adoptedStyleSheets[0]?.cssRules ?? [])];
+    expect(rules.map((rule) => rule.cssText)).toContain(
+      `:host([${HIDDEN_ATTRIBUTE}]) { display: none !important; }`,
+    );
+  });
+
+  it('places the host in its own block, not in the one its picture’s offsets are measured from', () => {
+    page(
+      `<div id="outer" data-container data-origin="10,20"><picture data-container data-origin="100,100">${img(
+        'a',
+        800,
+        1200,
+        'data-box="150,170,400,600"',
+      )}</picture></div>`,
+    );
+    const oriel = script();
+    list(oriel);
+    expect(oriel.overlay('t', shown(1))).toBe(true);
+    const [host] = hosts();
+    expect(host?.parentElement?.id).toBe('outer');
+    expect(host?.getAttribute('style')).toBe(
+      '--oriel-left: 140px; --oriel-top: 150px; --oriel-width: 400px; --oriel-height: 600px;',
+    );
+    expect([...watch.observed]).toEqual([document.images[0], document.getElementById('outer')]);
+  });
+
+  it('answers false, and puts nothing in, where its picture is no longer drawn', () => {
+    page(`${img('a')}${img('b')}${img('c')}`);
+    const oriel = script();
+    list(oriel);
+    const [a, b] = [...document.images];
+    const waiting = document.createElement('script');
+    waiting.type = 'text/plain';
+    document.body.append(waiting);
+    if (a !== undefined) {
+      waiting.append(a);
+    }
+    b?.setAttribute('data-shown', '0x0');
+    expect(oriel.overlay('t', shown(1))).toBe(false);
+    expect(oriel.overlay('t', shown(2))).toBe(false);
+    expect([...waiting.childNodes]).toEqual([a]);
+    expect(hosts()).toEqual([]);
+    expect(oriel.overlay('t', shown(3))).toBe(true);
   });
 
   it('goes after the <picture> an <img> is in', () => {
@@ -842,6 +1044,127 @@ describe('the observer', () => {
     expect(host?.style.getPropertyValue('--oriel-width')).toBe('200px');
   });
 
+  it('hides a host while its picture has no box, and shows it over the box when it is back', () => {
+    page(img('a', 800, 1200, 'data-box="0,0,400,600"'));
+    const oriel = script();
+    list(oriel);
+    oriel.overlay('t', shown(1));
+    const [picture] = [...document.images];
+    const [host] = hosts();
+    picture?.setAttribute('data-shown', '0x0');
+    picture?.setAttribute('data-box', '0,0,0,0');
+    watch.fire();
+    expect(host?.isConnected).toBe(true);
+    expect(host?.hasAttribute(HIDDEN_ATTRIBUTE)).toBe(true);
+    // Hidden, it keeps the place it had: its lines never gather at a corner.
+    expect(host?.style.getPropertyValue('--oriel-width')).toBe('400px');
+    picture?.removeAttribute('data-shown');
+    picture?.setAttribute('data-box', '30,40,200,300');
+    watch.fire();
+    expect(host?.hasAttribute(HIDDEN_ATTRIBUTE)).toBe(false);
+    expect(host?.style.getPropertyValue('--oriel-left')).toBe('30px');
+    expect(host?.style.getPropertyValue('--oriel-width')).toBe('200px');
+    // A box with no width, or no height, is no box either.
+    for (const size of ['300x0', '0x300']) {
+      picture?.setAttribute('data-shown', size);
+      watch.fire();
+      expect(host?.hasAttribute(HIDDEN_ATTRIBUTE), size).toBe(true);
+      picture?.removeAttribute('data-shown');
+      watch.fire();
+      expect(host?.hasAttribute(HIDDEN_ATTRIBUTE), size).toBe(false);
+    }
+  });
+
+  it('hides the host of a picture made invisible or transparent at each call and each change', () => {
+    page(`${img('a')}${img('b')}${img('c')}`);
+    const oriel = script();
+    list(oriel);
+    oriel.overlay('t', shown(1));
+    const [a] = [...document.images];
+    const [host] = hosts();
+    const hidden = (): boolean | undefined => host?.hasAttribute(HIDDEN_ATTRIBUTE);
+    a?.setAttribute('data-unseen', '');
+    list(oriel);
+    expect(hidden()).toBe(true);
+    a?.removeAttribute('data-unseen');
+    oriel.pixels('t', 2);
+    expect(hidden()).toBe(false);
+    a?.setAttribute('data-unseen', '');
+    oriel.overlay('t', shown(3));
+    expect(hidden()).toBe(true);
+    a?.removeAttribute('data-unseen');
+    watch.fire();
+    expect(hidden()).toBe(false);
+  });
+
+  it('never puts a host into a <script>: a picture moved there loses its host, and is read again', () => {
+    page(`${img('a')}<p>y</p>`);
+    const oriel = script();
+    list(oriel);
+    expect(oriel.pixels('t', 1)).toMatchObject({ ok: true });
+    expect(oriel.overlay('t', shown(1))).toBe(true);
+    const waiting = document.createElement('script');
+    waiting.type = 'text/plain';
+    waiting.textContent = 'document.title = "ran"';
+    document.body.append(waiting);
+    const [picture] = [...document.images];
+    if (picture !== undefined) {
+      waiting.append(picture);
+    }
+    waiting.type = 'text/javascript';
+    watch.fire();
+    expect(hosts()).toEqual([]);
+    expect([...waiting.childNodes].map((node) => node.nodeName)).toEqual(['#text', 'IMG']);
+    expect(watch.disconnected).toBe(1);
+    // Where it is drawn again, it counts as not gone through.
+    if (picture !== undefined) {
+      document.body.prepend(picture);
+    }
+    expect(list(oriel).pictures.map((listed) => listed.id)).toEqual([1]);
+  });
+
+  it('never follows a picture into a parent that draws nothing, of HTML’s or of another namespace', () => {
+    const parents = [
+      ...[...NO_HOST_IN].map((name) => (): Element => document.createElement(name)),
+      (): Element => document.createElementNS('urn:oriel:test', 'box'),
+      (): Element => document.createElementNS('http://www.w3.org/2000/svg', 'g'),
+    ];
+    for (const make of parents) {
+      page(img('a'));
+      const oriel = script();
+      list(oriel);
+      expect(oriel.overlay('t', shown(1))).toBe(true);
+      const parent = make();
+      document.body.append(parent);
+      const [picture] = [...document.images];
+      if (picture !== undefined) {
+        parent.append(picture);
+      }
+      list(oriel);
+      expect(hosts(), parent.localName).toEqual([]);
+      expect([...parent.childNodes], parent.localName).toEqual([picture]);
+    }
+  });
+
+  it('does not follow a picture moved to where it has no box, which is read again once it has', () => {
+    page(`${img('a')}<div id="two"></div>`);
+    const oriel = script();
+    list(oriel);
+    oriel.pixels('t', 1);
+    oriel.overlay('t', shown(1));
+    const [picture] = [...document.images];
+    const two = document.getElementById('two');
+    picture?.setAttribute('data-shown', '0x0');
+    if (picture !== undefined) {
+      two?.append(picture);
+    }
+    watch.fire();
+    expect(hosts()).toEqual([]);
+    expect([...(two?.childNodes ?? [])]).toEqual([picture]);
+    picture?.removeAttribute('data-shown');
+    expect(list(oriel).pictures.map((listed) => listed.id)).toEqual([1]);
+  });
+
   it('removes a host whose picture has gone or shows another address, and then stops', () => {
     page(`${img('a')}${img('b')}`);
     const oriel = script();
@@ -880,11 +1203,11 @@ describe('the observer', () => {
     let fail = false;
     const failing: PictureLayout = {
       ...pictureLayout,
-      offsetBox(element) {
+      placeOver(element, host) {
         if (fail) {
           throw new Error('layout');
         }
-        return pictureLayout.offsetBox(element);
+        return pictureLayout.placeOver(element, host);
       },
     };
     const oriel = script(failing);
