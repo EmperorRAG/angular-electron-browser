@@ -585,20 +585,23 @@ export function toSentInput(event: Exclude<ViewInput, { readonly kind: 'edit' }>
   }
 }
 
+/** How long a view that is kept drawing (`keepDrawing`) is given to draw before its picture is taken again. */
+export const REDRAW_MS = 100;
+
+/** A picture `capturePage` gives, as much of it as a view door reads. */
+export interface CapturedImage {
+  isEmpty(): boolean;
+  getSize(): { readonly width: number; readonly height: number };
+  toBitmap(): Uint8Array;
+}
+
 /** A view's web contents, as much of them as a view door uses. */
 export interface ViewContents {
   readonly debugger: DebuggerLike;
   isDestroyed(): boolean;
   isDevToolsOpened(): boolean;
   getZoomFactor(): number;
-  capturePage(
-    rect: undefined,
-    options: { readonly stayHidden: boolean },
-  ): Promise<{
-    isEmpty(): boolean;
-    getSize(): { readonly width: number; readonly height: number };
-    toBitmap(): Uint8Array;
-  }>;
+  capturePage(rect: undefined, options: { readonly stayHidden: boolean }): Promise<CapturedImage>;
   sendInputEvent(event: SentInput): void;
   selectAll(): void;
   undo(): void;
@@ -623,6 +626,11 @@ export interface ViewDoorDeps<M extends PageMethod> {
   readonly timers?: DoorTimers;
   /** `process.platform` by default: on Linux a middle press is refused (`pastesSelection`). */
   readonly platform?: string;
+  /**
+   * Keeps the view drawing until the function it answers is called: the window UI's door has it (`ui-wait.ts`),
+   * a tab's door does not (a tab is made to draw by `fit`).
+   */
+  readonly keepDrawing?: () => () => void;
 }
 
 /**
@@ -636,6 +644,7 @@ export function createViewDoor<M extends PageMethod>(deps: ViewDoorDeps<M>): Mar
   const contents = deps.view.webContents;
   const marks = createInputMarks({ now: deps.now ?? Date.now });
   const platform = deps.platform ?? process.platform;
+  const timers = deps.timers ?? GLOBAL_TIMERS;
   const protocol = createProtocolDoor<M>({
     debugger: contents.debugger,
     isDestroyed: () => contents.isDestroyed(),
@@ -666,11 +675,33 @@ export function createViewDoor<M extends PageMethod>(deps: ViewDoorDeps<M>): Mar
       if (contents.isDestroyed()) {
         return null;
       }
-      try {
-        const image = await contents.capturePage(undefined, { stayHidden: true });
-        if (contents.isDestroyed() || image.isEmpty()) {
+      const take = async (): Promise<CapturedImage | null> => {
+        try {
+          const image = await contents.capturePage(undefined, { stayHidden: true });
+          return contents.isDestroyed() || image.isEmpty() ? null : image;
+        } catch {
           return null;
         }
+      };
+      let image = await take();
+      if (image === null && deps.keepDrawing && !contents.isDestroyed()) {
+        // A view that has not drawn since it was hidden has no picture ("Current display surface not available
+        // for capture"): the UI of a window that opened behind the others on a locked screen draws nothing until
+        // something in it changes. Kept drawing for a moment, it draws, and the picture is taken again.
+        const release = deps.keepDrawing();
+        try {
+          await new Promise<void>((resolve) => {
+            timers.setTimeout(resolve, REDRAW_MS);
+          });
+          image = contents.isDestroyed() ? null : await take();
+        } finally {
+          release();
+        }
+      }
+      if (image === null) {
+        return null;
+      }
+      try {
         // Device pixels (S2): `getScaleFactors()` says `[1]` whatever the display, so the scale is read from
         // the picture against the view's own bounds (AM-4).
         const { width, height } = image.getSize();

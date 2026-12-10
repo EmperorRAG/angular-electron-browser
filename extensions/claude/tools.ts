@@ -9,7 +9,7 @@ import type { ErrorCode, Part } from './claude-protocol';
 import { FAILED, failureOf, type Failure, type Place } from './errors';
 import { FITS, pointOf, regionOf, type Frame, type FrameKey, type Size } from './frames';
 import { chordsOf, type PointerModifier } from './keys';
-import { address, clean, cutTo, framed, quoted, type Where } from './page-content';
+import { address, clean, cutTo, framed, framedMenu, quoted, type Where } from './page-content';
 import type { Refusal, Session, Sessions, TabHow, Timers } from './sessions';
 import type { ComputerAction, PlaceArg, TargetArg, ToolArgs } from './tool-args';
 import type { ClaudeView } from './view';
@@ -998,7 +998,12 @@ export function createTools(deps: ToolsDeps): Tools {
     const what = isConsole ? 'console messages' : 'network requests';
     if (kept.length === 0) {
       const matching = pattern === null ? '' : ' matching the pattern';
-      return withRefusals(resolved, [text(`Tab ${args.tabId} has no ${what}${matching}.`)]);
+      // Oriel records a tab's requests from the first call that reads them on, not before.
+      const began =
+        !isConsole && own(answer, 'began') === true
+          ? ` Oriel began recording its network requests with this call, so none before it are known; load the page again or let it fetch, then call again.`
+          : '';
+      return withRefusals(resolved, [text(`Tab ${args.tabId} has no ${what}${matching}.${began}`)]);
     }
     const where = await whereOf(resolved);
     const body = framed(kept.join('\n'), where, LOG_CHARS);
@@ -1206,7 +1211,7 @@ export function createTools(deps: ToolsDeps): Tools {
     const where = await whereOf(resolved);
     return withRefusals(resolved, [
       text(
-        `The menu's items in ${resolved.label}; choose one with choose:\n${framed(lines.join('\n'), where, 20_000)}`,
+        `The menu's items in ${resolved.label}; choose one with choose alone, without coordinate or ref:\n${framedMenu(lines.join('\n'), where, 20_000)}`,
       ),
     ]);
   }

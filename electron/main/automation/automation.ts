@@ -1411,6 +1411,7 @@ export function createAutomation(deps: AutomationDeps): Automation {
         }),
         names: new Map(),
         lastPress: null,
+        uiInputAt: Number.NEGATIVE_INFINITY,
       };
       made = entry;
       windows.set(door.windowId, entry);

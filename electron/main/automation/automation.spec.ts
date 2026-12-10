@@ -15,6 +15,7 @@ import {
 } from '../../testing/automation-fakes';
 import { siteQuestion } from '../extensions/questions';
 import { createAutomation } from './automation';
+import { OPENING_MS } from './automation-ops';
 import type { ViewInput } from './doors';
 
 const SITE = 'https://example.com';
@@ -1296,5 +1297,32 @@ describe('after the review of U7', () => {
       error: 'busy',
       detail: 'busy',
     });
+  });
+});
+
+describe("a picture of the window right after automation's input opened an overlay", () => {
+  it('waits until the overlay has grown in, and only when the interface is raised', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    expect(await rig.call('capture', shot({ window: 'w1' }))).toMatchObject({ ok: true });
+    expect(await rig.call('keys', { target: { window: 'w1' }, chords: ['Enter'] })).toMatchObject({
+      ok: true,
+    });
+    rig.window.state.account = { ...rig.window.state.account, raised: true };
+    let answered = false;
+    const picture = rig.call('capture', shot({ window: 'w1' })).then((answer) => {
+      answered = true;
+      return answer;
+    });
+    await rig.clock.advance(OPENING_MS - 100);
+    expect(answered).toBe(false);
+    await rig.clock.advance(100);
+    expect(await picture).toMatchObject({ ok: true });
+    // With nothing raised the picture is taken at once (a second later: two pictures a second at most).
+    await rig.clock.advance(1_000);
+    rig.window.state.account = { ...rig.window.state.account, raised: false };
+    expect(await rig.call('keys', { target: { window: 'w1' }, chords: ['Enter'] })).toMatchObject({
+      ok: true,
+    });
+    expect(await rig.call('capture', shot({ window: 'w1' }))).toMatchObject({ ok: true });
   });
 });

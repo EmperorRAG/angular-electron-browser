@@ -681,7 +681,10 @@ describe('requests', () => {
       requestId: 'r0',
       request: { url: 'https://example.com/before', method: 'GET' },
     });
-    expect(value(await rig.call('requests', { tab: 't1', clear: false }))).toEqual({ entries: [] });
+    expect(value(await rig.call('requests', { tab: 't1', clear: false }))).toEqual({
+      entries: [],
+      began: true,
+    });
     expect(door.protocol.sent.filter((call) => call.method === 'Network.enable')).toHaveLength(1);
     door.protocol.emit('Network.requestWillBeSent', {
       requestId: 'r1',
@@ -709,10 +712,14 @@ describe('requests', () => {
     const answer = value(await rig.call('requests', { tab: 't1', clear: true }));
     expect(answer).toEqual({
       entries: [{ url: 'https://example.com/a', method: 'POST', status: 201, kind: 'Fetch' }],
+      began: false,
     });
     expect(JSON.stringify(answer)).not.toContain('secret');
     expect(door.protocol.sent.filter((call) => call.method === 'Network.enable')).toHaveLength(1);
-    expect(value(await rig.call('requests', { tab: 't1', clear: false }))).toEqual({ entries: [] });
+    expect(value(await rig.call('requests', { tab: 't1', clear: false }))).toEqual({
+      entries: [],
+      began: false,
+    });
   });
 
   it('keeps the last 500 of 501 entries', async () => {
@@ -1635,7 +1642,10 @@ describe('after the review of U7', () => {
     const rig = rigged();
     const door = await handed(rig);
     rig.extensions.sites.set('claude https://blocked.test', 'block');
-    expect(value(await rig.call('requests', { tab: 't1', clear: false }))).toEqual({ entries: [] });
+    expect(value(await rig.call('requests', { tab: 't1', clear: false }))).toEqual({
+      entries: [],
+      began: true,
+    });
     door.moveDocument('https://blocked.test/secret');
     door.protocol.emit('Runtime.consoleAPICalled', {
       type: 'log',
@@ -1653,7 +1663,10 @@ describe('after the review of U7', () => {
     door.protocol.emit('Page.javascriptDialogClosed', {});
     door.moveDocument(`${SITE}/back`);
     expect(value(await rig.call('console', { tab: 't1', clear: false }))).toEqual({ entries: [] });
-    expect(value(await rig.call('requests', { tab: 't1', clear: false }))).toEqual({ entries: [] });
+    expect(value(await rig.call('requests', { tab: 't1', clear: false }))).toEqual({
+      entries: [],
+      began: false,
+    });
     expect(value(await rig.call('dialog', { tab: 't1' })) as unknown).toBeNull();
     // The person still hears that the page asked: the refused list names the dialog, without its words.
     expect(await rig.call('targets', {})).toMatchObject({

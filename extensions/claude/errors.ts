@@ -154,7 +154,7 @@ function message(code: AutomationCode, context: FailureContext, detail: unknown)
       if (context.op === 'command') {
         return 'Oriel asked the person whether to run that command in that window; it runs if they say yes. Do not call it again; look at the window to see what they chose.';
       }
-      return 'Oriel is asking the person a question in that window; wait for their answer, then call again.';
+      return "Oriel is asking the person a question in that window, or a menu, popup or dialog of Oriel's own is open there. If Claude opened it, close it (computer key Escape with that window's windowId) and call again; otherwise wait for the person's answer, then call again.";
     case 'devtools':
       return `The person's developer tools are open on ${name(where)}; Claude can use it again once they close them.`;
     case 'dialog':

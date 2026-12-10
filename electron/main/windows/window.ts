@@ -335,7 +335,11 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
    * The window UI's view door: automation's way into the window's own interface, and its marks of the input it
    * sends, which the UI's `input-event` reads. A private window's is never handed to anything.
    */
-  const uiDoor = createViewDoor({ view: ui, methods: UI_METHODS });
+  const uiDoor = createViewDoor({
+    view: ui,
+    methods: UI_METHODS,
+    keepDrawing: () => uiWait.keepDrawing(),
+  });
   /**
    * A command's wish for the UI's keyboard: at once in the window the person works in, else held back for the
    * window's focus, as one hold with the tab controller's keyboard: the later of a command's wish and a page's

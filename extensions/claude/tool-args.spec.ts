@@ -370,16 +370,25 @@ describe('readToolArgs', () => {
       at: null,
       choose: null,
     });
-    expect(ok('oriel_context_menu', { windowId: 1, coordinate: [1, 2], choose: 50 })).toMatchObject(
-      {
-        at: { coordinate: [1, 2] },
-        choose: 50,
-      },
-    );
-    expect(ok('oriel_context_menu', { tabId: 1, ref: 'ref_1', choose: 0 })).toMatchObject({
-      at: { ref: 'ref_1' },
-      choose: 0,
+    expect(ok('oriel_context_menu', { windowId: 1, coordinate: [1, 2] })).toMatchObject({
+      at: { coordinate: [1, 2] },
+      choose: null,
     });
+    expect(ok('oriel_context_menu', { tabId: 1, ref: 'ref_1' })).toMatchObject({
+      at: { ref: 'ref_1' },
+      choose: null,
+    });
+    expect(ok('oriel_context_menu', { windowId: 1, choose: 50 })).toMatchObject({
+      at: null,
+      choose: 50,
+    });
+    // Oriel opens a menu or picks from the one it listed last, never both: the pair is refused with what to do.
+    expect(refused('oriel_context_menu', { windowId: 1, coordinate: [1, 2], choose: 0 })).toBe(
+      'choose picks an item of the menu listed last: give it alone, without coordinate or ref.',
+    );
+    expect(refused('oriel_context_menu', { tabId: 1, ref: 'ref_1', choose: 0 })).toBe(
+      'choose picks an item of the menu listed last: give it alone, without coordinate or ref.',
+    );
     expect(refused('oriel_context_menu', { tabId: 1, ref: 'ref_1', coordinate: [1, 1] })).toContain(
       'at most one of coordinate and ref',
     );

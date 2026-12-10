@@ -803,6 +803,22 @@ describe('the other tools', () => {
     });
   });
 
+  it('read_network_requests says when Oriel began recording with this call, and only then', async () => {
+    const world = await withTab();
+    world.fake.answer('requests', () => ({ entries: [], began: true }));
+    expect(said(await world.run('read_network_requests', { tabId: 1 }))).toBe(
+      'Tab 1 has no network requests. Oriel began recording its network requests with this call, so none before it are known; load the page again or let it fetch, then call again.',
+    );
+    world.fake.answer('requests', () => ({ entries: [], began: false }));
+    expect(said(await world.run('read_network_requests', { tabId: 1 }))).toBe(
+      'Tab 1 has no network requests.',
+    );
+    world.fake.answer('console', () => ({ entries: [], began: true }));
+    expect(said(await world.run('read_console_messages', { tabId: 1 }))).toBe(
+      'Tab 1 has no console messages.',
+    );
+  });
+
   it("resize_window resizes the tab's window", async () => {
     const world = await withTab();
     world.fake.answer('resize', () => ({ width: 800, height: 600 }));
