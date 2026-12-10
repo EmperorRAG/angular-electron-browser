@@ -2,8 +2,9 @@ The language files of the translation engine: the translation models, vocabulari
 Bergamot translates with, one set for each pair of languages, made by Mozilla
 (https://github.com/mozilla/translations).
 
-They are not part of Oriel's package. When a person asks Oriel to translate a page, it fetches the files of
-that language from Mozilla's server, each pinned by its size and SHA-256, and keeps them in its own folder.
+They are not part of Oriel's package. Oriel fetches the files of a language from Mozilla's server only when
+a person asks it to download that language, never to translate a page, each pinned by its size and SHA-256
+as it is fetched and as it is unpacked, and keeps them in its own folder.
 
 They come under the Mozilla Public License 2.0, by the word of the README of
 https://github.com/mozilla/translations. The licence's text follows.

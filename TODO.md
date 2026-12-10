@@ -1,6 +1,6 @@
 # Oriel: what is left for you
 
-Written by Claude Code, last on 10 December 2026, with pull request #5. "I" is Claude and "you" are the owner. This file is your checklist. No build or gate reads it.
+Written by Claude Code, last on 10 December 2026, with pull request #6. "I" is Claude and "you" are the owner. This file is your checklist. No build or gate reads it.
 
 ## Where things stand
 
@@ -21,25 +21,32 @@ Written by Claude Code, last on 10 December 2026, with pull request #5. "I" is C
 - **Pull request #4** is merged (9 December, `fdd2128`): page translation, a first version, as you asked for it on 9 December ("in a non-perfect manner which can be refined at a latter stage"), with the model's check in it ("Both, check off by default"). You approved its plan at 19:14.
   - German and Japanese pages translated into English on the computer, by Bergamot, the engine Firefox translates with, in a view of its own that no window shows. The text is replaced where it stands, and "Show original" puts it back.
   - The language files come from Mozilla's server, only when you ask for one, each pinned twice. "Always translate" uses files that are there and fetches nothing.
-  - **Downloads of the language files from Mozilla's server fail in the real app**: the server answers HTTP 406 to Oriel's requests. Nothing works round it, and where the files come from is yours to decide (section 6, the first decision). Translation itself was shown working in the real app with Mozilla's files put in place by hand.
+  - Downloads of the language files from Mozilla's server failed in the real app: the server answered HTTP 406 to Oriel's requests, which named the browser as Chrome does. Pull request #6 mends that, as you chose on 10 December. Translation itself was shown working in the real app with Mozilla's files put in place by hand.
   - "Translate page…" and "Show original" in the View menu, in the Oriel menu and in a web page's own right-click menu.
   - Settings, Translation: "Offer to translate pages", the two languages, and "Check translations with the model on this computer", off at first: with it on, Gemma 4 E4B or E2B reads sentences that look wrong and may correct them.
   - Five changes to the browser's architecture, each with its sentences in `CLAUDE.md`. The pull request's description says what stands against each one's risk.
-- **Pull request #5** (`feat/picture-translation`) is a draft: text in pictures, a first version, as the plan you approved on 10 December at 01:09 describes it.
+- **Pull request #5** is merged (10 December, `0ca85b7`): text in pictures, a first version, as the plan you approved on 10 December at 01:09 describes it.
   - In the translate popup, "Translate pictures from Japanese" reads the pictures of the page on the computer and lays the English text over each region of text, as text in the page. "Show original" takes it away. Japanese only, into English, only at your press, 24 pictures a press.
   - A detector finds the text and manga-ocr reads it, run by ONNX Runtime Web in a second hidden view, the reader view; Bergamot translates the lines. ONNX Runtime Web's two files are copied by the build from its npm package, under pins.
   - The picture reader's four files (160.5 MB) come from Hugging Face, only when you ask, in the popup or in Settings, Translation, "Text in pictures", each pinned by the commit of its repository, its size and its SHA-256.
   - A picture that its page may not read itself is fetched once more by the main process, outside Chromium's network stack, without cookies or a referrer, from public addresses only.
-  - **Japanese's language files must still be put in place by hand** (section 2): the 406 of pull request #4 stands.
+  - Japanese's language files had to be put in place by hand for it (section 2), since the 406 of pull request #4 stood until #6.
   - Five changes to the browser's architecture, each with its sentences in `CLAUDE.md`. The pull request's description says what stands against each one's risk.
-- **Nothing else is started.** Everything in section 5 waits until you ask.
+- **Pull request #6** (`fix/downloads`): the downloads mended, from the plan you approved on 10 December ("Pull request A, the downloads"). It is not merged.
+  - Language files are asked of Mozilla's server under Oriel's own name and version (`Oriel/0.0.0` while `package.json` says 0.0.0), and nothing else, in a download session of their own, as you chose ("Oriel's own user agent to Mozilla", no mirror). Models and picture readers keep the name Chrome sends, in their own session. Oriel never names itself as Firefox or as another client.
+  - Mozilla's server answers that name. A probe on 10 December at 11:03 UTC, one byte of the pinned `de-en.vocab` from a scratch script on Oriel's Electron, got 206 as `Oriel/0.0.0` and 406 as Chrome. The script and its report are in the hand-over folder (`extensions/spikes/probe-mozilla.md`).
+  - A server's refusal is believed after one request: a 4xx other than 408, 421, 425 and 429 ends a download at once, and the popup and Settings say "The server would not give the files." in place of "The connection was lost." after a minute of tries. A language's `gone` keeps its own words, "The server no longer offers the files.".
+  - The popup's button for pictures names what it would download, and says which part it downloads and which failed: "Download Japanese (45.9 MB) and translate pictures" when only the language is missing, "Download Japanese and its picture reader (206.4 MB) and translate pictures" when both are, then "Downloading Japanese… The picture reader for Japanese comes next.", and a failure such as "Japanese could not be downloaded. The server would not give the files." Before, the button spoke of the picture reader also when only Japanese was missing, which is why the reader looked as if it could not be fetched: its four files were in your profile all along.
+  - The fixture site notes the user agent of every request and has a run that answers 406, so that a test holds that language files are asked for as `Oriel/…` and readers as Chrome, and that a refusal is said within seconds.
+- **Nothing else is started**, but for pull request #7 (`feat/extensions`), which is built from the same plan beside #6 and holds #6's commits. Everything in section 5 waits until you ask.
 
 ## 1. Merge
 
 - [x] **Pull request #2** is merged (9 December, with a merge commit).
 - [x] **Pull request #3** is merged (9 December, with a merge commit).
 - [x] **Pull request #4** is merged (9 December, with a merge commit).
-- [ ] **Pull request #5**, text in pictures, with "Create a merge commit" as well. It is a draft: press "Ready for review" first. Before you merge it, look that the four required checks are green on it. `feat/picture-translation` starts from `main` as it is (`fdd2128`), so there is nothing to take in.
+- [x] **Pull request #5** is merged (10 December, with a merge commit).
+- [ ] **Pull request #6**, the downloads, with "Create a merge commit" as well. If it is a draft, press "Ready for review" first. Before you merge it, look that the four required checks are green on it. `fix/downloads` starts from `main` as it is (`0ca85b7`), so there is nothing to take in. Merge it before #7, whose branch holds its commits.
 
 ## 2. Try it
 
@@ -76,7 +83,7 @@ Written by Claude Code, last on 10 December 2026, with pull request #5. "I" is C
 
     In Settings, "E4B Heretic" then reads "Download stopped." Press **Continue**, and choose it once it is ready. I ran this on 9 December in a profile of its own: the last 2 MiB came from igorls's repository, the whole file hashed to its pin, the model answered, and Remove deleted the file.
 - [ ] **New with pull request #4**, page translation.
-  - **The download fails today** (section 6, the first decision). Until that is settled, put Mozilla's files from the hand-over folder in place, with Oriel closed:
+  - The download failed before pull request #6, with "The connection was lost." after a minute. From #6 on, Download fetches the files from Mozilla's server under Oriel's own name. To skip the download, or if Mozilla's server refuses Oriel one day (Settings then says "The server would not give the files." after one request), put Mozilla's files from the hand-over folder in place, with Oriel closed:
 
     ```bash
     mkdir -p ~/Library/Application\ Support/Oriel/oriel/translation
@@ -89,13 +96,17 @@ Written by Claude Code, last on 10 December 2026, with pull request #5. "I" is C
   - While it works, the popup counts the blocks it has written ("Translating…" and so many of so many) and offers "Show original". Once it is done it says "Translated from German."
   - On a page whose language Oriel cannot tell, "Translate page…" in the View menu, in the Oriel menu or in the page's right-click menu opens the same popup with "Translate from German" and "Translate from Japanese". While a page is translated, its right-click menu also has "Show original".
   - Settings, Translation: "Offer to translate pages", the two languages with their size, their state, Download, Cancel or Remove, and "Always translate" for each; and "Check translations with the model on this computer", off. With it on, and Gemma 4 E4B or E2B in use under On-device AI, the popup also says how many sentences the model read and how many it changed.
-- [ ] **New with pull request #5**, text in pictures. Until it is merged, run it from `feat/picture-translation`.
-  - Put Japanese's language files in place first, with the commands above for pull request #4 (they copy both languages'): the download from Mozilla's server still fails, and the lines in pictures are translated by the same engine.
+- [ ] **New with pull request #5**, text in pictures.
+  - The lines in pictures are translated by the same engine, so Japanese's language files are needed too. Before pull request #6 they had to be put in place by hand (the commands above for pull request #4 copy both languages'); from #6 on, the popup's button downloads them.
   - Settings, Translation, "Text in pictures": the picture reader for Japanese, 160.5 MB, with Download, Cancel or Remove; a screen reader reads its row's heading as "Japanese, picture reader". Its download comes from Hugging Face, not from Mozilla's server, and each file is checked against its pin. The popup's button downloads what is missing too, one after the other: the language's files first, then the reader's. Its bar and "Cancel download" follow the one that is downloading now, and a failure says which: "Japanese could not be downloaded." or "The picture reader for Japanese could not be downloaded."
   - Open a page with Japanese text in its pictures, such as a page of manga, open the translate popup (the Translate action, or "Translate page…" where Oriel cannot tell the page's language) and press "Translate pictures from Japanese". While it reads, the popup counts ("Reading picture 4 of 12…"); then it says how many pictures were read and how many lines are translated ("6 pictures read. 30 lines are translated on this page."), and how many pictures could not be read. Each region of text gets a box with its English text, as tall as its text and centred on its region, moved apart from its neighbours inside the picture, and a pointer goes through the boxes to the page. A press that finds nothing new says "Oriel found no more pictures to read." with the count of lines on the page. "Show original" takes them away.
   - A page of more than 24 pictures: the popup says that the page has more, and the next press reads the next ones.
   - A picture from another site than the page's is fetched once more by Oriel, without cookies: one that its site gives only to a signed-in visitor, or only to its own pages, is counted among those that could not be read.
   - In a private window, the files that are there are used and nothing is fetched or removed.
+- [ ] **New with pull request #6**, the downloads. Until it is merged, run it from `fix/downloads`.
+  - In Settings, Translation, remove Japanese if it is there, then press Download: its three files (45.9 MB) come from Mozilla's server under Oriel's own name and are checked against their pins.
+  - On a page with Japanese text in its pictures, with the language missing and the reader there, the popup's button reads "Download Japanese (45.9 MB) and translate pictures"; with both missing, "Download Japanese and its picture reader (206.4 MB) and translate pictures", then "Downloading Japanese…" with "The picture reader for Japanese comes next.", and then "Downloading the picture reader for Japanese…".
+  - A failure names its part and its reason, such as "Japanese could not be downloaded. The server would not give the files." A private window without the files says "Pictures in Japanese cannot be read here: {what} is not on this computer. A private window downloads nothing.", where {what} names the part that is missing.
 
 ## 3. With you at the Mac
 
@@ -133,14 +144,13 @@ In this order. Nothing of it is dropped.
 
 **Kept as they are:** the tests' model of 1.2 MB stays in the repository (6), and the numbers that pick a model stay (8): E4B from 13 GiB of memory, E2B from 7 GiB.
 
+**Taken in pull request #6:** where the language files come from. Mozilla's server answered HTTP 406 to Oriel's download session, which named the browser as Chrome does, so every download of a language failed, and after 31 to 61 seconds Settings said "The connection was lost.". You chose on 10 December "Oriel's own user agent to Mozilla", and no mirror. Language files are now asked for as `Oriel/<version>` and nothing else, in a session of their own; models and picture readers keep the Chrome-like name. Mozilla's server answered that name with 206 when it was probed on 10 December (and still 406 to Chrome's), so no mirror is made and no GitHub release. A refusal now gets words of its own after one request: "The server would not give the files." Two things stay with it:
+
+- **`Oriel/0.0.0`** is what Oriel says while `package.json` says 0.0.0 (my default). A version in `package.json` changes it; build metadata after a `+` is never sent.
+- **If Mozilla's server refuses Oriel's name one day**, the download fails at once with those words. Oriel never names itself as Firefox or as another client. A mirror in your GitHub releases is then the way left: the six files as they are, the constant `MOZILLA` in `electron/main/translation/language-catalogue.ts` changes, and the pins stay. MPL 2.0 allows it. I found no terms of Mozilla's for other programs fetching from its server.
+
 **Still open, and yours:**
 
-- **Where the language files come from: Mozilla's server refuses Oriel's downloads.** Every download of a language through Oriel fails today. Mozilla's server answers HTTP 406 to Oriel's download session, which names the browser as Chrome does; a helper's probes of the same files got 206, the bytes asked for, with Firefox's user agent and with curl's. After 31 to 61 seconds Settings says "Download failed. The connection was lost.", which misleads: a 406 is tried again as a lost connection is, and then given up. No test can see it, since the tests fetch from the fixture site. The pins and the hash were proven with Mozilla's whole files put in place by hand (section 2). I did not work round it. Three ways:
-  - **A mirror in your GitHub releases**, which I recommend: the six files as they are, the constant `MOZILLA` in `electron/main/translation/language-catalogue.ts` changes, and the pins stay. MPL 2.0 allows it. Your account, 70 MB up.
-  - **A user agent of Oriel's own for these fetches.** Mozilla may refuse Chrome-like clients on purpose, and I found no terms of Mozilla's for other programs fetching from it.
-  - **Leave it**, and translation works only with files put in place by hand.
-
-  Whichever way, a 406 should get words of its own (section 7). Text in pictures (pull request #5) needs Japanese's files as well, so until this is settled it too works only with them put in place by hand; the picture reader's own files come from Hugging Face, which this does not touch.
 - **7, `disclaim` for the AI host on a Mac.** In, on trial, until the check of section 3.
 - **11, Greek and Hebrew keyboards.** A spike ended this one. Nothing tells Greek's key at Q from Programmer Dvorak's semicolon, and Chromium's layout map describes the first installed layout that types a to z, not the one in use. So the key matching stays as it is. What a person meets: on macOS nothing, since its Greek and Hebrew layouts type the Latin letter with Command. On Linux, Hebrew's Q and W reach their commands through the menu, and Greek's key at Q runs none. Windows is untried. Leave it, or tell me to look for another way.
 - **12, six of Gemma 4's markers.** Settled in pull request #4 for the model's check of a translation, and for nothing else. Before the model sees a check, the host reads its turn with the model's own tokenizer and refuses it when any token is a control token or a user-defined one: that takes the six markers and every marker's own token. What that cannot see, a longer token of an ordinary kind that holds a marker's text, Gemma 4 E4B's vocabulary does not have: read on 9 December from the pinned file and from the source of the llama.cpp that `node-llama-cpp` 3.22.4 bundles, and tried on 40,022 texts. E2B's tokenizer is E4B's byte for byte, so the check takes both. That proof is of these two files under this one version of the library: after an upgrade of `node-llama-cpp` it is to be run again (its note and scripts: `spikes/d-translation/` in the hand-over folder, section 8), and any other model's vocabulary read before it may check. Still open, and to be settled for each before it is built: a tool for the model, its thinking, and any other work for Oriel (`CLAUDE.md`). What #3 did stands as well: the engine asks a model's own tokenizer before it answers with it, and the longer token that holds a marker and the text after it (`<|im_start|>user` and a line break) is read in the library's source, not tried.
@@ -150,7 +160,7 @@ In this order. Nothing of it is dropped.
   | Choice | My default, built | The other way |
   | --- | --- | --- |
   | What "automatic" means | Offered in the toolbar; translated by itself only in a language marked "Always translate" | Every page in a language that is on the computer |
-  | Where language files come from | Mozilla's server, pinned, which refuses Oriel's downloads today (the first decision above) | A mirror in your GitHub releases, which MPL 2.0 allows: your account, 70 MB up |
+  | Where language files come from | Mozilla's server, pinned, asked under Oriel's own name since pull request #6 (above) | A mirror in your GitHub releases, which MPL 2.0 allows: your account, 70 MB up |
   | The engine's files | In the repository, about 5 MB | Fetched by `npm run setup` under their pins |
   | The check in a private window | None | As in a normal window |
   | A correction on screen | Takes the first wording's place, and the popup counts | Corrected sentences are marked |
@@ -217,7 +227,6 @@ In this order. Nothing of it is dropped.
 | Text that appears after a page was translated stays as it was; Show original, then Translate once more, takes it | Watching the page, later |
 | A page's language is what it declares, and Japanese is told by its kana; German and Japanese only, into English only | A detector (`eld`) and more languages, later |
 | A page is translated from its top down, not what is on screen first; one engine view for every tab, on one thread | Later |
-| Downloading a language from Mozilla's server fails (HTTP 406), and Settings says "The connection was lost.", which misleads | Yours to decide (section 6, the first decision); a 406 gets words of its own |
 | A sentence whose links come back in another order is translated piece by piece, which reads worse | By design: Oriel moves no element |
 | A block that goes text by text reads badly: each piece goes as a sentence of its own, so it can gain a capital or lose its verb, and the pieces of a Japanese block are joined without spaces. A block goes that way when Bergamot's HTML mode repeats a link's text | Page translation refined (section 5): the block's whole text once as plain text, or the pieces joined with spaces |
 | No "never translate" list, and a corrected sentence is not marked | Later; the marking is yours to decide (section 6) |
@@ -230,7 +239,7 @@ In this order. Nothing of it is dropped.
 | The counts of a site's stops are kept for this run of Oriel and shared by private and other windows: the engine's, which a text run and a pictures run add to together, and the reader's. A site stopped twice in a private window is left alone in the others too | Later |
 | A language that was removed stays loaded in the engine until the engine has been idle for five minutes | Later: main sends the engine's `drop` |
 | "Offer to translate pages" takes effect from the next page that loads; "Translate page…" from the application menu does nothing in a tab without a web page | Later |
-| A kept language file that cannot be read: the popup says it could not be downloaded, Settings says it is on this computer, and "Try again" repeats it | Remove it and download it again, once downloads work (section 6); words of their own later |
+| A kept language file that cannot be read: the popup says it could not be downloaded, Settings says it is on this computer, and "Try again" repeats it | Remove it and download it again; words of their own later |
 | With the check on, a page learns that it is on, can use the model as a narrow rewriting service (twelve sentences each time it loads), and reaches the model's engine without a permission of its own: four crashes in ten minutes stop the model for every site | By design while the switch is on, and it is off at first |
 | Not tried: a translated page that Back brings out of the back-forward cache may keep its translation while Oriel offers nothing for it | Reload it; a test later |
 | "This page is longer than Oriel reads" is said too when one block of more than 6,000 characters was left as it was | Words of its own, later |
@@ -262,10 +271,10 @@ In this order. Nothing of it is dropped.
 - [ ] `docker rmi mcr.microsoft.com/playwright:v1.65.2-noble` frees 3.63 GB. I keep the image while this work goes on: a local Linux run of the tests needs it, and fetching it again takes hours on your line. Its containers (`oriel-linux-e2e`, and `oriel-linux-e2e-2` if one was made) are mine, and I remove them at the end. I keep its volume (`oriel-linux-cache`) with the image: it holds the downloads a run needs.
 - [ ] The hand-over folder, `~/.claude/projects/-Users-mjb-Projects-angular-electron-browser/handover/`:
   - `pr-d-description.md` is pull request #4's description as it is on GitHub, and can go.
-  - `pictures/` (164 MB) is pull request #5's: the picture reader's files as they were fetched, each as pinned (`models/`, with the small detector that was measured beside the large one), the cards and configurations of their repositories (`cards/`), ONNX Runtime's two licence texts at `v1.31.1` (`notices/`), the build's ledger (`ledger.md`) and the pull request's description (`description.md`; `description-first.md` was the first push's). Nothing in the repository needs them: they can go once #5 is merged.
+  - `pictures/` (164 MB) is pull request #5's: the picture reader's files as they were fetched, each as pinned (`models/`, with the small detector that was measured beside the large one), the cards and configurations of their repositories (`cards/`), ONNX Runtime's two licence texts at `v1.31.1` (`notices/`), the build's ledger (`ledger.md`) and the pull request's description (`description.md`; `description-first.md` was the first push's). Nothing in the repository needs them, and #5 is merged, so they can go once you have tried #6: its trial as a person copies the reader's files from there.
   - `helper-branches.bundle` (1.1 MB) holds the 25 helper branches of the first build. Ten of them carry unfinished commits that exist nowhere else. Nothing in `main` needs it.
   - `models/gemma-4-E4B_q4_0-it.gguf` (5.2 GB): section 2. `models/heretic-igorls/` holds the Heretic build for pull request C (5.15 GB).
-  - `translation/` (169 MB): the German and the Japanese language files as they were fetched from Mozilla's server on 9 December, with `fetch.log`. Keep them while Mozilla's server refuses Oriel's downloads (section 6): they are how to try translation now (section 2).
+  - `translation/` (169 MB): the German and the Japanese language files as they were fetched from Mozilla's server on 9 December, with `fetch.log`. They are the quickest way to try translation without a download (section 2), and the way back if Mozilla's server refuses Oriel's name one day (section 6).
   - `spikes/`: the notes and scripts of the spikes of pull request C (`c-model-choice.md`, `scripts/`), and of #4 in `spikes/d-translation/` (87 files, 1.5 MB): C0's reading of the vocabulary (`c0-vocabulary.md`) and its run with the real Gemma (`c0-real-gemma.md`), the spikes' notes (`e1-spikes.md`, `e2-spikes.md`, `p2-spikes.md`), the run with the real language files (`e1-real-run.md`), the broken-once table (`broken-once-table.md`), the end-to-end findings (`t-end-to-end-findings.md`), the three reviews (`reviews/`), the scripts (`scripts/`, with a folder each for C0, E1, E2, P1 and P2), the ledger of that evening (`orchestrator-findings.md`, `orchestrator-numbers.md`), and CI's logs of the package's smoke start with the scripts and logs of the attempt to make it fail here (`ci-smoke-start/`). Keep `c0-vocabulary.md` and `scripts/c0/`: an upgrade of `node-llama-cpp` needs them (`tools/README.md`).
 - [ ] `release/` and `dist/` are build output that git ignores. `npm run build` and `npm run package` make them again.
 
