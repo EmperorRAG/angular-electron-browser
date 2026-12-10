@@ -34,6 +34,42 @@ export const TOO_LARGE =
   'The answer was too large; ask for less: a smaller max_chars, a region, or the standard detail.';
 export const UNKNOWN_PROGRAM = 'Oriel does not know this program; connect again.';
 
+/**
+ * The most calls the extension takes from all its programs together: `perSecond` on average, `burst` at once. A
+ * call past it is dropped unanswered, as nonsense is. Each call costs the host a few messages to main (the event's
+ * end, its operations, its answer), and main ends a host that sends more than `HOST_LIMITS.perSecond` (200) as
+ * broken for the run: this keeps a program that floods the endpoint from taking the extension away from the person.
+ */
+export const CALL_RATE = { perSecond: 25, burst: 50 } as const;
+
+export interface Bucket {
+  /** Whether one more call may be taken now; takes it when it may. */
+  take(): boolean;
+}
+
+/** A token bucket over `now()` (milliseconds): `burst` tokens, refilled at `perSecond`. */
+export function createBucket(
+  rate: { readonly perSecond: number; readonly burst: number },
+  now: () => number,
+): Bucket {
+  let tokens = rate.burst;
+  let at = now();
+  return {
+    take() {
+      const time = now();
+      if (time > at) {
+        tokens = Math.min(rate.burst, tokens + ((time - at) * rate.perSecond) / 1_000);
+      }
+      at = Math.max(at, time);
+      if (tokens < 1) {
+        return false;
+      }
+      tokens -= 1;
+      return true;
+    },
+  };
+}
+
 /** Runs at most `max` calls at once, the rest in the order they came. */
 export function createGate(max: number): Gate {
   let running = 0;
@@ -80,6 +116,7 @@ interface OpenCall {
 export function createClaude(deps: ClaudeDeps): Claude {
   const { oriel, timers } = deps;
   const gate = createGate(OPEN_CALLS);
+  const bucket = createBucket(CALL_RATE, () => timers.now());
   const sessions = createSessions({
     timers,
     release: (tab) => {
@@ -108,12 +145,20 @@ export function createClaude(deps: ClaudeDeps): Claude {
     send(client, { op: 'error', id, code, message });
   }
 
+  /**
+   * A call's tool has settled: the call leaves its client's open calls (a cancelled one only now, so that it counts
+   * against `CLAUDE_LIMITS.callsOpen` while anything of it may still run), and its answer goes unless it was
+   * cancelled or its client is gone.
+   */
   function answer(client: string, id: number, call: OpenCall, outcome: Outcome): void {
     const open = calls.get(client);
-    if (call.cancelled || open?.get(id) !== call) {
+    if (open?.get(id) !== call) {
       return;
     }
     open.delete(id);
+    if (call.cancelled) {
+      return;
+    }
     send(
       client,
       outcome.ok
@@ -213,12 +258,14 @@ export function createClaude(deps: ClaudeDeps): Claude {
     }
     try {
       if (message.op === 'cancel') {
-        const open = calls.get(client);
-        const call = open?.get(message.id);
+        // The call stays among the open ones until its tool settles: a cancel frees no place of the four.
+        const call = calls.get(client)?.get(message.id);
         if (call !== undefined) {
-          open?.delete(message.id);
           cancel(call);
         }
+        return;
+      }
+      if (!bucket.take()) {
         return;
       }
       startCall(client, message.id, message.tool, message.args);

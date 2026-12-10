@@ -127,7 +127,9 @@ function message(code: AutomationCode, context: FailureContext, detail: unknown)
     case 'site-refused':
       return `The person did not allow Claude to use ${site}. Do not try it again unless they say so.`;
     case 'not-yours':
-      return `${capitalName(where)} is not one Claude opened or was handed.`;
+      return where?.kind === 'window'
+        ? `Window ${where.n} is not one Claude may see; call oriel_windows.`
+        : `${capitalName(where)} is not one Claude opened or was handed.`;
     case 'stopped':
       return 'The person stopped Claude in Oriel. Nothing more can be done until they press "Let Claude continue" in Oriel.';
     case 'gone':

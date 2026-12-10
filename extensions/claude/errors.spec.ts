@@ -129,6 +129,10 @@ describe('failureOf', () => {
 
   it('words a window and an unknown site', () => {
     expect(failureOf(failure('failed', 'gone'), window).message).toBe('Window 2 is closed.');
+    expect(failureOf(failure('permission', 'not-yours'), window)).toEqual({
+      code: 'not-yours',
+      message: 'Window 2 is not one Claude may see; call oriel_windows.',
+    });
     expect(
       failureOf(failure('permission', 'site-asked'), { ...tab, site: null }).message,
     ).toContain('Claude may not use this site in tab 4 yet.');

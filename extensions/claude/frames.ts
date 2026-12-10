@@ -11,7 +11,11 @@ export interface Size {
   readonly height: number;
 }
 
-/** What `capture` said of the picture it took: its pixels, the view's points, and points a picture pixel. */
+/**
+ * What `capture` said of the picture it took: its pixels, the view's points, and `scale`, the picture's pixels a
+ * point of the view (`picture width / viewport width`, as the automation service answers it and AM-4 measures it). A
+ * pixel of the picture is `1 / scale` points.
+ */
 export interface Frame {
   readonly width: number;
   readonly height: number;
@@ -78,7 +82,7 @@ function inside(frame: Frame, x: number, y: number): boolean {
   return x >= 0 && y >= 0 && x <= frame.width && y <= frame.height;
 }
 
-/** A coordinate of the last screenshot of `label` (`tab 3`), in the view's points. No rounding. */
+/** A coordinate of the last screenshot of `label` (`tab 3`), in the view's points (pixels / scale). No rounding. */
 export function pointOf(
   frame: Frame | undefined,
   label: string,
@@ -97,7 +101,7 @@ export function pointOf(
       message: `(${x}, ${y}) is outside the last screenshot of ${label}, which is ${held.width}×${held.height} pixels.`,
     };
   }
-  return { ok: true, value: { x: x * held.scale, y: y * held.scale } };
+  return { ok: true, value: { x: x / held.scale, y: y / held.scale } };
 }
 
 /** A region `[x0, y0, x1, y1]` of the last screenshot of `label`, in the view's points. The frame does not change. */
@@ -120,5 +124,8 @@ export function regionOf(
     };
   }
   const s = held.scale;
-  return { ok: true, value: { x: x0 * s, y: y0 * s, width: (x1 - x0) * s, height: (y1 - y0) * s } };
+  return {
+    ok: true,
+    value: { x: x0 / s, y: y0 / s, width: (x1 - x0) / s, height: (y1 - y0) / s },
+  };
 }

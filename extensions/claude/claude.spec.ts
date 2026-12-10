@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { createClaude, createGate, FOUR_OPEN, TOO_LARGE, UNKNOWN_PROGRAM } from './claude';
+import {
+  CALL_RATE,
+  createBucket,
+  createClaude,
+  createGate,
+  FOUR_OPEN,
+  TOO_LARGE,
+  UNKNOWN_PROGRAM,
+} from './claude';
 import { createFakeOriel, createFakeTimers } from './fake-oriel';
 import { SECOND_CLIENT, SESSIONS_FULL } from './sessions';
 import { TOOL_NAMES } from './tool-args';
@@ -161,6 +169,85 @@ describe('createClaude', () => {
     expect(answers('c1').map((data) => (data as { id: number }).id)).toEqual([2]);
   });
 
+  it('keeps a cancelled call among the four until it settles, and starts nothing of it after the cancel', async () => {
+    const { fake, connect, call, answers } = setUp();
+    const handed = {
+      tabs: [
+        {
+          tab: 't1',
+          window: 'w1',
+          url: 'https://example.com/',
+          title: 'Example',
+          how: 'handed',
+          onShow: true,
+          size: { width: 10, height: 10 },
+          refused: [],
+        },
+      ],
+      windows: [],
+      stopped: false,
+    };
+    fake.answer('targets', () => handed);
+    fake.answer('capture', () => ({
+      mime: 'image/png',
+      data: 'A',
+      width: 10,
+      height: 10,
+      viewport: { width: 10, height: 10 },
+      scale: 1,
+      notes: [],
+    }));
+    connect('c1');
+    call('c1', 1, 'tabs_context_mcp');
+    await flush();
+    call('c1', 2, 'computer', { tabId: 1, action: 'screenshot' });
+    await flush();
+    expect(answers('c1').map((data) => (data as { op: string }).op)).toEqual(['result', 'result']);
+    // Each click first asks targets for the view's size, which now hangs; then it would press.
+    const waiting: ((value: unknown) => void)[] = [];
+    fake.answer('targets', () => new Promise((done) => waiting.push(done)));
+    for (let id = 3; id <= 6; id += 1) {
+      call('c1', id, 'computer', { tabId: 1, action: 'left_click', coordinate: [5, 5] });
+      fake.fire('endpoint.message', { client: 'c1', data: { op: 'cancel', id } });
+    }
+    call('c1', 7, 'computer', { tabId: 1, action: 'left_click', coordinate: [5, 5] });
+    await flush();
+    expect(answers('c1').slice(2)).toEqual([
+      { op: 'error', id: 7, code: 'busy', message: FOUR_OPEN },
+    ]);
+    // An id still counted is still open.
+    call('c1', 3, 'tabs_context_mcp');
+    await flush();
+    expect(answers('c1')[3]).toMatchObject({ op: 'error', id: 3, code: 'busy' });
+    waiting.splice(0).forEach((done) => done(handed));
+    await flush();
+    expect(fake.of('pointer')).toEqual([]);
+    expect(answers('c1')).toHaveLength(4);
+    // Settled, the cancelled calls free their places.
+    fake.answer('targets', () => handed);
+    fake.answer('pointer', () => ({ reached: 'page' }));
+    call('c1', 8, 'computer', { tabId: 1, action: 'left_click', coordinate: [5, 5] });
+    await flush();
+    expect(answers('c1')[4]).toMatchObject({ op: 'result', id: 8 });
+    expect(fake.of('pointer')).toHaveLength(1);
+  });
+
+  it('takes at most the burst of calls at once and the rate after, dropping the rest unanswered', async () => {
+    const { clock, connect, call, answers } = setUp();
+    connect('c1');
+    for (let id = 1; id <= CALL_RATE.burst + 10; id += 1) {
+      call('c1', id, 'find');
+    }
+    await flush();
+    expect(answers('c1')).toHaveLength(CALL_RATE.burst);
+    clock.advance(1_000);
+    for (let id = 100; id < 100 + CALL_RATE.burst; id += 1) {
+      call('c1', id, 'find');
+    }
+    await flush();
+    expect(answers('c1')).toHaveLength(CALL_RATE.burst + CALL_RATE.perSecond);
+  });
+
   it('sends nothing for the calls of a client that went, and its session notes it', async () => {
     const { fake, connect, call, answers } = setUp();
     const release = hangTargets(fake);
@@ -300,6 +387,30 @@ describe('createClaude', () => {
     clock.advance(1_800_000);
     await flush();
     expect(fake.of('release')).toEqual([{ tab: 'x1' }]);
+  });
+});
+
+describe('createBucket', () => {
+  it('gives the burst at once, then refills at the rate, never past the burst', () => {
+    let now = 0;
+    const bucket = createBucket({ perSecond: 2, burst: 3 }, () => now);
+    expect([bucket.take(), bucket.take(), bucket.take(), bucket.take()]).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+    now = 499;
+    expect(bucket.take()).toBe(false);
+    now = 500;
+    expect(bucket.take()).toBe(true);
+    now = 60_000;
+    expect([bucket.take(), bucket.take(), bucket.take(), bucket.take()]).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
   });
 });
 

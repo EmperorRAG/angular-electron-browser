@@ -36,7 +36,7 @@ const picture = (extra: Record<string, unknown> = {}) => ({
   width: 1496,
   height: 801,
   viewport: { width: 1280, height: 686 },
-  scale: 1280 / 1496,
+  scale: 1496 / 1280,
   notes: [],
   ...extra,
 });
@@ -177,6 +177,62 @@ describe('tabs_context_mcp', () => {
       code: 'not-yours',
       message: "Tab 1 is not one of this session's tabs; call tabs_context_mcp to see them.",
     });
+  });
+
+  it("never lets a second session claim a tab the first is opening, nor a page's popup", async () => {
+    const world = setUp();
+    world.sessions.connect('c2', program, 'other');
+    const other = world.sessions.standing('c2');
+    if (other.kind !== 'live') throw new Error('no session');
+    const idle = { cancelled: () => false, onCancel: () => undefined };
+    const listOther = async (): Promise<Outcome> => {
+      const read = readToolArgs('tabs_context_mcp', {});
+      if (!read.ok) throw new Error('args');
+      return world.tools.run(other.session, read.args, idle);
+    };
+    // Session work's `open` waits for the page to settle; main already lists the new tab as `opened`.
+    let settle: (value: unknown) => void = () => undefined;
+    world.fake.answer(
+      'open',
+      () =>
+        new Promise((done) => {
+          settle = done;
+        }),
+    );
+    const opening = world.run('tabs_create_mcp', { url: 'https://a.example/' });
+    world.targets([
+      tabEntry('new1', { how: 'opened', url: 'https://a.example/', title: 'A private page' }),
+      tabEntry('popup1', { how: 'opened', url: 'https://b.example/', title: 'A popup' }),
+    ]);
+    const listed = said(await listOther());
+    expect(listed).toBe(
+      'This session has no tabs. Open one with tabs_create_mcp, or ask the person to hand one over to Claude in Oriel.',
+    );
+    expect(listed).not.toContain('A private page');
+    expect(world.sessions.ownerOf('new1')).toBeNull();
+    settle({ tab: 'new1', url: 'https://a.example/', title: 'A private page' });
+    expect(said(await opening)).toBe('Opened tab 1.');
+    expect(world.sessions.ownerOf('new1')).toBe('work');
+    // The popup, an `opened` tab no session's `open` answered, is listed by neither session.
+    world.tools.changed();
+    expect(said(await world.run('tabs_context_mcp', {}))).not.toContain('A popup');
+    expect(said(await listOther())).not.toContain('A popup');
+    expect(world.sessions.ownerOf('popup1')).toBeNull();
+  });
+
+  it('answers a failure, not "Opened", when main answers a tab another session holds', async () => {
+    const world = setUp();
+    world.sessions.connect('c2', program, 'other');
+    const other = world.sessions.standing('c2');
+    if (other.kind !== 'live') throw new Error('no session');
+    expect(world.sessions.adopt(other.session, 'new1', 'handed')).toBe(true);
+    world.fake.answer('open', () => ({ tab: 'new1', url: 'https://a.example/', title: 'A' }));
+    expect(await world.run('tabs_create_mcp', { url: 'https://a.example/' })).toEqual({
+      ok: false,
+      code: 'invalid',
+      message: 'That did not work in Oriel.',
+    });
+    expect(world.sessions.ownerOf('new1')).toBe('other');
   });
 
   it('answers createIfEmpty without tabs as a known gap, and stopped when the person stopped it', async () => {
@@ -320,13 +376,13 @@ describe('computer', () => {
       data: 'AAAA',
     });
     expect(said(outcome)).toBe(
-      "Screenshot of tab 1: 1496×801 pixels; one pixel is 0.8556 of the view's points. Coordinates you give for this tab are read in this picture.\nThe page of tab 1 is grey.",
+      "Screenshot of tab 1: 1496×801 pixels; one of the view's points is 1.1688 pixels of this picture. Coordinates you give for this tab are read in this picture.\nThe page of tab 1 is grey.",
     );
     expect(world.sessions.frame(world.session, 'tab:t1')).toEqual({
       width: 1496,
       height: 801,
       viewport: { width: 1280, height: 686 },
-      scale: 1280 / 1496,
+      scale: 1496 / 1280,
     });
     await world.run('computer', { tabId: 1, action: 'screenshot', detail: 'high' });
     expect(world.fake.of('capture')[1]).toMatchObject({ fit: { maxEdge: 2576, maxTokens: 4784 } });
@@ -334,7 +390,7 @@ describe('computer', () => {
 
   it('clicks at a coordinate of the last screenshot, turned into points', async () => {
     const world = await withTab();
-    world.fake.answer('capture', () => picture({ width: 2560, height: 1372, scale: 0.5 }));
+    world.fake.answer('capture', () => picture({ width: 2560, height: 1372, scale: 2 }));
     await world.run('computer', { tabId: 1, action: 'screenshot' });
     world.fake.answer('pointer', () => ({ reached: 'page' }));
     expect(
@@ -414,9 +470,9 @@ describe('computer', () => {
 
   it('zooms into a region turned into points, and leaves the frame as it was', async () => {
     const world = await withTab();
-    world.fake.answer('capture', () => picture({ width: 2560, height: 1372, scale: 0.5 }));
+    world.fake.answer('capture', () => picture({ width: 2560, height: 1372, scale: 2 }));
     await world.run('computer', { tabId: 1, action: 'screenshot' });
-    world.fake.answer('capture', () => picture({ width: 800, height: 400, scale: 0.1 }));
+    world.fake.answer('capture', () => picture({ width: 800, height: 400, scale: 8 }));
     const zoom = await world.run('computer', {
       tabId: 1,
       action: 'zoom',
@@ -430,7 +486,7 @@ describe('computer', () => {
       quality: 80,
     });
     expect(said(zoom)).toContain('800×400 pixels');
-    expect(world.sessions.frame(world.session, 'tab:t1')?.scale).toBe(0.5);
+    expect(world.sessions.frame(world.session, 'tab:t1')?.scale).toBe(2);
     await world.run('computer', { tabId: 1, action: 'left_click', coordinate: [10, 10] });
     expect(world.fake.of('pointer')[0]).toMatchObject({ at: { x: 5, y: 5 } });
   });
@@ -595,15 +651,27 @@ describe('the other tools', () => {
     ]);
   });
 
-  it('javascript_tool sends evaluate with 30 seconds', async () => {
+  it('javascript_tool sends evaluate with 30 seconds, and frames the JSON text of its result as it is', async () => {
     const world = await withTab();
-    world.fake.answer('evaluate', () => ({ value: { n: 2 } }));
-    expect(said(await world.run('javascript_tool', { tabId: 1, text: '({n: 1+1})' }))).toContain(
-      '{"n":2}',
-    );
+    world.fake.answer('evaluate', () => ({ result: '{"n":2}', truncated: false }));
+    const text = said(await world.run('javascript_tool', { tabId: 1, text: '({n: 1+1})' }));
+    expect(text.split('\n')).toContain('{"n":2}');
+    expect(text).not.toContain('\\"');
+    expect(text).not.toContain('"result"');
+    expect(text).not.toContain('cut at');
     expect(world.fake.of('evaluate')).toEqual([
       { tab: 't1', code: '({n: 1+1})', timeoutMs: 30_000 },
     ]);
+    world.fake.answer('evaluate', () => ({ result: '"' + 'a'.repeat(49_999), truncated: true }));
+    expect(said(await world.run('javascript_tool', { tabId: 1, text: 'x' }))).toContain(
+      'The result was cut at 50000 characters.',
+    );
+    world.fake.answer('evaluate', () => ({ value: { n: 2 } }));
+    expect(await world.run('javascript_tool', { tabId: 1, text: 'x' })).toEqual({
+      ok: false,
+      code: 'invalid',
+      message: 'That did not work in Oriel.',
+    });
   });
 
   it('read_console_messages filters by a pattern compiled in the worker, and cuts to the last limit', async () => {
@@ -708,6 +776,10 @@ describe('the other tools', () => {
       'Chose item 0 of the menu in tab 1: "Back".',
     );
     expect(world.fake.of('menu')[1]).toEqual({ target: { tab: 't1' }, choose: 0 });
+    world.fake.answer('menu', () => ({ items: [], covered: 'dialog "Cookies"' }));
+    expect(said(await world.run('oriel_context_menu', { tabId: 1, ref: 'ref_1' }))).toBe(
+      'No menu is open in tab 1. It was covered by "dialog \\"Cookies\\"".',
+    );
   });
 
   it('oriel_dialog reports the dialog, or that none is open', async () => {

@@ -291,6 +291,9 @@ function isThrown(value: unknown): value is Thrown {
   return typeof value === 'object' && value !== null && Object.hasOwn(value, 'failure');
 }
 
+/** A cancelled call's end: its answer is never sent, so its words are only for the record. */
+const CANCELLED: Thrown = { failure: { code: 'invalid', message: 'The call was cancelled.' } };
+
 function fail(code: ErrorCode, message: string): never {
   const thrown: Thrown = { failure: { code, message } };
   throw thrown;
@@ -359,17 +362,28 @@ export function createTools(deps: ToolsDeps): Tools {
     return isThrown(error) ? error : { failure: failureOf(error, context) };
   }
 
-  /** Runs one operation; a failure becomes a code and a message, and a tab that is gone leaves the session. */
+  /**
+   * Runs one operation; a failure becomes a code and a message, and a tab that is gone leaves the session. An
+   * operation of a call that was cancelled never starts: neither before it waits for the gate nor when the gate lets
+   * it run.
+   */
   async function attempt<T>(
+    call: CallHandle,
     session: Session,
     op: string,
     resolved: Resolved | null,
     run: () => Promise<T>,
     extra: { readonly site?: string | null; readonly ref?: string | null } = {},
   ): Promise<T> {
+    if (call.cancelled()) {
+      throw CANCELLED;
+    }
     try {
-      return await gate(run);
+      return await gate(() => (call.cancelled() ? Promise.reject(CANCELLED) : run()));
     } catch (error) {
+      if (error === CANCELLED || call.cancelled()) {
+        throw CANCELLED;
+      }
       const site =
         extra.site !== undefined
           ? extra.site
@@ -535,7 +549,7 @@ export function createTools(deps: ToolsDeps): Tools {
     const kind = resolved.place.kind;
     switch (step.action) {
       case 'screenshot': {
-        const answer = await attempt(session, 'capture', resolved, () =>
+        const answer = await attempt(call, session, 'capture', resolved, () =>
           oriel.automation.capture({ target, fit: FITS[step.detail], ...PICTURE }),
         );
         const picture = readFrame(answer);
@@ -546,7 +560,7 @@ export function createTools(deps: ToolsDeps): Tools {
           scale: picture.scale,
         });
         const said = [
-          `Screenshot of ${resolved.label}: ${picture.width}×${picture.height} pixels; one pixel is ${round(picture.scale)} of the view's points. Coordinates you give for this ${kind} are read in this picture.`,
+          `Screenshot of ${resolved.label}: ${picture.width}×${picture.height} pixels; one of the view's points is ${round(picture.scale)} pixels of this picture. Coordinates you give for this ${kind} are read in this picture.`,
           ...picture.notes,
         ].join('\n');
         return [{ type: 'image', mime: picture.mime, data: picture.data }, text(said)];
@@ -562,7 +576,7 @@ export function createTools(deps: ToolsDeps): Tools {
         if (!region.ok) {
           fail(region.code, region.message);
         }
-        const answer = await attempt(session, 'capture', resolved, () =>
+        const answer = await attempt(call, session, 'capture', resolved, () =>
           oriel.automation.capture({
             target,
             region: region.value,
@@ -598,6 +612,7 @@ export function createTools(deps: ToolsDeps): Tools {
                 ...modifiers,
               } as const);
         const answer = await attempt(
+          call,
           session,
           'pointer',
           resolved,
@@ -627,7 +642,7 @@ export function createTools(deps: ToolsDeps): Tools {
         const from = await at(session, resolved, { coordinate: step.from });
         const to = await at(session, resolved, { coordinate: step.to });
         const modifiers = step.modifiers.length > 0 ? { modifiers: step.modifiers } : {};
-        await attempt(session, 'pointer', resolved, () =>
+        await attempt(call, session, 'pointer', resolved, () =>
           oriel.automation.pointer({
             target,
             action: 'drag',
@@ -640,7 +655,7 @@ export function createTools(deps: ToolsDeps): Tools {
         return [text(`Dragged from ${from.said} to ${to.said} in ${resolved.label}.`)];
       }
       case 'type':
-        await attempt(session, 'text', resolved, () =>
+        await attempt(call, session, 'text', resolved, () =>
           oriel.automation.text({ target, text: step.text }),
         );
         return [text(`Typed ${[...step.text].length} characters in ${resolved.label}.`)];
@@ -649,7 +664,7 @@ export function createTools(deps: ToolsDeps): Tools {
         if ('refused' in read) {
           fail(read.code, read.refused);
         }
-        const answer = await attempt(session, 'keys', resolved, () =>
+        const answer = await attempt(call, session, 'keys', resolved, () =>
           oriel.automation.keys({ target, chords: read.chords }),
         );
         const lines = [`Pressed ${read.chords.join(' ')} in ${resolved.label}.`];
@@ -675,6 +690,7 @@ export function createTools(deps: ToolsDeps): Tools {
           step.direction === 'right' ? distance : step.direction === 'left' ? -distance : 0;
         const dy = step.direction === 'down' ? distance : step.direction === 'up' ? -distance : 0;
         await attempt(
+          call,
           session,
           'scroll',
           resolved,
@@ -689,6 +705,7 @@ export function createTools(deps: ToolsDeps): Tools {
       }
       case 'scroll_to':
         await attempt(
+          call,
           session,
           'reveal',
           resolved,
@@ -727,12 +744,15 @@ export function createTools(deps: ToolsDeps): Tools {
           .message,
       );
     }
+    // A tab is the session's when it opened it (its `open` answered it), or when the person handed it over and no
+    // other session has claimed it. An `opened` tab that no session holds (one opened while another session's
+    // `open` still waits, a page's popup, or a tab of a host that ended) is claimed by none.
     const mine: TabInfo[] = [];
     for (const info of view.tabs.values()) {
       const owner = sessions.ownerOf(info.tab);
       if (
         owner === session.name ||
-        (owner === null && sessions.adopt(session, info.tab, info.how))
+        (owner === null && info.how === 'handed' && sessions.adopt(session, info.tab, 'handed'))
       ) {
         mine.push(info);
       }
@@ -783,12 +803,17 @@ export function createTools(deps: ToolsDeps): Tools {
     return [text(paragraphs.join('\n\n'))];
   }
 
-  async function navigate(session: Session, n: number, url: string): Promise<readonly Part[]> {
+  async function navigate(
+    session: Session,
+    n: number,
+    url: string,
+    call: CallHandle,
+  ): Promise<readonly Part[]> {
     const resolved = resolveTab(session, n);
     const tab = resolved.id;
     let answer: unknown;
     if (url === 'back' || url === 'forward') {
-      answer = await attempt(session, 'navigate', resolved, () =>
+      answer = await attempt(call, session, 'navigate', resolved, () =>
         oriel.automation.navigate({ tab, step: url }),
       );
     } else {
@@ -797,6 +822,7 @@ export function createTools(deps: ToolsDeps): Tools {
         fail('not-allowed', ONLY_WEB);
       }
       answer = await attempt(
+        call,
         session,
         'navigate',
         resolved,
@@ -819,7 +845,11 @@ export function createTools(deps: ToolsDeps): Tools {
     return withRefusals(resolved, [text(lines.join('\n'))]);
   }
 
-  async function create(session: Session, url: string | null): Promise<readonly Part[]> {
+  async function create(
+    session: Session,
+    url: string | null,
+    call: CallHandle,
+  ): Promise<readonly Part[]> {
     if (url === null) {
       fail('arguments', NO_EMPTY_TAB);
     }
@@ -827,16 +857,26 @@ export function createTools(deps: ToolsDeps): Tools {
     if (web === null) {
       fail('not-allowed', ONLY_WEB);
     }
-    const answer = await attempt(session, 'open', null, () => oriel.automation.open({ url: web }), {
-      site: hostOf(web),
-    });
+    const answer = await attempt(
+      call,
+      session,
+      'open',
+      null,
+      () => oriel.automation.open({ url: web }),
+      {
+        site: hostOf(web),
+      },
+    );
     changed();
     const tab = idOf(answer, 'tab');
     if (tab === null) {
       fail(FAILED.code, FAILED.message);
     }
     const n = sessions.numberOf('tab', tab);
-    sessions.adopt(session, tab, 'opened');
+    if (!sessions.adopt(session, tab, 'opened')) {
+      // Another session holds the tab main answered: it is not this session's to say it opened.
+      fail(FAILED.code, FAILED.message);
+    }
     const lines = [`Opened tab ${n}.`];
     if (own(answer, 'settled') === false) {
       lines.push('The page had not finished loading.');
@@ -844,12 +884,12 @@ export function createTools(deps: ToolsDeps): Tools {
     return [text(lines.join('\n'))];
   }
 
-  async function closeTab(session: Session, n: number): Promise<readonly Part[]> {
+  async function closeTab(session: Session, n: number, call: CallHandle): Promise<readonly Part[]> {
     const resolved = resolveTab(session, n);
     const tab = resolved.id;
     const handed = sessions.howOf(session, tab) === 'handed';
     try {
-      await attempt(session, handed ? 'release' : 'close', resolved, () =>
+      await attempt(call, session, handed ? 'release' : 'close', resolved, () =>
         handed ? oriel.automation.release({ tab }) : oriel.automation.close({ tab }),
       );
     } finally {
@@ -888,16 +928,17 @@ export function createTools(deps: ToolsDeps): Tools {
   async function logs(
     session: Session,
     args: Extract<ToolArgs, { tool: 'read_console_messages' | 'read_network_requests' }>,
+    call: CallHandle,
   ): Promise<readonly Part[]> {
     const resolved = resolveTab(session, args.tabId);
     const pattern = compiled(args.pattern);
     const tab = resolved.id;
     const isConsole = args.tool === 'read_console_messages';
     const answer = isConsole
-      ? await attempt(session, 'console', resolved, () =>
+      ? await attempt(call, session, 'console', resolved, () =>
           oriel.automation.console({ target: { tab }, clear: args.clear }),
         )
-      : await attempt(session, 'requests', resolved, () =>
+      : await attempt(call, session, 'requests', resolved, () =>
           oriel.automation.requests({ tab, clear: args.clear }),
         );
     const lines = entriesOf(answer).map((entry): string => {
@@ -933,10 +974,12 @@ export function createTools(deps: ToolsDeps): Tools {
   async function readPage(
     session: Session,
     args: Extract<ToolArgs, { tool: 'read_page' }>,
+    call: CallHandle,
   ): Promise<readonly Part[]> {
     const resolved = resolve(session, args.target);
     const from = args.refId === null ? {} : { from: args.refId };
     const answer = await attempt(
+      call,
       session,
       'tree',
       resolved,
@@ -964,9 +1007,10 @@ export function createTools(deps: ToolsDeps): Tools {
   async function pageText(
     session: Session,
     args: Extract<ToolArgs, { tool: 'get_page_text' }>,
+    call: CallHandle,
   ): Promise<readonly Part[]> {
     const resolved = resolveTab(session, args.tabId);
-    const answer = await attempt(session, 'pageText', resolved, () =>
+    const answer = await attempt(call, session, 'pageText', resolved, () =>
       oriel.automation.pageText({ tab: resolved.id, maxChars: args.maxChars }),
     );
     const body = typeof answer === 'string' ? answer : (stringOf(answer, 'text') ?? '');
@@ -982,9 +1026,11 @@ export function createTools(deps: ToolsDeps): Tools {
   async function formInput(
     session: Session,
     args: Extract<ToolArgs, { tool: 'form_input' }>,
+    call: CallHandle,
   ): Promise<readonly Part[]> {
     const resolved = resolve(session, args.target);
     const answer = await attempt(
+      call,
       session,
       'setValue',
       resolved,
@@ -1011,9 +1057,10 @@ export function createTools(deps: ToolsDeps): Tools {
   async function evaluate(
     session: Session,
     args: Extract<ToolArgs, { tool: 'javascript_tool' }>,
+    call: CallHandle,
   ): Promise<readonly Part[]> {
     const resolved = resolveTab(session, args.tabId);
-    const answer = await attempt(session, 'evaluate', resolved, () =>
+    const answer = await attempt(call, session, 'evaluate', resolved, () =>
       oriel.automation.evaluate({
         tab: resolved.id,
         code: args.text,
@@ -1027,8 +1074,12 @@ export function createTools(deps: ToolsDeps): Tools {
         text(`The script threw in tab ${args.tabId}:\n${framed(exception, where, 2_000)}`),
       ]);
     }
-    const result = Object.hasOwn(Object(answer), 'value') ? own(answer, 'value') : answer;
-    const json = JSON.stringify(result) ?? 'undefined';
+    // The automation service answers `{ result: <the value's JSON text, cut at 50,000>, truncated }`: the text is
+    // framed as it is, never written as JSON a second time. Any other shape is not an answer of the service's.
+    const json = stringOf(answer, 'result');
+    if (json === null) {
+      fail(FAILED.code, FAILED.message);
+    }
     const lines = [
       `The script's result in tab ${args.tabId}, as JSON:`,
       framed(json, where, EVALUATE.result),
@@ -1042,6 +1093,7 @@ export function createTools(deps: ToolsDeps): Tools {
   async function resizeWindow(
     session: Session,
     args: Extract<ToolArgs, { tool: 'resize_window' }>,
+    call: CallHandle,
   ): Promise<readonly Part[]> {
     let resolved: Resolved;
     if (args.target.kind === 'tab') {
@@ -1054,7 +1106,7 @@ export function createTools(deps: ToolsDeps): Tools {
     } else {
       resolved = resolveWindow(args.target.n);
     }
-    const answer = await attempt(session, 'resize', resolved, () =>
+    const answer = await attempt(call, session, 'resize', resolved, () =>
       oriel.automation.resize({ window: resolved.id, width: args.width, height: args.height }),
     );
     changed();
@@ -1067,11 +1119,13 @@ export function createTools(deps: ToolsDeps): Tools {
   async function contextMenu(
     session: Session,
     args: Extract<ToolArgs, { tool: 'oriel_context_menu' }>,
+    call: CallHandle,
   ): Promise<readonly Part[]> {
     const resolved = resolve(session, args.target);
     const place = args.at === null ? null : await at(session, resolved, args.at);
     const ref = args.at !== null && 'ref' in args.at ? args.at.ref : null;
     const answer = await attempt(
+      call,
       session,
       'menu',
       resolved,
@@ -1096,11 +1150,14 @@ export function createTools(deps: ToolsDeps): Tools {
       ]);
     }
     if (items.length === 0) {
+      const covered = stringOf(answer, 'covered');
       return withRefusals(resolved, [
         text(
-          own(answer, 'drawn') === 'ui'
-            ? `The press reached Oriel's own interface in ${resolved.label}; no menu of the page was offered.`
-            : `No menu is open in ${resolved.label}.`,
+          covered !== null
+            ? `No menu is open in ${resolved.label}. It was covered by ${quoted(covered)}.`
+            : own(answer, 'drawn') === 'ui'
+              ? `The press reached Oriel's own interface in ${resolved.label}; no menu of the page was offered.`
+              : `No menu is open in ${resolved.label}.`,
         ),
       ]);
     }
@@ -1118,9 +1175,9 @@ export function createTools(deps: ToolsDeps): Tools {
     ]);
   }
 
-  async function dialog(session: Session, n: number): Promise<readonly Part[]> {
+  async function dialog(session: Session, n: number, call: CallHandle): Promise<readonly Part[]> {
     const resolved = resolveTab(session, n);
-    const answer = await attempt(session, 'dialog', resolved, () =>
+    const answer = await attempt(call, session, 'dialog', resolved, () =>
       oriel.automation.dialog({ tab: resolved.id }),
     );
     const type = own(answer, 'type');
@@ -1141,9 +1198,10 @@ export function createTools(deps: ToolsDeps): Tools {
   async function runCommand(
     session: Session,
     args: Extract<ToolArgs, { tool: 'oriel_run_command' }>,
+    call: CallHandle,
   ): Promise<readonly Part[]> {
     const resolved = resolveWindow(args.windowId);
-    await attempt(session, 'command', resolved, () =>
+    await attempt(call, session, 'command', resolved, () =>
       oriel.automation.command({ window: resolved.id, id: args.command }),
     );
     changed();
@@ -1159,36 +1217,36 @@ export function createTools(deps: ToolsDeps): Tools {
       case 'tabs_context_mcp':
         return tabsContext(session, args.createIfEmpty);
       case 'tabs_create_mcp':
-        return create(session, args.url);
+        return create(session, args.url, call);
       case 'tabs_close_mcp':
-        return closeTab(session, args.tabId);
+        return closeTab(session, args.tabId, call);
       case 'navigate':
-        return navigate(session, args.tabId, args.url);
+        return navigate(session, args.tabId, args.url, call);
       case 'computer': {
         const resolved = resolve(session, args.target);
         return withRefusals(resolved, await computer(session, resolved, args.do, call));
       }
       case 'read_page':
-        return readPage(session, args);
+        return readPage(session, args, call);
       case 'get_page_text':
-        return pageText(session, args);
+        return pageText(session, args, call);
       case 'form_input':
-        return formInput(session, args);
+        return formInput(session, args, call);
       case 'javascript_tool':
-        return evaluate(session, args);
+        return evaluate(session, args, call);
       case 'read_console_messages':
       case 'read_network_requests':
-        return logs(session, args);
+        return logs(session, args, call);
       case 'resize_window':
-        return resizeWindow(session, args);
+        return resizeWindow(session, args, call);
       case 'oriel_windows':
         return windowsOf(session);
       case 'oriel_run_command':
-        return runCommand(session, args);
+        return runCommand(session, args, call);
       case 'oriel_context_menu':
-        return contextMenu(session, args);
+        return contextMenu(session, args, call);
       case 'oriel_dialog':
-        return dialog(session, args.tabId);
+        return dialog(session, args.tabId, call);
     }
   }
 

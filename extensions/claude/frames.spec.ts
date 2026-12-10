@@ -1,27 +1,42 @@
 import { describe, expect, it } from 'vitest';
 import { FITS, pointOf, regionOf, type Frame } from './frames';
 
+/** A picture of `width`×`height` pixels whose `scale` is its pixels a point of the view, as `capture` answers. */
 const frame = (scale: number, width = 1000, height = 500): Frame => ({
   width,
   height,
-  viewport: { width: width * scale, height: height * scale },
+  viewport: { width: width / scale, height: height / scale },
   scale,
 });
 
 describe('pointOf', () => {
-  it('turns a coordinate into points exactly, at scale 1, 2 and 0.62', () => {
+  it('turns a coordinate into points exactly, at scale 1, 2 and 0.62 (pixels a point)', () => {
     expect(pointOf(frame(1), 'tab 1', null, [10, 20])).toEqual({
       ok: true,
       value: { x: 10, y: 20 },
     });
     expect(pointOf(frame(2), 'tab 1', null, [10.5, 20])).toEqual({
       ok: true,
-      value: { x: 21, y: 40 },
+      value: { x: 5.25, y: 10 },
     });
     expect(pointOf(frame(0.62), 'tab 1', null, [333, 17])).toEqual({
       ok: true,
-      value: { x: 333 * 0.62, y: 17 * 0.62 },
+      value: { x: 333 / 0.62, y: 17 / 0.62 },
     });
+  });
+
+  it('reads scale as pixels a point: a picture larger than its view puts pixel 1,000 at 855.6 points', () => {
+    // The standard tier of a 1,280-point page: 1,496 pixels wide, scale 1496 / 1280 (AM-4, the automation service).
+    const held: Frame = {
+      width: 1496,
+      height: 801,
+      viewport: { width: 1280, height: 686 },
+      scale: 1496 / 1280,
+    };
+    const point = pointOf(held, 'tab 1', { width: 1280, height: 686 }, [1000, 0]);
+    expect(point.ok && point.value.x).toBeCloseTo(855.615, 3);
+    const edge = pointOf(held, 'tab 1', null, [1496, 801]);
+    expect(edge.ok && edge.value.x).toBeCloseTo(1280, 9);
   });
 
   it('takes the picture edges and refuses a coordinate outside, naming its size', () => {
@@ -59,7 +74,7 @@ describe('regionOf', () => {
     const copy = structuredClone(held);
     expect(regionOf(held, 'window 2', null, [10, 20, 110, 70])).toEqual({
       ok: true,
-      value: { x: 20, y: 40, width: 200, height: 100 },
+      value: { x: 5, y: 10, width: 50, height: 25 },
     });
     expect(held).toEqual(copy);
   });
