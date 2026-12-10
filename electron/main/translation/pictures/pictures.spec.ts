@@ -612,11 +612,11 @@ describe('files that are not here', () => {
     const t = setup({ readers: [ABSENT], pair: ABSENT });
     t.pages.show('tab1');
     t.pictures.translate('tab1', 'ja');
-    expect(t.state('tab1')).toEqual(state({ phase: 'fetching', from: 'ja' }));
+    expect(t.state('tab1')).toEqual(state({ phase: 'fetching', from: 'ja', part: 'language' }));
     expect(t.packs.calls).toEqual(['download ja']);
     expect(t.readers.calls).toEqual([]);
     t.packs.set('ja', READY);
-    expect(t.state('tab1')).toEqual(state({ phase: 'fetching', from: 'ja' }));
+    expect(t.state('tab1')).toEqual(state({ phase: 'fetching', from: 'ja', part: 'reader' }));
     expect(t.readers.calls).toEqual(['download ja']);
     t.readers.set('ja', READY);
     expect(t.state('tab1').phase).toBe('working');
@@ -632,7 +632,9 @@ describe('files that are not here', () => {
     t.pages.show('tab1');
     t.pictures.translate('tab1', 'ja');
     t.packs.set('ja', FAILED);
-    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'files' }));
+    expect(t.state('tab1')).toEqual(
+      state({ phase: 'failed', from: 'ja', problem: 'files', part: 'language' }),
+    );
     expect(t.readers.calls).toEqual([]);
     // Try again asks for the language again, and only for it.
     t.pictures.translate('tab1', 'ja');
@@ -707,11 +709,15 @@ describe('files that are not here', () => {
     const t = setup({ readers: [ABSENT] });
     t.pages.show('tab1', [1], { private: true });
     t.pictures.translate('tab1', 'ja');
-    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'files' }));
+    expect(t.state('tab1')).toEqual(
+      state({ phase: 'failed', from: 'ja', problem: 'files', part: 'reader' }),
+    );
     const u = setup({ pair: ABSENT, writable: false });
     u.pages.show('tab1');
     u.pictures.translate('tab1', 'ja');
-    expect(u.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'files' }));
+    expect(u.state('tab1')).toEqual(
+      state({ phase: 'failed', from: 'ja', problem: 'files', part: 'language' }),
+    );
     expect([...t.readers.calls, ...t.packs.calls, ...u.readers.calls, ...u.packs.calls]).toEqual(
       [],
     );
@@ -721,11 +727,15 @@ describe('files that are not here', () => {
     const t = setup({ readers: [ABSENT], readersWritable: false });
     t.pages.show('tab1');
     t.pictures.translate('tab1', 'ja');
-    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'files' }));
+    expect(t.state('tab1')).toEqual(
+      state({ phase: 'failed', from: 'ja', problem: 'files', part: 'reader' }),
+    );
     const u = setup({ pair: ABSENT, writable: false, readersWritable: true });
     u.pages.show('tab1');
     u.pictures.translate('tab1', 'ja');
-    expect(u.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'files' }));
+    expect(u.state('tab1')).toEqual(
+      state({ phase: 'failed', from: 'ja', problem: 'files', part: 'language' }),
+    );
     expect([...t.readers.calls, ...t.packs.calls, ...u.readers.calls, ...u.packs.calls]).toEqual(
       [],
     );
@@ -748,7 +758,9 @@ describe('files that are not here', () => {
     expect(done.phase).toBe('done');
     t.readers.set('ja', ABSENT);
     t.pictures.translate('tab1', 'ja');
-    expect(t.state('tab1')).toEqual(state({ phase: 'fetching', from: 'ja', lines: 2 }));
+    expect(t.state('tab1')).toEqual(
+      state({ phase: 'fetching', from: 'ja', lines: 2, part: 'reader' }),
+    );
     t.readers.set('ja', ABSENT);
     expect(t.state('tab1')).toEqual(done);
 
@@ -768,10 +780,12 @@ describe('files that are not here', () => {
     t.pages.show('tab1');
     t.pictures.translate('tab1', 'ja');
     t.readers.set('ja', FAILED);
-    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'files' }));
+    expect(t.state('tab1')).toEqual(
+      state({ phase: 'failed', from: 'ja', problem: 'files', part: 'reader' }),
+    );
     t.pictures.translate('tab1', 'ja');
     expect(t.readers.calls).toEqual(['download ja', 'download ja']);
-    expect(t.state('tab1').phase).toBe('fetching');
+    expect(t.state('tab1')).toEqual(state({ phase: 'fetching', from: 'ja', part: 'reader' }));
   });
 
   it('whose download does not start are failed with files', () => {
@@ -779,7 +793,94 @@ describe('files that are not here', () => {
     t.packs.starting(false);
     t.pages.show('tab1');
     t.pictures.translate('tab1', 'ja');
-    expect(t.state('tab1')).toEqual(state({ phase: 'failed', from: 'ja', problem: 'files' }));
+    expect(t.state('tab1')).toEqual(
+      state({ phase: 'failed', from: 'ja', problem: 'files', part: 'language' }),
+    );
+    const u = setup({ readers: [ABSENT] });
+    u.readers.starting(false);
+    u.pages.show('tab1');
+    u.pictures.translate('tab1', 'ja');
+    expect(u.state('tab1')).toEqual(
+      state({ phase: 'failed', from: 'ja', problem: 'files', part: 'reader' }),
+    );
+  });
+
+  it('name their part: the language’s while it is fetched, then the reader’s, each change told', async () => {
+    const t = setup({ readers: [ABSENT], pair: ABSENT });
+    t.pages.show('tab1');
+    t.pictures.translate('tab1', 'ja');
+    const told = t.changes.length;
+    expect(t.state('tab1').part).toBe('language');
+    t.packs.set('ja', { kind: 'downloading', receivedBytes: 1_000 });
+    // Progress of the same part changes nothing of the tab's.
+    expect(t.changes.length).toBe(told);
+    t.packs.set('ja', READY);
+    expect(t.state('tab1').part).toBe('reader');
+    expect(t.changes.length).toBe(told + 1);
+    t.readers.set('ja', READY);
+    expect(t.state('tab1')).toEqual(state({ phase: 'working', from: 'ja' }));
+    await t.drain();
+    expect(t.state('tab1').part).toBeNull();
+  });
+
+  it('name the reader alone when only its files are missing, and the language alone when only its are', () => {
+    const t = setup({ readers: [ABSENT] });
+    t.pages.show('tab1');
+    t.pictures.translate('tab1', 'ja');
+    expect(t.state('tab1')).toEqual(state({ phase: 'fetching', from: 'ja', part: 'reader' }));
+    expect(t.packs.calls).toEqual([]);
+    const u = setup({ pair: ABSENT });
+    u.pages.show('tab1');
+    u.pictures.translate('tab1', 'ja');
+    expect(u.state('tab1')).toEqual(state({ phase: 'fetching', from: 'ja', part: 'language' }));
+    expect(u.readers.calls).toEqual([]);
+  });
+
+  it('that fail name the part that failed: the reader’s after the language arrived, whatever the reason', () => {
+    for (const reason of ['network', 'refused', 'gone', 'mismatch', 'space', 'disk'] as const) {
+      const t = setup({ readers: [ABSENT], pair: ABSENT });
+      t.pages.show('tab1');
+      t.pictures.translate('tab1', 'ja');
+      t.packs.set('ja', READY);
+      t.readers.set('ja', { kind: 'failed', reason });
+      expect(t.state('tab1'), reason).toEqual(
+        state({ phase: 'failed', from: 'ja', problem: 'files', part: 'reader' }),
+      );
+      const u = setup({ readers: [ABSENT], pair: ABSENT });
+      u.pages.show('tab1');
+      u.pictures.translate('tab1', 'ja');
+      u.packs.set('ja', { kind: 'failed', reason });
+      expect(u.state('tab1'), reason).toEqual(
+        state({ phase: 'failed', from: 'ja', problem: 'files', part: 'language' }),
+      );
+      expect(u.readers.calls).toEqual([]);
+    }
+  });
+
+  it('in a private tab name the first part missing: the language’s when both are', () => {
+    const t = setup({ readers: [ABSENT], pair: ABSENT });
+    t.pages.show('tab1', [1], { private: true });
+    t.pictures.translate('tab1', 'ja');
+    expect(t.state('tab1')).toEqual(
+      state({ phase: 'failed', from: 'ja', problem: 'files', part: 'language' }),
+    );
+    const u = setup({ pair: ABSENT });
+    u.pages.show('tab1', [1], { private: true });
+    u.pictures.translate('tab1', 'ja');
+    expect(u.state('tab1')).toEqual(
+      state({ phase: 'failed', from: 'ja', problem: 'files', part: 'language' }),
+    );
+    expect([...t.readers.calls, ...t.packs.calls, ...u.readers.calls, ...u.packs.calls]).toEqual(
+      [],
+    );
+  });
+
+  it('started in Settings are named while they are waited for', () => {
+    const t = setup({ readers: [DOWNLOADING], pair: READY });
+    t.pages.show('tab1');
+    t.pictures.translate('tab1', 'ja');
+    expect(t.state('tab1')).toEqual(state({ phase: 'fetching', from: 'ja', part: 'reader' }));
+    expect(t.readers.calls).toEqual([]);
   });
 });
 

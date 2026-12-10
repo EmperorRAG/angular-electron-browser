@@ -2,17 +2,13 @@
  * Where a pair's files stand, as the window UI is told: one `LanguageFiles` out of the states of its three files,
  * each looked after by a store of its own (`pack-store.ts`). Pure.
  */
-import type { AiDownloadFailure, LanguageFailure, LanguageFiles } from '@oriel/contract';
+import type { LanguageFiles } from '@oriel/contract';
 import type { FileState } from '../ai/ai-state';
 import { pairSize } from './language-catalogue';
 import type { PackState, PairSpec } from './types';
 
 const ABSENT: LanguageFiles = { kind: 'absent' };
 const READY: LanguageFiles = { kind: 'ready' };
-
-/** A download's failure as a language's: a file that is gone from its address could not be fetched. */
-export const languageFailure = (reason: AiDownloadFailure): LanguageFailure =>
-  reason === 'gone' ? 'network' : reason;
 
 /** Whether something runs for the file: it waits to be fetched, is fetched or is hashed. */
 const running = (state: FileState): boolean =>
@@ -50,9 +46,11 @@ export function pairFiles(sizes: readonly number[], states: readonly FileState[]
     );
     return { kind: 'downloading', receivedBytes };
   }
+  // The first file that failed says why, in the download's own words: `gone` and `refused` are not a lost
+  // connection, and the person is told which it was.
   for (const state of states) {
     if (state.kind === 'failed') {
-      return { kind: 'failed', reason: languageFailure(state.reason) };
+      return { kind: 'failed', reason: state.reason };
     }
   }
   return states.every((state) => state.kind === 'ready') ? READY : ABSENT;

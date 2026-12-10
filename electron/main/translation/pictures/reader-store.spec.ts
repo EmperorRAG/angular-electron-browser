@@ -339,7 +339,7 @@ describe('readerState and sameReader', () => {
         ABSENT,
         ABSENT,
       ]).files,
-    ).toEqual({ kind: 'failed', reason: 'network' });
+    ).toEqual({ kind: 'failed', reason: 'gone' });
     expect(readerState(spec, []).files).toEqual({ kind: 'absent' });
   });
 
@@ -457,13 +457,13 @@ describe('a download', () => {
     expect(asked).toEqual([...JAPANESE, ...KOREAN].map((each) => each.part.url));
   });
 
-  it('asks nothing of this computer under Oriel’s own rule, and fails', async () => {
+  it('asks nothing of this computer under Oriel’s own rule, and fails: the pinned address cannot be asked', async () => {
     const readers = readersWith({ rule: { loopbackHttp: false } });
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     readers.download('ja');
     expect(await until(readers, 'ja', kind('failed'))).toEqual({
       kind: 'failed',
-      reason: 'network',
+      reason: 'gone',
     });
     await pause();
     expect(asked).toEqual([]);
@@ -497,7 +497,7 @@ describe('a download', () => {
     expect(await readers.files('ja')).toBeNull();
   });
 
-  it('from an address that is gone fails as the network, and the other files are not fetched', async () => {
+  it('from an address that is gone fails as gone, and the other files are not fetched', async () => {
     const detector = at(JAPANESE, 0);
     serve = (url) => (url === detector.part.url ? { status: 404 } : {});
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -505,11 +505,11 @@ describe('a download', () => {
     readers.download('ja');
     expect(await until(readers, 'ja', kind('failed'))).toEqual({
       kind: 'failed',
-      reason: 'network',
+      reason: 'gone',
     });
     await pause();
     expect(asked).toEqual([detector.part.url]);
-    expect(filesOf(readers, 'ja')).toEqual({ kind: 'failed', reason: 'network' });
+    expect(filesOf(readers, 'ja')).toEqual({ kind: 'failed', reason: 'gone' });
   });
 
   it('that is cancelled keeps what came, fetches no more, and goes on from there', async () => {

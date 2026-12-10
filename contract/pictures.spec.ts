@@ -69,7 +69,13 @@ describe('the pictures in the state', () => {
     for (const part of parts) {
       const fetching: TabPictures = { ...NO_PICTURES, phase: 'fetching', from: 'ja', part };
       expect(structuredClone(fetching)).toEqual(fetching);
-      const failed: TabPictures = { ...NO_PICTURES, phase: 'failed', from: 'ja', problem: 'files', part };
+      const failed: TabPictures = {
+        ...NO_PICTURES,
+        phase: 'failed',
+        from: 'ja',
+        problem: 'files',
+        part,
+      };
       expect(structuredClone(failed)).toEqual(failed);
     }
   });
