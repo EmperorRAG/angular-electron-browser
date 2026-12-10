@@ -519,7 +519,12 @@ export function createServices(deps: ServicesDeps): Services {
     if (held) {
       return { name: held.name, what: 'tab' };
     }
-    return state.window && { name: state.window.name, what: 'window' };
+    if (state.window) {
+      return { name: state.window.name, what: 'window' };
+    }
+    // A document an extension's script ran in stays under its control after the tab was released.
+    const scripted = automation.scriptedBy(tab.tabId);
+    return scripted === null ? null : { name: scripted, what: 'tab' };
   };
 
   /** A download refused under control goes on its tab's list, which `targets` returns; nothing for no page or tab. */
@@ -566,7 +571,13 @@ export function createServices(deps: ServicesDeps): Services {
       file: isPrivate ? null : storage.file('permissions'),
       private: isPrivate,
       // In a tab under an extension's control a kept allow is not used, and nothing is kept (A.7).
-      ...(isPrivate ? {} : { controlled: (tabId: string) => automation.controlled(tabId) }),
+      // There the whole screen and the pointer lock are refused, and a refused screen goes on the tab's list.
+      ...(isPrivate
+        ? {}
+        : {
+            controlled: (tabId: string) => automation.controlled(tabId),
+            screenRefused: (tabId: string) => void automation.pageFullscreen(tabId),
+          }),
     });
     permissions.watch(session, deps.ownerOf);
     // The profile's pages may reach the model, each by what this profile's person allows its site.

@@ -1,0 +1,13 @@
+{
+  "oriel": 1,
+  "id": "stuck",
+  "name": "Stuck",
+  "version": "1.0.0",
+  "author": "The end-to-end tests",
+  "description": "A test extension: its script never finishes loading.",
+  "permissions": [],
+  "background": "background.js",
+  "files": ["background.js"],
+  "action": { "title": "Stuck", "icon": "extension" },
+  "commands": [{ "id": "start", "title": "Start" }]
+}

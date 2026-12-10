@@ -2,8 +2,9 @@
  * The bridge's tools (plan A.10): one list for the MCP server and the command line. Sixteen are the Claude
  * extension's, relayed to Oriel as they are; `oriel_status`, `oriel_launch` and `oriel_quit` the bridge answers
  * itself. Each input is a strict zod object: a key not in the tool's row is refused, and the rules between keys
- * (exactly one of `tabId` and `windowId`, what each `computer` action needs) are refinements of the same schema,
- * which the MCP SDK runs as it validates a call. The Claude extension checks the same arguments again.
+ * (exactly one of `tabId` and `windowId`, what each `computer` action needs) are refinements of the same schema.
+ * Each tool's run parses its arguments with it (the MCP SDK lists the schema and leaves the refusal to the run, whose
+ * words say what to do next: `listedOnly` in `server.ts`). The Claude extension checks the same arguments again.
  */
 import * as z from 'zod';
 import type { Outcome } from './answers';
@@ -79,7 +80,7 @@ function tool<S extends z.ZodType<Record<string, unknown>>>(spec: {
             content: [
               {
                 type: 'text',
-                text: `Invalid arguments for ${spec.name}: ${issuesOf(parsed.error)}`,
+                text: `Invalid arguments for ${spec.name}: ${issuesOf(parsed.error)}. ${nextStep(spec.name, spec.input)}`,
               },
             ],
           },
@@ -89,6 +90,17 @@ function tool<S extends z.ZodType<Record<string, unknown>>>(spec: {
       return spec.run(parsed.data, context);
     },
   };
+}
+
+/**
+ * What to do after a refused argument (A.10: an error's text says what to do next): call the tool again with the
+ * keys it takes, named, as its schema in `tools/list` gives them.
+ */
+export function nextStep(name: string, input: z.ZodType): string {
+  const keys = input instanceof z.ZodObject ? Object.keys(input.shape) : [];
+  return keys.length === 0
+    ? `Call ${name} again with no arguments.`
+    : `Call ${name} again with only the keys it takes (${keys.join(', ')}), each as its schema says.`;
 }
 
 /** A zod error as one line: each issue's path and message. */

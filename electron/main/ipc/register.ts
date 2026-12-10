@@ -8,11 +8,13 @@ import {
   type InvokeResult,
   type Reach,
   reachOf,
+  reachOfCommand,
   SHELL_URL,
+  type TabRef,
 } from '@oriel/contract';
 import { vouchedQuestion } from '../extensions/questions';
 import type { Ask } from '../extensions/types';
-import { type VouchWords, vouchWords } from './vouch-words';
+import { commandWords, type VouchWords, vouchWords } from './vouch-words';
 
 export type InvokeHandlers = {
   readonly [K in InvokeChannel]: (arg: InvokeArg<K>) => InvokeResult<K> | Promise<InvokeResult<K>>;
@@ -35,6 +37,11 @@ export interface InvokeGate {
    */
   asking(): boolean;
   readonly ask: Ask;
+  /**
+   * The window's tab while it holds that one alone, else `null`. Closing it closes the window (the tab controller's
+   * `onEmpty`), so a request or a command that would close it is classed as `window.close` is (`closesWindow`).
+   */
+  lastTab(): string | null;
 }
 
 /** What the gate makes of a request, or a command, of one class. */
@@ -112,6 +119,19 @@ export function isWindowUi(frame: { readonly url: string } | null, mainFrame: un
   return frame !== null && frame === mainFrame && frame.url.startsWith(SHELL_URL);
 }
 
+/**
+ * Whether a request closes the window: it closes the window's last tab. Such a request is classed and worded as
+ * the command `window.close` (vouched), so that the window does not go, by its tabs one by one, without the yes that
+ * closing it asks while an extension controls it. A tab that is not the last one stays `tab:close`'s own class.
+ */
+export function closesWindow(
+  channel: InvokeChannel,
+  arg: unknown,
+  gate: Pick<InvokeGate, 'lastTab'>,
+): boolean {
+  return channel === 'tab:close' && (arg as TabRef).id === gate.lastTab();
+}
+
 /** Why a request was refused, after its channel's name. */
 const REFUSALS = {
   'person-only': 'refused, an extension controls this window',
@@ -144,7 +164,9 @@ export function registerInvokeHandlers(
       if (!guard(arg)) {
         throw new Error(`${channel}: refused, the argument is not valid`);
       }
-      const reach = reachOfTaken(channel, arg);
+      // Asked of the window at the time of the call, before the class: the tabs can change at any moment.
+      const closing = closesWindow(channel, arg, gate);
+      const reach = closing ? reachOfCommand('window.close') : reachOfTaken(channel, arg);
       if (reach === 'free') {
         return handler(arg);
       }
@@ -157,7 +179,8 @@ export function registerInvokeHandlers(
           throw new Error(`${channel}: ${REFUSALS[verdict.why]}`);
         case 'ask':
           // A person who pressed it themselves only confirms; an extension's press waits for the person.
-          return askPerson(gate, verdict.holder, wordsOfTaken(channel, arg)).then((yes) => {
+          const words = closing ? commandWords('window.close') : wordsOfTaken(channel, arg);
+          return askPerson(gate, verdict.holder, words).then((yes) => {
             if (!yes) {
               throw new Error(`${channel}: cancelled, the person did not say yes`);
             }

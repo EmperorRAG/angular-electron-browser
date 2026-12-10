@@ -5,7 +5,7 @@
  * kit and the timers (`automationRig`). Where a real module reads the protocol, the page answers through a small
  * model of it here (`modelPage`), in the protocol's own shapes.
  */
-import { COMMAND_IDS, commandKeys, type OrielPlatform } from '@oriel/contract';
+import { COMMAND_IDS, commandKeys, NO_CONTROL, type OrielPlatform } from '@oriel/contract';
 import { describe, expect, it } from 'vitest';
 import { AUTOMATION } from '../../extension-host/api-automation';
 import type { Answer } from '../../extension-host/ext-protocol';
@@ -17,8 +17,10 @@ import {
   type Rig,
   settleMicrotasks,
 } from '../../testing/automation-fakes';
+import { siteQuestion } from '../extensions/questions';
 import { type Automation, type AutomationDeps, createAutomation } from './automation';
 import {
+  addressFor,
   answerOf,
   automationHandlers,
   CODE_ERRORS,
@@ -490,6 +492,124 @@ describe('keys', () => {
   });
 });
 
+describe("a window's input into its page", () => {
+  it('sends no press into the page on show once it moved to a site the extension may not use', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    const door = await handed(rig);
+    rig.window.state.activeTab = 't1';
+    door.protocol.answers.set('Page.getLayoutMetrics', () => {
+      door.moveDocument('https://other.test/');
+      return {};
+    });
+    expect(
+      await rig.call('pointer', { target: WINDOW, action: 'click', at: { x: 50, y: 150 } }),
+    ).toEqual({ ok: false, error: 'permission', detail: 'site-refused' });
+    expect(door.inputs).toEqual([]);
+  });
+});
+
+describe('a document a caller’s script ran in (final review, F1)', () => {
+  it('stays under control after the tab is taken back, until the tab leaves it', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    door.protocol.answers.set('Runtime.evaluate', { result: { type: 'number', value: 1 } });
+    // The script may leave a timer behind that waits for the tab to be the person's.
+    value(
+      await rig.call('evaluate', {
+        tab: 't1',
+        code: 'setInterval(() => {}, 1000)',
+        timeoutMs: 500,
+      }),
+    );
+    rig.automation.takeBack('t1');
+    await rig.clock.advance(0);
+    expect(rig.automation.control('w1')).toEqual(NO_CONTROL);
+    // No band, yet a kept permission is not used, a download is refused, the whole screen is given back.
+    expect(rig.automation.controlled('t1')).toBe(true);
+    expect(rig.automation.scriptedBy('t1')).toBe('Name of claude');
+    expect(rig.automation.pageFullscreen('t1')).toBe(true);
+    // A new document holds nothing of the script's: the tab is wholly the person's.
+    door.moveDocument(`${SITE}/next`);
+    expect(rig.automation.controlled('t1')).toBe(false);
+    expect(rig.automation.scriptedBy('t1')).toBeNull();
+    expect(rig.automation.pageFullscreen('t1')).toBe(false);
+  });
+
+  it('stays under control after Stop, and after the extension releases the tab itself', async () => {
+    const rig = rigged();
+    const first = await handed(rig, 't1');
+    const second = await handed(rig, 't2');
+    for (const door of [first, second]) {
+      door.protocol.answers.set('Runtime.evaluate', { result: { type: 'number', value: 1 } });
+    }
+    value(await rig.call('evaluate', { tab: 't1', code: '1', timeoutMs: 500 }));
+    value(await rig.call('evaluate', { tab: 't2', code: '1', timeoutMs: 500 }));
+    value(await rig.call('release', { tab: 't2' }));
+    expect(rig.automation.controlled('t2')).toBe(true);
+    rig.automation.stop('claude');
+    await rig.clock.advance(0);
+    expect(rig.automation.controlled('t1')).toBe(true);
+    expect(rig.automation.controlled('t2')).toBe(true);
+  });
+
+  it('a tab handed back without a script run in it is the person’s at once', async () => {
+    const rig = rigged();
+    await handed(rig);
+    rig.automation.takeBack('t1');
+    await rig.clock.advance(0);
+    expect(rig.automation.controlled('t1')).toBe(false);
+    expect(rig.automation.scriptedBy('t1')).toBeNull();
+  });
+});
+
+describe('a window an extension controls, and the pages it may not see (final review, F2)', () => {
+  async function controlling(rig: Rig): Promise<void> {
+    rig.window.ui.protocol.answers.set('Accessibility.getFullAXTree', TREE);
+    value(await rig.call('tree', { target: WINDOW, filter: 'all', depth: 5, maxChars: 1_000 }));
+    expect(rig.automation.control('w1').window).not.toBeNull();
+  }
+
+  it('loads, at a press in its interface, only Oriel’s pages and the sites the controller may use', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    rig.extensions.sites.set('claude https://blocked.test', 'block');
+    // Nobody controls the window yet: the person goes where they like.
+    expect(rig.automation.mayOpen('w1', 'https://blocked.test/')).toBe(true);
+    await controlling(rig);
+    expect(rig.automation.mayOpen('w1', `${SITE}/page`)).toBe(true);
+    expect(rig.automation.mayOpen('w1', 'oriel://settings/')).toBe(true);
+    expect(rig.automation.mayOpen('w1', 'https://blocked.test/')).toBe(false);
+    expect(rig.automation.mayOpen('w1', 'file:///etc/hosts')).toBe(false);
+    expect(rig.automation.mayOpen('w1', 'about:blank')).toBe(false);
+    // A site nothing says of yet is refused, and asked about once in the window.
+    expect(rig.window.asks).toHaveLength(0);
+    expect(rig.automation.mayOpen('w1', 'https://unasked.test/')).toBe(false);
+    expect(rig.automation.mayOpen('w1', 'https://unasked.test/again')).toBe(false);
+    expect(rig.window.asks).toHaveLength(1);
+    expect(rig.window.asks[0]?.question).toEqual(
+      siteQuestion('Name of claude', 'https://unasked.test'),
+    );
+  });
+
+  it('a tab of the window that shows a page the controller may not use is hidden from it', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    const allowed = rig.addTab('a', { url: `${SITE}/` });
+    const refused = rig.addTab('r', { url: 'http://127.0.0.1:47311/hello' });
+    const file = rig.addTab('f', { url: 'file:///etc/hosts' });
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    for (const door of [allowed, refused, file]) {
+      door.state.shows = 'web';
+    }
+    // While nobody controls the window, nothing is hidden: the person's find bar counts as ever.
+    expect(rig.automation.pageHidden('r')).toBe(false);
+    await controlling(rig);
+    expect(rig.automation.pageHidden('a')).toBe(false);
+    expect(rig.automation.pageHidden('r')).toBe(true);
+    expect(rig.automation.pageHidden('f')).toBe(true);
+    expect(rig.automation.pageHidden('nothing')).toBe(false);
+  });
+});
+
 describe('evaluate', () => {
   it("sends exactly main's parameters and no other key", async () => {
     const rig = rigged();
@@ -791,10 +911,10 @@ describe('captures', () => {
 });
 
 describe('the other operations', () => {
-  it('targets: tabs with their shape, the title only for an allowed site', async () => {
+  it('targets: tabs with their shape, the title and the whole address only for an allowed site', async () => {
     const rig = rigged();
     await handed(rig);
-    const door = rig.addTab('t2', { url: 'https://other.test/' });
+    const door = rig.addTab('t2', { url: 'https://other.test/inbox?id=7#unread' });
     rig.automation.handOver('t2', 'claude');
     await settleMicrotasks();
     door.state.title = 'Secret';
@@ -815,7 +935,7 @@ describe('the other operations', () => {
       {
         tab: 't2',
         window: 'w1',
-        url: 'https://other.test/',
+        url: 'https://other.test',
         title: '',
         how: 'handed',
         onShow: true,
@@ -825,6 +945,30 @@ describe('the other operations', () => {
         refused: [],
       },
     ]);
+  });
+
+  it('targets: the origin alone of a site refused, and no address of a file', async () => {
+    const rig = rigged();
+    rig.extensions.sites.set('claude https://refused.test:8443', 'block');
+    rig.addTab('t1', { url: 'https://refused.test:8443/inbox/42?subject=private' });
+    rig.addTab('t2', { url: 'file:///Users/someone/Documents/letter.html' });
+    rig.automation.handOver('t1', 'claude');
+    rig.automation.handOver('t2', 'claude');
+    await settleMicrotasks();
+    const tabs = value(await rig.call('targets', {}))['tabs'];
+    expect(tabs).toMatchObject([
+      { tab: 't1', url: 'https://refused.test:8443', title: '', site: 'block' },
+      { tab: 't2', url: '', title: '', site: 'block' },
+    ]);
+  });
+
+  it('addressFor: the whole address for an allowed site, else its origin, else nothing', () => {
+    const url = 'https://mail.example/inbox?q=rent';
+    expect(addressFor(url, 'allow')).toBe(url);
+    expect(addressFor(url, 'ask')).toBe('https://mail.example');
+    expect(addressFor(url, 'block')).toBe('https://mail.example');
+    expect(addressFor('file:///etc/hosts', 'block')).toBe('');
+    expect(addressFor('oriel://settings/', 'block')).toBe('');
   });
 
   it('open: asks openTab, waits for the page to settle, attaches, and answers the tab', async () => {
@@ -1358,6 +1502,62 @@ describe('the other operations', () => {
       detail: 'invalid',
     });
     expect(rig.window.commands).toEqual(['find.open']);
+  });
+
+  it('command: a vouched command is not said to have run before the person said yes (final review, F6)', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    // The runner put the question to the person: it runs only on a yes, which no call waits for.
+    rig.window.state.outcome = 'asked';
+    expect(await rig.call('command', { window: 'w1', id: 'window.close' })).toEqual({
+      ok: false,
+      error: 'busy',
+      detail: 'asking',
+    });
+    // Refused by its class (a seeded run's `leaves`), or because a box is open already.
+    rig.window.state.outcome = 'refused';
+    expect(await rig.call('command', { window: 'w1', id: 'page.print' })).toEqual({
+      ok: false,
+      error: 'permission',
+      detail: 'not-allowed',
+    });
+    expect(rig.window.commands).toEqual(['window.close', 'page.print']);
+  });
+
+  it('keys: a chord whose command the runner did not carry out is said not to have run (final review, F6)', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    rig.window.state.keyboard = 'ui';
+    rig.window.state.outcome = 'asked';
+    expect(value(await rig.call('keys', { target: WINDOW, chords: ['Mod+F'] }))).toEqual({
+      sent: 1,
+      commands: [{ chord: 'Mod+F', id: 'find.open', ran: false }],
+    });
+    expect(rig.window.commands).toEqual(['find.open']);
+  });
+
+  it('command: what the runner refuses in a seeded run is said not to have run, and Stop runs there', async () => {
+    const seeded = automationRig((deps) => createAutomation(deps), {
+      granted: { claude: ['automation', 'interface'] },
+      seeded: true,
+    });
+    // The real runner refuses what leaves the browser in a seeded run (`run-command.spec.ts`): the call says so.
+    seeded.window.state.outcome = 'refused';
+    for (const id of ['page.print', 'view.fullscreen']) {
+      expect(await seeded.call('command', { window: 'w1', id })).toMatchObject({
+        detail: 'not-allowed',
+      });
+    }
+    // Stop is free, by `reachOfCommand` alone, in a seeded run too.
+    seeded.window.state.outcome = 'ran';
+    expect(value(await seeded.call('command', { window: 'w1', id: 'control.stop' }))).toEqual({
+      ran: true,
+    });
+    expect(seeded.window.commands).toEqual(['page.print', 'view.fullscreen', 'control.stop']);
+    // In a person's run the runner asks the person: the command goes on to it, and runs on a yes.
+    const person = rigged({ granted: { claude: ['automation', 'interface'] } });
+    expect(value(await person.call('command', { window: 'w1', id: 'page.print' }))).toEqual({
+      ran: true,
+    });
+    expect(person.window.commands).toEqual(['page.print']);
   });
 
   it("lets go of the page it attached for a window's input when the window's control goes idle", async () => {

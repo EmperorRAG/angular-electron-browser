@@ -52,10 +52,12 @@ import {
 } from './certificate-rules';
 import {
   dialogPreferences,
+  emptiedWindow,
   fullscreenVerdict,
   getsDoor,
   givingBack,
   heldAs,
+  hiddenFind,
   leaveWithoutAsking,
   popupFrom,
   popupPlacement,
@@ -147,7 +149,7 @@ export interface TabControllerDeps {
    */
   readonly automation?: Pick<
     Automation,
-    'tabOpened' | 'tabGone' | 'pageFullscreen' | 'controlled' | 'control'
+    'tabOpened' | 'tabGone' | 'pageFullscreen' | 'controlled' | 'control' | 'pageHidden'
   >;
   /**
    * A seeded run (unpackaged only): its pages are made with their dialogs turned off, and are left without
@@ -623,14 +625,22 @@ export function createTabController(deps: TabControllerDeps): TabController {
     }
   }
 
-  function forget(tab: Tab): void {
+  /**
+   * The tab has left the strip. After the last one the window closes (`onEmpty`), or, when `emptiedWindow` keeps it,
+   * stays with a new tab of the person's.
+   */
+  function forget(tab: Tab, emptied: 'close' | 'keep'): void {
     const ids = tabs.map((each) => each.id);
     tabs = tabs.filter((each) => each !== tab);
     activeId = activeAfterClose(ids, tab.id, activeId);
     deps.onPageLeft(tab.id);
     sync();
     if (!tabs.length && !disposed) {
-      deps.onEmpty();
+      if (emptied === 'keep') {
+        open();
+      } else {
+        deps.onEmpty();
+      }
     }
   }
 
@@ -647,8 +657,27 @@ export function createTabController(deps: TabControllerDeps): TabController {
     changed();
   }
 
+  /**
+   * Whether the find band may search the tab's page and show what it found: not while an extension controls the
+   * window and may not see the page (`Automation.pageHidden`). Its counts would otherwise tell that extension,
+   * through the window's interface it may read, what a page of a site it is not allowed on, or a `file:` page,
+   * holds: "1 of 1" or "No matches" for each guess. The band stays open and says it is searching.
+   */
+  function mayFind(tab: Tab): boolean {
+    return deps.automation?.pageHidden(tab.id) !== true;
+  }
+
   function runFind(tab: Tab, forward: boolean, isNew: boolean): void {
     if (!tab.find?.query || tab.content.kind !== 'web') {
+      return;
+    }
+    // In a window an extension controls, a page it may not see is not searched: the find bar's count, which the
+    // window's picture and outline show, would spell out the page's text one query at a time.
+    const hidden = hiddenFind(tab.find, !mayFind(tab));
+    if (hidden !== null) {
+      tab.find = hidden;
+      tab.findRequest = 0;
+      changed();
       return;
     }
     tab.findRequest = tab.view.webContents.findInPage(tab.find.query, {
@@ -866,7 +895,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
     contents.on('found-in-page', (_event, result) => {
       // Chromium may report on its way to the answer: only its last report is the answer. And an answer to
       // words or a page the tab has left behind is no answer at all.
-      if (tab.find && result.requestId === tab.findRequest && result.finalUpdate) {
+      if (tab.find && result.requestId === tab.findRequest && result.finalUpdate && mayFind(tab)) {
         tab.find = {
           ...tab.find,
           activeMatch: result.activeMatchOrdinal,
@@ -903,10 +932,10 @@ export function createTabController(deps: TabControllerDeps): TabController {
       tab.fullscreen = true;
       tab.leftScreenAt = null;
       tab.givenBackAt = null;
-      // A page under control is given the screen back at once: it may not take the person's screen. Electron has
-      // already begun to take the window into full screen when it says so; denying the permission would stop that
-      // sooner, and is the permissions service's. Here the page is not shown as having the screen while it leaves
-      // it (no notice, no full page), and is shown so if it is still there after `GIVE_BACK_MS`.
+      // A page under control may not take the person's screen: the permissions service refuses its request
+      // (`refusedUnderControl`), so this is for a page whose request was granted just before its tab came under
+      // control. It is given the screen back at once, is not shown as having it while it
+      // leaves it (no notice, no full page), and is shown so if it is still there after `GIVE_BACK_MS`.
       if (fullscreenVerdict(deps.automation?.pageFullscreen(tab.id) ?? false) === 'give-back') {
         tab.givenBackAt = now();
         exitFullscreen(tab);
@@ -967,6 +996,12 @@ export function createTabController(deps: TabControllerDeps): TabController {
     });
     // The tab was closed, its page closed itself (`window.close()`), or the contents went away under us.
     contents.on('destroyed', () => {
+      // A page that closed itself (`window.close()`, which a caller's script can run too) while an extension
+      // held its tab or controlled its window: asked before its door goes, which ends the tab's hold.
+      const emptied = emptiedWindow({
+        closing: tab.closing !== null,
+        underControl: deps.automation?.controlled(tab.id) ?? false,
+      });
       pageGone(tab);
       doorGone(tab);
       if (!tabs.includes(tab)) {
@@ -977,7 +1012,7 @@ export function createTabController(deps: TabControllerDeps): TabController {
       }
       tab.fullscreen = false;
       deps.area.detach(tab.view);
-      forget(tab);
+      forget(tab, emptied);
     });
 
     contents.on('context-menu', (_event, params) => {

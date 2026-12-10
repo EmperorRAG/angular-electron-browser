@@ -3,7 +3,8 @@ import { SAY, done, failure, type Outcome } from './answers';
 import type { Launcher } from './launch';
 import type { Link, LinkAnswer } from './link';
 import type { EndpointRead, LaunchRecord, ProfileChoice, Rendezvousing } from './rendezvous';
-import { createBridge, createServer, type BridgeOptions } from './server';
+import { createBridge, createServer, listedOnly, type BridgeOptions } from './server';
+import { TOOLS } from './tools';
 
 const DOC = {
   v: 1 as const,
@@ -238,5 +239,18 @@ describe('the bridge', () => {
       additionalProperties: false,
     });
     expect(server.toolInputSchemaJson('nope')).toBeUndefined();
+  });
+});
+
+describe('the schema the SDK is given (T4 review, 3)', () => {
+  it('lists each tool’s own JSON Schema and leaves the refusal to the tool’s run', async () => {
+    for (const tool of TOOLS) {
+      const given = listedOnly(tool.input)['~standard'];
+      const own = tool.input['~standard'];
+      expect(given.jsonSchema.input({ target: 'draft-2020-12' })).toEqual(
+        own.jsonSchema.input({ target: 'draft-2020-12' }),
+      );
+      expect(await given.validate({ nope: 1 })).toEqual({ value: { nope: 1 } });
+    }
   });
 });

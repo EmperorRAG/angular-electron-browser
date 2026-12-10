@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { allowAgainQuestion, handOverQuestion, vouchedQuestion } from '../extensions/questions';
 import type { Question } from '../extensions/types';
 import { type InvokeGate, registerInvokeHandlers } from '../ipc/register';
-import { vouchWords } from '../ipc/vouch-words';
+import { commandWords, vouchWords } from '../ipc/vouch-words';
 import type { Services } from '../services';
 import type { PageArea } from './page-area';
 import type { OrielWindow } from './window';
@@ -39,6 +39,8 @@ function setUp({
   seeded = false,
   answer = { yes: true, checked: false } as Answer,
   automationHeld = true,
+  mayOpen = (_url: string): boolean => true,
+  tabIds = [OWN_TAB] as readonly string[],
 } = {}) {
   const translation = {
     languages: { get: () => [{ from: 'ja', to: 'en', files: { kind: pair } }] },
@@ -68,15 +70,22 @@ function setUp({
     controlled: () => holder,
     seeded,
     asking: () => false,
+    lastTab: () => (tabIds.length === 1 ? (tabIds[0] ?? null) : null),
     ask,
   };
   const window = {
     tabs: {
       has: (tabId: string) => tabId === OWN_TAB,
-      state: () => ({ tabs: [{ id: OWN_TAB, title: 'Tides\u202e of\nthe week' }] }),
+      state: () => ({
+        tabs: tabIds.map((id) => ({ id, title: id === OWN_TAB ? 'Tides\u202e of\nthe week' : id })),
+      }),
+      navigate: vi.fn(),
+      open: vi.fn(),
+      close: vi.fn(),
     },
     profile: { private: isPrivate },
     gate,
+    mayOpen: vi.fn(mayOpen),
   };
   const extensions = {
     enable: vi.fn(() => Promise.resolve('done')),
@@ -118,7 +127,7 @@ function setUp({
     onOverlay: vi.fn(),
     onUiReady: vi.fn(),
   });
-  return { handlers, translation, pictures, extensions, ask, asked, automation, gate };
+  return { handlers, translation, pictures, extensions, ask, asked, automation, gate, window };
 }
 
 type Listener = (event: { readonly senderFrame: { url: string } | null }, arg: unknown) => unknown;
@@ -453,5 +462,71 @@ describe('the requests about extensions’ control', () => {
     for (const each of Object.values(automation)) {
       expect(each).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('an address the window loads at a press in its interface (final review, F2)', () => {
+  const REFUSED = 'http://127.0.0.1:47311/hello';
+  const mayOpen = (url: string): boolean => url !== REFUSED;
+
+  it('nav:go to a site the controller may not use is refused, and nothing loads', () => {
+    const { handlers, window } = setUp({ holder: CLAUDE, mayOpen });
+    expect(() => handlers['nav:go']({ id: OWN_TAB, url: REFUSED, typed: true })).toThrow(
+      /nav:go: refused/,
+    );
+    expect(window.mayOpen).toHaveBeenCalledWith(REFUSED);
+    expect(window.tabs.navigate).not.toHaveBeenCalled();
+    handlers['nav:go']({ id: OWN_TAB, url: 'https://allowed.test/', typed: true });
+    expect(window.tabs.navigate).toHaveBeenCalledWith(OWN_TAB, 'https://allowed.test/', {
+      typed: true,
+    });
+  });
+
+  it('tab:new with such an address is refused; without one it opens the new tab page', () => {
+    const { handlers, window } = setUp({ holder: CLAUDE, mayOpen });
+    expect(() => handlers['tab:new']({ url: REFUSED })).toThrow(/tab:new: refused/);
+    expect(window.tabs.open).not.toHaveBeenCalled();
+    handlers['tab:new'](undefined);
+    expect(window.tabs.open).toHaveBeenCalledWith(undefined, {
+      background: undefined,
+      afterId: undefined,
+    });
+  });
+});
+
+describe('tab:close of the last tab in a window an extension controls (final review, F4)', () => {
+  it('is asked about as "Close window" is, and closes nothing on a no', async () => {
+    const { call, window, asked } = registered({
+      holder: CLAUDE,
+      answer: { yes: false, checked: false },
+    });
+    await expect(call('tab:close', { id: OWN_TAB })).rejects.toThrow(/tab:close: cancelled/);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toEqual(
+      vouchedQuestion(
+        'Claude',
+        commandWords('window.close').what,
+        commandWords('window.close').action,
+      ),
+    );
+    expect(window.tabs.close).not.toHaveBeenCalled();
+  });
+
+  it('closes it on a yes', async () => {
+    const { call, window, asked } = registered({ holder: CLAUDE });
+    await call('tab:close', { id: OWN_TAB });
+    expect(asked).toHaveLength(1);
+    expect(window.tabs.close).toHaveBeenCalledWith(OWN_TAB);
+  });
+
+  it('asks nothing for a tab that is not the last, nor where nobody controls the window', async () => {
+    const many = registered({ holder: CLAUDE, tabIds: [OWN_TAB, 'tab-2'] });
+    await many.call('tab:close', { id: OWN_TAB });
+    expect(many.asked).toEqual([]);
+    expect(many.window.tabs.close).toHaveBeenCalledWith(OWN_TAB);
+    const free = registered();
+    await free.call('tab:close', { id: OWN_TAB });
+    expect(free.asked).toEqual([]);
+    expect(free.window.tabs.close).toHaveBeenCalledWith(OWN_TAB);
   });
 });

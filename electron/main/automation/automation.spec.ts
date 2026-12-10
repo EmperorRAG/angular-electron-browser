@@ -654,6 +654,28 @@ describe('a close', () => {
     expect(rig.tabs.get('new1')?.calls).toContain('close');
   });
 
+  it('leaves an opened tab that is the last of its window open, the person’s, and closes the window by no tab', async () => {
+    const rig = rigged();
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    rig.addWindow('w2');
+    const opening = rig.call('open', { url: `${SITE}/x`, window: 'w2' });
+    await rig.clock.advance(1_000);
+    expect(await opening).toMatchObject({ ok: true, value: { tab: 'new1' } });
+    expect(rig.automation.controlled('new1')).toBe(true);
+    expect(await rig.call('close', { tab: 'new1' })).toEqual({
+      ok: true,
+      value: { closed: false },
+    });
+    expect(rig.tabs.get('new1')?.calls).not.toContain('close');
+    // Released: the tab is the person's now, and no longer the extension's.
+    expect(rig.automation.controlled('new1')).toBe(false);
+    expect(await rig.call('close', { tab: 'new1' })).toEqual({
+      ok: false,
+      error: 'permission',
+      detail: 'not-yours',
+    });
+  });
+
   it("ends the window's control when the window goes", async () => {
     const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
     rig.window.ui.protocol.answers.set('Accessibility.getFullAXTree', TREE);
@@ -787,6 +809,170 @@ describe("the window's five idle minutes", () => {
     await rig.clock.advance(1);
     expect(rig.automation.control('w1').tabs['t1']?.acting).toBe(false);
     expect(rig.log).toEqual(['publish:w1']);
+  });
+});
+
+describe('what a call sends reaches only the page its site was checked on', () => {
+  const OTHER = 'https://other.test';
+
+  /** The page moves to `url` (another document) while the press asks what lies under its point. */
+  function moveWhilePressing(door: FakeTabDoor, url: string): void {
+    door.protocol.answers.set('Page.getLayoutMetrics', () => {
+      door.moveDocument(url);
+      return {};
+    });
+  }
+
+  /** The page moves to `url` while a tab not on show is given the page area's size, before any key or text. */
+  function moveWhileFitting(door: FakeTabDoor, url: string): void {
+    door.state.onShow = false;
+    door.fit = () => {
+      door.calls.push('fit');
+      door.moveDocument(url);
+      return Promise.resolve();
+    };
+  }
+
+  it('sends no press into a site the extension may not use, reached during the press’s awaits', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    moveWhilePressing(door, `${OTHER}/`);
+    const answer = await rig.call('pointer', {
+      target: { tab: 't1' },
+      action: 'click',
+      at: { x: 5, y: 5 },
+    });
+    expect(answer).toEqual({ ok: false, error: 'permission', detail: 'site-refused' });
+    expect(door.inputs).toEqual([]);
+    // Nobody was asked about the other site for it: the check right before a send never asks.
+    expect(rig.window.asks).toEqual([]);
+  });
+
+  it('sends no press into another document of the same site either: the page changed under it', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    moveWhilePressing(door, `${SITE}/next`);
+    const answer = await rig.call('pointer', {
+      target: { tab: 't1' },
+      action: 'click',
+      at: { x: 5, y: 5 },
+    });
+    expect(answer).toEqual({ ok: false, error: 'failed', detail: 'stale-ref' });
+    expect(door.inputs).toEqual([]);
+  });
+
+  it('presses as before when the page stays', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    const answer = await rig.call('pointer', {
+      target: { tab: 't1' },
+      action: 'click',
+      at: { x: 5, y: 5 },
+    });
+    expect(answer).toMatchObject({ ok: true });
+    expect(door.inputs.map((event) => event.kind)).toEqual(['move', 'down', 'up']);
+  });
+
+  it('sends no key, scroll or text after the page moved to a refused site', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    moveWhileFitting(door, `${OTHER}/a`);
+    expect(await rig.call('keys', { target: { tab: 't1' }, chords: ['a'] })).toEqual({
+      ok: false,
+      error: 'permission',
+      detail: 'site-refused',
+    });
+    expect(door.inputs).toEqual([]);
+
+    door.moveDocument(`${SITE}/`);
+    moveWhileFitting(door, `${OTHER}/b`);
+    expect(
+      await rig.call('scroll', { target: { tab: 't1' }, at: { x: 5, y: 5 }, dx: 0, dy: 100 }),
+    ).toEqual({ ok: false, error: 'permission', detail: 'site-refused' });
+    expect(door.inputs).toEqual([]);
+
+    door.moveDocument(`${SITE}/`);
+    moveWhileFitting(door, `${OTHER}/c`);
+    expect(await rig.call('text', { target: { tab: 't1' }, text: 'secret' })).toEqual({
+      ok: false,
+      error: 'permission',
+      detail: 'site-refused',
+    });
+    expect(door.protocol.sent.map((call) => call.method)).not.toContain('Input.insertText');
+  });
+
+  it('runs no caller’s script in a document other than the one checked', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'scripting'] } });
+    const door = await handed(rig);
+    // The page moves on while the call is attached again (the debugger came off meanwhile).
+    door.protocol.detach();
+    door.protocol.answers.set('Page.enable', () => {
+      door.moveDocument(`${OTHER}/`);
+      return {};
+    });
+    const answer = await rig.call('evaluate', { tab: 't1', code: '1', timeoutMs: 1_000 });
+    expect(answer).toMatchObject({ ok: false, error: 'permission' });
+    expect(door.protocol.sent.map((call) => call.method)).not.toContain('Runtime.evaluate');
+  });
+});
+
+describe('a page the window’s controller may not see', () => {
+  it('is hidden from the window’s own interface: another site, a refused one, a file, Oriel’s own page', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    rig.extensions.sites.set('claude https://bank.test', 'block');
+    rig.addTab('allowed', { url: `${SITE}/` });
+    rig.addTab('asked', { url: 'https://mail.test/inbox' });
+    rig.addTab('refused', { url: 'https://bank.test/' });
+    rig.addTab('file', { url: 'file:///Users/someone/.ssh/id_ed25519' });
+    rig.addTab('settings', { url: 'oriel://settings/', shows: 'internal' });
+    const ids = ['allowed', 'asked', 'refused', 'file', 'settings'];
+    const hidden = (): boolean[] => ids.map((id) => rig.automation.pageHidden(id));
+
+    // Nobody controls the window: the person's find band works on every page.
+    expect(hidden()).toEqual([false, false, false, false, false]);
+
+    rig.window.ui.protocol.answers.set('Accessibility.getFullAXTree', TREE);
+    expect(await rig.call('tree', tree({ window: 'w1' }))).toMatchObject({ ok: true });
+    expect(rig.automation.control('w1').window).toMatchObject({ extensionId: 'claude' });
+    expect(hidden()).toEqual([false, true, true, true, true]);
+
+    // A tab that goes to a site the controller may not use is hidden from then on.
+    rig.tabs.get('allowed')?.moveDocument('https://mail.test/');
+    expect(rig.automation.pageHidden('allowed')).toBe(true);
+    // A tab automation does not know of (a private window's) is none of its business.
+    expect(rig.automation.pageHidden('private-tab')).toBe(false);
+  });
+});
+
+describe('what targets tells of a tab', () => {
+  it('tells the whole address only of a site the extension may use; else its origin, or nothing', async () => {
+    const rig = rigged();
+    const door = await handed(rig, 't1', 'claude', `${SITE}/start?q=1#top`);
+    const urlOf = async (): Promise<unknown> => {
+      const answer = (await rig.call('targets', {})) as unknown as {
+        value: { tabs: { url: string; title: string; site: string }[] };
+      };
+      const tab = answer.value.tabs[0];
+      return tab && { url: tab.url, title: tab.title === '' ? '' : 'titled', site: tab.site };
+    };
+    door.state.title = 'Start';
+    expect(await urlOf()).toEqual({ url: `${SITE}/start?q=1#top`, title: 'titled', site: 'allow' });
+
+    // The site sends the tab on to one the extension may not use, with a code in its address.
+    door.state.url = 'https://idp.example/callback?code=secret#token=also';
+    expect(await urlOf()).toEqual({ url: 'https://idp.example', title: '', site: 'ask' });
+    rig.extensions.sites.set('claude https://idp.example', 'block');
+    expect(await urlOf()).toEqual({ url: 'https://idp.example', title: '', site: 'block' });
+
+    // A page on this computer, handed over by the person: not even its path.
+    door.state.url = 'file:///Users/someone/.ssh/id_ed25519';
+    door.state.shows = 'web';
+    expect(await urlOf()).toEqual({ url: '', title: '', site: 'block' });
+    // One of Oriel's own pages.
+    door.state.url = 'oriel://settings/';
+    door.state.shows = 'internal';
+    expect(await urlOf()).toEqual({ url: '', title: '', site: 'block' });
   });
 });
 

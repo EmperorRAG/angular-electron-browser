@@ -32,7 +32,13 @@ import { CANCEL_BUTTON, OPEN_BUTTON, openQuestion } from '../downloads/open-ques
 import { withBookmarkIcons } from '../favicons/bookmark-icons';
 import { createPublisher } from '../ipc/publisher';
 import { type InvokeGate, registerInvokeHandlers } from '../ipc/register';
-import { UI_METHODS, type ViewDoor, type UiMethod, type WindowDoor } from '../automation/doors';
+import {
+  type CommandOutcome,
+  UI_METHODS,
+  type ViewDoor,
+  type UiMethod,
+  type WindowDoor,
+} from '../automation/doors';
 import { createViewDoor } from '../automation/view-door';
 import { PRELOAD_PATH } from '../paths';
 import type { AddAsk, Profile, Services } from '../services';
@@ -92,6 +98,12 @@ export interface OrielWindow {
   readonly ask: Ask;
   /** What the classes of `contract/person-only.ts` are enforced with in this window, requests and commands. */
   readonly gate: InvokeGate;
+  /**
+   * Whether a press in the window's own interface may load `url` (the address bar, a bookmark, a link on one of
+   * Oriel's pages, Home): any address while no extension controls the window; else one of Oriel's own pages, or a
+   * site its controller may use (`Automation.mayOpen`). A private window is never controlled.
+   */
+  mayOpen(url: string): boolean;
   /** The window's door for the automation service; `null` for a private window, which never gets one. */
   door(): WindowDoor | null;
   /** Stops every extension's control: never asked about, never refused. */
@@ -106,7 +118,7 @@ export interface WindowDeps {
   readonly platform: OrielPlatform;
   /** The window's icon, where the system has none for it (`app-icon.ts`). */
   readonly icon: NativeImage | null;
-  readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
+  readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => CommandOutcome;
   /** Opens another window, for an address a page's menu sends there. */
   readonly openWindow: (options: WindowOptions & { readonly private: boolean }) => void;
   readonly onFocused: (window: OrielWindow) => void;
@@ -711,7 +723,12 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
       },
       asking: () => questions.size > 0,
       ask,
+      lastTab: () => {
+        const shown = tabs.state().tabs;
+        return shown.length === 1 ? (shown[0]?.id ?? null) : null;
+      },
     },
+    mayOpen: (url) => profile.private || services.automation.mayOpen(windowId, url),
     door: () => windowDoor,
     stopControl: () => deps.control().stop(),
     publishControl() {

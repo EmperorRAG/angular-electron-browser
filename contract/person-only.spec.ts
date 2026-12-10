@@ -283,6 +283,29 @@ describe('REACH', () => {
 });
 
 describe('reachOf, by the argument', () => {
+  it.each([
+    'file:///Users/someone/.ssh/id_ed25519',
+    'FILE:///etc/hosts',
+    'File://localhost/C:/x.txt',
+  ])('keeps a page of this computer, %s, the person’s alone to open', (url) => {
+    expect(INVOKE_GUARDS['nav:go']({ id: 'tab-1', url })).toBe(true);
+    expect(reachOf('nav:go', { id: 'tab-1', url })).toBe('person-only');
+    expect(reachOf('nav:go', { id: 'tab-1', url, typed: true })).toBe('person-only');
+    expect(INVOKE_GUARDS['tab:new']({ url })).toBe(true);
+    expect(reachOf('tab:new', { url })).toBe('person-only');
+    expect(reachOf('tab:new', { url, background: true })).toBe('person-only');
+  });
+
+  it.each(['https://example.com/', 'http://localhost:4310/', 'oriel://newtab/', 'about:blank'])(
+    'lets an address that is no file, %s, go through, and a new tab without one',
+    (url) => {
+      expect(reachOf('nav:go', { id: 'tab-1', url })).toBe('free');
+      expect(reachOf('tab:new', { url })).toBe('free');
+      expect(reachOf('tab:new', undefined)).toBe('free');
+      expect(reachOf('tab:new', { background: true })).toBe('free');
+    },
+  );
+
   it('vouches for allowing a page’s permission, and not for refusing it', () => {
     expect(reachOf('prompt:permission', { id: 'p1', allow: true, remember: true })).toBe('vouched');
     expect(reachOf('prompt:permission', { id: 'p1', allow: false, remember: true })).toBe('free');

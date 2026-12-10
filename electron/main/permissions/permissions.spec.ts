@@ -43,6 +43,8 @@ function setUp(
     readonly private?: boolean;
     /** Whether an extension holds a tab, or controls its window. Absent: the dependency is not given. */
     readonly controlled?: (tabId: string) => boolean;
+    /** Told when a page under control is refused the whole screen. Absent: the dependency is not given. */
+    readonly screenRefused?: (tabId: string) => void;
   } = {},
 ) {
   const prompts = createPromptQueue();
@@ -54,6 +56,7 @@ function setUp(
     file,
     private: options.private ?? false,
     ...(options.controlled ? { controlled: options.controlled } : {}),
+    ...(options.screenRefused ? { screenRefused: options.screenRefused } : {}),
   });
 
   const handlers: {
@@ -1051,7 +1054,8 @@ describe('a tab under an extension’s control', () => {
   function controlledSetUp(saved: unknown = keptCamera, initially: readonly string[] = [HELD]) {
     const held = new Set(initially);
     const controlled = vi.fn((tabId: string) => held.has(tabId));
-    return { held, controlled, ...setUp({ saved, controlled }) };
+    const screenRefused = vi.fn((_tabId: string) => undefined);
+    return { held, controlled, screenRefused, ...setUp({ saved, controlled, screenRefused }) };
   }
 
   it('does not use a kept yes: the person is asked, without the offer to keep, and the answer decides', async () => {
@@ -1235,6 +1239,49 @@ describe('a tab under an extension’s control', () => {
     expect(permissions.get()).toEqual(keptCamera);
   });
 
+  it('refuses the whole screen and the pointer lock to a page under control, and says so for the screen', async () => {
+    const { tab, request, asked, screenRefused, held } = controlledSetUp({ sites: [] });
+    const page = tab(CAMERA_PAGE, HELD);
+    const free = tab(CAMERA_PAGE, 'tab-free');
+    const answers = [
+      request(page, 'fullscreen'),
+      request(page, 'pointerLock'),
+      request(page, 'clipboard-sanitized-write'),
+      request(free, 'fullscreen'),
+      request(free, 'pointerLock'),
+    ];
+    await settled();
+    expect(answers).toEqual([[false], [false], [true], [true], [true]]);
+    expect(asked()).toEqual([]);
+    expect(screenRefused.mock.calls).toEqual([[HELD]]);
+
+    // Given back to the person, the page may take the screen again.
+    held.delete(HELD);
+    const again = request(page, 'fullscreen');
+    await settled();
+    expect(again).toEqual([true]);
+    expect(screenRefused).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses the whole screen under control even when the report of it throws, or control cannot be told', async () => {
+    const throwing = setUp({
+      controlled: () => true,
+      screenRefused: () => {
+        throw new Error('the automation service is gone');
+      },
+    });
+    const refused = throwing.request(throwing.tab(CAMERA_PAGE, HELD), 'fullscreen');
+    const unknown = setUp({
+      controlled: () => {
+        throw new Error('the automation service is gone');
+      },
+    });
+    const careful = unknown.request(unknown.tab(CAMERA_PAGE, HELD), 'pointerLock');
+    await settled();
+    expect(refused).toEqual([false]);
+    expect(careful).toEqual([false]);
+  });
+
   it('answers a check no on a kept yes, and yes on what needs no question', () => {
     const { tab, check, asked } = controlledSetUp();
     const held = tab(CAMERA_PAGE, HELD);
@@ -1243,7 +1290,10 @@ describe('a tab under an extension’s control', () => {
     expect(check(free, 'media', `${CAMERA_SITE}/`, { mediaType: 'video' })).toBe(true);
     // What needs no question at all is still allowed under control.
     expect(check(held, 'clipboard-sanitized-write', `${CAMERA_SITE}/`)).toBe(true);
-    expect(check(held, 'fullscreen', `${CAMERA_SITE}/`)).toBe(true);
+    // But the whole screen and the pointer lock are not the agent's to take (F4).
+    expect(check(held, 'fullscreen', `${CAMERA_SITE}/`)).toBe(false);
+    expect(check(held, 'pointerLock', `${CAMERA_SITE}/`)).toBe(false);
+    expect(check(free, 'fullscreen', `${CAMERA_SITE}/`)).toBe(true);
     // What is refused stays refused.
     expect(check(held, 'usb', `${CAMERA_SITE}/`)).toBe(false);
     // A check from no page goes by the origin, as before.

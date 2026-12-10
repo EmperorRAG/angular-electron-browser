@@ -202,6 +202,20 @@ describe('failureOf', () => {
     expect(failureOf(thrown, tab).code).toBe('gone');
   });
 
+  it('words a command that asked the person, or was refused: neither ran (final review, F6)', () => {
+    const command: FailureContext = { ...window, op: 'command' };
+    expect(failureOf(failure('busy', 'asking'), command)).toEqual({
+      code: 'asking',
+      message:
+        'Oriel asked the person whether to run that command in that window; it runs if they say yes. Do not call it again; look at the window to see what they chose.',
+    });
+    expect(failureOf(failure('permission', 'not-allowed'), command)).toEqual({
+      code: 'not-allowed',
+      message:
+        'Oriel refused that command in that window: a question is open there already, or it would open something outside Oriel. It did not run.',
+    });
+  });
+
   it('words a window and an unknown site', () => {
     expect(failureOf(failure('failed', 'gone'), window).message).toBe('Window 2 is closed.');
     expect(failureOf(failure('permission', 'not-yours'), window)).toEqual({

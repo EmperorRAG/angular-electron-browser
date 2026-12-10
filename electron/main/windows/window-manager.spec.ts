@@ -20,6 +20,7 @@ interface FakeWindow {
     isMaximized: () => boolean;
     getNormalBounds: () => { x: number; y: number; width: number; height: number };
     moveTop: ReturnType<typeof vi.fn>;
+    isDestroyed: ReturnType<typeof vi.fn<() => boolean>>;
   };
   readonly profile: { private: boolean };
   readonly publishControl: ReturnType<typeof vi.fn>;
@@ -41,6 +42,7 @@ vi.mock('./window', () => ({
         isMaximized: () => false,
         getNormalBounds: () => ({ x: 10, y: 10, width: 900, height: 700 }),
         moveTop: vi.fn(),
+        isDestroyed: vi.fn(() => false),
       },
       profile: { private: isPrivate },
       publishControl: vi.fn(),
@@ -205,6 +207,19 @@ describe('the window manager and the automation service', () => {
 
     manager.open();
     expect(control.subscribe).toHaveBeenCalledTimes(2);
+  });
+
+  it('publishes nothing in a window that is closing, whose tabs going publish the control', () => {
+    const { control, changed } = fakeControl();
+    const { manager } = setUp({ control });
+    const window = manager.open();
+    const id = String(window.base.id);
+    // Electron's `closed`: the window is destroyed, and still listed until its tabs have gone.
+    made[0]?.fake.base.isDestroyed.mockReturnValue(true);
+    expect(() => changed(id)).not.toThrow();
+    expect(made[0]?.fake.publishControl).not.toHaveBeenCalled();
+    close(made[0]);
+    expect(control.windowGone).toHaveBeenCalledExactlyOnceWith(id);
   });
 
   it('finds a window by the id automation names it with', () => {

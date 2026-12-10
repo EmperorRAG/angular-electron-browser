@@ -1,0 +1,16 @@
+{
+  "oriel": 1,
+  "id": "crasher",
+  "name": "Crasher",
+  "version": "1.0.0",
+  "author": "The end-to-end tests",
+  "description": "A test extension: it runs its host out of memory.",
+  "permissions": [],
+  "background": "background.js",
+  "files": ["background.js"],
+  "action": { "title": "Crasher", "icon": "extension" },
+  "commands": [
+    { "id": "crash", "title": "Crash" },
+    { "id": "ping", "title": "Ping" }
+  ]
+}

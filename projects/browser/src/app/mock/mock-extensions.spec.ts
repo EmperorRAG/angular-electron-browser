@@ -117,6 +117,38 @@ describe('the mock main process’s extensions', () => {
       expect(claudeOf(bridge)).toEqual({ ...MOCK_CLAUDE, sites: 3 });
     });
 
+    it.each([
+      { kind: 'stopped', deaths: 4 },
+      { kind: 'broken', why: 'message' },
+    ] as const)('keeps %j through off and on: that is no way round Start again', async (status) => {
+      const bridge = bridgeWith({ items: [{ ...CLAUDE_ON, status }] });
+
+      await bridge.invoke('extensions:enable', { id: 'claude', on: false });
+      expect(claudeOf(bridge)?.status).toEqual({ kind: 'off' });
+      await bridge.invoke('extensions:enable', { id: 'claude', on: true });
+      expect(claudeOf(bridge)?.status).toEqual(status);
+
+      // Start again clears it, and off and on then gives idle.
+      await bridge.invoke('extensions:restart', { id: 'claude' });
+      await bridge.invoke('extensions:enable', { id: 'claude', on: false });
+      await bridge.invoke('extensions:enable', { id: 'claude', on: true });
+      expect(claudeOf(bridge)?.status).toEqual({ kind: 'idle' });
+    });
+
+    it('keeps the status for a later yes when the person cancels turning it on', async () => {
+      const bridge = bridgeWith({
+        items: [{ ...CLAUDE_ON, status: { kind: 'stopped', deaths: 2 } }],
+      });
+
+      await bridge.invoke('extensions:enable', { id: 'claude', on: false });
+      bridge.answerGrant('cancelled');
+      await bridge.invoke('extensions:enable', { id: 'claude', on: true });
+      expect(claudeOf(bridge)?.status).toEqual({ kind: 'off' });
+      bridge.answerGrant('done');
+      await bridge.invoke('extensions:enable', { id: 'claude', on: true });
+      expect(claudeOf(bridge)?.status).toEqual({ kind: 'stopped', deaths: 2 });
+    });
+
     it('refuses an id it does not list', async () => {
       await expect(
         createMockBridge().invoke('extensions:enable', { id: 'nobody', on: true }),

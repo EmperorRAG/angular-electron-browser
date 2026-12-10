@@ -7,6 +7,7 @@ import {
 } from '@oriel/contract';
 import { askPerson, verdictOf } from '../ipc/register';
 import { commandWords } from '../ipc/vouch-words';
+import type { CommandOutcome } from '../automation/doors';
 import type { Services } from '../services';
 import type { OrielWindow } from '../windows/window';
 import type { WindowManager } from '../windows/window-manager';
@@ -18,7 +19,14 @@ export interface CommandRunnerDeps {
   readonly quit: () => void;
 }
 
-export type CommandRunner = (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
+export type CommandRunner = (
+  id: CommandId,
+  window: OrielWindow,
+  from: 'page' | 'ui',
+) => CommandOutcome;
+
+/** The command itself, once its class has let it by. */
+type CarryOut = (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
 
 /** Commands that act on the page alone: a page that has the whole screen keeps it. */
 const KEEPS_PAGE_FULLSCREEN: ReadonlySet<CommandId> = new Set([
@@ -42,11 +50,14 @@ const KEEPS_PAGE_FULLSCREEN: ReadonlySet<CommandId> = new Set([
 export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
   const carryOut = createCarryOut(deps);
   return (id, window, from) => {
-    // Stop is free whatever the table says: it is never asked about and never refused.
-    const reach = id === 'control.stop' ? 'free' : reachOfCommand(id);
+    // Stop is free whatever the table says: it is never asked about and never refused. Closing the window's last
+    // tab closes the window, so it is classed and worded as `window.close` (`closesWindow` in `register.ts`).
+    const asked: CommandId =
+      id === 'tab.close' && window.gate.lastTab() !== null ? 'window.close' : id;
+    const reach = id === 'control.stop' ? 'free' : reachOfCommand(asked);
     if (reach === 'free') {
       carryOut(id, window, from);
-      return;
+      return 'ran';
     }
     const verdict = verdictOf(
       reach,
@@ -57,11 +68,11 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
     switch (verdict.kind) {
       case 'go':
         carryOut(id, window, from);
-        return;
+        return 'ran';
       case 'refused':
-        return;
+        return 'refused';
       case 'ask':
-        void askPerson(window.gate, verdict.holder, commandWords(id))
+        void askPerson(window.gate, verdict.holder, commandWords(asked))
           .then((yes) => {
             if (yes) {
               carryOut(id, window, from);
@@ -70,13 +81,12 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
           .catch((error: unknown) => {
             console.error(`Oriel: the command "${id}" did not run.`, error);
           });
-        return;
+        return 'asked';
     }
   };
 }
 
-/** The command itself, once its class has let it by. */
-function createCarryOut(deps: CommandRunnerDeps): CommandRunner {
+function createCarryOut(deps: CommandRunnerDeps): CarryOut {
   const { services, windows } = deps;
 
   return (id, window, from) => {
@@ -157,7 +167,13 @@ function createCarryOut(deps: CommandRunnerDeps): CommandRunner {
         onActive((tabId) => tabs.stop(tabId));
         break;
       case 'nav.home':
-        onActive((tabId) => tabs.navigate(tabId, services.settings.get().homepage || NEW_TAB_URL));
+        onActive((tabId) => {
+          // A window an extension controls goes to no home page the extension may not use.
+          const home = services.settings.get().homepage || NEW_TAB_URL;
+          if (window.mayOpen(home)) {
+            tabs.navigate(tabId, home);
+          }
+        });
         break;
       case 'zoom.in':
         onActive((tabId) => tabs.zoom(tabId, 'in'));

@@ -5,6 +5,7 @@
  */
 import type { InvokeArg, InvokeChannel } from './channels';
 import type { CommandId } from './commands';
+import { schemeOf } from './navigation';
 
 /**
  * free: it goes through. person-only: refused. vouched: main asks the person first, in a box of the system's;
@@ -20,6 +21,14 @@ type ReachTable = { readonly [K in InvokeChannel]: Reach | ((arg: InvokeArg<K>) 
  */
 const VOUCHED_SETTINGS = ['homepage', 'searchEngine', 'customSearchUrl', 'aiModel'] as const;
 
+/**
+ * A page of this computer, which no extension may see or touch (the plan's "Never" list): only the person opens one
+ * in a window an extension controls. Read as the one address policy reads a scheme (`schemeOf`), so that what this
+ * calls no `file:` address is no `file:` address to the tab controller either.
+ */
+const opensFile = (url: string | undefined): Reach =>
+  url !== undefined && schemeOf(url) === 'file' ? 'person-only' : 'free';
+
 export const REACH: ReachTable = {
   'state:get': 'free',
   'ui:ready': 'free',
@@ -28,7 +37,7 @@ export const REACH: ReachTable = {
   'layout:overlay': 'free',
   'layout:drawn': 'free',
   'focus:page': 'free',
-  'tab:new': 'free',
+  'tab:new': (request) => opensFile(request?.url),
   'tab:close': 'free',
   'tab:activate': 'free',
   'tab:move': 'free',
@@ -36,7 +45,7 @@ export const REACH: ReachTable = {
   'tab:mute': 'free',
   'tab:duplicate': 'free',
   'tab:reopen': 'free',
-  'nav:go': 'free',
+  'nav:go': ({ url }) => opensFile(url),
   'nav:back': 'free',
   'nav:forward': 'free',
   'nav:reload': 'free',
