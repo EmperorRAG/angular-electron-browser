@@ -805,12 +805,12 @@ describe('TranslateAction', () => {
     it('counts the pictures while it reads them, and offers "Show original" once', async () => {
       const fixture = await renderPictures({ phase: 'working', from: 'ja', done: 3, total: 12 });
       await openPopup(fixture);
-      expect(popupContent().lines.at(-1)).toBe('Reading pictures… 3 of 12');
+      expect(popupContent().lines.at(-1)).toBe('Reading picture 4 of 12…');
       expect(popupContent().buttons.filter((name) => name === 'Show original')).toHaveLength(1);
 
       await patchTab(fixture, { translation: translation({ phase: 'translated' }) });
       expect(popupContent()).toEqual({
-        lines: ['Translated from German.', 'Reading pictures… 3 of 12'],
+        lines: ['Translated from German.', 'Reading picture 4 of 12…'],
         buttons: ['Show original'],
         checkbox: 'Always translate German',
         progress: null,

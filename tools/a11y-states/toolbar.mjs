@@ -433,7 +433,7 @@ export const STATES = [
     skip: OVER_WEB_PAGE,
     steps: async (page, mock) =>
       picturesPopup(page, mock, { phase: 'working', from: 'ja', done: 3, total: 12 }, READER_HERE),
-    proof: `${TRANSLATE_POPUP} >> text=Reading pictures… 3 of 12`,
+    proof: `${TRANSLATE_POPUP} >> text="Reading picture 4 of 12…"`,
   },
   {
     // The page's text is translated too: "Show original" once, in the part above.
@@ -466,7 +466,15 @@ export const STATES = [
     skip: OVER_WEB_PAGE,
     steps: async (page, mock) =>
       picturesPopup(page, mock, { phase: 'done', from: 'ja' }, READER_HERE),
-    proof: `${TRANSLATE_POPUP} >> text=Oriel found no pictures to read on this page.`,
+    proof: `${TRANSLATE_POPUP} >> text="Oriel found no pictures to read on this page. If some are still loading, press again."`,
+  },
+  {
+    // An earlier run's lines still show: "Show original" with the offer to read again.
+    name: 'translate popup, pictures: done, no more found',
+    skip: OVER_WEB_PAGE,
+    steps: async (page, mock) =>
+      picturesPopup(page, mock, { phase: 'done', from: 'ja', lines: 17 }, READER_HERE),
+    proof: `${TRANSLATE_POPUP} >> text="Oriel found no more pictures to read. 17 lines are translated on this page."`,
   },
   {
     name: 'translate popup, pictures failed: files',
