@@ -132,15 +132,21 @@ test('the MCP server runs one journey against a running Oriel', async ({ profile
       expectOk(await callTool(mcp, 'get_page_text', { tabId: tab }), 'get_page_text'),
     ).toContain('A plain page.');
 
-    // Arguments the schema refuses: an error that says what was wrong, and the server goes on.
+    // Arguments the schema refuses: an error that says what was wrong and what to do next (A.10: "Errors are
+    // results marked isError whose text says what to do next"), and the server goes on. What to do next is to
+    // call again with the keys the tool takes: the text names them and says to call again. Soft, so that the
+    // rest of the journey is still tried when the words fall short.
     const unknownKey = await callTool(mcp, 'tabs_close_mcp', { tabId: tab, nope: 1 });
     expect(unknownKey.isError).toBe(true);
-    expect(textOf(unknownKey)).toMatch(/Invalid arguments for tool tabs_close_mcp/);
+    expect(textOf(unknownKey)).toContain('tabs_close_mcp');
     expect(textOf(unknownKey)).toContain('nope');
+    expect.soft(textOf(unknownKey), 'it names the key the tool takes').toMatch(/\btabId\b/);
+    expect.soft(textOf(unknownKey), 'it says to call again').toMatch(/\bcall\b[^.]*\bagain\b/i);
     const wrongType = await callTool(mcp, 'navigate', { tabId: 'one', url: `${SITE}/hello` });
     expect(wrongType.isError).toBe(true);
-    expect(textOf(wrongType)).toMatch(/Invalid arguments for tool navigate/);
+    expect(textOf(wrongType)).toContain('navigate');
     expect(textOf(wrongType)).toContain('tabId');
+    expect.soft(textOf(wrongType), 'it says to call again').toMatch(/\bcall\b[^.]*\bagain\b/i);
 
     expect(expectOk(await callTool(mcp, 'tabs_close_mcp', { tabId: tab }), 'tabs_close_mcp')).toBe(
       `Closed tab ${tab}.`,
@@ -166,6 +172,7 @@ test('the MCP server runs one journey against a running Oriel', async ({ profile
     await app.close();
     await removeQuietly(tmp.folder);
     expect(byItself, 'the server exits when its stdin closes').toBe(true);
+    expect(mcp.stdoutRest(), 'nothing after the last message on stdout').toBe('');
   }
 });
 
@@ -190,6 +197,7 @@ test('the MCP server without an Oriel says so, and still answers the protocol', 
     }
   } finally {
     expect(await mcp.close(), 'the server exits when its stdin closes').toBe(true);
+    expect(mcp.stdoutRest(), 'nothing after the last message on stdout').toBe('');
     await removeQuietly(tmp.folder);
     await removeQuietly(empty);
   }
@@ -237,6 +245,45 @@ async function environmentOf(pid: number): Promise<string[] | null> {
   return null;
 }
 
+/**
+ * The processes of this user whose environment says their profile is under `folder` (`ORIEL_USER_DATA_DIR`): what a
+ * launch under the test's own temporary folder started, found when its record cannot be read. Only macOS and Linux
+ * let a test read that; elsewhere none is found.
+ */
+async function launchedUnder(folder: string): Promise<number[]> {
+  const mark = `ORIEL_USER_DATA_DIR=${folder}${path.sep}`;
+  if (process.platform === 'darwin') {
+    const listed = execFileSync('ps', ['-A', '-wwE', '-o', 'pid=,command='], { encoding: 'utf8' });
+    return listed
+      .split('\n')
+      .filter((line) => line.includes(mark))
+      .map((line) => Number.parseInt(line.trim(), 10))
+      .filter((pid) => Number.isInteger(pid) && pid !== process.pid);
+  }
+  if (process.platform === 'linux') {
+    const found: number[] = [];
+    for (const name of await readdir('/proc')) {
+      const pid = Number(name);
+      if (!Number.isInteger(pid) || pid === process.pid) {
+        continue;
+      }
+      try {
+        if (
+          (await readFile(`/proc/${name}/environ`, 'utf8'))
+            .split('\0')
+            .some((e) => e.startsWith(mark))
+        ) {
+          found.push(pid);
+        }
+      } catch {
+        // Another user's, or gone.
+      }
+    }
+    return found;
+  }
+  return [];
+}
+
 /** What a launched Oriel's environment may hold (A.10), and what may be added to it before Oriel's own code runs. */
 const ALLOWED = new Set([
   'PATH',
@@ -259,15 +306,17 @@ test('the command line runs one journey from launch to quit, and quit ends only 
   const env = { ...tmp.env, ORIEL_TEST_SECRET: '1' };
   const uid = process.getuid?.() ?? null;
   const agentFolder = path.join(tmp.folder, `oriel-agent-${uid === null ? 'w' : String(uid)}`);
+  const currentFile = path.join(agentFolder, 'current.json');
   let launched: number | null = null;
   try {
     const ui = await uiOf(beside);
     const locked = process.platform === 'darwin' && screenLocked();
     const before = process.platform === 'darwin' ? frontmost() : null;
 
-    const launch = await agent(['launch'], env);
+    // The bound is above the launch's own whole limit (90 s, `LAUNCH_LIMITS.wholeMs`), so that a launch that fails
+    // ends its own child before the bound ends the launch.
+    const launch = await agent(['launch'], env, 120_000);
     expect(launch.code, `launch: ${launch.stdout}${launch.stderr}`).toBe(0);
-    const currentFile = path.join(agentFolder, 'current.json');
     const record = JSON.parse(await readFile(currentFile, 'utf8')) as {
       pid: number;
       profile: string;
@@ -355,8 +404,13 @@ test('the command line runs one journey from launch to quit, and quit ends only 
     expect(alive(beside.process().pid ?? -1)).toBe(true);
     expect(await invoke(ui, 'state:get')).toHaveProperty('extensions');
   } finally {
-    if (launched !== null && alive(launched)) {
-      process.kill(launched, 'SIGKILL');
+    // Whatever went wrong, the Oriel this test had launched is ended by its pid: from its record, or found by its
+    // profile under the test's own folder when no record was read.
+    const left = launched !== null ? [launched] : await launchedUnder(agentFolder);
+    for (const pid of left) {
+      if (alive(pid)) {
+        process.kill(pid, 'SIGKILL');
+      }
     }
     await beside.close();
     await removeQuietly(tmp.folder);

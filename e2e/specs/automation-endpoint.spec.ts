@@ -5,7 +5,6 @@ import { PROOF } from '../../electron/main/endpoint/endpoint-protocol';
 import { expect, invoke, test, uiOf } from '../support/app';
 import {
   admitted,
-  answerHeld,
   answerQuestions,
   callTool,
   checkServer,
@@ -176,9 +175,18 @@ test('other hellos are refused, or end the connection without ok', async ({ prof
     });
     await nobody.closed;
 
+    // A well-formed hello with the right proof, made as long as the limit by spaces after its JSON, is let in;
+    // one byte more and the same hello ends the connection without ok.
+    const atLimit = await open(doc.path);
+    expect((await hello(atLimit, doc, { padTo: 4_096, session: 'at-limit' })).answer).toMatchObject(
+      {
+        t: 'ok',
+      },
+    );
+    atLimit.end();
+    await atLimit.closed;
     const long = await open(doc.path);
-    expect(await long.next()).toMatchObject({ t: 'welcome' });
-    long.sendRaw(`${JSON.stringify({ t: 'hello', v: 1, pad: 'x'.repeat(4_200) })}\n`);
+    await sendHello(long, doc, { padTo: 4_097, session: 'too-long' });
     await long.closed;
     expect(noOk(long.lines())).toBe(true);
 
@@ -208,6 +216,16 @@ test('the person lets a program in', async ({ profile }) => {
     await answerQuestions(app, { press: ALLOW });
     await turnOnClaude(app, ui);
     const { doc } = await rendezvousOf(profile);
+
+    // Where the person is asked, a client that cannot prove it holds the token is refused before anyone is.
+    const stranger = await open(doc.path);
+    expect((await hello(stranger, doc, { token: randomToken() })).answer).toEqual({
+      t: 'refused',
+      reason: 'token',
+    });
+    await stranger.closed;
+    expect(await programQuestions(app), 'a wrong proof puts no question').toEqual([]);
+    await noProgramShown(app);
 
     const connection = await admitted(doc);
     expect(await programQuestions(app)).toEqual([
@@ -285,8 +303,7 @@ test('one question at a time, and a client that leaves takes its question away',
     await expect
       .poll(async () => (await programQuestions(app)).map((each) => each.aborted))
       .toEqual([true]);
-    // Nothing the person could still answer lets the program in that left.
-    await answerHeld(app, ALLOW);
+    // The box was dismissed, so nothing is left for the person to answer, and the program that left is not shown.
     await noProgramShown(app);
   } finally {
     await app.close();

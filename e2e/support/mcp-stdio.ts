@@ -37,6 +37,8 @@ export interface McpClient {
   notify(method: string, params?: unknown): void;
   /** Every line the server wrote to stdout, as written. */
   stdoutLines(): readonly string[];
+  /** What the server wrote to stdout after its last line's end: nothing, unless it wrote what is not a message. */
+  stdoutRest(): string;
   /** What the server wrote to stderr. */
   stderr(): string;
   /** Whether the child has exited. */
@@ -115,6 +117,7 @@ export function startMcp(env: Readonly<Record<string, string>>): McpClient {
       write({ jsonrpc: '2.0', method, ...(params === undefined ? {} : { params }) });
     },
     stdoutLines: () => lines,
+    stdoutRest: () => stdout,
     stderr: () => stderr,
     exited: () => gone,
     async close() {

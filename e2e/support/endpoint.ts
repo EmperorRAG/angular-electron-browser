@@ -97,7 +97,9 @@ export async function answerQuestions(
       dialog as unknown as { showMessageBox: (...args: unknown[]) => Promise<BoxResult> }
     ).showMessageBox = (...args) => {
       const options = args.at(-1) as BoxOptions;
-      state.asked.push({ options, parent: args.length === 2 });
+      // A parent is a window that was given: `showMessageBox(undefined, options)` has none.
+      const owner = args.length === 2 ? (args[0] as { isDestroyed?: unknown } | null) : null;
+      state.asked.push({ options, parent: typeof owner?.isDestroyed === 'function' });
       const cancel = options.cancelId ?? 0;
       const rule = state.rules.find(
         (each) => each === 'later' || options.buttons.includes(each.press),
@@ -238,7 +240,10 @@ export interface Line {
 export interface RawConnection {
   /** Every line read so far. */
   lines(): readonly Line[];
-  /** The next line not yet taken, parsed; `'closed'` when the connection closed first, or `ms` passed. */
+  /**
+   * The next line not yet taken, parsed; `'closed'` when the connection closed first, `'timeout'` when `ms` passed
+   * with the connection still open.
+   */
   next(ms?: number): Promise<unknown>;
   /** One line of JSON. */
   send(value: unknown): void;
@@ -303,7 +308,7 @@ export function open(at: string): Promise<RawConnection> {
           new Promise((settle) => {
             const timer = setTimeout(() => {
               waiters.delete(check);
-              settle('closed');
+              settle('timeout');
             }, ms);
             const check = (): void => {
               if (taken < lines.length) {
@@ -365,6 +370,11 @@ export interface HelloOverrides {
   readonly token?: string;
   /** The label the proof is made with: `PROOF.client` by default. */
   readonly label?: string;
+  /**
+   * The bytes the line is to have before its end, made up by spaces after the JSON (which JSON allows, so the hello
+   * stays well formed). A line already as long is sent as it is.
+   */
+  readonly padTo?: number;
 }
 
 export interface SentHello {
@@ -382,7 +392,7 @@ export async function sendHello(
   expect(welcome, 'Oriel greets first').toMatchObject({ t: 'welcome', v: 1 });
   const serverNonce = (welcome as { nonce: string }).nonce;
   const clientNonce = overrides.nonce ?? randomToken();
-  connection.send({
+  const line = JSON.stringify({
     t: 'hello',
     v: Object.hasOwn(overrides, 'v') ? overrides.v : 1,
     extension: Object.hasOwn(overrides, 'extension') ? overrides.extension : 'claude',
@@ -400,10 +410,12 @@ export async function sendHello(
         clientNonce,
       ),
   });
+  const fill = Math.max(0, (overrides.padTo ?? 0) - Buffer.byteLength(line));
+  connection.sendRaw(`${line}${' '.repeat(fill)}\n`);
   return { serverNonce, clientNonce };
 }
 
-/** `sendHello`, then the first line Oriel sends back (or `'closed'`). */
+/** `sendHello`, then the first line Oriel sends back (or `'closed'`, or `'timeout'`). */
 export async function hello(
   connection: RawConnection,
   rendezvous: Rendezvous,
@@ -446,9 +458,9 @@ export async function callTool(
   const deadline = Date.now() + ms;
   for (;;) {
     const line = await connection.next(Math.max(1, deadline - Date.now()));
-    if (line === 'closed') {
+    if (line === 'closed' || line === 'timeout') {
       throw new Error(
-        `No answer to call ${id} (${tool}): the connection closed or ${ms} ms passed`,
+        `No answer to call ${id} (${tool}): ${line === 'closed' ? 'the connection closed' : `${ms} ms passed`}`,
       );
     }
     const data = (line as { t?: unknown; data?: { id?: unknown } }).data;
