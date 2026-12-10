@@ -100,6 +100,13 @@ export class TranslationLanguages {
   protected readonly readers = computed(() =>
     readersView(this.state.languages(), languageName, this.format),
   );
+  /**
+   * What describes the picture readers' list: its hint, and where the languages cannot be changed, the note above
+   * both lists, which is said once on the page.
+   */
+  protected readonly readersDescribedBy = computed(() =>
+    this.note() ? `${this.id}-readers-hint ${this.id}-locked` : `${this.id}-readers-hint`,
+  );
   /** The picture readers listed, by their language's code, in their order: their `ListFocus`'s entries. */
   protected readonly readerEntries = computed(() => this.readers().map(({ from }) => from));
 

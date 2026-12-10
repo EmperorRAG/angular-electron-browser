@@ -102,8 +102,8 @@ export const READERS_HINT =
 
 /**
  * Why the languages cannot be changed from this window, in place of their buttons, or `null` where they can. The
- * main process says only whether they can (`canChange`); the window says whether it is a private one. The
- * picture readers say the same: they are fetched and removed by the same rule.
+ * main process says only whether they can (`canChange`); the window says whether it is a private one. It is said
+ * once, for both lists: the picture readers are fetched and removed by the same rule.
  */
 export function lockedNote(canChange: boolean, isPrivate: boolean): string | null {
   if (canChange) {
