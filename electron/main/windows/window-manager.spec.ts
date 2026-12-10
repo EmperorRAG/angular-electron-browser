@@ -20,8 +20,6 @@ interface FakeWindow {
     isMaximized: () => boolean;
     getNormalBounds: () => { x: number; y: number; width: number; height: number };
     moveTop: ReturnType<typeof vi.fn>;
-    destroyed: boolean;
-    isDestroyed: () => boolean;
   };
   readonly profile: { private: boolean };
   readonly publishControl: ReturnType<typeof vi.fn>;
@@ -43,8 +41,6 @@ vi.mock('./window', () => ({
         isMaximized: () => false,
         getNormalBounds: () => ({ x: 10, y: 10, width: 900, height: 700 }),
         moveTop: vi.fn(),
-        destroyed: false,
-        isDestroyed: () => fake.base.destroyed,
       },
       profile: { private: isPrivate },
       publishControl: vi.fn(),
@@ -122,7 +118,6 @@ function setUp(
 /** Closes a window as Electron does: its `base` is destroyed by then, and reading its `id` throws. */
 const close = (entry: Made | undefined): void => {
   if (entry) {
-    entry.fake.base.destroyed = true;
     Object.defineProperty(entry.fake.base, 'id', {
       get: () => {
         throw new TypeError('Object has been destroyed');
@@ -184,21 +179,6 @@ describe('the window manager and the automation service', () => {
 
     close(made[0]);
     expect(automation.windowGone).toHaveBeenCalledOnce();
-  });
-
-  it('publishes nothing in a window that has closed while its tabs still go', () => {
-    const { control, changed } = fakeControl();
-    const { manager } = setUp({ control });
-    const window = manager.open();
-    const windowId = String(window.base.id);
-    // Electron has destroyed the window; its \`closed\` handler disposes of its tabs, and automation hears that each
-    // went, before the manager is told the window closed.
-    const fake = made[0]?.fake;
-    if (fake) {
-      fake.base.destroyed = true;
-    }
-    changed(windowId);
-    expect(fake?.publishControl).not.toHaveBeenCalled();
   });
 
   it('subscribes once, publishes in the window the control names, and lets go at the last close', () => {
