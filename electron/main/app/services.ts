@@ -125,6 +125,11 @@ export interface ServicesWindows {
    * an address that is not `http:` or `https:`, or no normal window at all. It focuses no window.
    */
   openTab(windowId: string | null, url: string, background: boolean): string | null;
+  /**
+   * Opens the tab controller's own new tab (the one the person's new-tab command opens, which shows no web page) in
+   * a normal window, as `openTab` does, and answers its id; `null` as for `openTab`. It focuses no window.
+   */
+  openEmpty(windowId: string | null, background: boolean): string | null;
   /** The normal window the person used last, as automation names it, or `null`. */
   lastWindow(): string | null;
   /** A question in a box of the system's on the normal window used last; `null` (nobody answered) when there is none. */
@@ -512,6 +517,17 @@ export function createServices(deps: ServicesDeps): Services {
     return state.window && { name: state.window.name, what: 'window' };
   };
 
+  /** A download refused under control goes on its tab's list, which `targets` returns; nothing for no page or tab. */
+  const refusedIn = (contents: unknown): void => {
+    if (contents === null || contents === undefined) {
+      return;
+    }
+    const tab = deps.ownerOf(contents as WebContents);
+    if (tab) {
+      automation.downloadRefused(tab.tabId);
+    }
+  };
+
   // A private profile is given no storage: what it learns is gone with its last window. No extension sees one, so
   // neither its permissions nor its downloads are told of control.
   function createProfile(isPrivate: boolean): Profile {
@@ -523,6 +539,8 @@ export function createServices(deps: ServicesDeps): Services {
           controlledBy,
           // A seeded run keeps a controlled tab's downloads (`ORIEL_AUTOMATION_SEED`, unpackaged only).
           seeded: run.seeded,
+          // A refused download goes on the list of what the tab's page asked and was refused (A.7).
+          refusedIn,
         };
     const downloads = createDownloads({
       ...control,
@@ -606,6 +624,7 @@ export function createServices(deps: ServicesDeps): Services {
   const automation = createAutomation({
     extensions,
     openTab: (windowId, url, background) => deps.windows.openTab(windowId, url, background),
+    openEmpty: (windowId, background) => deps.windows.openEmpty(windowId, background),
     lastWindow: () => deps.windows.lastWindow(),
     image: NATIVE_IMAGES,
     platform: deps.platform,

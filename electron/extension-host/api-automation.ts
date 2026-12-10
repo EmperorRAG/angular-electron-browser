@@ -47,8 +47,9 @@ export interface Region {
 }
 
 export type TargetsArgs = Readonly<Record<string, never>>;
+/** Without `url`: the tab the person's new-tab command opens, which shows no web page. */
 export interface OpenArgs {
-  readonly url: string;
+  readonly url?: string;
   readonly window?: string;
   readonly background?: boolean;
 }
@@ -291,11 +292,12 @@ export function isTargetsArgs(value: unknown): value is TargetsArgs {
   return fields(value, []) !== null;
 }
 
+/** A `url`, when there is one, of 1 to 2,048 characters; without one, a new tab of the person's own kind. */
 export function isOpenArgs(value: unknown): value is OpenArgs {
-  const read = fields(value, ['url'], ['window', 'background']);
+  const read = fields(value, [], ['url', 'window', 'background']);
   return (
     read !== null &&
-    isUrl(read['url']) &&
+    absentOr(read, 'url', isUrl) &&
     absentOr(read, 'window', isId) &&
     absentOr(read, 'background', isBoolean)
   );

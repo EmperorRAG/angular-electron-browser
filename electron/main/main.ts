@@ -88,9 +88,11 @@ for (const [name, variable] of [
   }
 }
 
-// Nobody drives a packaged browser from outside. Chromium's own debugging switches would hand any program that
-// can start Oriel its pages, cookies and all, and no fuse covers them (the fuses cover Node's `--inspect`), so
-// they are dropped before Chromium reads them. Unpackaged, the end-to-end tests start the app with them.
+// A packaged Oriel takes no debugging switch. Chromium's own would hand any program that can start Oriel its
+// pages, cookies and all, and no fuse covers them (the fuses cover Node's `--inspect`), so they are dropped before
+// Chromium reads them. What drives a packaged Oriel is an extension the person turned on, through the named
+// operations of the automation service, and a program on this computer only through the endpoint, for such an
+// extension and after the person's yes. Unpackaged, the end-to-end tests start the app with the switches.
 if (isPackaged(app.isPackaged)) {
   for (const name of [
     'remote-debugging-port',
@@ -332,6 +334,17 @@ async function start(): Promise<void> {
           return null;
         }
         return window.tabs.open(url, {
+          background,
+          afterId: window.tabs.activeId() ?? undefined,
+        });
+      },
+      openEmpty(windowId, background) {
+        // The tab controller's own new tab, as the person's new-tab command opens it: never an address of the caller's.
+        const window = windowId === null ? lastNormal(windows) : windows.byId(windowId);
+        if (!window || window.profile.private) {
+          return null;
+        }
+        return window.tabs.open(undefined, {
           background,
           afterId: window.tabs.activeId() ?? undefined,
         });

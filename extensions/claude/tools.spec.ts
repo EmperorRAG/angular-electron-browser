@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createFakeOriel, createFakeTimers, failure } from './fake-oriel';
 import { createSessions } from './sessions';
 import { readToolArgs, type ToolName } from './tool-args';
-import { createTools, hostOf, NO_EMPTY_TAB, ONLY_WEB, webAddress, type Outcome } from './tools';
+import { createTools, hostOf, ONLY_WEB, webAddress, type Outcome } from './tools';
 
 const program = { name: 'Claude Code', version: '2.1.0' };
 
@@ -235,15 +235,25 @@ describe('tabs_context_mcp', () => {
     expect(world.sessions.ownerOf('new1')).toBe('other');
   });
 
-  it('answers createIfEmpty without tabs as a known gap, and stopped when the person stopped it', async () => {
+  it('opens an empty tab for createIfEmpty without tabs and lists it, and answers stopped when the person stopped it', async () => {
     const world = setUp();
     world.targets([]);
-    expect(await world.run('tabs_context_mcp', { createIfEmpty: true })).toEqual({
-      ok: false,
-      code: 'arguments',
-      message: NO_EMPTY_TAB,
+    world.fake.answer('open', () => {
+      // Main lists the new tab, which shows no web page, from then on.
+      world.targets([
+        tabEntry('new1', { how: 'opened', url: 'oriel://newtab/', title: '', site: 'block' }),
+      ]);
+      return { tab: 'new1', url: '', title: '', settled: true };
     });
-    expect(world.fake.of('open')).toEqual([]);
+    // Main's window was numbered first, by the first `targets`.
+    expect(said(await world.run('tabs_context_mcp', { createIfEmpty: true }))).toBe(
+      'tab 2 (window 1, on show): "" oriel://newtab/',
+    );
+    expect(world.fake.of('open')).toEqual([{}]);
+    expect(world.sessions.howOf(world.session, 'new1')).toBe('opened');
+    // With a tab, nothing more is opened.
+    expect(said(await world.run('tabs_context_mcp', { createIfEmpty: true }))).toContain('tab 2');
+    expect(world.fake.of('open')).toEqual([{}]);
     world.fake.answer('targets', () => ({ tabs: [], windows: [], stopped: true }));
     world.tools.changed();
     expect(await world.run('tabs_context_mcp', {})).toMatchObject({ ok: false, code: 'stopped' });
@@ -267,19 +277,60 @@ describe('tabs_create_mcp and tabs_close_mcp', () => {
     expect(world.sessions.howOf(world.session, 'new1')).toBeNull();
   });
 
-  it('answers a tab without an address, and refuses a scheme that is not the web', async () => {
+  it('opens an empty tab without an address, and refuses a scheme that is not the web', async () => {
     const world = setUp();
-    expect(await world.run('tabs_create_mcp', {})).toEqual({
-      ok: false,
-      code: 'arguments',
-      message: NO_EMPTY_TAB,
-    });
     expect(await world.run('tabs_create_mcp', { url: 'file:///etc/passwd' })).toEqual({
       ok: false,
       code: 'not-allowed',
       message: ONLY_WEB,
     });
     expect(world.fake.of('open')).toEqual([]);
+    world.fake.answer('open', () => ({ tab: 'new1', url: '', title: '', settled: true }));
+    expect(said(await world.run('tabs_create_mcp', {}))).toBe(
+      'Opened tab 1. It is empty: navigate it to an address.',
+    );
+    expect(world.fake.of('open')).toEqual([{}]);
+    expect(world.sessions.howOf(world.session, 'new1')).toBe('opened');
+  });
+
+  it('answers main’s refusal of an empty tab as a failure, never as opened', async () => {
+    const world = setUp();
+    // Main answers `not-allowed` when it can open no empty tab (no `openEmpty`).
+    world.fake.answer('open', () => failure('failed', 'not-allowed'));
+    const outcome = await world.run('tabs_create_mcp', {});
+    expect(outcome).toMatchObject({ ok: false, code: 'not-allowed' });
+    expect(world.sessions.ownerOf('new1')).toBeNull();
+  });
+
+  it('says a download refused in an empty tab in the next answer about that tab', async () => {
+    const world = setUp();
+    world.fake.answer('open', () => ({ tab: 'new1', url: '', title: '', settled: true }));
+    await world.run('tabs_create_mcp', {});
+    world.fake.answer('navigate', () => ({
+      url: 'https://files.example/',
+      title: 'Files',
+      settled: true,
+    }));
+    await world.run('navigate', { tabId: 1, url: 'https://files.example/' });
+    // The page began a download, which main refused because the tab is Claude's.
+    world.targets([
+      tabEntry('new1', {
+        how: 'opened',
+        url: 'https://files.example/',
+        refused: [{ what: 'download', at: 7 }],
+      }),
+    ]);
+    world.fake.answer('capture', () => picture());
+    await world.run('computer', { tabId: 1, action: 'screenshot' });
+    world.fake.answer('pointer', () => ({ reached: 'page' }));
+    expect(
+      said(await world.run('computer', { tabId: 1, action: 'left_click', coordinate: [1, 1] })),
+    ).toContain('While Claude used tab 1, its page asked for "download", and Oriel refused it.');
+    // Main hands a refusal over once; the extension says it once.
+    world.targets([tabEntry('new1', { how: 'opened', url: 'https://files.example/' })]);
+    expect(
+      said(await world.run('computer', { tabId: 1, action: 'left_click', coordinate: [2, 2] })),
+    ).not.toContain('refused');
   });
 
   it('releases a handed tab instead of closing it', async () => {

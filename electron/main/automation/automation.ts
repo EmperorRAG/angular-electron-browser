@@ -62,6 +62,8 @@ export interface Automation {
   windowGone(windowId: string): void;
   /** True: under control, and given the screen back. */
   pageFullscreen(tabId: string): boolean;
+  /** A download the page began was refused because the tab is under control: it goes on the tab's refused list. */
+  downloadRefused(tabId: string): void;
   /** True: the input now arriving is automation's. */
   agentInput(tabId: string): boolean;
   /** An extension holds the tab, or controls the window that shows it. */
@@ -88,6 +90,11 @@ export interface AutomationDeps {
   >;
   /** Opens a tab in a normal window (the given one, or the one the person used last) and answers its id. */
   readonly openTab: (windowId: string | null, url: string, background: boolean) => string | null;
+  /**
+   * Opens the person's own new tab (the one the new-tab command opens, never a caller's address) in a normal
+   * window, as `openTab` does, and answers its id. Absent: `open` without an address answers `not-allowed`.
+   */
+  readonly openEmpty?: (windowId: string | null, background: boolean) => string | null;
   /** The normal window the person used last, for a question about `open` without a window. */
   readonly lastWindow: () => string | null;
   /** Main's own picture tools behind a plain shape (U4's `ImageKit`). */
@@ -753,6 +760,7 @@ export function createAutomation(deps: AutomationDeps): Automation {
     timers,
     now: deps.now,
     openTab: deps.openTab,
+    ...(deps.openEmpty ? { openEmpty: deps.openEmpty } : {}),
     lastWindow: deps.lastWindow,
     holdsInterface: (ext) => extensions.holds(ext, 'interface'),
     tab: (tabId) => tabs.get(tabId),
@@ -1369,6 +1377,12 @@ export function createAutomation(deps: AutomationDeps): Automation {
       }
       refuse(tab, 'fullscreen');
       return true;
+    },
+    downloadRefused(tabId) {
+      const tab = tabs.get(tabId);
+      if (tab && controlled(tabId)) {
+        refuse(tab, 'download');
+      }
     },
     agentInput(tabId) {
       return (tabs.get(tabId)?.inputDepth ?? 0) > 0;

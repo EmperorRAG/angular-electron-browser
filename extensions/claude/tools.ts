@@ -25,7 +25,8 @@ export type At = { readonly x: number; readonly y: number } | { readonly ref: st
 export interface ClaudeOriel {
   readonly automation: {
     targets(args: Readonly<Record<string, never>>): Promise<unknown>;
-    open(args: { readonly url: string }): Promise<unknown>;
+    /** Without `url`: the person's own new tab, which shows no web page. */
+    open(args: { readonly url?: string }): Promise<unknown>;
     close(args: { readonly tab: string }): Promise<unknown>;
     release(args: { readonly tab: string }): Promise<unknown>;
     navigate(args: {
@@ -148,8 +149,6 @@ const LOG_CHARS = 1_100_000;
 /** A main id of a tab or a window. */
 const MAIN_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
-export const NO_EMPTY_TAB =
-  'Oriel cannot open an empty tab for Claude in this version; give a url.';
 export const ONLY_WEB = 'Claude in Oriel opens only http and https addresses.';
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -735,7 +734,11 @@ export function createTools(deps: ToolsDeps): Tools {
     return `tab ${n}${said}: ${quoted(info.title)} ${address(info.url)}`;
   }
 
-  async function tabsContext(session: Session, createIfEmpty: boolean): Promise<readonly Part[]> {
+  async function tabsContext(
+    session: Session,
+    createIfEmpty: boolean,
+    call: CallHandle,
+  ): Promise<readonly Part[]> {
     const view = await targets(true);
     if (view.stopped) {
       fail(
@@ -758,7 +761,12 @@ export function createTools(deps: ToolsDeps): Tools {
       }
     }
     if (mine.length === 0 && createIfEmpty) {
-      fail('arguments', NO_EMPTY_TAB);
+      // An empty tab, opened as tabs_create_mcp opens one without an address, and then listed.
+      const { tab } = await openTab(session, null, call);
+      const opened = (await targets(true)).tabs.get(tab);
+      if (opened !== undefined) {
+        mine.push(opened);
+      }
     }
     if (mine.length === 0) {
       return [
@@ -845,28 +853,36 @@ export function createTools(deps: ToolsDeps): Tools {
     return withRefusals(resolved, [text(lines.join('\n'))]);
   }
 
-  async function create(
+  /**
+   * Opens a tab for the session, at a web address or, without one, the person's own new tab (which shows no web
+   * page), and adopts it: main's answer, the tab's id and its number.
+   */
+  async function openTab(
     session: Session,
     url: string | null,
     call: CallHandle,
-  ): Promise<readonly Part[]> {
+  ): Promise<{ readonly answer: unknown; readonly tab: string; readonly n: number }> {
+    let answer: unknown;
     if (url === null) {
-      fail('arguments', NO_EMPTY_TAB);
+      answer = await attempt(call, session, 'open', null, () => oriel.automation.open({}), {
+        site: null,
+      });
+    } else {
+      const web = webAddress(url);
+      if (web === null) {
+        fail('not-allowed', ONLY_WEB);
+      }
+      answer = await attempt(
+        call,
+        session,
+        'open',
+        null,
+        () => oriel.automation.open({ url: web }),
+        {
+          site: hostOf(web),
+        },
+      );
     }
-    const web = webAddress(url);
-    if (web === null) {
-      fail('not-allowed', ONLY_WEB);
-    }
-    const answer = await attempt(
-      call,
-      session,
-      'open',
-      null,
-      () => oriel.automation.open({ url: web }),
-      {
-        site: hostOf(web),
-      },
-    );
     changed();
     const tab = idOf(answer, 'tab');
     if (tab === null) {
@@ -876,6 +892,18 @@ export function createTools(deps: ToolsDeps): Tools {
     if (!sessions.adopt(session, tab, 'opened')) {
       // Another session holds the tab main answered: it is not this session's to say it opened.
       fail(FAILED.code, FAILED.message);
+    }
+    return { answer, tab, n };
+  }
+
+  async function create(
+    session: Session,
+    url: string | null,
+    call: CallHandle,
+  ): Promise<readonly Part[]> {
+    const { answer, n } = await openTab(session, url, call);
+    if (url === null) {
+      return [text(`Opened tab ${n}. It is empty: navigate it to an address.`)];
     }
     const lines = [`Opened tab ${n}.`];
     if (own(answer, 'settled') === false) {
@@ -1215,7 +1243,7 @@ export function createTools(deps: ToolsDeps): Tools {
   ): Promise<readonly Part[]> {
     switch (args.tool) {
       case 'tabs_context_mcp':
-        return tabsContext(session, args.createIfEmpty);
+        return tabsContext(session, args.createIfEmpty, call);
       case 'tabs_create_mcp':
         return create(session, args.url, call);
       case 'tabs_close_mcp':
