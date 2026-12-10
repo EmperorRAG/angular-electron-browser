@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest';
-import { HOST_LIMITS, HOST_PORT_CHANNEL, type FromHost, type ToHost } from './ext-protocol';
+import {
+  HOST_LIMITS,
+  HOST_PORT_CHANNEL,
+  isToHost as realIsToHost,
+  type FromHost,
+  type ToHost,
+} from './ext-protocol';
 import {
   createHostRelay,
   takePort,
@@ -61,7 +67,7 @@ interface FakeWorker extends HostWorker {
   on: WorkerListeners | null;
 }
 
-function setUp() {
+function setUp(guard: (value: unknown) => value is ToHost = isToHost) {
   const toMain: FromHost[] = [];
   const workers: FakeWorker[] = [];
   const states: HostState[] = [];
@@ -82,7 +88,7 @@ function setUp() {
       workers.push(worker);
       return worker;
     },
-    isToHost,
+    isToHost: guard,
     isFromHost,
     measure,
     now: () => clock,
@@ -196,6 +202,21 @@ describe('from main', () => {
     host.relay.fromMain(null);
     expect(host.worker().posted).toEqual([START, RESULT]);
     expect(host.toMain).toEqual([]);
+  });
+
+  it('forwards a failed result with its detail unchanged, under the real guard', () => {
+    const host = setUp(realIsToHost);
+    host.relay.fromMain(START);
+    const detailed: ToHost = {
+      type: 'result',
+      n: 1,
+      ok: false,
+      error: 'permission',
+      detail: 'site-asked',
+    };
+    host.relay.fromMain(detailed);
+    host.relay.fromMain({ ...detailed, n: 2, detail: () => 'site-asked' });
+    expect(host.worker().posted).toEqual([START, detailed]);
   });
 
   it('drops a `start` that fails the guard, and makes no worker for it', () => {

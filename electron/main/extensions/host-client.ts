@@ -174,15 +174,24 @@ export function createHostClient(deps: HostClientDeps): HostClient {
     return true;
   }
 
-  /** The `result` of call `n`, held to what a host may be sent: anything else answers `failed`. */
+  /**
+   * The `result` of call `n`, held to what a host may be sent: anything else answers `failed`. A failed answer
+   * carries its `detail` (A.7's code, for automation) only when it has an own one.
+   */
   function answer(n: number, value: Answer): void {
     let message: ToHost = { type: 'result', n, ok: false, error: 'failed' };
     try {
+      const detailed = !value.ok && Object.hasOwn(value, 'detail');
       const candidate: ToHost = value.ok
         ? { type: 'result', n, ok: true, value: value.value }
-        : { type: 'result', n, ok: false, error: value.error };
-      // `isToHost` holds a value to `HOST_LIMITS`; the client's own limits, which may be smaller, hold it too.
-      const fits = !value.ok || measureJson(value.value, limits.message) !== null;
+        : detailed
+          ? { type: 'result', n, ok: false, error: value.error, detail: value.detail }
+          : { type: 'result', n, ok: false, error: value.error };
+      // `isToHost` holds a value and a detail to `HOST_LIMITS`; the client's own limits, which may be smaller,
+      // hold them too.
+      const fits = value.ok
+        ? measureJson(value.value, limits.message) !== null
+        : !detailed || measureJson(value.detail, limits.message) !== null;
       if (fits && isToHost(candidate)) {
         message = candidate;
       }

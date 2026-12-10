@@ -1,8 +1,9 @@
 /**
  * What an operation's failure means, as an `ErrorCode` and one message a model can act on. An operation rejects
  * with an `OrielFailure` (`oriel.d.ts`): `error`, the API's code, and `detail`, which carries A.7's code as a plain
- * string when main gave one. A.7's codes are all codes of the extension's protocol, so a code in `detail` passes
- * through as itself; an API error without one is mapped by its own code.
+ * string when main gave one (the host's `result` carries it, and the runtime sets it on the failure). A.7's codes
+ * are all codes of the extension's protocol, so a code in `detail` passes through as itself; an API error without
+ * one is mapped by its own code.
  *
  * Pure: imports only its own folder.
  */
@@ -131,7 +132,7 @@ function message(code: AutomationCode, context: FailureContext, detail: unknown)
         ? `Window ${where.n} is not one Claude may see; call oriel_windows.`
         : `${capitalName(where)} is not one Claude opened or was handed.`;
     case 'stopped':
-      return 'The person stopped Claude in Oriel. Nothing more can be done until they press "Let Claude continue" in Oriel.';
+      return 'Claude was stopped in Oriel. Nothing more can be done until the person presses "Let Claude continue" in Oriel.';
     case 'gone':
       return `${capitalName(where)} is closed.`;
     case 'crashed':
@@ -151,6 +152,9 @@ function message(code: AutomationCode, context: FailureContext, detail: unknown)
     case 'timeout':
       return 'Oriel did not finish that in time; try again.';
     case 'invalid': {
+      if (context.op === 'setValue') {
+        return `${context.ref ?? 'That reference'} is not a field Oriel can set to that value (no such reference, no form field, or a list box without that option). If it is a control such as a switch, press it instead.`;
+      }
       const words = wordsOf(detail);
       return words === null ? 'Oriel refused that.' : `Oriel refused that: ${words}`;
     }

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { HOST_LIMITS } from '../../extension-host/ext-protocol';
+import { describe, expect, it, vi } from 'vitest';
+import { failureOf } from '../../../extensions/claude/errors';
+import { HOST_LIMITS, isToHost } from '../../extension-host/ext-protocol';
 import { createHostClient } from './host-client';
 import type {
   Answer,
@@ -10,6 +11,17 @@ import type {
   Permission,
   ToHost,
 } from './types';
+
+// The runtime's own wiring runs when its module loads, on the worker's `self`: it gets a stand-in that hears
+// nothing, for the spec of the whole chain below.
+vi.hoisted(() => {
+  (globalThis as Record<string, unknown>)['self'] = {
+    location: { href: 'oriel://ext-host/runtime.js' },
+    postMessage: () => undefined,
+    addEventListener: () => undefined,
+  };
+});
+const { createRuntime } = await import('../../extension-host/runtime');
 
 const flush = (): Promise<void> =>
   new Promise((resolve) => {
@@ -431,6 +443,61 @@ describe('createHostClient', () => {
       expect(JSON.stringify(host.fake.posted)).not.toContain('secret');
     });
 
+    it('posts a failed answer’s detail with it', async () => {
+      const replies: Answer[] = [
+        { ok: false, error: 'permission', detail: 'site-asked' },
+        { ok: false, error: 'failed', detail: { code: 'gone', left: [0, null] } },
+        { ok: false, error: 'busy' },
+      ];
+      let index = 0;
+      const host = await setup({ call: () => Promise.resolve(replies[index++]!) });
+      host.call('action', 'setView', VIEW);
+      host.call('action', 'setView', VIEW);
+      host.call('action', 'setView', VIEW);
+      await flush();
+      expect(host.results()).toEqual([
+        { type: 'result', n: 1, ok: false, error: 'permission', detail: 'site-asked' },
+        {
+          type: 'result',
+          n: 2,
+          ok: false,
+          error: 'failed',
+          detail: { code: 'gone', left: [0, null] },
+        },
+        { type: 'result', n: 3, ok: false, error: 'busy' },
+      ]);
+      expect(Object.hasOwn(host.results()[2]!, 'detail')).toBe(false);
+      expect(host.ends).toEqual([]);
+    });
+
+    it('answers failed, without it, for a detail that is not plain JSON or passes the limits', async () => {
+      const replies: (() => Promise<Answer>)[] = [
+        () =>
+          Promise.resolve({
+            ok: false,
+            error: 'permission',
+            detail: (() => 'site-asked') as unknown as string,
+          }),
+        () => Promise.resolve({ ok: false, error: 'permission', detail: undefined }),
+        () => Promise.resolve({ ok: false, error: 'permission', detail: 'abcdefghijklmnopqrst' }),
+      ];
+      let index = 0;
+      const host = await setup({
+        limits: { message: { units: 19, depth: 16, entries: 10 } },
+        call: () => replies[index++]!(),
+      });
+      host.call('action', 'setView', VIEW);
+      host.call('action', 'setView', VIEW);
+      host.call('action', 'setView', VIEW);
+      await flush();
+      expect(host.results()).toEqual([
+        { type: 'result', n: 1, ok: false, error: 'failed' },
+        { type: 'result', n: 2, ok: false, error: 'failed' },
+        { type: 'result', n: 3, ok: false, error: 'failed' },
+      ]);
+      expect(host.ends).toEqual([]);
+    });
+
     it('answers failed for a value past the client’s own limits, smaller than the protocol’s', async () => {
       const host = await setup({
         limits: { message: { units: 19, depth: 16, entries: 10 } },
@@ -636,5 +703,83 @@ describe('createHostClient', () => {
       release();
       expect(host.ends).toEqual([{ kind: 'off' }]);
     });
+  });
+});
+
+describe('a failed answer’s detail, from main’s handler to the extension', () => {
+  it('a site-asked becomes an OrielFailure that carries it, and the Claude extension’s words for it', async () => {
+    const clock = fakeClock();
+    const toWorker: ToHost[] = [];
+    let toMain: ((data: unknown, ports: number) => void) | null = null;
+    const self: { location: { href: string }; oriel?: unknown } = {
+      location: { href: 'oriel://ext-host/runtime.js' },
+    };
+    const runtime = createRuntime({
+      // What the worker posts crosses to main as a copy, as a port's message does.
+      post: (message) => toMain?.(structuredClone(message), 0),
+      importModule: () => Promise.resolve(),
+      self,
+    });
+    const link: HostLink = {
+      // The host's page relays to the worker only what `isToHost` takes, as a copy.
+      post: (message) => {
+        if (isToHost(message)) {
+          toWorker.push(message);
+          runtime.heard(structuredClone(message));
+        }
+      },
+      listen: (heard) => {
+        toMain = heard;
+      },
+      gone: new Promise<void>(() => undefined),
+      end: () => undefined,
+    };
+    const ends: HostEnd[] = [];
+    createHostClient({
+      start: { ...START, granted: ['automation'] },
+      open: () => Promise.resolve(link),
+      call: () => Promise.resolve({ ok: false, error: 'permission', detail: 'site-asked' }),
+      granted: new Set<Permission>(['automation']),
+      timers: clock.timers,
+      limits: HOST_LIMITS,
+      ended: (end) => {
+        ends.push(end);
+      },
+      ready: () => undefined,
+    });
+    await flush();
+    const oriel = self.oriel as {
+      readonly action: { readonly setView: (args: unknown) => Promise<unknown> };
+    };
+    const thrown: unknown = await oriel.action.setView(VIEW).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(toWorker.at(-1)).toEqual({
+      type: 'result',
+      n: 1,
+      ok: false,
+      error: 'permission',
+      detail: 'site-asked',
+    });
+    expect(thrown).toBeInstanceOf(Error);
+    expect(thrown).toMatchObject({
+      message: 'permission',
+      error: 'permission',
+      detail: 'site-asked',
+    });
+    expect(
+      failureOf(thrown, {
+        op: 'tree',
+        where: { kind: 'tab', n: 12 },
+        site: 'example.com',
+        ref: null,
+      }),
+    ).toEqual({
+      code: 'site-asked',
+      message:
+        'Claude may not use example.com in tab 12 yet. Oriel asked the person in that window; ask them to answer, then call again.',
+    });
+    expect(ends).toEqual([]);
   });
 });

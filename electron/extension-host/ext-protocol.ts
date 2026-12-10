@@ -35,7 +35,14 @@ export type ApiError =
 export type ToHost =
   | { readonly type: 'start'; readonly extension: HostStart }
   | { readonly type: 'result'; readonly n: number; readonly ok: true; readonly value: JsonValue }
-  | { readonly type: 'result'; readonly n: number; readonly ok: false; readonly error: ApiError }
+  /** `detail`, when there is one, is what the operation said (A.7's code, for automation). */
+  | {
+      readonly type: 'result';
+      readonly n: number;
+      readonly ok: false;
+      readonly error: ApiError;
+      readonly detail?: JsonValue;
+    }
   | {
       readonly type: 'event';
       readonly e: number;
@@ -215,8 +222,16 @@ export function isToHost(value: unknown): value is ToHost {
         return ok.ok === true && isCount(ok.n) && isMessageJson(ok.value);
       }
       const failed = fields(value, ['type', 'n', 'ok', 'error']);
+      if (failed !== null) {
+        return failed.ok === false && isCount(failed.n) && isApiError(failed.error);
+      }
+      const detailed = fields(value, ['type', 'n', 'ok', 'error', 'detail']);
       return (
-        failed !== null && failed.ok === false && isCount(failed.n) && isApiError(failed.error)
+        detailed !== null &&
+        detailed.ok === false &&
+        isCount(detailed.n) &&
+        isApiError(detailed.error) &&
+        isMessageJson(detailed.detail)
       );
     }
     case 'event': {
