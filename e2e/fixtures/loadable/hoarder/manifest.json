@@ -1,0 +1,16 @@
+{
+  "oriel": 1,
+  "id": "hoarder",
+  "name": "Hoarder",
+  "version": "1.0.0",
+  "author": "The test suite",
+  "description": "Tries to keep more data than an extension may.",
+  "permissions": ["storage"],
+  "background": "background.js",
+  "files": ["background.js"],
+  "action": { "title": "Hoarder", "icon": "extension" },
+  "commands": [
+    { "id": "fill", "title": "Keep too much" },
+    { "id": "small", "title": "Keep a little" }
+  ]
+}

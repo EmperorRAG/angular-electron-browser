@@ -125,6 +125,7 @@ Written by Claude Code, last on 10 December 2026, with pull requests #6 and #7. 
   6. Hand a tab over: in your own Oriel, the toolbar's Extensions button, then "Let Claude use this tab". Oriel asks "Let Claude use this tab?"; then a band above the page says "You let Claude use this tab.", and Take back gives it back.
   7. Stop: while Claude controls a tab, press Stop in the band, or Shift+Escape anywhere. The Extensions popup then says "Claude was stopped.", and "Let Claude continue" asks "Let Claude continue?" before it may go on.
   8. For the developer: `node dist/bridge/oriel-agent.mjs launch` starts a development Oriel behind your windows; `node dist/bridge/oriel-agent.mjs tabs_create_mcp '{"url":"https://example.com/"}'` opens a tab and says its number; `node dist/bridge/oriel-agent.mjs computer '{"action":"screenshot","tabId":<number>}'` writes a picture of it to a file and prints the file's path; and `node dist/bridge/oriel-agent.mjs quit` ends that Oriel.
+- [ ] **Load an extension from a folder** (part C). On the Extensions page press "Load from folder…", pick `e2e/fixtures/loadable/notes` in this repository and answer Load: "Notes" is listed off, "Loaded from a folder". Turn it on, press its button in the toolbar's popup ("Add a note") a few times, quit, start again and press once more: the count goes on. Then press Remove on its row.
 
 ## 3. With you at the Mac
 
@@ -305,7 +306,7 @@ In this order. Nothing of it is dropped.
 | One look-up of a picture's host is out at a time, for all tabs, since a look-up cannot be ended: while one that outlived its fetch's 20 seconds is still out, every other fetch that needs one answers `network` at once, and its picture is skipped and counted | Later: a resolver that can be stopped, which reads neither the hosts file nor a VPN's own name servers, is yours to choose |
 | The picture reader's real models were tried on this Mac only; CI starts ONNX Runtime with its self-test model and stops it at files that are no model | By design: no test fetches from outside |
 | The hidden views, the engine's, the reader's and each extension's host view, can still reach the network: a script in the page by TURN over TCP and by the look-up of a name through `<link rel="dns-prefetch">`, a renderer taken over whole by more. Their WebRTC is kept off UDP. `e2e/specs/hidden-views.spec.ts` holds the two open ways as `test.fixme` | Yours to decide (section 6) |
-| No Chrome extensions, and no extension of anyone else's yet: today Oriel's extensions are the ones built into it | Part C (section 5) for extensions from a folder; Chrome's are out of scope |
+| No Chrome extensions: Oriel's extensions are the ones built into it and those the person loads from a folder | Chrome's are out of scope |
 | An extension adds no script or style to pages, has no pages of its own, no network for its own script, no key bindings for its commands, and no list of every tab; there is no store, no update and no signature | By design in this version |
 | Of Claude in Chrome's tools, the bridge has no `find` (it needs a model), no uploads, no recordings and no batches | Later |
 | By pointer an agent cannot work a `<select>` or a colour popup (it uses `form_input`), the inside of a frame of another site (it can still press its place by coordinate), or a native menu or dialog | By design in this version |
@@ -316,6 +317,7 @@ In this order. Nothing of it is dropped.
 | The grants in `extensions.json` are not sealed: a program with your rights can change them while Oriel is not running | Yours to decide (section 6) |
 | The endpoint's named pipe on Windows is to be tried on CI only, and nobody has connected a program to it by hand | Section 4 |
 | A picture of Oriel's own window can answer "busy" for a few seconds after a change of its layout while the screen is locked | Section 3 |
+| Extensions loaded from a folder: no signatures, no updates, no store; the pins of a copy are not sealed, so a program with your rights can change a copy and its record together while Oriel is closed; a loaded extension that holds `automation` can still be steered by a page's text inside the sites you allowed it | By design in this version |
 
 ## 8. Clean-up (all optional)
 

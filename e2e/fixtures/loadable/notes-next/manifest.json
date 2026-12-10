@@ -1,0 +1,13 @@
+{
+  "oriel": 1,
+  "id": "notes",
+  "name": "Notes",
+  "version": "1.1.0",
+  "author": "The test suite",
+  "description": "Counts the notes added with its button, and keeps the count on this computer.",
+  "permissions": ["storage"],
+  "background": "background.js",
+  "files": ["background.js", "count.js"],
+  "action": { "title": "Notes", "icon": "description" },
+  "commands": [{ "id": "add", "title": "Add a note" }]
+}
