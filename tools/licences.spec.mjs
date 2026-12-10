@@ -393,7 +393,7 @@ describe('the licences tool', () => {
     );
   });
 
-  it('lists Bergamot first, then the parts it is built from by name, then its language files, ONNX Runtime and the picture readers', async () => {
+  it('lists Bergamot first, then the parts it is built from by name, ONNX Runtime, the language files and the picture readers', async () => {
     const result = await collect(workspace());
     const translation = entriesOf(result, 'translation');
     const [first, ...rest] = BERGAMOT.parts;
@@ -403,12 +403,20 @@ describe('the licences tool', () => {
       [first, ...rest.sort(byName)]
         .map(({ name, version, licence }) => ({ name, version, licence }))
         .concat(
-          { name: 'Language files', version: '', licence: 'MPL-2.0' },
           { name: 'ONNX Runtime Web', version: '1.31.1', licence: 'MIT' },
+          { name: 'Language files', version: '', licence: 'MPL-2.0' },
           { name: 'Picture reader for Japanese', version: '', licence: 'Apache-2.0' },
         )
         .map((part, index) => ({ id: `translation-${index + 1}`, ...part })),
     );
+    // What is in the package first, and what Oriel fetches when asked for last: the Licences page says so.
+    const fetched = new Set([
+      'Language files',
+      ...NOTICES.filter((row) => row.pin.reader).map((row) => row.name),
+    ]);
+    const inPackage = translation.filter((each) => !fetched.has(each.name));
+    expect(translation.slice(0, inPackage.length)).toEqual(inPackage);
+    expect(translation.slice(inPackage.length).map((each) => each.name)).toEqual([...fetched]);
     expect(translation[0]).toMatchObject({ name: 'Bergamot', licence: 'MPL-2.0' });
     expect(translation.find((each) => each.name === 'Marian')?.text).toBe('Marian, under MIT.');
     // The language files are not in the package: their notice says so, and the licence's text follows it.
