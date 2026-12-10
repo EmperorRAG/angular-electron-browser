@@ -8,7 +8,10 @@
 <div class="languages">
   <span class="languages__label" [id]="id + '-label'">Languages</span>
   @if (note(); as note) {
-    <!-- Said once, before the rows, in place of their buttons. -->
+    <!--
+      Said once, before the rows, in place of their buttons: those of both lists, which stand under it. It also
+      describes the picture readers' list, so that it is heard there too.
+    -->
     <p class="languages__note" [id]="id + '-locked'">{{ note }}</p>
   }
 </div>
@@ -89,23 +92,22 @@
     <div class="languages">
       <span class="languages__label" [id]="id + '-readers-label'">Text in pictures</span>
       <p class="languages__hint" [id]="id + '-readers-hint'">{{ readersHint }}</p>
-      @if (note(); as note) {
-        <!-- The languages' note: the picture readers are fetched and removed by the same rule. -->
-        <p class="languages__note">{{ note }}</p>
-      }
     </div>
     <ul
       class="list"
       [attr.aria-labelledby]="id + '-readers-label'"
-      [attr.aria-describedby]="id + '-readers-hint'"
+      [attr.aria-describedby]="readersDescribedBy()"
     >
       @for (view of readers(); track view.from) {
         @let prefix = readerPrefixOf(view);
         <li class="language" [attr.data-ori-entry]="view.from">
           <div class="language__text">
-            <!-- Focus waits here while the row has no button. -->
+            <!--
+              Focus waits here while the row has no button. Its name says what the row is, so that it is not
+              taken for the language's row above: "Japanese, picture reader". The eye has the list's name.
+            -->
             <h3 class="language__name" tabindex="-1" data-ori-name [id]="prefix + '-name'">
-              {{ view.name }}
+              {{ view.name }}<span class="visually-hidden">, picture reader</span>
             </h3>
             <dl class="language__facts">
               <div>

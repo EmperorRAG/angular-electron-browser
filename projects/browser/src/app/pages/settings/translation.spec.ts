@@ -176,6 +176,10 @@ const region = (fixture: Section): HTMLElement | null =>
 const sent = (): { channel: InvokeChannel; arg: unknown }[] =>
   mockBridge().calls.filter((call) => call.channel.startsWith('languages:'));
 
+/** What the picture readers' list is for, under its name. */
+const HINT =
+  'Oriel reads text in pictures with models on this computer. It needs the language’s own files as well.';
+
 /** Japanese's picture reader: 160.5 MB. */
 const READER_SIZE = 160_458_632;
 /** 40% of Japanese's picture reader. */
@@ -193,11 +197,11 @@ const readersList = (fixture: Section): HTMLElement | null =>
     (each) => referenced(each, 'aria-labelledby') === 'Text in pictures',
   ) ?? null;
 
-/** The picture reader's row of a language. */
+/** The picture reader's row of a language, by its heading: the language's name, said as a picture reader's. */
 function readerRow(fixture: Section, name: string): HTMLElement {
   const found = [
     ...(readersList(fixture)?.querySelectorAll<HTMLElement>(':scope > li') ?? []),
-  ].find((each) => words(each.querySelector('h3')) === name);
+  ].find((each) => words(each.querySelector('h3')) === `${name}, picture reader`);
   if (!found) {
     throw new Error(`No picture reader for "${name}"`);
   }
@@ -750,9 +754,7 @@ describe('TranslationLanguages', () => {
       const pictures = readersList(fixture);
 
       expect(pictures).not.toBeNull();
-      expect(referenced(pictures as HTMLElement, 'aria-describedby')).toBe(
-        'Oriel reads text in pictures with models on this computer. It needs the language’s own files as well.',
-      );
+      expect(referenced(pictures as HTMLElement, 'aria-describedby')).toBe(HINT);
       expect(
         list(fixture).compareDocumentPosition(pictures as HTMLElement) &
           Node.DOCUMENT_POSITION_FOLLOWING,
@@ -767,6 +769,16 @@ describe('TranslationLanguages', () => {
         'Always translate German',
         'Always translate Japanese',
       ]);
+    });
+
+    it('names each reader’s row as a picture reader, apart from its language’s row', async () => {
+      const fixture = await render(withReader(languages({ kind: 'absent' }), { kind: 'absent' }));
+      const headings = [...host(fixture).querySelectorAll('h3')];
+      const name = readerRow(fixture, 'Japanese').querySelector('h3');
+
+      expect(headings.map(words)).toEqual(['German', 'Japanese', 'Japanese, picture reader']);
+      expect(words(name?.querySelector('.visually-hidden'))).toBe(', picture reader');
+      expect(name?.firstChild?.textContent?.trim()).toBe('Japanese');
     });
 
     it('is not there where no picture reader is offered', async () => {
@@ -838,7 +850,7 @@ describe('TranslationLanguages', () => {
       expect(new Set(ids).size).toBe(ids.length);
     });
 
-    it('says in a private window what the languages say, and offers no button', async () => {
+    it('says once in a private window what the languages say, also of the readers, and offers no button', async () => {
       privateWindow(true);
       const fixture = await render(
         withReader(languages({ kind: 'ready' }, { kind: 'absent' }, { canChange: false }), {
@@ -848,15 +860,15 @@ describe('TranslationLanguages', () => {
 
       expect(
         [...host(fixture).querySelectorAll('.languages__note')].map((each) => words(each)),
-      ).toEqual([
-        'Languages cannot be changed from a private window.',
-        'Languages cannot be changed from a private window.',
-      ]);
+      ).toEqual(['Languages cannot be changed from a private window.']);
+      expect(referenced(readersList(fixture) as HTMLElement, 'aria-describedby')).toBe(
+        `${HINT} Languages cannot be changed from a private window.`,
+      );
       expect(buttons(fixture)).toEqual([]);
       expect(readerState(fixture, 'Japanese')).toBe('On this computer');
     });
 
-    it('says where nothing can be saved what the languages say, and offers no button', async () => {
+    it('says once where nothing can be saved what the languages say, also of the readers, and offers no button', async () => {
       privateWindow(false);
       const fixture = await render(
         withReader(languages({ kind: 'absent' }, { kind: 'absent' }, { canChange: false }), {
@@ -866,10 +878,10 @@ describe('TranslationLanguages', () => {
 
       expect(
         [...host(fixture).querySelectorAll('.languages__note')].map((each) => words(each)),
-      ).toEqual([
-        'Languages cannot be changed now. Oriel cannot save files on this computer.',
-        'Languages cannot be changed now. Oriel cannot save files on this computer.',
-      ]);
+      ).toEqual(['Languages cannot be changed now. Oriel cannot save files on this computer.']);
+      expect(referenced(readersList(fixture) as HTMLElement, 'aria-describedby')).toBe(
+        `${HINT} Languages cannot be changed now. Oriel cannot save files on this computer.`,
+      );
       expect(host(fixture).textContent).not.toContain('private window');
       expect(buttons(fixture)).toEqual([]);
     });

@@ -5,14 +5,24 @@
  * round none; the host's name resolved here, every address it names held to the rules, and the connection made
  * to exactly the first of them, through a lookup of the request's own that answers that one address alone. The
  * name stays the host's for TLS, so its certificate is checked as usual, against Node's own list of authorities
- * and at TLS 1.2 at least.
+ * and at TLS 1.2 at least, whatever the environment says (`rejectUnauthorized` is given, never left to Node).
  *
  * Each hop has an agent of its own (`agent: false`): no connection and no TLS session is shared between hops,
  * pictures or sites. No cookie is sent and none is kept, no user name of the address is sent, and a `Referer`
- * only when one is given. A body is read only for a 200 without any `content-encoding`, cut at the limit
+ * only when one is given. Every hop says what it is, as a browser says it for a picture that a page of another
+ * site embeds (`Sec-Fetch-Site: cross-site`, `Sec-Fetch-Mode: no-cors`, `Sec-Fetch-Dest: image`), and every
+ * answer is taken as a browser would take it for such a page: one whose `Cross-Origin-Resource-Policy` is not
+ * `cross-origin` is refused (`status`), a redirect's too, so a server cannot send main where the page's own
+ * `<img>` would be kept out. A body is read only for a 200 without any `content-encoding`, cut at the limit
  * whatever its `content-length` said, and is a picture only if its first bytes say what kind and how large,
  * within the reader's limits. One deadline lies over every look-up, connection, header and byte of all hops;
  * it and the caller's signal end a request by `destroy()`.
+ *
+ * A look-up cannot be ended: `dns.lookup` holds one of libuv's few pool threads, which main's file work shares,
+ * until the system's resolver gives up, also after the deadline has ended its fetch. So one fetch made here
+ * has one look-up out at a time: a fetch that needs one while another fetch's is out waits for it to settle,
+ * within its own deadline; and while a look-up that outlived its fetch is still out, a fetch that needs one
+ * answers `network` at once and starts none. A host given as an address needs no look-up and waits for none.
  *
  * It writes nothing to disk and logs nothing, and nothing a page or a server says reaches an error: a fetch
  * ends with one of `FetchRefusal`'s words, and never rejects. It imports nothing of Electron's: `direct` asks
@@ -31,6 +41,7 @@ import { GLOBAL_TIMERS, type Timers } from '../../ipc/throttle';
 import {
   addressesAllowed,
   allowedPicture,
+  FETCH_METADATA,
   judgeAnswer,
   PICTURE_FETCH_MS,
   pictureKind,
@@ -59,6 +70,7 @@ type Step =
   | { readonly kind: 'done'; readonly fetched: Fetched };
 
 const done = (fetched: Fetched): Step => ({ kind: 'done', fetched });
+const noop = (): void => undefined;
 const refused = (why: FetchRefusal): Fetched => ({ ok: false, why });
 
 const systemLookup = (host: string): Promise<readonly LookupAddress[]> =>
@@ -136,6 +148,33 @@ export function createPictureFetch(deps: PictureFetchDeps): PictureFetch {
   const lookup = deps.lookup ?? systemLookup;
   const request = deps.request ?? systemRequest;
 
+  /**
+   * The look-up that is out, if one is: `settled` resolves when it has answered or failed, and `orphaned` says
+   * that the fetch that started it has ended before that.
+   */
+  let out: { readonly settled: Promise<void>; orphaned: boolean } | null = null;
+
+  /** Every address `host` names, by one look-up at a time (see the module's comment). */
+  async function addressesOf(host: string, signal: AbortSignal): Promise<readonly string[]> {
+    for (let waiting = out; waiting !== null; waiting = out) {
+      if (waiting.orphaned) throw new Error('A look-up is out.');
+      await raced(waiting.settled, signal);
+    }
+    const work = Promise.resolve().then(() => lookup(host));
+    const mine = { settled: work.then(noop, noop), orphaned: false };
+    out = mine;
+    void mine.settled.then(() => {
+      if (out === mine) out = null;
+    });
+    try {
+      return (await raced(work, signal)).map((found) => found.address);
+    } catch (error) {
+      // Its fetch has ended, and the look-up has not: it is left to itself, and holds the next ones back.
+      if (signal.aborted) mine.orphaned = true;
+      throw error;
+    }
+  }
+
   /** Whether no proxy stands in the way of `url`. A question that fails is a no. */
   const direct = (url: string): Promise<boolean> =>
     Promise.resolve()
@@ -161,6 +200,7 @@ export function createPictureFetch(deps: PictureFetchDeps): PictureFetch {
         'User-Agent': deps.userAgent,
         Accept: 'image/*',
         'Accept-Encoding': 'identity',
+        ...FETCH_METADATA,
       };
       if (referer !== null) headers['Referer'] = referer;
       const outgoing = request({
@@ -172,6 +212,8 @@ export function createPictureFetch(deps: PictureFetchDeps): PictureFetch {
         headers,
         agent: false,
         lookup: pinnedLookup(host, address, isIP(address)),
+        // Said, not left to Node's default, which `NODE_TLS_REJECT_UNAUTHORIZED=0` in the environment turns off.
+        rejectUnauthorized: true,
         minVersion: 'TLSv1.2',
         insecureHTTPParser: false,
       });
@@ -274,9 +316,7 @@ export function createPictureFetch(deps: PictureFetchDeps): PictureFetch {
     if (!(await raced(direct(url), signal))) return done(refused('proxy'));
     const target = new URL(url);
     const host = bare(target.hostname);
-    const addresses = isIP(host)
-      ? [host]
-      : (await raced(lookup(host), signal)).map((found) => found.address);
+    const addresses = isIP(host) ? [host] : await addressesOf(host, signal);
     if (!addressesAllowed(addresses, deps.rule)) return done(refused('private'));
     return exchange(target, host, addresses[0] ?? '', followed, referer, signal);
   }

@@ -7,10 +7,11 @@
  *
  * Pictures (Appendix A2): every count, id, side and length is held to `PICTURE_LIMITS`; a picture's address must
  * parse and be `http:` or `https:`; a `pixels` answer must be a PNG data URL whose bytes begin as a PNG and whose
- * header says the answer's width and height. Its bytes are decoded here, strictly, and handed on as bytes: the
+ * header says the answer's width and height. Its base64 is decoded here, strictly, and handed on as bytes: the
  * picture is never decoded in main.
  *
- * Pure: it imports no Electron and no Node.
+ * Pure: it imports no Electron and no Node module. It uses Node's global `Buffer` for base64, whose decoder is
+ * native (`decodeBase64`).
  */
 import {
   type Applied,
@@ -184,6 +185,13 @@ export function readRestored(value: unknown): boolean | null {
 const isPixels = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1;
 
+/**
+ * The longest side, in its own pixels, of a picture main takes from a list: the script's own bound on a side
+ * (`MAX_SIDE` in `page-script/pictures.ts`, which main may not import). The shapes hold no such bound for the
+ * listing, so the script may list a larger picture (an SVG says any size): it is left out, not the list refused.
+ */
+export const LISTED_SIDE = 65_536;
+
 /** A side of what `pixels` hands over: at least 1, at most `PICTURE_LIMITS.side`. */
 const isSide = (value: unknown): value is number => isPixels(value) && value <= PICTURE_LIMITS.side;
 
@@ -224,7 +232,10 @@ function readPicture(value: unknown): Picture | null {
   return url === null ? null : { id, kind, url, width, height };
 }
 
-/** What `pictures` lists: at most `PICTURE_LIMITS.aCall` pictures, no id twice, and whether there are more. */
+/**
+ * What `pictures` lists: at most `PICTURE_LIMITS.aCall` pictures, no id twice, and whether there are more. A
+ * picture with a side past `LISTED_SIDE` is left out.
+ */
 export function readPictureList(value: unknown): PictureList | null {
   const read = fields(value, ['pictures', 'more']);
   if (!read) {
@@ -243,7 +254,9 @@ export function readPictureList(value: unknown): PictureList | null {
       return null;
     }
     ids.add(picture.id);
-    pictures.push(picture);
+    if (picture.width <= LISTED_SIDE && picture.height <= LISTED_SIDE) {
+      pictures.push(picture);
+    }
   }
   return { pictures, more };
 }
@@ -258,50 +271,32 @@ const PNG_START = [
 /** The signature and the whole `IHDR` chunk: its length, type, thirteen bytes and check. */
 const PNG_HEAD_BYTES = 8 + 4 + 4 + 13 + 4;
 
-const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-/** Each character's six bits, by its code; -1 for a character that is not of the alphabet. */
-const SEXTETS: Int8Array = (() => {
-  const table = new Int8Array(128).fill(-1);
-  for (let index = 0; index < BASE64_ALPHABET.length; index += 1) {
-    table[BASE64_ALPHABET.charCodeAt(index)] = index;
-  }
-  return table;
-})();
-
 /**
  * The bytes of `text` from `start` on, read as base64 strictly: the standard alphabet, no white space, a length
- * that is a multiple of four, and `=` only as the last one or two characters. `null` for anything else.
+ * that is a multiple of four, `=` only as the last one or two characters, and no bits past the last byte. `null`
+ * for anything else.
+ *
+ * Node's decoder does the work at native speed, and it is forgiving: it skips white space and what is not of the
+ * alphabet, reads `-` and `_` as `+` and `/`, stops at a `=`, and reads a character past 255 by its low byte.
+ * So its bytes are written back to base64, also natively, and must give the very text: only strict base64 does.
  */
 export function decodeBase64(text: string, start = 0): Uint8Array | null {
   const length = text.length - start;
+  // Refused at once, before any decoding; the check below would refuse it too.
   if (length < 0 || length % 4 !== 0) {
     return null;
   }
-  let padding = 0;
-  if (length > 0 && text.endsWith('=')) {
-    padding = text.endsWith('==') ? 2 : 1;
+  const decoded = Buffer.from(start === 0 ? text : text.slice(start), 'base64');
+  const written = decoded.toString('base64');
+  if (written.length !== length || !text.startsWith(written, start)) {
+    return null;
   }
-  // Six bits a character, eight a byte: the bits of padding's place are not a byte.
-  const bytes = new Uint8Array((length / 4) * 3 - padding);
-  let bits = 0;
-  let held = 0;
-  let out = 0;
-  for (let at = start; at < text.length - padding; at += 1) {
-    const code = text.charCodeAt(at);
-    const sextet = code < 128 ? (SEXTETS[code] ?? -1) : -1;
-    if (sextet < 0) {
-      return null;
-    }
-    // At most twelve bits are held before these six, so twenty-four are enough.
-    bits = ((bits << 6) | sextet) & 0xffffff;
-    held += 6;
-    if (held >= 8) {
-      held -= 8;
-      bytes[out] = (bits >> held) & 0xff;
-      out += 1;
-    }
-  }
-  return bytes;
+  // A plain array over exactly a buffer of its own, which crosses a port as it is. Node's decoder gives a large
+  // picture a buffer of its own, which is taken without a copy, and a small one a view into its shared pool,
+  // which holds other bytes of main's: that is copied.
+  return decoded.byteOffset === 0 && decoded.byteLength === decoded.buffer.byteLength
+    ? new Uint8Array(decoded.buffer, 0, decoded.byteLength)
+    : new Uint8Array(decoded);
 }
 
 /** A big-endian 32-bit number of `bytes` at `at`. */

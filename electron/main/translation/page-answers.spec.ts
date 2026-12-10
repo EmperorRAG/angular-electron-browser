@@ -4,6 +4,7 @@ import { PAGE_LIMITS } from '../../page-script/page-shapes';
 import { PICTURE_LIMITS } from '../../page-script/picture-shapes';
 import {
   decodeBase64,
+  LISTED_SIDE,
   PNG_DATA_URL,
   readApplied,
   readCleared,
@@ -444,6 +445,15 @@ describe('readPictureList', () => {
     }
   });
 
+  it('leaves out a picture past the longest side the script has, and keeps one at it', () => {
+    const at = { ...img(1), width: LISTED_SIDE, height: LISTED_SIDE };
+    const wide = { ...img(2), width: LISTED_SIDE + 1 };
+    const tall = { ...canvas(3), height: LISTED_SIDE + 1 };
+    expect(readPictureList(list([wide, at, tall], true))).toEqual(list([at], true));
+    // A picture left out still holds its id: an id twice refuses the list.
+    expect(readPictureList(list([wide, { ...img(2), width: 800 }]))).toBeNull();
+  });
+
   it('refuses a picture with a key more or less, or a getter', () => {
     expect(readPictureList(list([{ ...img(1), alt: 'x' }]))).toBeNull();
     const { url: _url, ...noUrl } = img(1);
@@ -509,8 +519,24 @@ describe('decodeBase64', () => {
       'SGVs-G8_',
       'SGVsbG8é',
       'SGVsbG8Ā',
+      // A character past 255 whose low byte is of the alphabet (`Ł` is U+0141, its low byte `A`).
+      'SGVsbG\u0141=',
+      // The same bytes as `SGVsbG8=`, with bits past the last byte.
+      'SGVsbG9=',
+      'SGVsbG8\u0000',
     ]) {
       expect(decodeBase64(text), JSON.stringify(text)).toBeNull();
+    }
+  });
+
+  it('answers a plain array over exactly a buffer of its own, for a small and a large one', () => {
+    for (const length of [5, 100_000]) {
+      const bytes = Uint8Array.from({ length }, (_, index) => (index * 31 + 7) & 0xff);
+      const read = decodeBase64(Buffer.from(bytes).toString('base64'));
+      expect(read, String(length)).toEqual(bytes);
+      expect(Buffer.isBuffer(read), String(length)).toBe(false);
+      expect(read?.byteOffset, String(length)).toBe(0);
+      expect(read?.buffer.byteLength, String(length)).toBe(length);
     }
   });
 });

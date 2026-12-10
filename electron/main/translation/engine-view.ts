@@ -111,6 +111,12 @@ async function openView<M>(kind: ViewKind): Promise<Link<M>> {
     event.preventDefault();
   });
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // The session cancels every request and the policy forbids every connection, but WebRTC passes neither: its
+  // packets go from the network service's own sockets. This policy, set before the page loads, makes the page's
+  // WebRTC gather no candidate over UDP, so a script of the page sends no STUN or TURN packet over UDP. It does
+  // not stop TURN over TCP, and it is one of the renderer's own preferences, so a renderer taken over whole need
+  // not keep to it (`CLAUDE.md`, the hidden views).
+  contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
 
   const close = (): void => {
     if (!contents.isDestroyed()) {
