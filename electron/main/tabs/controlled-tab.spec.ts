@@ -6,6 +6,7 @@ import {
   getsDoor,
   givingBack,
   heldAs,
+  hiddenFind,
   isPagePress,
   leaveWithoutAsking,
   popupFrom,
@@ -147,5 +148,25 @@ describe('doors and dialogs', () => {
   it('turns dialogs off in a seeded run alone (AM-2)', () => {
     expect(dialogPreferences(true)).toEqual({ disableDialogs: true });
     expect(dialogPreferences(false)).toEqual({});
+  });
+});
+
+describe('hiddenFind (final review, F2)', () => {
+  const find = { query: 'plain page', activeMatch: 1, totalMatches: 3, searching: false } as const;
+
+  it('shows no count for a page the controller may not see: neither "1 of 3" nor "No matches"', () => {
+    expect(hiddenFind(find, true)).toEqual({
+      query: 'plain page',
+      activeMatch: 0,
+      totalMatches: 0,
+      searching: 'page',
+    });
+    expect(hiddenFind({ ...find, totalMatches: 0, activeMatch: 0 }, true)).toEqual(
+      hiddenFind(find, true),
+    );
+  });
+
+  it('leaves a page that is not hidden to be searched', () => {
+    expect(hiddenFind(find, false)).toBeNull();
   });
 });

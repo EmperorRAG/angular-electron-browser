@@ -6,7 +6,7 @@
  *
  * Pure: plain values in, plain values out.
  */
-import type { ControlState } from '@oriel/contract';
+import type { ControlState, FindState } from '@oriel/contract';
 
 /** Whose press let a page open a window: the person's, automation's, or nobody's within the grace. */
 export type PopupVerdict = 'person' | 'agent' | 'blocked';
@@ -138,4 +138,13 @@ export function getsDoor(window: {
  */
 export function dialogPreferences(seeded: boolean): { readonly disableDialogs?: true } {
   return seeded ? { disableDialogs: true } : {};
+}
+
+/**
+ * The find bar of a page that the extension controlling its window may not see: no count at all, as for a page
+ * not searched yet (`searching: 'page'`, which shows nothing), so that neither "1 of 3" nor "No matches" tells it
+ * what the page holds. `null`: the page is not hidden, and is searched as ever.
+ */
+export function hiddenFind(find: FindState, hidden: boolean): FindState | null {
+  return hidden ? { query: find.query, activeMatch: 0, totalMatches: 0, searching: 'page' } : null;
 }

@@ -76,6 +76,17 @@ export interface Automation {
    * the tab; `null` otherwise.
    */
   scriptedBy(tabId: string): string | null;
+  /**
+   * Whether a press in the window's own interface may load `url` (the address bar, a bookmark, Home): any address
+   * while no extension controls the window; else one of Oriel's own pages, or a site its controller may use. A
+   * site nothing says of yet is asked about once, in the window, and refused meanwhile.
+   */
+  mayOpen(windowId: string, url: string): boolean;
+  /**
+   * The tab is in a window an extension controls, and shows no page of a site that extension may use: what the
+   * window's interface says of the page (the find bar's count) would let it read what it may not see.
+   */
+  hiddenFromController(tabId: string): boolean;
   takesMenu(tabId: string): boolean;
   offerMenu(tabId: string, menu: OfferedMenu): void;
   call(extensionId: string, op: string, args: unknown, signal: AbortSignal): Promise<Answer>;
@@ -1411,6 +1422,27 @@ export function createAutomation(deps: AutomationDeps): Automation {
       return (tabs.get(tabId)?.inputDepth ?? 0) > 0;
     },
     controlled,
+    mayOpen(windowId, url) {
+      const ext = windows.get(windowId)?.controller ?? null;
+      if (ext === null) {
+        return true;
+      }
+      // Oriel's own pages are drawn by the window UI, which the controller sees whatever the address says.
+      if (URL.canParse(url) && new URL(url).protocol === 'oriel:') {
+        return true;
+      }
+      const origin = siteOf(url);
+      return origin !== null && site(ext, origin, windowId) === 'allow';
+    },
+    hiddenFromController(tabId) {
+      const tab = tabs.get(tabId);
+      const win = tab && windows.get(tab.door.windowId);
+      if (!tab || !win || win.controller === null) {
+        return false;
+      }
+      const origin = shownSite(tab.door.shows(), tab.door.url());
+      return origin === null || siteState(win.controller, origin) !== 'allow';
+    },
     scriptedBy(tabId) {
       const tab = tabs.get(tabId);
       const ext = tab ? scriptedBy(tab) : null;

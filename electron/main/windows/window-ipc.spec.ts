@@ -39,6 +39,7 @@ function setUp({
   seeded = false,
   answer = { yes: true, checked: false } as Answer,
   automationHeld = true,
+  mayOpen = (_url: string): boolean => true,
 } = {}) {
   const translation = {
     languages: { get: () => [{ from: 'ja', to: 'en', files: { kind: pair } }] },
@@ -74,9 +75,12 @@ function setUp({
     tabs: {
       has: (tabId: string) => tabId === OWN_TAB,
       state: () => ({ tabs: [{ id: OWN_TAB, title: 'Tides\u202e of\nthe week' }] }),
+      navigate: vi.fn(),
+      open: vi.fn(),
     },
     profile: { private: isPrivate },
     gate,
+    mayOpen: vi.fn(mayOpen),
   };
   const extensions = {
     enable: vi.fn(() => Promise.resolve('done')),
@@ -117,7 +121,7 @@ function setUp({
     onOverlay: vi.fn(),
     onUiReady: vi.fn(),
   });
-  return { handlers, translation, pictures, extensions, ask, asked, automation, gate };
+  return { handlers, translation, pictures, extensions, ask, asked, automation, gate, window };
 }
 
 type Listener = (event: { readonly senderFrame: { url: string } | null }, arg: unknown) => unknown;
@@ -452,5 +456,34 @@ describe('the requests about extensions’ control', () => {
     for (const each of Object.values(automation)) {
       expect(each).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('an address the window loads at a press in its interface (final review, F2)', () => {
+  const REFUSED = 'http://127.0.0.1:47311/hello';
+  const mayOpen = (url: string): boolean => url !== REFUSED;
+
+  it('nav:go to a site the controller may not use is refused, and nothing loads', () => {
+    const { handlers, window } = setUp({ holder: CLAUDE, mayOpen });
+    expect(() => handlers['nav:go']({ id: OWN_TAB, url: REFUSED, typed: true })).toThrow(
+      /nav:go: refused/,
+    );
+    expect(window.mayOpen).toHaveBeenCalledWith(REFUSED);
+    expect(window.tabs.navigate).not.toHaveBeenCalled();
+    handlers['nav:go']({ id: OWN_TAB, url: 'https://allowed.test/', typed: true });
+    expect(window.tabs.navigate).toHaveBeenCalledWith(OWN_TAB, 'https://allowed.test/', {
+      typed: true,
+    });
+  });
+
+  it('tab:new with such an address is refused; without one it opens the new tab page', () => {
+    const { handlers, window } = setUp({ holder: CLAUDE, mayOpen });
+    expect(() => handlers['tab:new']({ url: REFUSED })).toThrow(/tab:new: refused/);
+    expect(window.tabs.open).not.toHaveBeenCalled();
+    handlers['tab:new'](undefined);
+    expect(window.tabs.open).toHaveBeenCalledWith(undefined, {
+      background: undefined,
+      afterId: undefined,
+    });
   });
 });

@@ -56,6 +56,7 @@ import {
   getsDoor,
   givingBack,
   heldAs,
+  hiddenFind,
   leaveWithoutAsking,
   popupFrom,
   popupPlacement,
@@ -147,7 +148,7 @@ export interface TabControllerDeps {
    */
   readonly automation?: Pick<
     Automation,
-    'tabOpened' | 'tabGone' | 'pageFullscreen' | 'controlled' | 'control'
+    'tabOpened' | 'tabGone' | 'pageFullscreen' | 'controlled' | 'control' | 'hiddenFromController'
   >;
   /**
    * A seeded run (unpackaged only): its pages are made with their dialogs turned off, and are left without
@@ -649,6 +650,15 @@ export function createTabController(deps: TabControllerDeps): TabController {
 
   function runFind(tab: Tab, forward: boolean, isNew: boolean): void {
     if (!tab.find?.query || tab.content.kind !== 'web') {
+      return;
+    }
+    // In a window an extension controls, a page it may not see is not searched: the find bar's count, which the
+    // window's picture and outline show, would spell out the page's text one query at a time.
+    const hidden = hiddenFind(tab.find, deps.automation?.hiddenFromController(tab.id) ?? false);
+    if (hidden !== null) {
+      tab.find = hidden;
+      tab.findRequest = 0;
+      changed();
       return;
     }
     tab.findRequest = tab.view.webContents.findInPage(tab.find.query, {

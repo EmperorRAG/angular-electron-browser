@@ -157,7 +157,13 @@ function createCarryOut(deps: CommandRunnerDeps): CommandRunner {
         onActive((tabId) => tabs.stop(tabId));
         break;
       case 'nav.home':
-        onActive((tabId) => tabs.navigate(tabId, services.settings.get().homepage || NEW_TAB_URL));
+        onActive((tabId) => {
+          // A window an extension controls goes to no home page the extension may not use.
+          const home = services.settings.get().homepage || NEW_TAB_URL;
+          if (window.mayOpen(home)) {
+            tabs.navigate(tabId, home);
+          }
+        });
         break;
       case 'zoom.in':
         onActive((tabId) => tabs.zoom(tabId, 'in'));

@@ -17,6 +17,7 @@ import {
   type Rig,
   settleMicrotasks,
 } from '../../testing/automation-fakes';
+import { siteQuestion } from '../extensions/questions';
 import { type Automation, type AutomationDeps, createAutomation } from './automation';
 import {
   answerOf,
@@ -535,6 +536,54 @@ describe('a document a caller’s script ran in (final review, F1)', () => {
     await rig.clock.advance(0);
     expect(rig.automation.controlled('t1')).toBe(false);
     expect(rig.automation.scriptedBy('t1')).toBeNull();
+  });
+});
+
+describe('a window an extension controls, and the pages it may not see (final review, F2)', () => {
+  async function controlling(rig: Rig): Promise<void> {
+    rig.window.ui.protocol.answers.set('Accessibility.getFullAXTree', TREE);
+    value(await rig.call('tree', { target: WINDOW, filter: 'all', depth: 5, maxChars: 1_000 }));
+    expect(rig.automation.control('w1').window).not.toBeNull();
+  }
+
+  it('loads, at a press in its interface, only Oriel’s pages and the sites the controller may use', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    rig.extensions.sites.set('claude https://blocked.test', 'block');
+    // Nobody controls the window yet: the person goes where they like.
+    expect(rig.automation.mayOpen('w1', 'https://blocked.test/')).toBe(true);
+    await controlling(rig);
+    expect(rig.automation.mayOpen('w1', `${SITE}/page`)).toBe(true);
+    expect(rig.automation.mayOpen('w1', 'oriel://settings/')).toBe(true);
+    expect(rig.automation.mayOpen('w1', 'https://blocked.test/')).toBe(false);
+    expect(rig.automation.mayOpen('w1', 'file:///etc/hosts')).toBe(false);
+    expect(rig.automation.mayOpen('w1', 'about:blank')).toBe(false);
+    // A site nothing says of yet is refused, and asked about once in the window.
+    expect(rig.window.asks).toHaveLength(0);
+    expect(rig.automation.mayOpen('w1', 'https://unasked.test/')).toBe(false);
+    expect(rig.automation.mayOpen('w1', 'https://unasked.test/again')).toBe(false);
+    expect(rig.window.asks).toHaveLength(1);
+    expect(rig.window.asks[0]?.question).toEqual(
+      siteQuestion('Name of claude', 'https://unasked.test'),
+    );
+  });
+
+  it('a tab of the window that shows a page the controller may not use is hidden from it', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    const allowed = rig.addTab('a', { url: `${SITE}/` });
+    const refused = rig.addTab('r', { url: 'http://127.0.0.1:47311/hello' });
+    const file = rig.addTab('f', { url: 'file:///etc/hosts' });
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    for (const door of [allowed, refused, file]) {
+      door.state.shows = 'web';
+    }
+    // While nobody controls the window, nothing is hidden: the person's find bar counts as ever.
+    expect(rig.automation.hiddenFromController('r')).toBe(false);
+    await controlling(rig);
+    expect(rig.automation.hiddenFromController('a')).toBe(false);
+    expect(rig.automation.hiddenFromController('r')).toBe(true);
+    expect(rig.automation.hiddenFromController('f')).toBe(true);
+    expect(rig.automation.hiddenFromController('nothing')).toBe(false);
   });
 });
 

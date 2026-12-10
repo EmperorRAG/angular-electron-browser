@@ -26,13 +26,16 @@ function setUp(
     seeded?: boolean;
     answer?: Answer;
     asking?: boolean;
+    homepage?: string;
+    mayOpen?: (url: string) => boolean;
   } = {},
 ) {
   const translation = { showOriginal: vi.fn() };
   const pictures = { showOriginal: vi.fn() };
+  const settings = { get: () => ({ homepage: control.homepage ?? '' }) };
   const quit = vi.fn();
   const run = createCommandRunner({
-    services: { translation, pictures } as unknown as Services,
+    services: { translation, pictures, settings } as unknown as Services,
     windows: {} as WindowManager,
     quit,
   });
@@ -59,10 +62,12 @@ function setUp(
     activeId: () => active,
     print: vi.fn(),
     open: vi.fn(),
+    navigate: vi.fn(),
   };
   const window = {
     tabs,
     gate,
+    mayOpen: vi.fn(control.mayOpen ?? (() => true)),
     base: { close: vi.fn() },
     sendCommand: vi.fn(),
     stopControl: vi.fn(),
@@ -233,5 +238,24 @@ describe('Stop and the Extensions page', () => {
     const { run, window, fake } = setUp('tab-1');
     run('open.extensions', window, 'ui');
     expect(fake.openInternal).toHaveBeenCalledExactlyOnceWith('extensions');
+  });
+});
+
+describe('Home in a window an extension controls (final review, F2)', () => {
+  it('goes to no home page the controller may not use', () => {
+    const { run, window, fake } = setUp('tab-1', {
+      holder: CLAUDE,
+      homepage: 'https://bank.test/',
+      mayOpen: (url) => url !== 'https://bank.test/',
+    });
+    run('nav.home', window, 'ui');
+    expect(fake.mayOpen).toHaveBeenCalledWith('https://bank.test/');
+    expect(fake.tabs.navigate).not.toHaveBeenCalled();
+  });
+
+  it('goes home where the window may load it', () => {
+    const { run, window, fake } = setUp('tab-1', { homepage: 'https://home.test/' });
+    run('nav.home', window, 'ui');
+    expect(fake.tabs.navigate).toHaveBeenCalledWith('tab-1', 'https://home.test/');
   });
 });
