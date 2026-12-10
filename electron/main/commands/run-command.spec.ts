@@ -1,24 +1,88 @@
+import type { ControlHolder } from '@oriel/contract';
 import { describe, expect, it, vi } from 'vitest';
+import { vouchedQuestion } from '../extensions/questions';
+import type { Ask, Question } from '../extensions/types';
+import type { InvokeGate } from '../ipc/register';
+import { commandWords } from '../ipc/vouch-words';
 import type { Services } from '../services';
 import type { OrielWindow } from '../windows/window';
 import type { WindowManager } from '../windows/window-manager';
 import { createCommandRunner } from './run-command';
 
+vi.mock('../extensions/questions', async (original) => {
+  const real = await original<typeof import('../extensions/questions')>();
+  return { ...real, vouchedQuestion: vi.fn(real.vouchedQuestion) };
+});
+
+const CLAUDE: ControlHolder = { extensionId: 'claude', name: 'Claude' };
+
+type Answer = Awaited<ReturnType<Ask>> | Error;
+
 /** A window whose tab on show is `active`, over services that record what they are asked. */
-function setUp(active: string | null) {
+function setUp(
+  active: string | null,
+  control: {
+    holder?: ControlHolder | null;
+    seeded?: boolean;
+    answer?: Answer;
+    asking?: boolean;
+  } = {},
+) {
   const translation = { showOriginal: vi.fn() };
   const pictures = { showOriginal: vi.fn() };
+  const quit = vi.fn();
   const run = createCommandRunner({
     services: { translation, pictures } as unknown as Services,
     windows: {} as WindowManager,
-    quit: vi.fn(),
+    quit,
   });
+  const questions: Question[] = [];
+  const answer: Answer =
+    control.answer === undefined ? { yes: true, checked: false } : control.answer;
+  // As the window's: a question counts as open from the moment it is asked until it is answered.
+  let open = 0;
+  const gate: InvokeGate = {
+    controlled: () => control.holder ?? null,
+    seeded: control.seeded ?? false,
+    asking: () => open > 0 || control.asking === true,
+    ask: (question) => {
+      questions.push(question);
+      open += 1;
+      const given = answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer);
+      return given.finally(() => {
+        open -= 1;
+      });
+    },
+  };
+  const tabs = {
+    leaveFullscreen: vi.fn(() => false),
+    activeId: () => active,
+    print: vi.fn(),
+    open: vi.fn(),
+  };
   const window = {
-    tabs: { leaveFullscreen: () => false, activeId: () => active },
+    tabs,
+    gate,
+    base: { close: vi.fn() },
     sendCommand: vi.fn(),
-  } as unknown as OrielWindow;
-  return { run, window, translation, pictures };
+    stopControl: vi.fn(),
+    openInternal: vi.fn(),
+    toggleFullscreen: vi.fn(),
+    isModal: () => true,
+  };
+  return {
+    run,
+    window: window as unknown as OrielWindow,
+    fake: window,
+    translation,
+    pictures,
+    quit,
+    questions,
+  };
 }
+
+/** Lets the question's promise and what follows it settle. */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 describe('"Show original"', () => {
   it('puts back both the text and the pictures of the tab on show', () => {
@@ -33,5 +97,141 @@ describe('"Show original"', () => {
     run('page.showOriginal', window, 'ui');
     expect(translation.showOriginal).not.toHaveBeenCalled();
     expect(pictures.showOriginal).not.toHaveBeenCalled();
+  });
+});
+
+describe('the classes of commands while an extension controls the window', () => {
+  it('quits at once while nothing controls the window', () => {
+    const { run, window, quit, questions } = setUp('tab-1');
+    run('app.quit', window, 'ui');
+    expect(quit).toHaveBeenCalledOnce();
+    expect(questions).toEqual([]);
+  });
+
+  it('asks before quitting, in the window’s box with the command’s words, and quits on a yes', async () => {
+    const { run, window, quit, questions } = setUp('tab-1', { holder: CLAUDE });
+    vi.mocked(vouchedQuestion).mockClear();
+    run('app.quit', window, 'ui');
+    expect(quit).not.toHaveBeenCalled();
+    await settle();
+    const { what, action } = commandWords('app.quit');
+    expect(vouchedQuestion).toHaveBeenCalledExactlyOnceWith('Claude', what, action);
+    expect(questions).toEqual([vouchedQuestion('Claude', what, action)]);
+    expect(quit).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, Answer]>([
+    ['a no', { yes: false, checked: false }],
+    ['a box taken away', null],
+    ['a failure', new Error('the box could not open')],
+  ])('does not quit on %s', async (_name, answer) => {
+    const { run, window, quit, questions } = setUp('tab-1', { holder: CLAUDE, answer });
+    run('app.quit', window, 'page');
+    await settle();
+    expect(questions).toHaveLength(1);
+    expect(quit).not.toHaveBeenCalled();
+  });
+
+  it('quits without a question in a seeded run', () => {
+    const { run, window, quit, questions } = setUp('tab-1', { holder: CLAUDE, seeded: true });
+    run('app.quit', window, 'ui');
+    expect(quit).toHaveBeenCalledOnce();
+    expect(questions).toEqual([]);
+  });
+
+  it('closes the window, after the question, only on a yes', async () => {
+    const yes = setUp('tab-1', { holder: CLAUDE });
+    yes.run('window.close', yes.window, 'ui');
+    await settle();
+    expect(yes.fake.base.close).toHaveBeenCalledOnce();
+    const no = setUp('tab-1', { holder: CLAUDE, answer: { yes: false, checked: false } });
+    no.run('window.close', no.window, 'ui');
+    await settle();
+    expect(no.fake.base.close).not.toHaveBeenCalled();
+  });
+
+  it('refuses to print in a seeded run, without a question, and leaves the page’s whole screen alone', async () => {
+    const { run, window, fake, questions } = setUp('tab-1', { holder: CLAUDE, seeded: true });
+    run('page.print', window, 'ui');
+    run('view.fullscreen', window, 'ui');
+    await settle();
+    expect(fake.tabs.print).not.toHaveBeenCalled();
+    expect(fake.toggleFullscreen).not.toHaveBeenCalled();
+    expect(fake.tabs.leaveFullscreen).not.toHaveBeenCalled();
+    expect(questions).toEqual([]);
+  });
+
+  it('asks before printing when the run is not seeded, and prints on a yes', async () => {
+    const { run, window, fake, questions } = setUp('tab-1', { holder: CLAUDE });
+    run('page.print', window, 'ui');
+    expect(fake.tabs.leaveFullscreen).not.toHaveBeenCalled();
+    await settle();
+    expect(questions).toHaveLength(1);
+    expect(fake.tabs.leaveFullscreen).toHaveBeenCalledOnce();
+    expect(fake.tabs.print).toHaveBeenCalledExactlyOnceWith('tab-1');
+  });
+
+  it('prints at once while nothing controls the window', () => {
+    const { run, window, fake } = setUp('tab-1', { seeded: true });
+    run('page.print', window, 'ui');
+    expect(fake.tabs.print).toHaveBeenCalledExactlyOnceWith('tab-1');
+  });
+
+  it('never asks about a free command', () => {
+    const { run, window, fake, questions } = setUp('tab-1', { holder: CLAUDE, answer: null });
+    run('tab.new', window, 'ui');
+    run('open.settings', window, 'ui');
+    expect(fake.tabs.open).toHaveBeenCalledOnce();
+    expect(fake.openInternal).toHaveBeenCalledExactlyOnceWith('settings');
+    expect(questions).toEqual([]);
+  });
+
+  it('asks nothing, and does nothing, while a box is open on the window', async () => {
+    const { run, window, quit, fake, questions } = setUp('tab-1', { holder: CLAUDE, asking: true });
+    run('app.quit', window, 'ui');
+    run('page.print', window, 'ui');
+    await settle();
+    expect(questions).toEqual([]);
+    expect(quit).not.toHaveBeenCalled();
+    expect(fake.tabs.print).not.toHaveBeenCalled();
+  });
+
+  it('asks once for a flood of commands, and runs only the one asked about', async () => {
+    const { run, window, quit, questions } = setUp('tab-1', { holder: CLAUDE });
+    run('app.quit', window, 'ui');
+    run('app.quit', window, 'ui');
+    run('app.quit', window, 'ui');
+    await settle();
+    expect(questions).toHaveLength(1);
+    expect(quit).toHaveBeenCalledOnce();
+  });
+
+  it('runs Stop while a box is open on the window', () => {
+    const { run, window, fake, questions } = setUp('tab-1', { holder: CLAUDE, asking: true });
+    run('control.stop', window, 'ui');
+    expect(fake.stopControl).toHaveBeenCalledOnce();
+    expect(questions).toEqual([]);
+  });
+});
+
+describe('Stop and the Extensions page', () => {
+  it.each([
+    [null, false],
+    [CLAUDE, false],
+    [CLAUDE, true],
+  ] as const)(
+    'stops every extension’s control at once, while modal, held by %j, seeded %s',
+    (holder, seeded) => {
+      const { run, window, fake, questions } = setUp('tab-1', { holder, seeded, answer: null });
+      run('control.stop', window, 'page');
+      expect(fake.stopControl).toHaveBeenCalledOnce();
+      expect(questions).toEqual([]);
+    },
+  );
+
+  it('opens the Extensions page', () => {
+    const { run, window, fake } = setUp('tab-1');
+    run('open.extensions', window, 'ui');
+    expect(fake.openInternal).toHaveBeenCalledExactlyOnceWith('extensions');
   });
 });

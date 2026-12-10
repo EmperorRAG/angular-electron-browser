@@ -19,6 +19,7 @@ import { PageLanding } from './focus/page-landing';
 import { OmniboxRaise } from './overlay/omnibox-raise';
 import { PageHost } from './pages/page-host/page-host';
 import { BookmarksBand } from './shell/bookmarks-band/bookmarks-band';
+import { ControlBand } from './shell/control-band/control-band';
 import { Dialogs } from './shell/dialogs/dialogs';
 import { FindBand } from './shell/find-band/find-band';
 import { FullscreenNotice } from './shell/fullscreen-notice/fullscreen-notice';
@@ -48,6 +49,7 @@ import { BrowserState } from './state/browser-state';
     ToolbarActions,
     BookmarksBand,
     FindBand,
+    ControlBand,
     PromptLayer,
     Notices,
     SiteInfo,

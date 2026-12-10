@@ -9,6 +9,7 @@ import {
   primaryCommandKeys,
   TAB_SELECT_COMMANDS,
 } from './commands';
+import { createReservedMatcher } from '../electron/main/commands/shortcuts';
 import type { OrielPlatform } from './state';
 
 const PLATFORMS: readonly OrielPlatform[] = ['mac', 'windows', 'linux'];
@@ -114,6 +115,48 @@ describe('the command table', () => {
       'Mod+7',
       'Mod+8',
     ]);
+  });
+});
+
+describe('the commands of extensions', () => {
+  it('opens the Extensions page from main, without a shortcut', () => {
+    const spec: CommandSpec = commandSpec('open.extensions');
+    expect(spec).toEqual({ label: 'Extensions', handler: 'main' });
+  });
+
+  it('stops extensions’ control from main by Shift+Escape, reserved before any page or the UI', () => {
+    const spec: CommandSpec = commandSpec('control.stop');
+    expect(spec).toEqual({
+      label: 'Stop extensions’ control',
+      keys: 'Shift+Escape',
+      reserved: true,
+      handler: 'main',
+    });
+  });
+
+  it.each(PLATFORMS)('gives Shift+Escape to Stop alone on %s', (platform) => {
+    const holders = COMMAND_IDS.filter((id) =>
+      commandKeys(id, platform)
+        .split(' ')
+        .some((keys) => keys === 'Shift+Escape'),
+    );
+    expect(holders).toEqual(['control.stop']);
+  });
+
+  it.each(PLATFORMS)('has main take Shift+Escape for Stop on %s', (platform) => {
+    const match = createReservedMatcher(platform);
+    const key = (shift: boolean) => ({
+      type: 'keyDown' as const,
+      key: 'Escape',
+      code: 'Escape',
+      shift,
+      control: false,
+      alt: false,
+      meta: false,
+    });
+    expect(match(key(true))).toBe('control.stop');
+    // Escape alone is the page's and the UI's.
+    expect(match(key(false))).toBeUndefined();
   });
 });
 

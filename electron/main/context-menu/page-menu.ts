@@ -2,6 +2,9 @@
  * The menu for a right-click (or the menu key, or a long press) in a web page: a native menu, built from what was
  * clicked. What it offers is decided in `page-menu-items.ts`; this module hands that to Electron and carries out
  * what the person chooses.
+ *
+ * An agent's right-click gets no native menu: it is offered the same items as data (`PageMenu.offered`), without
+ * the clipboard's, "Add to dictionary", "Inspect", the private window and printing, and chooses one by its index.
  */
 import {
   type BaseWindow,
@@ -12,6 +15,7 @@ import {
   type WebContents,
 } from 'electron';
 import type { Settings, TabPictures, TranslationPhase } from '@oriel/contract';
+import type { OfferedMenu } from '../automation/doors';
 import type { Store } from '../store';
 import { type PageMenuAction, pageMenuItems } from './page-menu-items';
 
@@ -69,13 +73,57 @@ const isRoleAction = (id: PageMenuAction): id is RoleAction => Object.hasOwn(ROL
  */
 const menuLabel = (label: string): string => label.replaceAll('&', '&&');
 
-export function showPageMenu(
+export interface PageMenu {
+  /** What an agent is offered instead of the native menu (`OfferedMenu` of `doors.ts`). */
+  readonly offered: OfferedMenu;
+  /** Pops the native menu up, as `showPageMenu` always did. */
+  popup(): void;
+}
+
+/**
+ * What an agent is never offered: every item that copies, cuts or pastes (an agent never touches the clipboard),
+ * "Add to dictionary" (it writes to the profile's own dictionary, which outlasts the run: a lasting change to the
+ * person's profile is the person's), "Inspect", a private window, and printing, which leaves the browser.
+ */
+const NOT_OFFERED: ReadonlySet<PageMenuAction> = new Set<PageMenuAction>([
+  'selection.copy',
+  'edit.cut',
+  'edit.copy',
+  'edit.paste',
+  'edit.pasteAsText',
+  'link.copyAddress',
+  'image.copy',
+  'image.copyAddress',
+  'spelling.add',
+  'inspect',
+  'link.openPrivateWindow',
+  'page.print',
+]);
+
+/**
+ * The three role items an offer keeps, carried out by the page's own methods: a page behind another has no native
+ * focus for a role to act on.
+ */
+const PAGE_EDITS = {
+  'edit.undo': (contents: WebContents) => contents.undo(),
+  'edit.redo': (contents: WebContents) => contents.redo(),
+  'edit.selectAll': (contents: WebContents) => contents.selectAll(),
+} as const satisfies Partial<Record<RoleAction, (contents: WebContents) => void>>;
+
+const isPageEdit = (id: PageMenuAction): id is keyof typeof PAGE_EDITS =>
+  Object.hasOwn(PAGE_EDITS, id);
+
+/**
+ * The menu for one click in a page, built once: the native menu a person's click pops up, and the offer an agent's
+ * click is given instead. `null` when the page or its window has gone.
+ */
+export function buildPageMenu(
   contents: WebContents,
   params: ContextMenuParams,
   deps: PageMenuDeps,
-): void {
+): PageMenu | null {
   if (contents.isDestroyed() || deps.base.isDestroyed()) {
-    return;
+    return null;
   }
   const history = contents.navigationHistory;
   const items = pageMenuItems({
@@ -129,39 +177,90 @@ export function showPageMenu(
     inspect: onPage(() => contents.inspectElement(params.x, params.y)),
   };
 
-  // No icons and no accelerators: the application menu shows the shortcuts. A role brings its own shortcut
-  // (`Command+C` next to "Copy"), and an empty one is how Electron is told to show none.
-  const template = items.map((entry): MenuItemConstructorOptions => {
-    if (entry.kind === 'separator') {
-      return { type: 'separator' };
-    }
-    const { id, label, enabled, value = '' } = entry;
-    if (isRoleAction(id)) {
-      return { label: menuLabel(label), enabled, role: ROLES[id], accelerator: '' };
-    }
-    return {
-      label: menuLabel(label),
-      enabled,
-      // The window may have closed while the menu was open.
-      click: () => {
-        if (!deps.base.isDestroyed()) {
-          actions[id](value);
-        }
-      },
-    };
-  });
+  const offeredItems = items
+    .flatMap((entry) => (entry.kind === 'item' && !NOT_OFFERED.has(entry.id) ? [entry] : []))
+    .map((entry, index) => ({ index, entry }));
+  let chosen = false;
+  const offered: OfferedMenu = {
+    items: offeredItems.map(({ index, entry }) => ({
+      index,
+      id: entry.id,
+      label: entry.label,
+      enabled: entry.enabled,
+    })),
+    // Chosen from once. Choosing focuses nothing: the page's methods and the actions need no focus.
+    choose(index) {
+      const offer = Number.isInteger(index) ? offeredItems[index] : undefined;
+      if (
+        chosen ||
+        offer === undefined ||
+        !offer.entry.enabled ||
+        contents.isDestroyed() ||
+        deps.base.isDestroyed()
+      ) {
+        return false;
+      }
+      chosen = true;
+      const { id, value = '' } = offer.entry;
+      if (isPageEdit(id)) {
+        PAGE_EDITS[id](contents);
+      } else if (!isRoleAction(id)) {
+        actions[id](value);
+      }
+      return true;
+    },
+  };
 
-  // The roles act on whatever has focus. A right-click gives the page focus as a left-click does; this holds
-  // when the click came while the window's own controls had it.
-  if (!contents.isFocused()) {
-    contents.focus();
-  }
-  // Chromium gives the place of the element for a menu opened from the keyboard, and of the pointer otherwise.
-  Menu.buildFromTemplate(template).popup({
-    window: deps.base,
-    x: Math.round(deps.origin.x + params.x),
-    y: Math.round(deps.origin.y + params.y),
-    sourceType: params.menuSourceType,
-    ...(params.frame ? { frame: params.frame } : {}),
-  });
+  const popup = (): void => {
+    if (contents.isDestroyed() || deps.base.isDestroyed()) {
+      return;
+    }
+    // No icons and no accelerators: the application menu shows the shortcuts. A role brings its own shortcut
+    // (`Command+C` next to "Copy"), and an empty one is how Electron is told to show none.
+    const template = items.map((entry): MenuItemConstructorOptions => {
+      if (entry.kind === 'separator') {
+        return { type: 'separator' };
+      }
+      const { id, label, enabled, value = '' } = entry;
+      if (isRoleAction(id)) {
+        return { label: menuLabel(label), enabled, role: ROLES[id], accelerator: '' };
+      }
+      return {
+        label: menuLabel(label),
+        enabled,
+        // The window may have closed while the menu was open.
+        click: () => {
+          if (!deps.base.isDestroyed()) {
+            actions[id](value);
+          }
+        },
+      };
+    });
+
+    // The roles act on whatever has focus. A right-click gives the page focus as a left-click does; this holds
+    // when the click came while the window's own controls had it. Never while the window is not focused: on
+    // macOS that would bring the window, and Oriel, to the front.
+    if (!contents.isFocused() && deps.base.isFocused()) {
+      contents.focus();
+    }
+    // Chromium gives the place of the element for a menu opened from the keyboard, and of the pointer otherwise.
+    Menu.buildFromTemplate(template).popup({
+      window: deps.base,
+      x: Math.round(deps.origin.x + params.x),
+      y: Math.round(deps.origin.y + params.y),
+      sourceType: params.menuSourceType,
+      ...(params.frame ? { frame: params.frame } : {}),
+    });
+  };
+
+  return { offered, popup };
+}
+
+/** Pops the native menu up for a person's click. */
+export function showPageMenu(
+  contents: WebContents,
+  params: ContextMenuParams,
+  deps: PageMenuDeps,
+): void {
+  buildPageMenu(contents, params, deps)?.popup();
 }

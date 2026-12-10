@@ -17,6 +17,8 @@ import {
   CLEAR_DATA_RANGE_MS,
   type CommandId,
   COMMANDS,
+  type ControlHolder,
+  type ControlState,
   DEFAULT_SETTINGS,
   type DownloadState,
   type EventChannel,
@@ -48,6 +50,7 @@ import {
   type OriBookmark,
   parseInternalUrl,
   type PictureReader,
+  reachOf,
   removeBookmark,
   type RemovedBookmark,
   restoreBookmark,
@@ -860,9 +863,82 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
           handlers['translation:show-original']({ id: activeId });
         }
         break;
+      case 'control.stop':
+        // As `control:stop` without an id: every extension's control of this window ends.
+        stopControl(undefined);
+        break;
       default:
         break;
     }
+  }
+
+  // Extensions' control of this window, as main's automation service keeps it (`WindowState.control`), for the
+  // band and the toolbar's popup. Each change publishes the window slice anew.
+
+  function setControl(control: ControlState): void {
+    set('window', { ...slices.window, control });
+  }
+
+  /** An extension's name as the extensions slice lists it, else its id. */
+  function extensionName(extensionId: string): string {
+    return slices.extensions.items.find((item) => item.id === extensionId)?.name ?? extensionId;
+  }
+
+  /**
+   * Stops one extension's control, or every extension's: it joins the stopped list, leaves the window, and its
+   * tabs are its no more (a tab it opened is an ordinary tab, a handed tab goes back).
+   */
+  function stopControl(extensionId: string | undefined): void {
+    const control = slices.window.control;
+    const holders = new Map<string, ControlHolder>();
+    if (control.window) {
+      holders.set(control.window.extensionId, control.window);
+    }
+    for (const { holder } of Object.values(control.tabs)) {
+      holders.set(holder.extensionId, holder);
+    }
+    const stopping =
+      extensionId === undefined
+        ? [...holders.values()]
+        : [holders.get(extensionId) ?? { extensionId, name: extensionName(extensionId) }];
+    const ids = new Set(stopping.map((holder) => holder.extensionId));
+    setControl({
+      tabs: Object.fromEntries(
+        Object.entries(control.tabs).filter(([, held]) => !ids.has(held.holder.extensionId)),
+      ),
+      window: control.window && ids.has(control.window.extensionId) ? null : control.window,
+      stopped: [...control.stopped.filter((holder) => !ids.has(holder.extensionId)), ...stopping],
+    });
+  }
+
+  function takeBack(tabId: string): void {
+    const control = slices.window.control;
+    if (Object.hasOwn(control.tabs, tabId)) {
+      setControl({
+        ...control,
+        tabs: Object.fromEntries(Object.entries(control.tabs).filter(([id]) => id !== tabId)),
+      });
+    }
+  }
+
+  function handOver(tabId: string, extensionId: string): void {
+    if (!slices.tabs.tabs.some((tab) => tab.id === tabId)) {
+      return;
+    }
+    const control = slices.window.control;
+    const holder: ControlHolder = { extensionId, name: extensionName(extensionId) };
+    setControl({
+      ...control,
+      tabs: { ...control.tabs, [tabId]: { holder, how: 'handed', acting: false } },
+    });
+  }
+
+  function allowAgain(extensionId: string): void {
+    const control = slices.window.control;
+    setControl({
+      ...control,
+      stopped: control.stopped.filter((holder) => holder.extensionId !== extensionId),
+    });
   }
 
   const handlers: Handlers = {
@@ -1402,10 +1478,10 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
         patchExtension(id, { status: { kind: 'running' } });
       }
     },
-    'control:stop': () => undefined,
-    'control:take-back': () => undefined,
-    'control:hand-over': () => undefined,
-    'control:allow-again': () => undefined,
+    'control:stop': (arg) => stopControl(arg?.extensionId),
+    'control:take-back': ({ tabId }) => takeBack(tabId),
+    'control:hand-over': ({ tabId, extensionId }) => handOver(tabId, extensionId),
+    'control:allow-again': ({ extensionId }) => allowAgain(extensionId),
   };
 
   return {
@@ -1429,6 +1505,15 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
       return Promise.resolve().then(() => {
         if (!guard(args[0])) {
           throw new Error(`${channel}: refused, the argument is not valid`);
+        }
+        // As main's gate (register.ts): while an extension controls this window, a request only the person may
+        // make is refused. The mock has no box of the system's to ask in, so vouched and leaving requests go
+        // through, as if the person had said yes.
+        if (
+          slices.window.control.window !== null &&
+          reachOf(channel, args[0] as InvokeArg<typeof channel>) === 'person-only'
+        ) {
+          throw new Error(`${channel}: refused, an extension controls this window`);
         }
         return handler(args[0]);
       });
