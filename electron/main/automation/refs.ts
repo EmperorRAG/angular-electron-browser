@@ -349,7 +349,14 @@ const localNameOf = (value: unknown): string =>
  * coordinates and held to the node by the page's own containment; when none is the node's, recentre once and
  * search again; only then `covered`, named by `nameOf` from the tree already read, or by its local name.
  * Rejects with a `TimeoutError` when `ms` runs out, and with the protocol's error when it is neither of a node
- * that is gone nor of one without a box.
+ * that is gone nor of one without a box. A hit in another frame than the node's is not the node's, and the
+ * search goes on past it.
+ *
+ * `'gone'` comes only from the protocol's own words: `pointOf` is given no `document()`, so it cannot see a
+ * document change between its steps by itself. After a navigation into a new renderer, backend node ids start
+ * again, and an old `backendNodeId` may name a node of the new document. The caller must hold the entry to its
+ * document around the press: compare `entry.document` with the target's document (`TabDoor.document()`, or the
+ * UI's counter) before `pointOf` and again after it, before pressing, and answer `stale-ref` when it moved.
  */
 export async function pointOf(
   protocol: ProtocolDoor<UiMethod>,
@@ -456,14 +463,25 @@ async function inside(steps: TimedSender, node: string, hit: number): Promise<bo
     if (object === null) {
       return false;
     }
-    // A rejection here is of the node's own object (its document gone) or of the time: `pointOf` reads it.
-    const answer = await steps.send('Runtime.callFunctionOn', {
-      objectId: node,
-      functionDeclaration: INSIDE_FUNCTION,
-      arguments: [{ objectId: object }],
-      returnByValue: true,
-      silent: true,
-    });
+    let answer: unknown;
+    try {
+      answer = await steps.send('Runtime.callFunctionOn', {
+        objectId: node,
+        functionDeclaration: INSIDE_FUNCTION,
+        arguments: [{ objectId: object }],
+        returnByValue: true,
+        silent: true,
+      });
+    } catch (error) {
+      // The time running out, or the node's own document gone, ends the search: `pointOf` reads it. Any other
+      // refusal is of this hit: one in another frame than the node's lives in another JavaScript world, and
+      // the protocol refuses an argument of another world ("Argument should belong to the same JavaScript
+      // world as target object"). Such a hit is not the node's, and the search goes on.
+      if (isTimeout(error) || isGoneError(error)) {
+        throw error;
+      }
+      return false;
+    }
     return returnedValue(answer) === true;
   } finally {
     if (object !== null) {

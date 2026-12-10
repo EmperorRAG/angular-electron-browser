@@ -606,9 +606,13 @@ export function buildOutline(
   }
 
   const items = itemsOf(sources, from);
-  // Which items print, and which only as context: children always come after their parents.
+  // Which items print, and which only as context: children always come after their parents. A frame out of
+  // reach stays in an `interactive` outline (it never has a reference): the agent must be told it is there.
   const kept = items.map((item) =>
-    !interactive ? true : item.node !== null && item.special === null && isInteractive(item.node),
+    !interactive
+      ? true
+      : item.special === 'frame' ||
+        (item.node !== null && item.special === null && isInteractive(item.node)),
   );
   const below = items.map(() => false);
   for (let i = items.length - 1; i >= 0; i -= 1) {

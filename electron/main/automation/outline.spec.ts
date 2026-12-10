@@ -596,6 +596,34 @@ describe('the outline', () => {
       ]);
       expect(refs.get('ref_2')).toMatchObject({ frameId: 'F1', view: 'page' });
     });
+
+    it('keeps a frame out of reach in an interactive outline, with its landmark, and no reference', () => {
+      const refs = table();
+      const source = pageSource(
+        root(
+          { role: 'paragraph', name: 'Total' },
+          {
+            role: 'form',
+            name: 'Pay',
+            kids: [
+              {
+                role: 'Iframe',
+                name: 'Card',
+                backend: 501,
+                props: { url: 'https://pay.example/card' },
+              },
+            ],
+          },
+        ),
+      );
+      const result = buildOutline({ page: source }, refs, { ...ALL, filter: 'interactive' });
+      expect(result.outline.split('\n').slice(1)).toEqual([
+        '- form "Pay"',
+        '  - frame "https://pay.example/card" (out of reach)',
+      ]);
+      expect(result.refs).toBe(0);
+      expect(refs.size).toBe(0);
+    });
   });
 });
 

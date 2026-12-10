@@ -303,6 +303,49 @@ describe('pointOf', () => {
     expectAllReleased(door);
   });
 
+  it('goes past a hit in another frame, whose containment the protocol refuses', async () => {
+    // A same-site iframe (its node 77) covers the centre; the protocol refuses its object as an argument of
+    // the node's world. The right part of the button is free.
+    const handlers = page({ hit: (x) => (x >= 180 ? 11 : 77), inside: [11] });
+    const contains = handlers['Runtime.callFunctionOn'] as Handler;
+    handlers['Runtime.callFunctionOn'] = (p) => {
+      const args = p['arguments'] as { objectId: string }[] | undefined;
+      if (p['functionDeclaration'] === INSIDE_FUNCTION && args?.[0]?.objectId === 'obj-77') {
+        throw new Error('Argument should belong to the same JavaScript world as target object');
+      }
+      return contains(p);
+    };
+    const door = fakeDoor(handlers);
+    await expect(pointOf(door.protocol, entry(), 1, 5_000)).resolves.toEqual({ x: 185, y: 125 });
+    expect(door.of('DOM.getNodeForLocation').map((s) => s.params['x'])).toEqual([150, 115, 185]);
+    expectAllReleased(door);
+
+    // Covered by the frame everywhere: recentred once, then named as a cover, never a rejection.
+    const all = page({ hit: () => 77 });
+    const allContains = all['Runtime.callFunctionOn'] as Handler;
+    all['Runtime.callFunctionOn'] = (p) => {
+      if (p['functionDeclaration'] === INSIDE_FUNCTION) {
+        throw new Error('Argument should belong to the same JavaScript world as target object');
+      }
+      return allContains(p);
+    };
+    const covered = fakeDoor(all);
+    await expect(
+      pointOf(covered.protocol, entry(), 1, 5_000, (id) => (id === 77 ? 'Iframe "Chat"' : null)),
+    ).resolves.toEqual({ covered: 'Iframe "Chat"' });
+    expectAllReleased(covered);
+  });
+
+  it('answers gone when the containment says the node itself is gone', async () => {
+    const handlers = page({ hit: () => 99 });
+    handlers['Runtime.callFunctionOn'] = () => {
+      throw new Error('Could not find object with given id');
+    };
+    const door = fakeDoor(handlers);
+    await expect(pointOf(door.protocol, entry(), 1, 5_000)).resolves.toBe('gone');
+    expectAllReleased(door);
+  });
+
   it('recentres once when covered everywhere, then names the cover from the tree', async () => {
     const door = fakeDoor(page({ hit: () => 99 }));
     const names = (id: number): string | null => (id === 99 ? 'banner "Top"' : null);

@@ -120,7 +120,9 @@ export function readFormAnswer(value: unknown): FormValueAnswer | null {
 /**
  * Sets a field's value through `FORM_VALUE_FUNCTION`: `DOM.resolveNode`, then `Runtime.callFunctionOn` with
  * those parameters and nothing else, the object released in a `finally`. `gone`: the node or its document is
- * gone. Rejects with a `TimeoutError` when `ms` runs out, and when the answer is not the function's.
+ * gone. Rejects with a `TimeoutError` when `ms` runs out, and when the answer is not the function's. Throws a
+ * `RangeError`, before anything is sent, for a value that is no string, finite number or boolean, or a string
+ * longer than `AUTOMATION_LIMITS.text` (`NaN` would travel as JSON `null` and be written as `"null"`).
  */
 export async function setFormValue(
   protocol: ProtocolDoor<UiMethod>,
@@ -128,6 +130,9 @@ export async function setFormValue(
   value: string | number | boolean,
   ms: number,
 ): Promise<FormValueAnswer | 'gone'> {
+  if (!isFieldValue(value)) {
+    throw new RangeError('value');
+  }
   if (!Number.isSafeInteger(entry.backendNodeId) || entry.backendNodeId <= 0) {
     return 'gone';
   }
@@ -163,6 +168,15 @@ export async function setFormValue(
       steps.release(objectId);
     }
   }
+}
+
+/** A value the function may be given: a string of at most `AUTOMATION_LIMITS.text`, a finite number, a boolean. */
+function isFieldValue(value: unknown): value is string | number | boolean {
+  return (
+    (typeof value === 'string' && value.length <= AUTOMATION_LIMITS.text) ||
+    (typeof value === 'number' && Number.isFinite(value)) ||
+    typeof value === 'boolean'
+  );
 }
 
 /** The value of a `Runtime.callFunctionOn` answer, or undefined when the function threw. */

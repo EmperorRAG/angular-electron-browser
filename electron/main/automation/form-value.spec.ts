@@ -283,6 +283,24 @@ describe('setFormValue', () => {
     ]);
   });
 
+  it('refuses a value past its bounds before anything is sent', async () => {
+    const fake = door(answers({ result: { type: 'object', value: { ok: true, value: 'x' } } }));
+    for (const value of [
+      'x'.repeat(AUTOMATION_LIMITS.text + 1),
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      null as unknown as string,
+      { toString: () => 'x' } as unknown as string,
+    ]) {
+      await expect(setFormValue(fake.protocol, entry, value, 5_000)).rejects.toThrow(RangeError);
+    }
+    expect(fake.sent).toEqual([]);
+    await expect(
+      setFormValue(fake.protocol, entry, 'x'.repeat(AUTOMATION_LIMITS.text), 5_000),
+    ).resolves.toEqual({ ok: true, value: 'x' });
+  });
+
   it('answers a refusal of the function', async () => {
     const fake = door(answers({ result: { type: 'object', value: { ok: false, why: 'file' } } }));
     await expect(setFormValue(fake.protocol, entry, 'x', 5_000)).resolves.toEqual({
