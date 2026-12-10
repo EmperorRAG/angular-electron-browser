@@ -164,6 +164,7 @@ const MAIN_TAKES: Readonly<Record<string, readonly string[]>> = {
     'api-core',
     'api-endpoint',
     'api-automation',
+    'api-storage',
     'api-table',
   ],
 };
