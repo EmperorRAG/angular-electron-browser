@@ -1801,7 +1801,7 @@ describe('a download from a page under an extension’s control', () => {
     expect(refusedIn).toHaveBeenLastCalledWith(HELD_WINDOW);
   });
 
-  it('tells the list nothing in a seeded run, for a page nobody controls, or for the person’s retry', () => {
+  it('tells the list nothing in a seeded run, nor for a page nobody controls', () => {
     const seededRefusedIn = vi.fn();
     const seeded = setup({ controlledBy: holder(), seeded: true, refusedIn: seededRefusedIn });
     expect(seeded.session.start(fakeItem(), HELD_TAB)).toBe(false);
@@ -1812,15 +1812,33 @@ describe('a download from a page under an extension’s control', () => {
     const first = fakeItem({ name: 'free.pdf', url: 'https://files.example/free.pdf' });
     expect(session.start(first, FREE)).toBe(false);
     expect(refusedIn).not.toHaveBeenCalled();
+  });
 
-    // The person starts the failed download again from the list; Electron names no page.
+  it('tells the list nothing for the person’s retry, though every page is held meanwhile', () => {
+    // Free at first; then every download is under control, a page named or none (a held tab that closed at
+    // once), so that only the retry's own exemption keeps the list untold.
+    let held = false;
+    const controlledBy = vi.fn(() => (held ? { name: 'Claude', what: 'tab' as const } : null));
+    const refusedIn = vi.fn();
+    const { session, downloads, only } = setup({ controlledBy, refusedIn });
+    const first = fakeItem({ name: 'free.pdf', url: 'https://files.example/free.pdf' });
+    expect(session.start(first, FREE)).toBe(false);
     first.emit('done', 'interrupted');
     expect(only().state).toBe('failed');
+
+    held = true;
+    // The person starts the failed download again from the list; Electron names no page.
     downloads.retry(only().id);
     const again = fakeItem({ name: 'free.pdf', url: 'https://files.example/free.pdf' });
     expect(session.start(again)).toBe(false);
     expect(only().state).toBe('in-progress');
     expect(refusedIn).not.toHaveBeenCalled();
+
+    // The control: a download from no page that is no retry is refused, and the list is told.
+    const other = fakeItem({ name: 'other.pdf', url: 'https://files.example/other.pdf' });
+    expect(session.start(other)).toBe(true);
+    expect(refusedIn).toHaveBeenCalledOnce();
+    expect(refusedIn).toHaveBeenCalledWith(undefined);
   });
 
   it('keeps a download refused when telling the list throws', () => {

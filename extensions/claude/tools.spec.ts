@@ -293,6 +293,18 @@ describe('tabs_create_mcp and tabs_close_mcp', () => {
     expect(world.sessions.howOf(world.session, 'new1')).toBe('opened');
   });
 
+  it('never calls a new tab empty when main answers the page the person took it to', async () => {
+    const world = setUp();
+    world.fake.answer('open', () => ({
+      tab: 'new1',
+      url: 'https://example.com/',
+      title: 'Example',
+      settled: true,
+    }));
+    expect(said(await world.run('tabs_create_mcp', {}))).toBe('Opened tab 1.');
+    expect(world.fake.of('open')).toEqual([{}]);
+  });
+
   it('answers main’s refusal of an empty tab as a failure, never as opened', async () => {
     const world = setUp();
     // Main answers `not-allowed` when it can open no empty tab (no `openEmpty`).

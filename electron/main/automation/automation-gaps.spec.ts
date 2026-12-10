@@ -8,6 +8,30 @@ import { automationRig, EPOCH, type Rig } from '../../testing/automation-fakes';
 import { createAutomation } from './automation';
 
 const SITE = 'https://example.com';
+/** A site the tests allow for the extension once the empty tab is to go there. */
+const ALLOWED = 'https://allowed.test';
+/** `Accessibility.getFullAXTree` as Chromium answers it, for the real outline: a page with one button. */
+const AX_TREE = {
+  nodes: [
+    {
+      nodeId: '1',
+      ignored: false,
+      role: { type: 'role', value: 'RootWebArea' },
+      name: { type: 'computedString', value: 'Allowed' },
+      childIds: ['2'],
+      backendDOMNodeId: 101,
+    },
+    {
+      nodeId: '2',
+      parentId: '1',
+      ignored: false,
+      role: { type: 'role', value: 'button' },
+      name: { type: 'computedString', value: 'Go' },
+      childIds: [],
+      backendDOMNodeId: 102,
+    },
+  ],
+};
 /** The quiet of a tab's document that settles it. */
 const QUIET = 600;
 
@@ -162,6 +186,102 @@ describe('open without an address', () => {
     });
     expect(rig.window.asks).toHaveLength(1);
     expect(rig.tabs.get('new1')?.state.url).toBe('oriel://newtab/');
+  });
+
+  it('becomes usable once navigate takes it to an allowed site: attached then, and read', async () => {
+    const rig = automationRig(createAutomation, { openEmpty: true });
+    const opening = rig.call('open', {});
+    await rig.clock.advance(QUIET);
+    await opening;
+    const door = rig.tabs.get('new1');
+    if (!door) {
+      throw new Error('no tab');
+    }
+    rig.extensions.sites.set(`claude ${ALLOWED}`, 'allow');
+    door.protocol.answers.set('Page.getFrameTree', { frameTree: { frame: { id: 'main' } } });
+    door.protocol.answers.set('Accessibility.getFullAXTree', AX_TREE);
+    const going = rig.call('navigate', { tab: 'new1', url: `${ALLOWED}/` });
+    await rig.clock.advance(100);
+    expect(door.calls).toContain(`navigate ${ALLOWED}/`);
+    // The page arrives: the tab shows the allowed site from now on.
+    door.state.shows = 'web';
+    door.state.title = 'Allowed';
+    door.moveDocument(`${ALLOWED}/`);
+    await rig.clock.advance(QUIET * 2);
+    expect(value(await going)).toEqual({ url: `${ALLOWED}/`, title: 'Allowed', settled: true });
+    expect(door.protocol.attached).toBe(true);
+    expect(
+      await rig.call('tree', { target: { tab: 'new1' }, filter: 'all', depth: 5, maxChars: 1_000 }),
+    ).toMatchObject({ ok: true });
+  });
+
+  it('answers no title of a site the person took the new tab to while the call waited', async () => {
+    const rig = automationRig(createAutomation, { openEmpty: true });
+    const opening = rig.call('open', {});
+    await rig.clock.advance(100);
+    const door = rig.tabs.get('new1');
+    if (!door) {
+      throw new Error('no tab');
+    }
+    // The person types an address of a site nothing allows for the extension into the new tab.
+    door.state.shows = 'web';
+    door.state.title = 'Private matters';
+    door.moveDocument('https://unasked.test/');
+    await rig.clock.advance(QUIET * 2);
+    const answer = await opening;
+    expect(answer).toMatchObject({ ok: false });
+    expect(JSON.stringify(answer)).not.toContain('Private matters');
+    expect(JSON.stringify(answer)).not.toContain('unasked.test');
+    expect(door.protocol.attached).toBe(false);
+  });
+
+  it('answers the page a person took the new tab to only when its site is allowed', async () => {
+    const rig = automationRig(createAutomation, { openEmpty: true });
+    rig.extensions.sites.set(`claude ${ALLOWED}`, 'allow');
+    const opening = rig.call('open', {});
+    await rig.clock.advance(100);
+    const door = rig.tabs.get('new1');
+    if (!door) {
+      throw new Error('no tab');
+    }
+    door.state.shows = 'web';
+    door.state.title = 'Allowed';
+    door.moveDocument(`${ALLOWED}/`);
+    await rig.clock.advance(QUIET * 2);
+    expect(value(await opening)).toEqual({
+      tab: 'new1',
+      url: `${ALLOWED}/`,
+      title: 'Allowed',
+      settled: true,
+    });
+  });
+
+  it('answers not-allowed, with no title, when the new tab came to an error page meanwhile', async () => {
+    const rig = automationRig(createAutomation, { openEmpty: true });
+    rig.extensions.sites.set(`claude ${ALLOWED}`, 'allow');
+    const opening = rig.call('open', {});
+    await rig.clock.advance(100);
+    const door = rig.tabs.get('new1');
+    if (!door) {
+      throw new Error('no tab');
+    }
+    // An error page's title is the address that failed, which may be of any site.
+    door.state.shows = 'error';
+    door.state.title = 'https://elsewhere.test/secret';
+    door.moveDocument('https://elsewhere.test/secret');
+    await rig.clock.advance(QUIET * 2);
+    const answer = await opening;
+    expect(answer).toMatchObject({ ok: false, detail: 'not-allowed' });
+    expect(JSON.stringify(answer)).not.toContain('elsewhere');
+  });
+
+  it('answers gone, claiming and opening nothing, when openEmpty opens no tab', async () => {
+    const rig = automationRig(createAutomation, { openEmpty: 'none' });
+    expect(await rig.call('open', {})).toMatchObject({ ok: false, detail: 'gone' });
+    expect(rig.openedEmpty).toEqual([{ windowId: null, background: false }]);
+    expect(rig.tabs.size).toBe(0);
+    expect(rig.automation.control('w1').tabs).toEqual({});
+    expect(value(await rig.call('targets', {}))).toMatchObject({ tabs: [] });
   });
 
   it('answers not-allowed when the service was given no openEmpty', async () => {

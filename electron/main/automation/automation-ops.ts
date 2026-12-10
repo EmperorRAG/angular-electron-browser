@@ -975,7 +975,9 @@ async function claimArrived(
 /**
  * `open` without an address: the person's own new tab, which shows no web page. There is no destination, so no
  * site check before; the tab is claimed and settled as any opened tab, but never attached, and every read of it
- * answers `not-allowed` until the extension takes it to a web page, which the site check governs as always.
+ * answers `not-allowed` until the extension takes it to a web page, which the site check governs as always. Its
+ * own title is answered only while it still shows the new-tab page: one the person took elsewhere meanwhile is
+ * checked as any opened tab is after its settle.
  */
 async function openEmpty(w: World, ctx: CallContext, args: OpenArgs): Promise<OpResult> {
   if (!w.openEmpty) {
@@ -996,7 +998,22 @@ async function openEmpty(w: World, ctx: CallContext, args: OpenArgs): Promise<Op
   if (w.tab(tabId) !== tab) {
     return failure('gone');
   }
-  return done({ tab: tabId, url: '', title: cap(tab.door.title(), TITLE_MAX), settled });
+  const shows = tab.door.shows();
+  if (shows === 'internal') {
+    return done({ tab: tabId, url: '', title: cap(tab.door.title(), TITLE_MAX), settled });
+  }
+  // The person may have taken the tab elsewhere while the call waited: the site check after, as for any open.
+  // An error or a certificate page names the address that failed, so its title is not the extension's either.
+  const after = shows === 'web' || shows === 'crashed' ? siteAfter(w, ctx, tab) : 'not-allowed';
+  if (after !== null) {
+    return failure(after);
+  }
+  return done({
+    tab: tabId,
+    url: cap(tab.door.url(), AUTOMATION_LIMITS.url),
+    title: cap(tab.door.title(), TITLE_MAX),
+    settled,
+  });
 }
 
 const close: Operation<TabArgs> = async (w, ctx, args) => {

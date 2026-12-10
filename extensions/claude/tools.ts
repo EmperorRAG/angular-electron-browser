@@ -902,7 +902,8 @@ export function createTools(deps: ToolsDeps): Tools {
     call: CallHandle,
   ): Promise<readonly Part[]> {
     const { answer, n } = await openTab(session, url, call);
-    if (url === null) {
+    // Main answers an address only when the person took the new tab to an allowed site while the call waited.
+    if (url === null && own(answer, 'url') === '') {
       return [text(`Opened tab ${n}. It is empty: navigate it to an address.`)];
     }
     const lines = [`Opened tab ${n}.`];
