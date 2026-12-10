@@ -59,6 +59,15 @@
       "path": "./electron/tsconfig.engines.json"
     },
     {
+      "path": "./electron/tsconfig.extension-host.json"
+    },
+    {
+      "path": "./electron/tsconfig.extension-runtime.json"
+    },
+    {
+      "path": "./bridge/tsconfig.json"
+    },
+    {
       "path": "./tsconfig.node.json"
     }
   ]

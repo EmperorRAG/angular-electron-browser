@@ -300,7 +300,8 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     sitePermissions: { sites: [] },
     ai: mockAi({ kind: 'absent' }),
     languages: MOCK_LANGUAGES,
-    extensions: NO_EXTENSIONS,
+    // As main publishes it: a private window may change no extension.
+    extensions: { ...NO_EXTENSIONS, locked: options.slices?.window?.private ? 'private' : null },
     ...options.slices,
     tabs: { tabs: first, activeId: first[0]?.id ?? null, canReopenClosed: false },
   };

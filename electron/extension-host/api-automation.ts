@@ -186,7 +186,8 @@ export const AUTOMATION = {
   dialog: { permission: 'automation', args: isDialogArgs, ms: 5_000 },
   menu: { permission: 'automation', args: isMenuArgs, ms: 5_000 },
   command: { permission: 'interface', args: isCommandArgs, ms: 5_000 },
-  resize: { permission: 'interface', args: isResizeArgs, ms: 5_000 },
+  // `automation` for a window that shows a tab of the extension's; the service asks `interface` of any other.
+  resize: { permission: 'automation', args: isResizeArgs, ms: 5_000 },
 } as const satisfies Readonly<Record<string, Operation<unknown>>>;
 
 export const AUTOMATION_EVENTS = {

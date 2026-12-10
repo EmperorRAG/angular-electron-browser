@@ -3,14 +3,11 @@
  * Every message is read through `isFromHost` and measured; a host that breaks the protocol is ended and marked
  * broken for the run.
  *
- * Lead commit: the signature, and a client that sends nothing. P3 writes it.
+ * Lead commit: the signature, and a client that opens nothing and sends nothing. P3 writes it.
  */
-import type { HostClient, HostLink } from './types';
+import type { HostClient, HostClientDeps } from './types';
 
-/** What a client is made from. P3 gives it the rest (the start, the handlers, the clock). */
-export interface HostClientDeps {
-  readonly link: HostLink;
-}
+export type { HostClientDeps };
 
 export function createHostClient(deps: HostClientDeps): HostClient {
   void deps;

@@ -192,13 +192,28 @@ describe('module boundaries', () => {
       'electron/main/translation/unpack.ts',
       // The extensions run's lead commit: its pure modules, and the stand-ins its builders replace.
       'electron/main/automation/automation.ts',
+      'electron/main/automation/capture.ts',
+      'electron/main/automation/chords.ts',
       'electron/main/automation/doors.ts',
+      'electron/main/automation/form-value.ts',
       'electron/main/automation/hit.ts',
+      'electron/main/automation/input.ts',
+      'electron/main/automation/outline.ts',
+      'electron/main/automation/page-text.ts',
+      'electron/main/automation/picture.ts',
+      'electron/main/automation/refs.ts',
       'electron/main/endpoint/endpoint-protocol.ts',
+      'electron/main/extensions/api-action.ts',
+      'electron/main/extensions/api-calls.ts',
+      'electron/main/extensions/built-ins.ts',
+      'electron/main/extensions/extensions-document.ts',
       'electron/main/extensions/extensions.ts',
       'electron/main/extensions/host-client.ts',
+      'electron/main/extensions/host-watch.ts',
       'electron/main/extensions/manifest.ts',
+      'electron/main/extensions/questions.ts',
       'electron/main/extensions/types.ts',
+      'electron/main/sessions/extension-files.ts',
       'electron/main/windows/extensions-slice.ts',
     ];
     for (const file of pure) {
@@ -216,9 +231,10 @@ describe('module boundaries', () => {
     }
   });
 
-  // The engine's page runs in the engine view and the page script in a web page's own document. Neither
-  // place has Electron or Node, and neither may pull in a module of the main process: each is built to one
-  // script out of its own folder. Main takes two files of theirs, the engine's protocol and the page's shapes.
+  // The engine's page runs in the engine view, the page script in a web page's own document, and an
+  // extension's host in its page and its worker. None of them has Electron or Node, and none may pull in a
+  // module of the main process: each is built to scripts out of its own folder. Main takes files of theirs:
+  // the engine's and the reader's protocols, the page's shapes, and the host's protocol and API table.
   // The pattern also takes a property named `from` for an import. What it finds after one begins like no
   // module's name, and is left out here.
   // One allowance: the reader's page imports ONNX Runtime's own file, copied beside it and never bundled, as
@@ -244,7 +260,7 @@ describe('module boundaries', () => {
     for (const name of ['./engine-protocol', './text', ', ', '] === ']) {
       expect(outside(name), name).toBe(false);
     }
-    for (const folder of ['engines', 'page-script']) {
+    for (const folder of ['engines', 'page-script', 'extension-host']) {
       const files = sources(path.join(ROOT, 'electron', folder));
       expect(files.length, folder).toBeGreaterThan(0);
       for (const file of files) {

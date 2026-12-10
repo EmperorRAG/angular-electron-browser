@@ -332,15 +332,15 @@ export function createOrielWindow(deps: WindowDeps, options: WindowOptions = {})
     );
   };
   /**
+   * A question about extensions, in a box of the system's on this window. Lead commit: a stand-in that nobody
+   * answers; U2 writes the system's box here.
+   */
+  const ask: Ask = () => Promise.resolve(null);
+  /**
    * The two questions about a model file of the person's own, in dialogs of the system's own on this window:
    * which file, and whether the one Oriel has looked into is to be added. The file's path goes to the main
    * process's own code and nowhere else: the window UI never sees it. Cancel is what Enter and Escape choose.
    */
-  /**
-   * A question about extensions, in a box of the system's on this window. Lead commit: a stand-in that nobody
-   * answers; P5 puts the questions.
-   */
-  const ask: Ask = () => Promise.resolve(null);
   const addAsk: AddAsk = {
     pick: () =>
       asked(null, () =>
