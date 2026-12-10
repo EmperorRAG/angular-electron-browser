@@ -128,6 +128,8 @@ export const SAY = {
   garbled:
     'Oriel sent a line the bridge does not read, so the bridge closed the connection. Run npm run build again, then call again.',
   argumentsTooLarge: "That call's arguments are too large for Oriel. Send less, then call again.",
+  helloTooLarge:
+    "The bridge's greeting was too large for Oriel's endpoint. Run npm run build again, then call again.",
   timedOut: (seconds: number) =>
     `Oriel did not answer within ${seconds} seconds. Call oriel_status to see whether Oriel is there, then call again.`,
   unreadAnswer:
@@ -142,16 +144,30 @@ export const SAY = {
     `An Oriel launched by the bridge is running (pid ${pid}); call oriel_quit first.`,
   didNotStart: (profile: string, tail: string) =>
     `Oriel did not start; the last lines of ${profile}/oriel.log say why:\n${tail}\nMend what they say, then call oriel_launch again.`,
-  startTimedOut: (profile: string, tail: string) =>
-    `Oriel did not start within 60 seconds, so the bridge ended it; the last lines of ${profile}/oriel.log say why:\n${tail}\nMend what they say, then call oriel_launch again.`,
+  startTimedOut: (profile: string, tail: string, seconds = 60) =>
+    `Oriel did not start within ${seconds} seconds, so the bridge ended it; the last lines of ${profile}/oriel.log say why:\n${tail}\nMend what they say, then call oriel_launch again.`,
   noFixtures: (profile: string, tail: string) =>
     `The fixture site did not start, so Oriel was not started; the last lines of ${profile}/fixture.log say why:\n${tail}\nMend what they say, then call oriel_launch again.`,
   badFixtures:
     'The fixture site answered with files the bridge does not read, so Oriel was not started. Run npm run build again, then call oriel_launch again.',
   cannotLaunch: (why: string) =>
     `The bridge could not start Oriel (${why}). Run npm run build again, then call oriel_launch again.`,
+  launchCancelled:
+    'The launch was cancelled, so the bridge ended what it had started. Call oriel_launch again when you want an Oriel.',
+  launchedThenCancelled:
+    'The call was cancelled after Oriel started, so the bridge opened no address and sized no window; Oriel stays running. Call oriel_quit to end it.',
+  launchOutOfTime:
+    "Oriel started, but oriel_launch's 90 seconds ran out before the bridge had opened the address and sized the window. Call tabs_create_mcp and resize_window yourself.",
+  noWindowToSize:
+    'The bridge found no window to size; call oriel_windows, then resize_window with its windowId.',
+  notTied: (pid: number, userData: string, current: string) =>
+    `The bridge cannot tell that pid ${pid} is still the Oriel it launched: its endpoint.json in ${userData} is gone or names another process (Claude may be off in it), so the bridge ended nothing. Quit that Oriel in its window, or turn Claude on in its Extensions page and call oriel_quit again; if pid ${pid} is no longer Oriel, remove ${current}, then call oriel_launch.`,
   gone: 'The Oriel the bridge launched is no longer running.',
   nothingToQuit: 'No Oriel was launched by the bridge, so there is nothing to quit.',
+
+  // agent.ts: the command line.
+  shotsFolder: (folder: string) =>
+    `The bridge's folder for pictures ${folder} is not a private folder of yours, so no picture was written. Remove it, or give --out, then call again.`,
 
   // The bridge itself.
   unexpected:

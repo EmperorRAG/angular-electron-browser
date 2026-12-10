@@ -18,7 +18,13 @@ import {
   type ToClaude,
 } from '../extensions/claude/claude-protocol';
 import { SAY } from './answers';
-import { answerId, proofText, readAnswer, readFromOriel } from './protocol-read';
+import {
+  answerId,
+  isOtherVersionWelcome,
+  proofText,
+  readAnswer,
+  readFromOriel,
+} from './protocol-read';
 import type { EndpointRead } from './rendezvous';
 
 /** A call's own time limit, unless its tool says otherwise. */
@@ -91,8 +97,6 @@ interface Pending {
   readonly signal: AbortSignal;
   readonly answer: (answer: LinkAnswer) => void;
   timer: NodeJS.Timeout | null;
-  /** An answer for this call came that the bridge does not read. */
-  unread: boolean;
   dropAbort: () => void;
 }
 
@@ -203,7 +207,9 @@ export function createLink(deps: LinkDeps): Link {
         c.open.delete(pending.id);
         const cancel: ToClaude = { op: 'cancel', id: pending.id };
         send(c, { t: 'msg', data: cancel });
-        const unread = pending.unread || c.unreadAnswers > unreadBefore;
+        // An answer the bridge could not read and could not tie to a call came while this one was open: it may
+        // have been this call's.
+        const unread = c.unreadAnswers > unreadBefore;
         settle(
           pending,
           failed(unread ? SAY.unreadAnswer : SAY.timedOut(Math.round(pending.ms / 1000)), 'call'),
@@ -216,6 +222,11 @@ export function createLink(deps: LinkDeps): Link {
 
   const onLine = (c: Connection, text: string): void => {
     const line = readFromOriel(text);
+    if (line === null && c.state === 'welcome' && isOtherVersionWelcome(text)) {
+      // Oriel greets in another version of the protocol: a mismatch of builds, not an impostor.
+      finish(c, failed(SAY.refused.version, 'connect'));
+      return;
+    }
     if (line === null) {
       finish(
         c,
@@ -274,7 +285,7 @@ export function createLink(deps: LinkDeps): Link {
         };
         const helloLine = `${JSON.stringify(hello)}\n`;
         if (Buffer.byteLength(helloLine, 'utf8') > ENDPOINT_LIMITS.helloLine) {
-          finish(c, failed(SAY.argumentsTooLarge, 'connect'));
+          finish(c, failed(SAY.helloTooLarge, 'connect'));
           return;
         }
         c.state = 'hello';
@@ -437,7 +448,9 @@ export function createLink(deps: LinkDeps): Link {
           deps.timers.clearTimeout(timer);
         }
         signal.removeEventListener('abort', aborted);
+        // After `refused token` the waiter may have moved to the connection that replaced `c`.
         c.waiters.delete(waiter);
+        connection?.waiters.delete(waiter);
         resolve(result);
       };
       const waiter: Waiter = done;
@@ -486,7 +499,6 @@ export function createLink(deps: LinkDeps): Link {
         signal,
         answer: resolve,
         timer: null,
-        unread: false,
         dropAbort: () => signal.removeEventListener('abort', aborted),
       };
       current.nextId += 1;

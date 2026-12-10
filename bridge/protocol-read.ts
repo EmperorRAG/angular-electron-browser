@@ -129,6 +129,26 @@ export function readFromOriel(line: string): FromOriel | null {
   }
 }
 
+/**
+ * Whether a line Oriel sent is a `welcome` of another version than 1 (`v` a safe integer), so that the bridge can
+ * say the two builds differ rather than that something else answered. Only `t` and `v` are looked at.
+ */
+export function isOtherVersionWelcome(line: string): boolean {
+  const parsed = parse(line);
+  if (parsed === null || !isRecord(parsed.value)) {
+    return false;
+  }
+  const value = parsed.value;
+  return (
+    Object.hasOwn(value, 't') &&
+    value['t'] === 'welcome' &&
+    Object.hasOwn(value, 'v') &&
+    typeof value['v'] === 'number' &&
+    Number.isSafeInteger(value['v']) &&
+    value['v'] !== 1
+  );
+}
+
 /** `endpoint.json`, as it was parsed: exactly its seven keys, each within its limit, or `null`. */
 export function readRendezvous(value: unknown): Rendezvous | null {
   if (

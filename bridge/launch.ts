@@ -17,14 +17,20 @@ import { SAY, TAIL_LINES, done, failure, type Outcome } from './answers';
 import type { LaunchArgs } from './tools';
 import type { EndpointRead, FixtureRecord, LaunchRecord, Rendezvousing } from './rendezvous';
 
-/** How long Oriel has to write its endpoint.json, and the fixture site to answer. */
+/**
+ * How long a launch may take: the whole of `oriel_launch` (the fixture site, Oriel's endpoint.json, then the calls
+ * that open the address and size the window), and within it Oriel's endpoint.json and the fixture site each.
+ */
 export const LAUNCH_LIMITS = {
+  wholeMs: 90_000,
   startMs: 60_000,
   fixturesMs: 20_000,
   pollMs: 200,
   quitMs: 10_000,
   /** The most bytes of a fixture site's answer the bridge reads. */
   infoBytes: 65_536,
+  /** The most bytes of a log's end the bridge reads for its last lines. */
+  tailBytes: 65_536,
 } as const;
 
 /** The child process, as far as the bridge needs it. */
@@ -52,12 +58,21 @@ export interface LaunchFs {
   mkdirSync(folder: string, options: { readonly mode: number }): unknown;
   chmodSync(file: string, mode: number): void;
   openSync(file: string, flags: string, mode: number): number;
+  fstatSync(fd: number): { readonly size: number };
+  readSync(
+    fd: number,
+    buffer: Uint8Array,
+    offset: number,
+    length: number,
+    position: number | null,
+  ): number;
   closeSync(fd: number): void;
 }
 
 export interface LaunchDeps {
   /** The repository's root: two folders above `dist/bridge/`. */
   readonly repo: string;
+  readonly platform: NodeJS.Platform;
   readonly fs: LaunchFs;
   readonly rendezvous: Rendezvousing;
   /** The bridge's own environment: only the allow-listed variables are read from it. */
@@ -81,14 +96,49 @@ export interface LaunchDeps {
   ) => Promise<{ readonly status: number; readonly body: string } | null>;
 }
 
+/** What a launch's follow-up calls are given once Oriel is up: its record, and the milliseconds left of the launch. */
+export type Connected = (record: LaunchRecord, remainingMs: () => number) => Promise<string>;
+
 export interface Launcher {
-  /** Starts Oriel; `connected` then opens the address and sizes the window through the link. */
-  launch(args: LaunchArgs, connected: (record: LaunchRecord) => Promise<string>): Promise<Outcome>;
+  /**
+   * Starts Oriel; `connected` then opens the address and sizes the window through the link, within what is left of
+   * the launch's `wholeMs`. A `signal` that aborts before Oriel is up ends what the launch started.
+   */
+  launch(args: LaunchArgs, connected: Connected, signal: AbortSignal): Promise<Outcome>;
   quit(): Promise<Outcome>;
 }
 
 /** The variables of the bridge's own environment that a launched Oriel or fixture site is given, when set. */
 export const PASSED_ON = ['PATH', 'HOME', 'TMPDIR', 'LANG'] as const;
+
+/**
+ * On Windows only, the variables without which a program there does not start as it should (Winsock and the
+ * system's crypto read `SystemRoot`; Chromium its user's folders and its temporary one). None of them loads code
+ * into Electron or Node, as `NODE_OPTIONS` or `ELECTRON_RUN_AS_NODE` would.
+ */
+export const PASSED_ON_WINDOWS = [
+  'SystemRoot',
+  'USERPROFILE',
+  'TEMP',
+  'TMP',
+  'APPDATA',
+  'LOCALAPPDATA',
+] as const;
+
+/** The allow-listed variables of `env` that are set, on `platform`. */
+export function passedOn(
+  env: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of platform === 'win32' ? [...PASSED_ON, ...PASSED_ON_WINDOWS] : PASSED_ON) {
+    const value = env[name];
+    if (value !== undefined) {
+      out[name] = value;
+    }
+  }
+  return out;
+}
 
 const KINDS = ['model', 'lex', 'vocab'] as const;
 const READER_PARTS = ['detector', 'encoder', 'decoder', 'vocab'] as const;
@@ -205,14 +255,9 @@ export function orielEnvironment(
   env: Readonly<Record<string, string | undefined>>,
   profile: string,
   fixtures: { readonly languages: string; readonly readers: string } | null,
+  platform: NodeJS.Platform = 'darwin',
 ): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const name of PASSED_ON) {
-    const value = env[name];
-    if (value !== undefined) {
-      out[name] = value;
-    }
-  }
+  const out = passedOn(env, platform);
   out['ORIEL_USER_DATA_DIR'] = path.join(profile, 'data');
   out['ORIEL_DOWNLOADS_DIR'] = path.join(profile, 'downloads');
   out['ORIEL_AUTOMATION_SEED'] = '1';
@@ -228,10 +273,32 @@ export function orielEnvironment(
 export function createLauncher(deps: LaunchDeps): Launcher {
   const { fs } = deps;
 
-  /** The last lines of a log of ours, for a text that says why something did not start. */
+  /** The last lines of a log of ours, read from its last `tailBytes` at most, for a text that says why. */
   const tail = (file: string): string => {
     try {
-      const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
+      const fd = fs.openSync(file, 'r', 0o600);
+      let text: string;
+      try {
+        const size = fs.fstatSync(fd).size;
+        const length = Math.min(size, LAUNCH_LIMITS.tailBytes);
+        const buffer = new Uint8Array(length);
+        let read = 0;
+        while (read < length) {
+          const got = fs.readSync(fd, buffer, read, length - read, size - length + read);
+          if (got <= 0) {
+            break;
+          }
+          read += got;
+        }
+        text = Buffer.from(buffer.subarray(0, read)).toString('utf8');
+        if (length < size) {
+          // The first line read may be the end of a longer one: it is left out.
+          text = text.slice(text.indexOf('\n') + 1);
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+      const lines = text.split(/\r?\n/);
       while (lines.length > 0 && lines[lines.length - 1] === '') {
         lines.pop();
       }
@@ -273,9 +340,24 @@ export function createLauncher(deps: LaunchDeps): Launcher {
     }
   };
 
+  /** Ends a fixture server of a record of ours, only while its port still answers as the fixture site. */
+  const endFixtures = async (record: FixtureRecord | null): Promise<boolean> => {
+    if (record === null || !deps.alive(record.pid) || !(await fixturesAnswer(record.port))) {
+      return false;
+    }
+    try {
+      deps.kill(record.pid, 'SIGTERM');
+    } catch {
+      // It went by itself.
+    }
+    return true;
+  };
+
   /** Starts the fixture site and writes the catalogues; the text of what failed, or what to record. */
   const startFixtures = async (
     profile: string,
+    deadline: number,
+    signal: AbortSignal,
   ): Promise<
     | {
         readonly ok: true;
@@ -288,13 +370,7 @@ export function createLauncher(deps: LaunchDeps): Launcher {
     const port = await deps.freePort();
     const logFile = path.join(profile, 'fixture.log');
     const log = fs.openSync(logFile, 'a', 0o600);
-    const env: Record<string, string> = {};
-    for (const name of PASSED_ON) {
-      const value = deps.env[name];
-      if (value !== undefined) {
-        env[name] = value;
-      }
-    }
+    const env = passedOn(deps.env, deps.platform);
     env['ORIEL_FIXTURE_PORT'] = String(port);
     let child: Child;
     try {
@@ -321,14 +397,18 @@ export function createLauncher(deps: LaunchDeps): Launcher {
     });
     child.unref();
     const pid = child.pid;
-    const until = deps.now() + LAUNCH_LIMITS.fixturesMs;
+    const until = Math.min(deps.now() + LAUNCH_LIMITS.fixturesMs, deadline);
     let up = false;
-    while (!exited && deps.now() < until) {
+    while (!exited && !signal.aborted && deps.now() < until) {
       if (await fixturesAnswer(port)) {
         up = true;
         break;
       }
       await deps.wait(LAUNCH_LIMITS.pollMs);
+    }
+    if (signal.aborted) {
+      end(pid);
+      return { ok: false, text: SAY.launchCancelled };
     }
     if (!up || pid === undefined) {
       end(pid);
@@ -349,14 +429,18 @@ export function createLauncher(deps: LaunchDeps): Launcher {
     return { ok: true, record: { pid, port }, languages: languagesFile, readers: readersFile };
   };
 
-  /** Waits for `<profile>/data/oriel/endpoint.json` naming `pid`, or for the child's exit. */
+  /** Waits until `until` for `<profile>/data/oriel/endpoint.json` naming `pid`, for the child's exit, or the signal. */
   const waitForEndpoint = async (
     userData: string,
     pid: number,
     exited: () => boolean,
-  ): Promise<'up' | 'exited' | 'late'> => {
-    const until = deps.now() + LAUNCH_LIMITS.startMs;
+    until: number,
+    signal: AbortSignal,
+  ): Promise<'up' | 'exited' | 'late' | 'cancelled'> => {
     while (deps.now() < until) {
+      if (signal.aborted) {
+        return 'cancelled';
+      }
       if (exited()) {
         return 'exited';
       }
@@ -366,13 +450,17 @@ export function createLauncher(deps: LaunchDeps): Launcher {
       }
       await deps.wait(LAUNCH_LIMITS.pollMs);
     }
-    return exited() ? 'exited' : 'late';
+    return signal.aborted ? 'cancelled' : exited() ? 'exited' : 'late';
   };
 
   const launch = async (
     args: LaunchArgs,
-    connected: (record: LaunchRecord) => Promise<string>,
+    connected: Connected,
+    signal: AbortSignal,
   ): Promise<Outcome> => {
+    // One deadline over the whole launch: the fixture site, Oriel's document, and the calls after it.
+    const began = deps.now();
+    const deadline = began + LAUNCH_LIMITS.wholeMs;
     // 1. The repository, from the bundle's own place, and its build.
     let named: unknown;
     try {
@@ -398,6 +486,13 @@ export function createLauncher(deps: LaunchDeps): Launcher {
     if (!current.ok && !current.missing) {
       return failure(current.text);
     }
+    if (current.ok) {
+      // The Oriel of the last record is gone; its fixture site may still run, and the new record replaces it.
+      await endFixtures(current.value.fixtures);
+    }
+    if (signal.aborted) {
+      return failure(SAY.launchCancelled);
+    }
     // 3. A fresh profile in the bridge's own folder.
     const folder = deps.rendezvous.agentFolder();
     if (!folder.ok) {
@@ -412,7 +507,7 @@ export function createLauncher(deps: LaunchDeps): Launcher {
     let fixtures: FixtureRecord | null = null;
     let catalogues: { readonly languages: string; readonly readers: string } | null = null;
     if (args.fixtures) {
-      const started = await startFixtures(profile);
+      const started = await startFixtures(profile, deadline, signal);
       if (!started.ok) {
         return failure(started.text);
       }
@@ -426,7 +521,7 @@ export function createLauncher(deps: LaunchDeps): Launcher {
     try {
       child = deps.spawn(deps.electron(deps.repo), [deps.repo, '--disable-audio-output'], {
         cwd: deps.repo,
-        env: orielEnvironment(deps.env, profile, catalogues),
+        env: orielEnvironment(deps.env, profile, catalogues, deps.platform),
         detached: true,
         log,
       });
@@ -445,17 +540,28 @@ export function createLauncher(deps: LaunchDeps): Launcher {
     });
     child.unref();
     const pid = child.pid;
-    // 6. Its endpoint.json.
-    const state = pid === undefined ? 'exited' : await waitForEndpoint(userData, pid, () => exited);
+    // 6. Its endpoint.json, within 60 seconds and within the launch's own deadline.
+    const startedAt = deps.now();
+    const until = Math.min(startedAt + LAUNCH_LIMITS.startMs, deadline);
+    const state =
+      pid === undefined
+        ? 'exited'
+        : await waitForEndpoint(userData, pid, () => exited, until, signal);
     if (state !== 'up' || pid === undefined) {
       end(fixtures?.pid);
+      if (state === 'cancelled') {
+        end(pid);
+        return failure(SAY.launchCancelled);
+      }
       if (state === 'late') {
         end(pid);
-        return failure(SAY.startTimedOut(profile, tail(logFile)));
+        return failure(
+          SAY.startTimedOut(profile, tail(logFile), Math.round((until - startedAt) / 1000)),
+        );
       }
       return failure(SAY.didNotStart(profile, tail(logFile)));
     }
-    // 7. The record, then the link: an address, a size.
+    // 7. The record, then the link: an address, a size, within what is left of the deadline.
     const record: LaunchRecord = {
       v: 1,
       pid,
@@ -474,7 +580,7 @@ export function createLauncher(deps: LaunchDeps): Launcher {
       `Oriel started (pid ${pid}) on the throwaway profile ${profile}.`,
       ...(fixtures === null ? [] : [`The fixture site is at http://127.0.0.1:${fixtures.port}.`]),
     ];
-    lines.push(await connected(record));
+    lines.push(await connected(record, () => deadline - deps.now()));
     return done(lines.join('\n'));
   };
 
@@ -484,10 +590,15 @@ export function createLauncher(deps: LaunchDeps): Launcher {
       return current.missing ? done(SAY.nothingToQuit) : failure(current.text);
     }
     const record = current.value;
-    const read = deps.rendezvous.readEndpoint(record.userData);
-    const ours = read.ok && read.doc.pid === record.pid && deps.alive(record.pid);
     const lines: string[] = [];
-    if (ours) {
+    if (deps.alive(record.pid)) {
+      const read = deps.rendezvous.readEndpoint(record.userData);
+      if (!read.ok || read.doc.pid !== record.pid) {
+        // Alive, but nothing ties it to the launch any more: the extension may be off in it (its endpoint.json is
+        // then gone), or the pid may be another program's now. Ending it could end a stranger; forgetting it
+        // could orphan Oriel. The record stays, and the text says what the person or the client can do.
+        return failure(SAY.notTied(record.pid, record.userData, deps.rendezvous.currentFile));
+      }
       try {
         deps.kill(record.pid, 'SIGTERM');
       } catch {
@@ -508,16 +619,7 @@ export function createLauncher(deps: LaunchDeps): Launcher {
     } else {
       lines.push(SAY.gone);
     }
-    if (
-      record.fixtures !== null &&
-      deps.alive(record.fixtures.pid) &&
-      (await fixturesAnswer(record.fixtures.port))
-    ) {
-      try {
-        deps.kill(record.fixtures.pid, 'SIGTERM');
-      } catch {
-        // It went by itself.
-      }
+    if (record.fixtures !== null && (await endFixtures(record.fixtures))) {
       lines.push(`The fixture site (pid ${record.fixtures.pid}) stopped.`);
     }
     deps.rendezvous.removeCurrent();

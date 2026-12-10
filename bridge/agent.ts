@@ -9,14 +9,18 @@
  * tool's error, 2 usage, 3 cannot connect.
  */
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Outcome } from './answers';
 import { PERSON_WAIT_MS } from './link';
-import { agentFolderOf, chooseProfile, type ProfileChoice } from './rendezvous';
+import {
+  chooseProfile,
+  createRendezvous,
+  type DocumentRead,
+  type ProfileChoice,
+} from './rendezvous';
 import { selfCheck } from './self-check';
-import { nodeBridge, type Bridge, type BridgeOptions } from './server';
+import { nodeBridge, nodeRendezvous, type Bridge, type BridgeOptions } from './server';
 import { BRIDGE_VERSION, SHORT_NAMES, issuesOf, toolNamed } from './tools';
 
 export const EXIT = { done: 0, tool: 1, usage: 2, connect: 3 } as const;
@@ -38,8 +42,6 @@ Exit codes: 0 done, 1 the tool answered an error, 2 usage, 3 the bridge could no
 export interface AgentDeps {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly cwd: string;
-  readonly tmp: string;
-  readonly uid: number | null;
   readonly out: (text: string) => void;
   readonly err: (text: string) => void;
   readonly now: () => number;
@@ -47,7 +49,10 @@ export interface AgentDeps {
   /** The MCP server's bundle, beside this one. */
   readonly serverPath: string;
   readonly selfCheck: (server: string) => Promise<readonly string[]>;
+  /** A folder that `--out` names, made with this mode if it is not there. */
   readonly mkdir: (folder: string, mode: number) => void;
+  /** The default folder for pictures, `<tmp>/oriel-agent-<uid>/shots`, made and checked as the bridge's own. */
+  readonly shotsFolder: () => DocumentRead<string>;
   readonly writeFile: (file: string, bytes: Uint8Array) => void;
 }
 
@@ -155,10 +160,7 @@ export async function runAgent(argv: readonly string[], deps: AgentDeps): Promis
   });
   try {
     const outcome = await spec.run(checked.data, bridge.context(new AbortController().signal));
-    const shots =
-      parsed.out !== undefined
-        ? path.resolve(deps.cwd, parsed.out)
-        : path.join(agentFolderOf(deps.tmp, deps.uid), 'shots');
+    let shots: string | null = parsed.out !== undefined ? path.resolve(deps.cwd, parsed.out) : null;
     let n = 0;
     for (const part of outcome.result.content) {
       if (part.type === 'text') {
@@ -166,10 +168,14 @@ export async function runAgent(argv: readonly string[], deps: AgentDeps): Promis
         continue;
       }
       n += 1;
-      if (n === 1) {
-        if (parsed.out === undefined) {
-          deps.mkdir(agentFolderOf(deps.tmp, deps.uid), 0o700);
+      if (shots === null) {
+        const folder = deps.shotsFolder();
+        if (!folder.ok) {
+          deps.err(`${folder.text}\n`);
+          return EXIT.tool;
         }
+        shots = folder.value;
+      } else if (n === 1) {
         deps.mkdir(shots, 0o700);
       }
       const file = path.join(
@@ -195,8 +201,6 @@ export function nodeAgentDeps(): AgentDeps {
   return {
     env: process.env,
     cwd: process.cwd(),
-    tmp: os.tmpdir(),
-    uid: typeof process.getuid === 'function' ? process.getuid() : null,
     out: (text) => {
       process.stdout.write(text);
     },
@@ -210,6 +214,7 @@ export function nodeAgentDeps(): AgentDeps {
     mkdir: (folder, mode) => {
       mkdirSync(folder, { recursive: true, mode });
     },
+    shotsFolder: () => createRendezvous(nodeRendezvous()).shotsFolder(),
     writeFile: (file, bytes) => {
       writeFileSync(file, bytes, { mode: 0o600, flag: 'wx' });
     },

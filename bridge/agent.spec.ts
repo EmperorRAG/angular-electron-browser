@@ -5,11 +5,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { EXIT, nodeAgentDeps, parseArguments, runAgent, type AgentDeps } from './agent';
 import { done, failure, type Outcome } from './answers';
 import { PERSON_WAIT_MS } from './link';
-import { agentFolderOf } from './rendezvous';
+import { agentFolderOf, createRendezvous } from './rendezvous';
+import { nodeRendezvous } from './server';
 import type { BridgeOptions } from './server';
 import type { LaunchArgs } from './tools';
 
 const POSIX = process.platform !== 'win32';
+const UID = typeof process.getuid === 'function' ? process.getuid() : null;
 const made: string[] = [];
 afterEach(() => {
   for (const folder of made.splice(0)) {
@@ -50,8 +52,6 @@ function harness(answer: Outcome = done('fine'), over: Partial<AgentDeps> = {}) 
   const deps: AgentDeps = {
     env: {},
     cwd: '/work',
-    tmp,
-    uid: 501,
     out: (text) => out.push(text),
     err: (text) => err.push(text),
     now: () => 1_765_000_000_000,
@@ -82,6 +82,7 @@ function harness(answer: Outcome = done('fine'), over: Partial<AgentDeps> = {}) 
     serverPath: '/nowhere/oriel-mcp.mjs',
     selfCheck: () => Promise.resolve([]),
     mkdir: real.mkdir,
+    shotsFolder: () => createRendezvous({ ...nodeRendezvous(), tmp }).shotsFolder(),
     writeFile: real.writeFile,
     ...over,
   };
@@ -160,11 +161,35 @@ describe('the command line', () => {
   it.skipIf(!POSIX)('writes pictures into the bridge’s own folder by default', async () => {
     const h = harness(PICTURE);
     expect(await h.run('computer', '{"action":"screenshot","tabId":1}')).toBe(EXIT.done);
-    const shots = path.join(agentFolderOf(h.tmp, 501), 'shots');
-    expect(fs.statSync(agentFolderOf(h.tmp, 501)).mode & 0o777).toBe(0o700);
+    const shots = path.join(agentFolderOf(h.tmp, UID), 'shots');
+    expect(fs.statSync(agentFolderOf(h.tmp, UID)).mode & 0o777).toBe(0o700);
     expect(fs.statSync(shots).mode & 0o777).toBe(0o700);
     expect(h.out[1]).toBe(`${path.join(shots, 'computer-1765000000000-1.jpg')}\n`);
   });
+
+  it.skipIf(!POSIX)(
+    'writes no picture into a default folder that is not private, or is a link',
+    async () => {
+      const wide = harness(PICTURE);
+      const shots = path.join(agentFolderOf(wide.tmp, UID), 'shots');
+      fs.mkdirSync(shots, { recursive: true, mode: 0o700 });
+      fs.chmodSync(path.dirname(shots), 0o700);
+      fs.chmodSync(shots, 0o755);
+      expect(await wide.run('computer', '{"action":"screenshot","tabId":1}')).toBe(EXIT.tool);
+      expect(wide.err.join('')).toContain(
+        `The bridge's folder for pictures ${shots} is not a private folder of yours`,
+      );
+      expect(fs.readdirSync(shots).filter((name) => name !== '.DS_Store')).toEqual([]);
+
+      const linked = harness(PICTURE);
+      const elsewhere = temporary();
+      fs.chmodSync(elsewhere, 0o700);
+      fs.mkdirSync(agentFolderOf(linked.tmp, UID), { mode: 0o700 });
+      fs.symlinkSync(elsewhere, path.join(agentFolderOf(linked.tmp, UID), 'shots'));
+      expect(await linked.run('computer', '{"action":"screenshot","tabId":1}')).toBe(EXIT.tool);
+      expect(fs.readdirSync(elsewhere).filter((name) => name !== '.DS_Store')).toEqual([]);
+    },
+  );
 
   it('exits 1 for a tool’s error and 3 when it cannot connect', async () => {
     const tool = harness(failure('Tab 9 is not one of this session’s tabs. (not-yours)'));

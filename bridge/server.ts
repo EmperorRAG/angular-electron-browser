@@ -44,8 +44,8 @@ export interface Bridge {
   close(): void;
 }
 
-/** The first tab line of `tabs_context_mcp`'s text: `tab {n} (window {w}…`. */
-const TAB_LINE = /^tab (\d+) \(window (\d+)/m;
+/** The first window of `oriel_windows`' text (`window {n}: …` or `window {n}.`), and `tabs_create_mcp`'s tab. */
+const WINDOW_LINE = /^window (\d+)[:.]/m;
 const OPENED = /^Opened tab (\d+)\./;
 
 const textOf = (answer: LinkAnswer): string =>
@@ -96,11 +96,15 @@ export function createBridge(options: BridgeOptions, parts: BridgeParts): Bridge
     );
   };
 
-  /** After a launch: the address, the size, and the numbers of the window and its tabs. */
+  /**
+   * After a launch, within what is left of its deadline: the address (`tabs_create_mcp`), then the windows and this
+   * session's tabs (`oriel_windows`), then the size (`resize_window`, by the new tab, or else by the first window).
+   */
   const afterLaunch = async (
     args: LaunchArgs,
     signal: AbortSignal,
     userData: string,
+    remainingMs: () => number,
   ): Promise<string> => {
     // The bridge's own link goes to the profile it was told; a launch from another profile is reached apart.
     const launchedLink =
@@ -108,42 +112,64 @@ export function createBridge(options: BridgeOptions, parts: BridgeParts): Bridge
         ? link
         : parts.link(() => rendezvous.readEndpoint(userData));
     const lines: string[] = [];
-    try {
+    /** One follow-up call, in the time left: its text, or what stopped it. */
+    const followUp = async (
+      tool: string,
+      toolArgs: unknown,
+    ): Promise<{ readonly ok: true; readonly text: string } | { readonly ok: false }> => {
+      const left = remainingMs();
+      if (left <= 0) {
+        lines.push(SAY.launchOutOfTime);
+        return { ok: false };
+      }
+      const answer = await launchedLink.call(tool, toolArgs, signal, left);
+      if (answer.op !== 'failed') {
+        return { ok: true, text: textOf(answer) };
+      }
+      lines.push(
+        answer.reason === 'cancelled'
+          ? SAY.launchedThenCancelled
+          : `Oriel started, but the bridge could not connect to it yet: ${answer.text}`,
+      );
+      return { ok: false };
+    };
+    const steps = async (): Promise<void> => {
       let tabId: number | null = null;
       if (args.url !== undefined) {
-        const opened = await launchedLink.call('tabs_create_mcp', { url: args.url }, signal);
-        if (opened.op === 'failed') {
-          return `Oriel started, but the bridge could not connect to it yet: ${opened.text}`;
+        const opened = await followUp('tabs_create_mcp', { url: args.url });
+        if (!opened.ok) {
+          return;
         }
-        const text = textOf(opened);
-        lines.push(text);
-        const found = OPENED.exec(text);
+        lines.push(opened.text);
+        const found = OPENED.exec(opened.text);
         tabId = found === null ? null : Number(found[1]);
       }
-      const tabs = await launchedLink.call('tabs_context_mcp', { createIfEmpty: false }, signal);
-      if (tabs.op === 'failed') {
-        lines.push(`Oriel started, but the bridge could not connect to it yet: ${tabs.text}`);
-        return lines.join('\n');
+      const windows = await followUp('oriel_windows', {});
+      if (!windows.ok) {
+        return;
       }
-      const listed = textOf(tabs);
-      lines.push(listed);
-      if (args.width !== undefined && args.height !== undefined) {
-        const first = TAB_LINE.exec(listed);
-        const target = tabId ?? (first === null ? null : Number(first[1]));
-        const resized =
-          target === null
-            ? null
-            : await launchedLink.call(
-                'resize_window',
-                { tabId: target, width: args.width, height: args.height },
-                signal,
-              );
-        lines.push(
-          resized === null
-            ? 'The bridge has no tab to size the window by; call tabs_create_mcp, then resize_window.'
-            : textOf(resized),
-        );
+      lines.push(windows.text);
+      if (args.width === undefined || args.height === undefined) {
+        return;
       }
+      const first = WINDOW_LINE.exec(windows.text);
+      const target =
+        tabId !== null ? { tabId } : first !== null ? { windowId: Number(first[1]) } : null;
+      if (target === null) {
+        lines.push(SAY.noWindowToSize);
+        return;
+      }
+      const resized = await followUp('resize_window', {
+        ...target,
+        width: args.width,
+        height: args.height,
+      });
+      if (resized.ok) {
+        lines.push(resized.text);
+      }
+    };
+    try {
+      await steps();
       if (options.choice.kind !== 'launched') {
         lines.push(
           `The bridge's other calls go to ${describe(options.choice)} (ORIEL_PROFILE or --profile); set it to launched to use this Oriel.`,
@@ -168,8 +194,10 @@ export function createBridge(options: BridgeOptions, parts: BridgeParts): Bridge
             // Whatever the link held belonged to an Oriel launched before.
             link.close();
           }
-          return parts.launcher.launch(args, (record) =>
-            afterLaunch(args, signal, record.userData),
+          return parts.launcher.launch(
+            args,
+            (record, remainingMs) => afterLaunch(args, signal, record.userData, remainingMs),
+            signal,
           );
         },
         quit: async () => {
@@ -321,6 +349,7 @@ function get(
 export function nodeLauncher(repo: string, rendezvous: Rendezvousing): LaunchDeps {
   return {
     repo,
+    platform: process.platform,
     fs,
     rendezvous,
     env: process.env,

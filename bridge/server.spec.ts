@@ -26,9 +26,9 @@ const RECORD: LaunchRecord = {
 
 function parts(
   answers: (tool: string, args: unknown) => LinkAnswer,
-  over: { endpoint?: EndpointRead; launched?: boolean } = {},
+  over: { endpoint?: EndpointRead; launched?: boolean; leftMs?: () => number } = {},
 ) {
-  const calls: { tool: string; args: unknown; link: number }[] = [];
+  const calls: { tool: string; args: unknown; link: number; ms: number | undefined }[] = [];
   const closed: number[] = [];
   let links = 0;
   const endpoint: EndpointRead = over.endpoint ?? { ok: true, doc: DOC, userData: '/p' };
@@ -37,7 +37,8 @@ function parts(
     readEndpoint: () => endpoint,
   } as unknown as Rendezvousing;
   const launcher: Launcher = {
-    launch: async (_args, connected) => done(`started\n${await connected(RECORD)}`),
+    launch: async (_args, connected) =>
+      done(`started\n${await connected(RECORD, over.leftMs ?? (() => 80_000))}`),
     quit: () => Promise.resolve(done('quit')),
   };
   return {
@@ -49,8 +50,8 @@ function parts(
       links += 1;
       const n = links;
       return {
-        call: (tool, args) => {
-          calls.push({ tool, args, link: n });
+        call: (tool, args, _signal, ms) => {
+          calls.push({ tool, args, link: n, ms });
           return Promise.resolve(answers(tool, args));
         },
         get up() {
@@ -75,6 +76,16 @@ const text = (outcome: Outcome): string =>
     .join('\n');
 
 const signal = new AbortController().signal;
+
+const said = (t: string): LinkAnswer => ({
+  op: 'result',
+  id: 1,
+  content: [{ type: 'text', text: t }],
+});
+const WINDOWS = [
+  'window 2: 1280×800 points.',
+  "Claude may not control this window's own interface: the person has not turned that on.",
+].join('\n');
 
 describe('the bridge', () => {
   it('relays a call and maps its answer, and the bridge’s own failures', async () => {
@@ -120,31 +131,76 @@ describe('the bridge', () => {
 
   it('opens the address after a launch, and sizes the window by the new tab', async () => {
     const p = parts((tool) => {
-      const answer = (t: string): LinkAnswer => ({
-        op: 'result',
-        id: 1,
-        content: [{ type: 'text', text: t }],
-      });
       if (tool === 'tabs_create_mcp') {
-        return answer('Opened tab 3.');
+        return said('Opened tab 3.');
       }
-      if (tool === 'tabs_context_mcp') {
-        return answer('tab 3 (window 1, on show): "Hello" http://127.0.0.1:1/hello');
+      if (tool === 'oriel_windows') {
+        return said(`${WINDOWS}\n  tab 3 (window 2, on show): "Hello" http://127.0.0.1:1/hello`);
       }
-      return answer('Resized window 1 to 900 x 700.');
+      return said('Resized window 1 to 900 x 700.');
     });
     const outcome = await createBridge(options(), p)
       .context(signal)
       .launch({ fixtures: false, url: 'http://127.0.0.1:1/hello', width: 900, height: 700 });
-    expect(p.calls.map(({ tool, args }) => [tool, args])).toEqual([
-      ['tabs_create_mcp', { url: 'http://127.0.0.1:1/hello' }],
-      ['tabs_context_mcp', { createIfEmpty: false }],
-      ['resize_window', { tabId: 3, width: 900, height: 700 }],
+    expect(p.calls.map(({ tool, args, ms }) => [tool, args, ms])).toEqual([
+      ['tabs_create_mcp', { url: 'http://127.0.0.1:1/hello' }, 80_000],
+      ['oriel_windows', {}, 80_000],
+      ['resize_window', { tabId: 3, width: 900, height: 700 }, 80_000],
     ]);
     expect(text(outcome)).toContain('Opened tab 3.');
     expect(text(outcome)).toContain('Resized window 1 to 900 x 700.');
     // The link of an Oriel launched before was let go first.
     expect(p.closed).toEqual([1]);
+  });
+
+  it('sizes the first window when no address was asked for', async () => {
+    const p = parts((tool) =>
+      tool === 'oriel_windows' ? said(WINDOWS) : said('Window 2 is now 900×700 points.'),
+    );
+    const outcome = await createBridge(options(), p)
+      .context(signal)
+      .launch({ fixtures: false, width: 900, height: 700 });
+    expect(p.calls.map(({ tool, args }) => [tool, args])).toEqual([
+      ['oriel_windows', {}],
+      ['resize_window', { windowId: 2, width: 900, height: 700 }],
+    ]);
+    expect(text(outcome)).toContain('window 2: 1280×800 points.');
+    expect(text(outcome)).toContain('Window 2 is now 900×700 points.');
+  });
+
+  it('says so when it finds no window to size', async () => {
+    const p = parts(() => said('Oriel has no window Claude may see.'));
+    const outcome = await createBridge(options(), p)
+      .context(signal)
+      .launch({ fixtures: false, width: 900, height: 700 });
+    expect(p.calls.map(({ tool }) => tool)).toEqual(['oriel_windows']);
+    expect(text(outcome)).toContain(SAY.noWindowToSize);
+  });
+
+  it('gives each call after a launch only what is left of the launch’s time, and stops at none', async () => {
+    let left = 30_000;
+    const p = parts(
+      (tool) => {
+        left = 0;
+        return tool === 'tabs_create_mcp' ? said('Opened tab 1.') : said(WINDOWS);
+      },
+      { leftMs: () => left },
+    );
+    const outcome = await createBridge(options(), p)
+      .context(signal)
+      .launch({ fixtures: false, url: 'http://127.0.0.1:1/', width: 900, height: 700 });
+    expect(p.calls.map(({ tool, ms }) => [tool, ms])).toEqual([['tabs_create_mcp', 30_000]]);
+    expect(outcome.failed).toBeNull();
+    expect(text(outcome)).toContain(SAY.launchOutOfTime);
+  });
+
+  it('says Oriel stays when the client cancels the calls after a launch', async () => {
+    const p = parts(() => ({ op: 'failed', text: SAY.cancelled, reason: 'cancelled' }));
+    const outcome = await createBridge(options(), p)
+      .context(signal)
+      .launch({ fixtures: false, url: 'http://127.0.0.1:1/' });
+    expect(p.calls).toHaveLength(1);
+    expect(text(outcome)).toContain(SAY.launchedThenCancelled);
   });
 
   it('reaches a launch apart when the bridge talks to another profile, and says so', async () => {

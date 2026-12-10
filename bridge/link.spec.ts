@@ -60,6 +60,8 @@ interface FakeOptions {
   readonly extension?: (call: Call, peer: Peer) => void;
   /** The token the fake holds (another one makes every hello's proof wrong). */
   readonly token?: string;
+  /** The protocol's version in `welcome` (1 by default). */
+  readonly welcomeVersion?: number;
 }
 
 const made: string[] = [];
@@ -98,7 +100,7 @@ async function fakeOriel(options: FakeOptions = {}) {
     const serverNonce = randomBytes(32).toString('base64url');
     let greeted = false;
     let buffer = '';
-    peer.write({ t: 'welcome', v: 1, nonce: serverNonce });
+    peer.write({ t: 'welcome', v: options.welcomeVersion ?? 1, nonce: serverNonce });
     socket.setEncoding('utf8');
     socket.on('error', () => undefined);
     socket.on('data', (chunk: string) => {
@@ -299,6 +301,29 @@ describe('the handshake', () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(oriel.received).toHaveLength(1);
     expect(link.up).toBe(false);
+  });
+
+  it('says the versions differ when Oriel greets in another one, and sends nothing', async () => {
+    const oriel = await fakeOriel({ welcomeVersion: 2 });
+    const { link } = linkTo(oriel.sock);
+    expect(await link.call('oriel_windows', {}, signal())).toEqual({
+      op: 'failed',
+      text: SAY.refused.version,
+      reason: 'connect',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(oriel.received).toEqual([]);
+  });
+
+  it('sends no hello over its limit, and says so in words of its own', async () => {
+    const oriel = await fakeOriel();
+    const { link } = linkTo(oriel.sock, { session: 's'.repeat(5_000) });
+    expect(await link.call('oriel_windows', {}, signal())).toEqual({
+      op: 'failed',
+      text: SAY.helloTooLarge,
+      reason: 'connect',
+    });
+    expect(oriel.received).toEqual([]);
   });
 
   it('says why at each refusal', async () => {

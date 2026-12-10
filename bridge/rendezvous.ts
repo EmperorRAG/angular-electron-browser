@@ -164,6 +164,10 @@ export interface Rendezvousing {
   endpointOf(choice: ProfileChoice): EndpointRead;
   /** `<tmp>/oriel-agent-<uid>`, made if it is not there, and checked. */
   agentFolder(): DocumentRead<string>;
+  /** `<tmp>/oriel-agent-<uid>/shots`, made if it is not there, and checked as the bridge's own folder is. */
+  shotsFolder(): DocumentRead<string>;
+  /** Where `current.json` is, for a text that names it. */
+  readonly currentFile: string;
   readCurrent(): DocumentRead<LaunchRecord>;
   writeCurrent(record: LaunchRecord): DocumentRead<string>;
   removeCurrent(): void;
@@ -312,6 +316,25 @@ export function createRendezvous(deps: RendezvousDeps): Rendezvousing {
       : { ok: false, missing: false, text: SAY.agentFolder(agent) };
   };
 
+  const shotsFolder = (): DocumentRead<string> => {
+    const folder = agentFolder();
+    if (!folder.ok) {
+      return folder;
+    }
+    const shots = path.join(agent, 'shots');
+    try {
+      fs.mkdirSync(shots, { mode: 0o700 });
+    } catch (error) {
+      if (errorCode(error) !== 'EEXIST') {
+        return { ok: false, missing: false, text: SAY.shotsFolder(shots) };
+      }
+    }
+    // A folder that was there already is held to the same rules: a directory of ours, no link, 0700.
+    return isPrivateFolder(shots)
+      ? { ok: true, value: shots }
+      : { ok: false, missing: false, text: SAY.shotsFolder(shots) };
+  };
+
   const readCurrent = (): DocumentRead<LaunchRecord> => {
     if (posix) {
       // A folder that is not there yet holds no record; one that is not private is refused.
@@ -398,6 +421,8 @@ export function createRendezvous(deps: RendezvousDeps): Rendezvousing {
         : { ok: false, missing: userData.missing, text: userData.text };
     },
     agentFolder,
+    shotsFolder,
+    currentFile,
     readCurrent,
     writeCurrent,
     removeCurrent,

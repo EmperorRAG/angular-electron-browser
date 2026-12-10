@@ -5,6 +5,7 @@ import {
   ANSWER_LIMITS,
   ERROR_CODES,
   answerId,
+  isOtherVersionWelcome,
   proofText,
   readAnswer,
   readFromOriel,
@@ -80,6 +81,20 @@ describe('readFromOriel', () => {
     ]) {
       expect(readFromOriel(line(shape)), JSON.stringify(shape)).toBeNull();
     }
+  });
+});
+
+describe('isOtherVersionWelcome', () => {
+  it('knows a welcome of another version, and nothing else', () => {
+    expect(isOtherVersionWelcome(line({ t: 'welcome', v: 2, nonce: NONCE }))).toBe(true);
+    expect(isOtherVersionWelcome(line({ t: 'welcome', v: 0 }))).toBe(true);
+    expect(isOtherVersionWelcome(line({ t: 'welcome', v: 1, nonce: NONCE }))).toBe(false);
+    expect(isOtherVersionWelcome(line({ t: 'welcome', v: '2', nonce: NONCE }))).toBe(false);
+    expect(isOtherVersionWelcome(line({ t: 'welcome', v: 1.5 }))).toBe(false);
+    expect(isOtherVersionWelcome(line({ t: 'ok', v: 2 }))).toBe(false);
+    expect(isOtherVersionWelcome('{"__proto__":{"t":"welcome","v":2}}')).toBe(false);
+    expect(isOtherVersionWelcome('not json')).toBe(false);
+    expect(isOtherVersionWelcome(line([2]))).toBe(false);
   });
 });
 

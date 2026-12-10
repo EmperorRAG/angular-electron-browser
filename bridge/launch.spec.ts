@@ -5,8 +5,10 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SAY } from './answers';
 import {
+  LAUNCH_LIMITS,
   createLauncher,
   languageCatalogue,
+  orielEnvironment,
   readerCatalogue,
   type Child,
   type LaunchDeps,
@@ -189,6 +191,12 @@ function world(
     /** What a spawned Oriel does: write its document (the default), exit, or nothing. */
     readonly oriel?: 'up' | 'exit' | 'silent';
     readonly fixturesUp?: boolean;
+    /** How long after the fixture site's start it first answers, on the fake clock. */
+    readonly fixturesAfterMs?: number;
+    /** Lines Oriel writes to its log before the last two. */
+    readonly logLines?: number;
+    /** Aborts the launch's signal at the first wait, as a client's cancel would. */
+    readonly abortAtWait?: AbortController;
   } = {},
 ) {
   const repo = temporary();
@@ -208,6 +216,10 @@ function world(
   const endpoints = new Map<string, number>();
   let clock = 1_000_000;
   let nextPid = 5_000;
+  let fixtureStarted = 0;
+  /** Bytes read from oriel.log by the launcher. */
+  const logRead = { bytes: 0 };
+  const logFds = new Set<number>();
   const real = createRendezvous({
     platform: process.platform,
     uid: UID,
@@ -243,7 +255,28 @@ function world(
   };
   const deps: LaunchDeps = {
     repo,
-    fs,
+    platform: 'linux',
+    fs: {
+      ...fs,
+      openSync: (file: string, flags: string, mode: number) => {
+        const fd = fs.openSync(file, flags, mode);
+        if (path.basename(file) === 'oriel.log' && flags === 'r') {
+          logFds.add(fd);
+        }
+        return fd;
+      },
+      readSync: (fd, buffer, offset, length, position) => {
+        const read = fs.readSync(fd, buffer, offset, length, position);
+        if (logFds.has(fd)) {
+          logRead.bytes += read;
+        }
+        return read;
+      },
+      closeSync: (fd) => {
+        logFds.delete(fd);
+        fs.closeSync(fd);
+      },
+    },
     rendezvous,
     env: {
       PATH: '/usr/bin',
@@ -268,7 +301,13 @@ function world(
       live.add(child.pid ?? 0);
       spawned.push({ command, args, options: spawnOptions, child });
       const userData = spawnOptions.env['ORIEL_USER_DATA_DIR'];
+      if (userData === undefined) {
+        fixtureStarted = clock;
+      }
       if (userData !== undefined) {
+        for (let line = 0; line < (options.logLines ?? 0); line += 1) {
+          fs.writeSync(spawnOptions.log, `${'x'.repeat(1_000)} ${line}\n`);
+        }
         fs.writeSync(spawnOptions.log, 'Oriel says hello\nand cannot go on\n');
         if ((options.oriel ?? 'up') === 'up') {
           endpoints.set(userData, child.pid ?? 0);
@@ -285,6 +324,7 @@ function world(
       live.delete(pid);
     },
     wait: (ms) => {
+      options.abortAtWait?.abort();
       clock += ms;
       return new Promise((resolve) => setTimeout(resolve, 0));
     },
@@ -298,7 +338,8 @@ function world(
       if (
         options.fixturesUp === false ||
         fixture === undefined ||
-        !live.has(fixture.child.pid ?? 0)
+        !live.has(fixture.child.pid ?? 0) ||
+        clock < fixtureStarted + (options.fixturesAfterMs ?? 0)
       ) {
         return Promise.resolve(null);
       }
@@ -320,16 +361,18 @@ function world(
     spawned,
     endpoints,
     rendezvous,
+    logRead,
     launcher: createLauncher(deps),
   };
 }
 
 const connected = (): Promise<string> => Promise.resolve('connected');
+const NO_SIGNAL = new AbortController().signal;
 
 describe.skipIf(!POSIX)('launch', () => {
   it('spawns the repository’s Electron with the allow-list alone', async () => {
     const w = world();
-    const outcome = await w.launcher.launch({ fixtures: false }, connected);
+    const outcome = await w.launcher.launch({ fixtures: false }, connected, NO_SIGNAL);
     expect(outcome.failed).toBeNull();
     expect(w.spawned).toHaveLength(1);
     const [oriel] = w.spawned;
@@ -362,7 +405,7 @@ describe.skipIf(!POSIX)('launch', () => {
 
   it('passes no variable it does not list, whatever the bridge’s own environment holds', async () => {
     const w = world();
-    await w.launcher.launch({ fixtures: true }, connected);
+    await w.launcher.launch({ fixtures: true }, connected, NO_SIGNAL);
     for (const entry of w.spawned) {
       for (const name of [
         'ELECTRON_RUN_AS_NODE',
@@ -379,7 +422,7 @@ describe.skipIf(!POSIX)('launch', () => {
 
   it('starts the fixture site and writes the tests’ catalogues, with fixtures', async () => {
     const w = world();
-    const outcome = await w.launcher.launch({ fixtures: true }, connected);
+    const outcome = await w.launcher.launch({ fixtures: true }, connected, NO_SIGNAL);
     expect(outcome.failed).toBeNull();
     const [fixture, oriel] = w.spawned;
     expect(fixture?.command).toBe('/usr/bin/node');
@@ -448,7 +491,7 @@ describe.skipIf(!POSIX)('launch', () => {
 
   it('starts nothing when the fixture site does not answer', async () => {
     const w = world({ fixturesUp: false });
-    const outcome = await w.launcher.launch({ fixtures: true }, connected);
+    const outcome = await w.launcher.launch({ fixtures: true }, connected, NO_SIGNAL);
     expect(outcome.failed).toBe('tool');
     expect(w.spawned).toHaveLength(1);
     expect(w.killed).toEqual([[5000, 'SIGTERM']]);
@@ -460,9 +503,9 @@ describe.skipIf(!POSIX)('launch', () => {
 
   it('makes a fresh profile each time, in the bridge’s own folder', async () => {
     const w = world();
-    await w.launcher.launch({ fixtures: false }, connected);
+    await w.launcher.launch({ fixtures: false }, connected, NO_SIGNAL);
     w.live.clear();
-    await w.launcher.launch({ fixtures: false }, connected);
+    await w.launcher.launch({ fixtures: false }, connected, NO_SIGNAL);
     const profiles = w.spawned.map((entry) =>
       path.dirname(entry.options.env['ORIEL_USER_DATA_DIR'] ?? ''),
     );
@@ -478,20 +521,20 @@ describe.skipIf(!POSIX)('launch', () => {
 
   it('refuses while the Oriel it recorded is alive', async () => {
     const w = world();
-    await w.launcher.launch({ fixtures: false }, connected);
-    const again = await w.launcher.launch({ fixtures: false }, connected);
+    await w.launcher.launch({ fixtures: false }, connected, NO_SIGNAL);
+    const again = await w.launcher.launch({ fixtures: false }, connected, NO_SIGNAL);
     expect(again.result.content).toEqual([{ type: 'text', text: SAY.running(5000) }]);
     expect(w.spawned).toHaveLength(1);
   });
 
   it('refuses without a build, or outside Oriel’s repository', async () => {
     const unbuilt = world({ build: false });
-    expect((await unbuilt.launcher.launch({ fixtures: false }, connected)).result.content).toEqual([
-      { type: 'text', text: SAY.noBuild },
-    ]);
+    expect(
+      (await unbuilt.launcher.launch({ fixtures: false }, connected, NO_SIGNAL)).result.content,
+    ).toEqual([{ type: 'text', text: SAY.noBuild }]);
     const elsewhere = world({ name: 'someone-else' });
     expect(
-      (await elsewhere.launcher.launch({ fixtures: false }, connected)).result.content,
+      (await elsewhere.launcher.launch({ fixtures: false }, connected, NO_SIGNAL)).result.content,
     ).toEqual([{ type: 'text', text: SAY.notRepository }]);
     expect(unbuilt.spawned).toHaveLength(0);
     expect(elsewhere.spawned).toHaveLength(0);
@@ -499,7 +542,7 @@ describe.skipIf(!POSIX)('launch', () => {
 
   it('says why when the child exits before its document', async () => {
     const w = world({ oriel: 'exit' });
-    const outcome = await w.launcher.launch({ fixtures: false }, connected);
+    const outcome = await w.launcher.launch({ fixtures: false }, connected, NO_SIGNAL);
     expect(outcome.failed).toBe('tool');
     const profile = path.dirname(w.spawned[0]?.options.env['ORIEL_USER_DATA_DIR'] ?? '');
     expect(outcome.result.content).toEqual([
@@ -510,7 +553,7 @@ describe.skipIf(!POSIX)('launch', () => {
 
   it('ends its child when no document comes within 60 seconds', async () => {
     const w = world({ oriel: 'silent' });
-    const outcome = await w.launcher.launch({ fixtures: false }, connected);
+    const outcome = await w.launcher.launch({ fixtures: false }, connected, NO_SIGNAL);
     const profile = path.dirname(w.spawned[0]?.options.env['ORIEL_USER_DATA_DIR'] ?? '');
     expect(outcome.result.content).toEqual([
       { type: 'text', text: SAY.startTimedOut(profile, 'Oriel says hello\nand cannot go on') },
@@ -519,10 +562,132 @@ describe.skipIf(!POSIX)('launch', () => {
   });
 });
 
+describe.skipIf(!POSIX)('launch, within its time and its signal', () => {
+  it('gives the calls after the start what is left of 90 seconds', async () => {
+    const w = world({ fixturesAfterMs: 1_000 });
+    let left = -1;
+    await w.launcher.launch(
+      { fixtures: true },
+      (_record, remainingMs) => {
+        left = remainingMs();
+        return Promise.resolve('connected');
+      },
+      NO_SIGNAL,
+    );
+    expect(left).toBe(LAUNCH_LIMITS.wholeMs - 1_000);
+  });
+
+  it('waits for endpoint.json only as long as the launch has left', async () => {
+    const w = world({ oriel: 'silent', fixturesAfterMs: 19_000 });
+    const outcome = await w.launcher.launch({ fixtures: true }, connected, NO_SIGNAL);
+    const profile = path.dirname(w.spawned[1]?.options.env['ORIEL_USER_DATA_DIR'] ?? '');
+    // 19 seconds went to the fixture site: 71 are left, so the 60 of the start stand.
+    expect(outcome.result.content).toEqual([
+      { type: 'text', text: SAY.startTimedOut(profile, 'Oriel says hello\nand cannot go on', 60) },
+    ]);
+    const late = world({ oriel: 'silent', fixturesAfterMs: 19_000 });
+    const slow = createLauncher({
+      ...late.deps,
+      // 40 seconds go before the fixture site starts, 19 more before it answers: 31 are left of the 90.
+      freePort: () => {
+        late.deps.wait(40_000);
+        return Promise.resolve(61_234);
+      },
+    });
+    const cut = await slow.launch({ fixtures: true }, connected, NO_SIGNAL);
+    const text = cut.result.content[0];
+    expect(text?.type === 'text' && text.text).toMatch(/^Oriel did not start within 31 seconds/);
+    // The fixture site first, then the Oriel that did not start.
+    expect(late.killed).toEqual([
+      [5000, 'SIGTERM'],
+      [5001, 'SIGTERM'],
+    ]);
+  });
+
+  it('ends what it started when the client cancels while it waits', async () => {
+    const abort = new AbortController();
+    const w = world({ oriel: 'silent', abortAtWait: abort });
+    const outcome = await w.launcher.launch({ fixtures: false }, connected, abort.signal);
+    expect(outcome.result.content).toEqual([{ type: 'text', text: SAY.launchCancelled }]);
+    expect(w.killed).toEqual([[5000, 'SIGTERM']]);
+    expect(w.rendezvous.readCurrent()).toMatchObject({ ok: false, missing: true });
+    const withFixtures = new AbortController();
+    const f = world({ fixturesAfterMs: 5_000, abortAtWait: withFixtures });
+    const cancelled = await f.launcher.launch({ fixtures: true }, connected, withFixtures.signal);
+    expect(cancelled.result.content).toEqual([{ type: 'text', text: SAY.launchCancelled }]);
+    expect(f.killed).toEqual([[5000, 'SIGTERM']]);
+    expect(f.spawned).toHaveLength(1);
+  });
+
+  it('ends the fixture site of a dead Oriel’s record before it launches anew', async () => {
+    const w = world();
+    await w.launcher.launch({ fixtures: true }, connected, NO_SIGNAL);
+    w.live.delete(5001);
+    const again = await w.launcher.launch({ fixtures: false }, connected, NO_SIGNAL);
+    expect(again.failed).toBeNull();
+    expect(w.killed).toEqual([[5000, 'SIGTERM']]);
+    expect(w.rendezvous.readCurrent()).toMatchObject({ ok: true, value: { pid: 5002 } });
+  });
+
+  it('reads only the end of a long log for its last lines', async () => {
+    const w = world({ oriel: 'exit', logLines: 500 });
+    const outcome = await w.launcher.launch({ fixtures: false }, connected, NO_SIGNAL);
+    const text = outcome.result.content[0];
+    const said = text?.type === 'text' ? text.text : '';
+    expect(said).toContain('\nOriel says hello\nand cannot go on\n');
+    expect(said).toContain(`${'x'.repeat(500)}\n`);
+    expect(said.split('\n').filter((line) => line.startsWith('x'))).toHaveLength(18);
+    expect(w.logRead.bytes).toBe(LAUNCH_LIMITS.tailBytes);
+  });
+});
+
+describe('the launched Oriel’s environment on each system', () => {
+  const env = {
+    PATH: 'C:\\Windows',
+    SystemRoot: 'C:\\Windows',
+    USERPROFILE: 'C:\\Users\\p',
+    TEMP: 'C:\\t',
+    TMP: 'C:\\t',
+    APPDATA: 'C:\\a',
+    LOCALAPPDATA: 'C:\\l',
+    NODE_OPTIONS: '--inspect',
+    ELECTRON_RUN_AS_NODE: '1',
+  };
+  it('passes the Windows variables a program needs there, and only on Windows', () => {
+    const windows = orielEnvironment(env, '/p', null, 'win32');
+    expect(Object.keys(windows).sort()).toEqual(
+      [
+        'APPDATA',
+        'LOCALAPPDATA',
+        'ORIEL_AUTOMATION_SEED',
+        'ORIEL_DOWNLOADS_DIR',
+        'ORIEL_START_BEHIND',
+        'ORIEL_USER_DATA_DIR',
+        'PATH',
+        'SystemRoot',
+        'TEMP',
+        'TMP',
+        'USERPROFILE',
+      ].sort(),
+    );
+    for (const platform of ['darwin', 'linux'] as const) {
+      expect(Object.keys(orielEnvironment(env, '/p', null, platform)).sort()).toEqual(
+        [
+          'ORIEL_AUTOMATION_SEED',
+          'ORIEL_DOWNLOADS_DIR',
+          'ORIEL_START_BEHIND',
+          'ORIEL_USER_DATA_DIR',
+          'PATH',
+        ].sort(),
+      );
+    }
+  });
+});
+
 describe.skipIf(!POSIX)('quit', () => {
   it('ends the pid that the profile’s endpoint.json names, and its fixture site', async () => {
     const w = world();
-    await w.launcher.launch({ fixtures: true }, connected);
+    await w.launcher.launch({ fixtures: true }, connected, NO_SIGNAL);
     const profile = path.dirname(w.spawned[1]?.options.env['ORIEL_USER_DATA_DIR'] ?? '');
     const outcome = await w.launcher.quit();
     expect(w.killed).toEqual([
@@ -540,22 +705,69 @@ describe.skipIf(!POSIX)('quit', () => {
     expect(w.rendezvous.readCurrent()).toMatchObject({ ok: false, missing: true });
   });
 
-  it('ends nothing that endpoint.json does not name, nor a fixture site whose port does not answer', async () => {
-    const w = world({ fixturesUp: false });
-    await w.launcher.launch({ fixtures: false }, connected);
-    const userData = w.spawned[0]?.options.env['ORIEL_USER_DATA_DIR'] ?? '';
+  it('ends nothing that endpoint.json does not name, and keeps its record while that pid lives', async () => {
+    const w = world();
+    await w.launcher.launch({ fixtures: true }, connected, NO_SIGNAL);
+    const userData = w.spawned[1]?.options.env['ORIEL_USER_DATA_DIR'] ?? '';
     // Another process now owns the document's name: the recorded pid is not the one Oriel's document names.
     w.endpoints.set(userData, 9_999);
     w.live.add(9_999);
     const outcome = await w.launcher.quit();
     expect(w.killed).toEqual([]);
+    expect(outcome.failed).toBe('tool');
+    expect(outcome.result).toEqual({
+      isError: true,
+      content: [{ type: 'text', text: SAY.notTied(5001, userData, w.rendezvous.currentFile) }],
+    });
+    expect(w.rendezvous.readCurrent()).toMatchObject({ ok: true, value: { pid: 5001 } });
+  });
+
+  it('keeps its record of a live Oriel whose endpoint.json is gone (Claude turned off in it)', async () => {
+    const w = world();
+    await w.launcher.launch({ fixtures: false }, connected, NO_SIGNAL);
+    const userData = w.spawned[0]?.options.env['ORIEL_USER_DATA_DIR'] ?? '';
+    w.endpoints.delete(userData);
+    const outcome = await w.launcher.quit();
+    expect(w.killed).toEqual([]);
+    expect(outcome.result.isError).toBe(true);
     const text = outcome.result.content[0];
-    expect(text?.type === 'text' && text.text.split('\n')[0]).toBe(SAY.gone);
+    expect(text?.type === 'text' && text.text).toMatch(
+      /^The bridge cannot tell that pid 5000 is still the Oriel it launched/,
+    );
+    expect(w.rendezvous.readCurrent()).toMatchObject({ ok: true, value: { pid: 5000 } });
+    // Still refused, as the record stands: the client quits it first.
+    expect(
+      (await w.launcher.launch({ fixtures: false }, connected, NO_SIGNAL)).result.content,
+    ).toEqual([{ type: 'text', text: SAY.running(5000) }]);
+  });
+
+  it('says a dead Oriel is gone, ends its fixture site while its port answers, and forgets it', async () => {
+    const w = world();
+    await w.launcher.launch({ fixtures: true }, connected, NO_SIGNAL);
+    w.live.delete(5001);
+    const outcome = await w.launcher.quit();
+    expect(w.killed).toEqual([[5000, 'SIGTERM']]);
+    const text = outcome.result.content[0];
+    expect(text?.type === 'text' && text.text.split('\n').slice(0, 2)).toEqual([
+      SAY.gone,
+      'The fixture site (pid 5000) stopped.',
+    ]);
+    expect(w.rendezvous.readCurrent()).toMatchObject({ ok: false, missing: true });
+  });
+
+  it('leaves a fixture site whose port no longer answers as one', async () => {
+    const w = world();
+    await w.launcher.launch({ fixtures: true }, connected, NO_SIGNAL);
+    w.live.delete(5001);
+    // The recorded pid lives, but its port answers nothing: it may be another program now.
+    const silent = createLauncher({ ...w.deps, get: () => Promise.resolve(null) });
+    await silent.quit();
+    expect(w.killed).toEqual([]);
   });
 
   it('sends SIGKILL to its own Oriel when it is still there after 10 seconds', async () => {
     const w = world();
-    await w.launcher.launch({ fixtures: false }, connected);
+    await w.launcher.launch({ fixtures: false }, connected, NO_SIGNAL);
     const stubborn = createLauncher({
       ...w.deps,
       kill: (pid, signal) => {
