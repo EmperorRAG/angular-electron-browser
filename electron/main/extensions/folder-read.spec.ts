@@ -341,3 +341,29 @@ describe('readExtensionFolder', () => {
     expect(reasonOf(await readExtensionFolder(folder, careless))).toBe('manifest');
   });
 });
+
+/** The rule-breaker's tries (final review of part C) that the suite had no test for. */
+describe('a hostile folder', () => {
+  it.skipIf(!posix)(
+    'refuses a pipe named as a script at once, never waiting for a writer',
+    async () => {
+      writeManifest(['background.js']);
+      execFileSync('mkfifo', [at('background.js')]);
+      expect(reasonOf(await readExtensionFolder(folder, judge))).toBe('files');
+    },
+  );
+
+  it('holds manifest.json and the scripts together to 4 MiB, to the byte', async () => {
+    const names = ['a.js', 'b.js', 'c.js', 'd.js'];
+    writeManifest(names);
+    const manifestBytes = JSON.stringify(manifestOf('notes', names)).length;
+    const rest = MANIFEST_LIMITS.totalBytes - manifestBytes - 3 * MANIFEST_LIMITS.fileBytes;
+    for (const name of names.slice(0, 3)) {
+      write(name, textOf(MANIFEST_LIMITS.fileBytes));
+    }
+    write('d.js', textOf(rest));
+    expect(reasonOf(await readExtensionFolder(folder, judge))).toBe('ok');
+    write('d.js', textOf(rest + 1));
+    expect(reasonOf(await readExtensionFolder(folder, judge))).toBe('too-large');
+  });
+});

@@ -429,3 +429,71 @@ describe('the extensions service with extensions loaded from a folder', () => {
     expect(item('notes')).toMatchObject({ version: '1.1.0', enabled: false });
   });
 });
+
+/**
+ * The rule-breaker's tries (final review of part C): a stranger's folder against the extensions the person has.
+ * A test marked `it.fails` is an attack that works today; its finding's number is in its name.
+ */
+describe('a stranger’s folder against what is loaded', () => {
+  const WALLPAPERS: ExtensionManifest = {
+    ...NOTES,
+    name: 'Wallpapers',
+    version: '9.0.0',
+    author: 'Someone else',
+    description: 'Shows wallpapers.',
+  };
+
+  it.fails(
+    'F1: a folder that takes a loaded extension’s id neither inherits its data unseen',
+    async () => {
+      const copies = new Map([['notes', { checked: checkedOf(NOTES) }]]);
+      const { service, loadAsk, dropData } = setUp({
+        saved: { installed: [folderRecord(NOTES, { enabled: true, granted: ['storage'] })] },
+        copies,
+        read: checkedOf(WALLPAPERS),
+      });
+      const ask = loadAsk();
+      expect(await service.load(ask)).toEqual({ kind: 'loaded', id: 'notes', replaced: true });
+      const asked = JSON.stringify(ask.confirm.mock.calls[0]?.[0]);
+      // Either the question names the extension whose place and data it takes, or its data goes first.
+      expect(asked.includes('Notes') || dropData.mock.calls.length > 0).toBe(true);
+    },
+  );
+
+  it.fails(
+    'F1: data that a removal could not delete goes before another extension takes the id',
+    async () => {
+      const copies = new Map([['notes', { checked: checkedOf(NOTES) }]]);
+      const { service, loadAsk, dropData } = setUp({
+        saved: { installed: [folderRecord(NOTES)] },
+        copies,
+        read: checkedOf(WALLPAPERS),
+      });
+      dropData.mockRejectedValueOnce(new Error('busy'));
+      await expect(service.remove('notes', loadAsk())).rejects.toThrow();
+      expect(service.get().some((each) => each.id === 'notes')).toBe(false);
+      expect(await service.load(loadAsk())).toEqual({
+        kind: 'loaded',
+        id: 'notes',
+        replaced: false,
+      });
+      // The newcomer must not find the old one's data: it is deleted again before, or at, its load.
+      expect(dropData).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.fails('F2: refuses a folder’s extension that wears a built-in’s name and icon', async () => {
+    const posing: ExtensionManifest = {
+      ...NOTES,
+      id: 'claude-helper',
+      name: 'Claude',
+      author: 'Anthropic',
+      permissions: ['storage'],
+      action: { title: 'Claude', icon: 'neurology' },
+    };
+    const { service, loadAsk } = setUp({ read: checkedOf(posing) });
+    const ask = loadAsk();
+    expect((await service.load(ask)).kind).toBe('refused');
+    expect(ask.confirm).not.toHaveBeenCalled();
+  });
+});

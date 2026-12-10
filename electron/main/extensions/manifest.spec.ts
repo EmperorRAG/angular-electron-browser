@@ -313,3 +313,27 @@ describe('ownFields and ownList', () => {
     expect(ownList(Object.setPrototypeOf([1], null), 2)).toBeNull();
   });
 });
+
+/** The rule-breaker's tries (final review of part C). `it.fails` marks an attack that works today. */
+describe('a stranger’s manifest that writes the question', () => {
+  it.fails(
+    'F2: refuses an author of a folder’s extension that names Oriel or writes a sentence',
+    () => {
+      for (const author of [
+        'Oriel',
+        'Oriel. It may only show a button',
+        'Anthropic. Oriel checked its code',
+      ]) {
+        expect(readManifest({ ...valid(), id: 'notes', name: 'Notes', author }, 'folder').ok).toBe(
+          false,
+        );
+      }
+    },
+  );
+
+  it('refuses "oriel" in a folder’s name in any case, but not a look-alike', () => {
+    expect(readManifest({ ...valid(), id: 'notes', name: 'ORIEL' }, 'folder').ok).toBe(false);
+    // A look-alike in ASCII passes: part of F2.
+    expect(readManifest({ ...valid(), id: 'notes', name: 'OrieI' }, 'folder').ok).toBe(true);
+  });
+});
