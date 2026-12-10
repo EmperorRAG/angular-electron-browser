@@ -10,16 +10,50 @@ interface FakeClient {
   answer: 'sent' | 'busy';
 }
 
-function setup() {
+/** Timers on a clock that moves only when told to, and runs what falls due as it moves. */
+function fakeClock() {
   let now = 0;
-  const clients: FakeClient[] = [];
-  const watch = createHostWatch({
+  let handles = 0;
+  const waiting = new Map<number, { readonly at: number; readonly run: () => void }>();
+  return {
     timers: {
       now: () => now,
-      setTimeout: () => {
-        throw new Error('the watch keeps no timer');
+      setTimeout: (run: () => void, ms: number): unknown => {
+        handles += 1;
+        waiting.set(handles, { at: now + ms, run });
+        return handles;
       },
-      clearTimeout: () => undefined,
+      clearTimeout: (handle: unknown): void => {
+        waiting.delete(handle as number);
+      },
+    },
+    advance(ms: number): void {
+      const until = now + ms;
+      for (;;) {
+        const next = [...waiting]
+          .filter(([, timer]) => timer.at <= until)
+          .sort((a, b) => a[1].at - b[1].at)[0];
+        if (next === undefined) {
+          break;
+        }
+        waiting.delete(next[0]);
+        now = next[1].at;
+        next[1].run();
+      }
+      now = until;
+    },
+    waiting: () => waiting.size,
+  };
+}
+
+function setup() {
+  const clock = fakeClock();
+  const clients: FakeClient[] = [];
+  const ended: HostEnd[] = [];
+  const watch = createHostWatch({
+    timers: clock.timers,
+    ended: (end) => {
+      ended.push(end);
     },
     client(hooks): HostClient {
       const fake: FakeClient = { events: [], hooks, holds: 0, ends: 0, answer: 'sent' };
@@ -61,10 +95,12 @@ function setup() {
   return {
     watch,
     clients,
+    ended,
+    clock,
     deliver,
     last,
     advance: (ms: number) => {
-      now += ms;
+      clock.advance(ms);
     },
     /** The client of now dies. */
     die: () => {
@@ -295,18 +331,120 @@ describe('createHostWatch', () => {
     expect(host.last().holds).toBe(0);
   });
 
-  it('close ends the client and changes nothing more', () => {
+  it('close ends the client, is idle, and changes nothing more', () => {
     const host = setup();
     host.watch.turnOn();
     host.deliver();
     host.last().hooks.ready();
     host.watch.close();
     expect(host.last().ends).toBe(1);
-    expect(host.watch.get()).toEqual({ kind: 'running' });
+    // No host runs any more: running is idle (the service's rule, which it shows as it quits).
+    expect(host.watch.get()).toEqual({ kind: 'idle' });
     expect(host.deliver()).toBe('off');
     host.watch.turnOff();
-    expect(host.watch.get()).toEqual({ kind: 'running' });
+    host.watch.turnOn();
+    expect(host.watch.get()).toEqual({ kind: 'idle' });
     expect(host.clients).toHaveLength(1);
+    expect(host.ended).toEqual([]);
+  });
+
+  it('close ends a waiting delay and its timer: idle, and nothing starts after it', () => {
+    const host = setup();
+    host.watch.turnOn();
+    host.deliver();
+    host.die();
+    expect(host.clock.waiting()).toBe(1);
+    host.watch.close();
+    expect(host.clock.waiting()).toBe(0);
+    expect(host.watch.get()).toEqual({ kind: 'idle' });
+    host.advance(60_000);
+    expect(host.deliver()).toBe('off');
+    expect(host.clients).toHaveLength(1);
+  });
+
+  it('is idle by itself once a death’s delay has passed, and keeps no timer after it', () => {
+    const host = setup();
+    host.watch.turnOn();
+    host.deliver();
+    host.die();
+    host.advance(999);
+    expect(host.watch.get()).toEqual({ kind: 'waiting' });
+    host.advance(1);
+    expect(host.watch.get()).toEqual({ kind: 'idle' });
+    expect(host.clock.waiting()).toBe(0);
+    expect(host.clients).toHaveLength(1);
+  });
+
+  it('starts a client for an event at the delay’s end even before its timer has run, and that timer then changes nothing', () => {
+    const clock = fakeClock();
+    const late: (() => void)[] = [];
+    const made: { ready(): void; ended(end: HostEnd): void }[] = [];
+    /** The latest client's hooks. */
+    const hooks = () => {
+      const last = made.at(-1);
+      if (last === undefined) {
+        throw new Error('no client');
+      }
+      return last;
+    };
+    const watch = createHostWatch({
+      // A timer that runs only when the test says: a busy main runs it late.
+      timers: {
+        now: clock.timers.now,
+        setTimeout: (run) => {
+          late.push(run);
+          return late.length;
+        },
+        clearTimeout: () => undefined,
+      },
+      client(given) {
+        made.push(given);
+        return { event: () => 'sent', hold: () => () => undefined, end: () => undefined };
+      },
+    });
+    watch.turnOn();
+    watch.deliver('commands.command', { id: 'go' });
+    hooks().ended({ kind: 'gone' });
+    clock.advance(1_000);
+    expect(watch.deliver('commands.command', { id: 'go' })).toBe('sent');
+    expect(made).toHaveLength(2);
+    // The second dies at once: a delay of 5 seconds, which the first delay's late timer must not cut short.
+    hooks().ended({ kind: 'gone' });
+    expect(watch.get()).toEqual({ kind: 'waiting' });
+    expect(late).toHaveLength(2);
+    late[0]?.();
+    expect(watch.get()).toEqual({ kind: 'waiting' });
+    expect(watch.deliver('commands.command', { id: 'go' })).toBe('busy');
+    late[1]?.();
+    expect(watch.get()).toEqual({ kind: 'idle' });
+  });
+
+  it('says a client’s own end, and never the end of a client it let go of', () => {
+    const host = setup();
+    host.watch.turnOn();
+    host.deliver();
+    host.last().hooks.ended({ kind: 'idle' });
+    host.deliver();
+    host.die();
+    host.advance(1_000);
+    host.deliver();
+    host.last().hooks.ended({ kind: 'broken', why: 'message' });
+    expect(host.ended).toEqual([
+      { kind: 'idle' },
+      { kind: 'gone' },
+      { kind: 'broken', why: 'message' },
+    ]);
+    host.watch.restart();
+    host.deliver();
+    host.watch.regrant();
+    host.deliver();
+    host.watch.turnOff();
+    host.watch.turnOn();
+    host.deliver();
+    host.watch.close();
+    // Each let-go client said `off` as it ended (the fake does, as P3's client does): none of it is passed on.
+    expect(host.clients.slice(-3).map((client) => client.ends)).toEqual([1, 1, 1]);
+    expect(host.ended).toHaveLength(3);
   });
 
   it('a client that cannot be made is a death', () => {

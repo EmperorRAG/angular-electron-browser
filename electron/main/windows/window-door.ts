@@ -54,9 +54,14 @@ export function controlOf(
 /**
  * A command's wish for the window UI's keyboard (`sendCommand`), held back while the window is behind others
  * (AM-6: focusing a view there brings Oriel and the window to the front). The window hands it on at its `focus`,
- * after the keyboard's own `settle`, and only while it is still the last word on the keyboard: anything that puts
- * the keyboard elsewhere in the meantime (a page that takes it, a press that hands it to the page, the UI that
- * already has it) drops it.
+ * after the keyboard's own `settle`, and only while it is still the last word on the keyboard. It is one hold with
+ * the tab controller's keyboard (`tabs/keyboard.ts`), which holds a page's wish back in the same way, and the later
+ * of the two wishes wins:
+ *
+ * - a wish held back names the window UI in the keyboard's bookkeeping (`claim`), which drops a page the keyboard
+ *   held back for its own `settle`;
+ * - a page wished the keyboard after it (or one that takes it, a press that hands it to the page) names that page
+ *   there, and the wish is not handed on (`uiHolds`); the UI that already has the keyboard drops it too.
  */
 export interface UiFocusHold {
   /** A command wants the UI's keyboard: given at once in the window the person works in, else held. */
@@ -69,10 +74,19 @@ export interface UiFocusHold {
   held(): boolean;
 }
 
-export function createUiFocusHold(deps: {
+export interface UiFocusHoldDeps {
   readonly windowFocused: () => boolean;
   readonly focusUi: () => void;
-}): UiFocusHold {
+  /**
+   * A wish held back: the keyboard's bookkeeping names the window UI from now (`TabController.keyboardInUi`, which
+   * in a window behind others drops the page the keyboard held back). Focuses nothing.
+   */
+  readonly claim: () => void;
+  /** The keyboard's bookkeeping still names the window UI: no page was wished the keyboard, or took it, since. */
+  readonly uiHolds: () => boolean;
+}
+
+export function createUiFocusHold(deps: UiFocusHoldDeps): UiFocusHold {
   let owed = false;
   return {
     want() {
@@ -81,6 +95,7 @@ export function createUiFocusHold(deps: {
         deps.focusUi();
       } else {
         owed = true;
+        deps.claim();
       }
     },
     drop() {
@@ -89,7 +104,10 @@ export function createUiFocusHold(deps: {
     settle() {
       if (owed && deps.windowFocused()) {
         owed = false;
-        deps.focusUi();
+        // A page wished the keyboard later: the keyboard's own `settle` has handed it on already.
+        if (deps.uiHolds()) {
+          deps.focusUi();
+        }
       }
     },
     held: () => owed,

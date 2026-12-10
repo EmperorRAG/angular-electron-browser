@@ -307,6 +307,26 @@ describe('keyboard', () => {
       expect(keyboard.held()).toBe('a');
     });
 
+    it('drops the held-back page for a later wish of the window UI’s, said while the window is behind', () => {
+      const { keyboard, sent, window } = setUp(false);
+      keyboard.shown('a');
+      keyboard.pageFocused('a');
+      keyboard.focus('a');
+      // A command wants the UI's keyboard (the window's `sendCommand`, through `keyboardInUi`).
+      keyboard.uiFocused();
+      expect(keyboard.held()).toBeNull();
+      window.focused = true;
+      keyboard.settle();
+      expect(sent).toEqual([]);
+      expect(keyboard.held()).toBeNull();
+      // A page wished after that wins again.
+      window.focused = false;
+      keyboard.focus('a');
+      window.focused = true;
+      keyboard.settle();
+      expect(sent).toEqual(['a']);
+    });
+
     it('gives a held-back page nothing once another is on show, and hands on to that one', () => {
       const { keyboard, sent, window } = setUp(false);
       keyboard.shown('a');
