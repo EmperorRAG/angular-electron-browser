@@ -222,18 +222,29 @@ describe('translateView, the part for the pictures', () => {
       ]);
     });
 
-    it('says when it found no pictures, and offers "Show original" only where lines show', () => {
+    it('says when it found no pictures, and that some may still be loading', () => {
       expect(pictures({ pictures: { phase: 'done', from: 'ja' } })).toEqual({
-        lines: ['Oriel found no pictures to read on this page.'],
+        lines: [
+          'Oriel found no pictures to read on this page. If some are still loading, press again.',
+        ],
         progress: null,
         buttons: [{ label: 'Translate pictures from Japanese', request: readJapanese }],
       });
+    });
+
+    it('says when it found no more pictures, with the lines on the page, and offers "Show original"', () => {
       // Lines of an earlier run of this document still show.
-      expect(
-        pictures({ pictures: { phase: 'done', from: 'ja', lines: 4 } })?.buttons.map(
-          (button) => button.label,
-        ),
-      ).toEqual(['Translate pictures from Japanese', 'Show original']);
+      expect(pictures({ pictures: { phase: 'done', from: 'ja', lines: 17 } })).toEqual({
+        lines: ['Oriel found no more pictures to read. 17 lines are translated on this page.'],
+        progress: null,
+        buttons: [
+          { label: 'Translate pictures from Japanese', request: readJapanese },
+          { label: 'Show original', request: showOriginal },
+        ],
+      });
+      expect(pictures({ pictures: { phase: 'done', from: 'ja', lines: 1 } })?.lines).toEqual([
+        'Oriel found no more pictures to read. 1 line is translated on this page.',
+      ]);
     });
 
     it('offers "Show original" once, with the page\'s translation', () => {
@@ -350,12 +361,21 @@ describe('translateView, the part for the pictures', () => {
   });
 
   describe('while pictures are read', () => {
-    it('counts them, and offers "Show original"', () => {
+    it('names the picture in work, and offers "Show original"', () => {
       expect(pictures({ pictures: { phase: 'working', from: 'ja', done: 3, total: 12 } })).toEqual({
-        lines: ['Reading pictures… 3 of 12'],
+        lines: ['Reading picture 4 of 12…'],
         progress: null,
         buttons: [{ label: 'Show original', request: showOriginal }],
       });
+      // The first picture takes seconds: never "0 of 4".
+      expect(
+        pictures({ pictures: { phase: 'working', from: 'ja', done: 0, total: 4 } })?.lines,
+      ).toEqual(['Reading picture 1 of 4…']);
+      // Never past the last, once it went through them all.
+      expect(
+        pictures({ pictures: { phase: 'working', from: 'ja', done: 1_200, total: 1_200 } })?.lines,
+      ).toEqual(['Reading picture 1,200 of 1,200…']);
+      // The list has not come yet.
       expect(pictures({ pictures: { phase: 'working', from: 'ja' } })?.lines).toEqual([
         'Reading pictures…',
       ]);

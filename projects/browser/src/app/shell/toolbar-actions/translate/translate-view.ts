@@ -337,16 +337,29 @@ export function picturesRead(pictures: TabPictures): number {
 }
 
 /**
+ * The number of the picture a run reads now: the one after those it went through, and never past the last.
+ * A picture takes seconds, so "0 of 4" would look stuck while the first is read.
+ */
+function inWork(pictures: TabPictures): number {
+  return Math.min(pictures.done + 1, pictures.total);
+}
+
+/**
  * What the popup says once a run has gone through the page's pictures. The pictures are the last run's, the lines
  * every run's in this document, as main counts them: two sentences, each with its own scope.
  */
 function doneLines(pictures: TabPictures): string[] {
+  const shown = `${counted(pictures.lines, 'line is', 'lines are')} translated on this page.`;
   if (pictures.total === 0) {
-    return ['Oriel found no pictures to read on this page.'];
+    // A press finds no picture that is still loading, nor one an earlier run of this document read.
+    return [
+      pictures.lines > 0
+        ? `Oriel found no more pictures to read. ${shown}`
+        : 'Oriel found no pictures to read on this page. If some are still loading, press again.',
+    ];
   }
   const read = counted(picturesRead(pictures), 'picture', 'pictures');
-  const shown = counted(pictures.lines, 'line is', 'lines are');
-  const lines = [`${read} read. ${shown} translated on this page.`];
+  const lines = [`${read} read. ${shown}`];
   if (pictures.skipped > 0) {
     lines.push(`${counted(pictures.skipped, 'picture', 'pictures')} could not be read.`);
   }
@@ -496,7 +509,7 @@ function picturesView(facts: TranslateFacts, page: PageView): PicturesView | nul
       return {
         lines: [
           pictures.total > 0
-            ? `Reading pictures… ${COUNT.format(pictures.done)} of ${COUNT.format(pictures.total)}`
+            ? `Reading picture ${COUNT.format(inWork(pictures))} of ${COUNT.format(pictures.total)}…`
             : 'Reading pictures…',
         ],
         progress: null,
