@@ -65,6 +65,7 @@ import {
   type WindowState,
 } from '@oriel/contract';
 import { ORIEL_BRIDGE } from '../bridge/bridge';
+import { type MockLoad, mockLoad, mockRemove } from './mock-extension-loading';
 import { MOCK_CREDITS_URL, MOCK_LICENCES, mockLicenceText } from './mock-licences';
 
 export interface MockCall {
@@ -102,6 +103,11 @@ export interface MockBridge extends OrielBridge {
    * process does, being copied.
    */
   answerAddFile(answer: MockAddFile): void;
+  /**
+   * How every `extensions:load` from now on goes: the person picks a folder that main loads (`loaded`), closes
+   * the dialog (`cancelled`, as it starts), picks one main refuses (`refused`), or the request fails (`reject`).
+   */
+  answerLoad(answer: MockLoad): void;
   /** The state as this stand-in for the main process holds it. */
   slice<K extends SliceName>(name: K): Slices[K];
   /** Replaces a slice and tells the UI, as the main process does when something changes on its side. */
@@ -368,6 +374,8 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
 
   /** How the person answers the dialogs of `ai:add-file` (`answerAddFile`). */
   let addAnswer: MockAddFile = { kind: 'cancelled' };
+  /** How the person answers the dialog of `extensions:load` (`answerLoad`). */
+  let loadAnswer: MockLoad = { kind: 'cancelled' };
   /** Files the person has added here, for the ids of the next. */
   let ownFiles = 0;
 
@@ -1280,10 +1288,17 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     'extensions:forget-sites': () => undefined,
     'extensions:restart': () => undefined,
     'extensions:command': () => undefined,
-    // Stand-ins of part C's lead commit: C2 writes them.
-    'extensions:load': (): ExtensionLoadResult => ({ kind: 'cancelled' }),
-    'extensions:remove': () => {
-      throw new Error('extensions:remove: not built yet');
+    // As main does, but for its dialog and its box: the person answers the dialog as whoever drives the mock
+    // said (`answerLoad`), and says yes to every Remove.
+    'extensions:load': (): ExtensionLoadResult => {
+      const { state, result } = mockLoad(slices.extensions, loadAnswer);
+      if (state !== slices.extensions) {
+        set('extensions', state);
+      }
+      return result;
+    },
+    'extensions:remove': ({ id }) => {
+      set('extensions', mockRemove(slices.extensions, id));
     },
     'control:stop': () => undefined,
     'control:take-back': () => undefined,
@@ -1298,6 +1313,9 @@ export function createMockBridge(options: MockOptions = {}): MockBridge {
     patchTab,
     answerAddFile: (answer) => {
       addAnswer = answer;
+    },
+    answerLoad: (answer) => {
+      loadAnswer = answer;
     },
     slice: (name) => slices[name],
     invoke: (channel, ...args) => {

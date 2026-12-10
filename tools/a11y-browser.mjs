@@ -224,6 +224,12 @@ function mockOf(page) {
      * mock.answerAddFile({ kind: 'added', name: 'tinyllama.gguf', sizeBytes: 668788096 }).
      */
     answerAddFile: (answer) => call('answerAddFile', answer),
+    /**
+     * How the person answers the dialog of every extensions:load from now on: mock.answerLoad({ kind: 'loaded' })
+     * (Page notes, or `item`), { kind: 'refused', reason: 'manifest' }, { kind: 'reject' } or, as it starts,
+     * { kind: 'cancelled' }.
+     */
+    answerLoad: (answer) => call('answerLoad', answer),
     /** Every request made so far, oldest first: [{ channel, arg }, …]. */
     calls: () => page.evaluate(() => [...globalThis.__orielMock.calls]),
     /** Ready-made prompts for a tab, from the mock's seed: { permission, signIn, external }. */
