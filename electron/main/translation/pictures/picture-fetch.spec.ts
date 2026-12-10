@@ -188,7 +188,7 @@ describe('createPictureFetch', () => {
       expect(got.ok && got.picture.mime).toBe('image/png');
     });
 
-    it('sends the tabs user agent and asks for a picture without encoding, and nothing else', async () => {
+    it('sends the tabs user agent, asks for a picture without encoding, says it is one of another site, and nothing else', async () => {
       const site = await serve(picture());
       await createPictureFetch(deps())(`${site.origin}/a.png?x=1#part`, null, live());
       const [first] = site.seen;
@@ -197,9 +197,32 @@ describe('createPictureFetch', () => {
         'user-agent': 'Oriel test agent',
         accept: 'image/*',
         'accept-encoding': 'identity',
+        'sec-fetch-site': 'cross-site',
+        'sec-fetch-mode': 'no-cors',
+        'sec-fetch-dest': 'image',
         host: `127.0.0.1:${site.port}`,
         connection: 'close',
       });
+    });
+
+    it('reads an answer that allows other sites, or says nothing of them', async () => {
+      const answers: Record<string, string>[] = [
+        { 'cross-origin-resource-policy': 'cross-origin' },
+        {},
+      ];
+      for (const headers of answers) {
+        const site = await serve(picture(PNG, headers));
+        const got = await createPictureFetch(deps())(`${site.origin}/a.png`, null, live());
+        expect(got.ok, JSON.stringify(headers)).toBe(true);
+      }
+    });
+
+    it('refuses an answer whose resource policy keeps other sites out, or that Oriel does not know', async () => {
+      for (const policy of ['same-origin', 'same-site', 'Same-Site', 'nobody', '']) {
+        const site = await serve(picture(PNG, { 'cross-origin-resource-policy': policy }));
+        const got = await createPictureFetch(deps())(`${site.origin}/a.png`, null, live());
+        expect(got, policy).toEqual(refused('status'));
+      }
     });
 
     it('sends a referrer only when one is given, without its credentials and fragment', async () => {
@@ -404,6 +427,38 @@ describe('createPictureFetch', () => {
       );
       // One deadline over all of them.
       expect(clock.made()).toBe(1);
+    });
+
+    it('says on every hop that it is a picture of another site', async () => {
+      const site = await hops();
+      await createPictureFetch(deps())(`${site.origin}/hop/1`, null, live());
+      expect(site.seen).toHaveLength(2);
+      for (const { headers } of site.seen) {
+        expect(headers).toMatchObject({
+          'sec-fetch-site': 'cross-site',
+          'sec-fetch-mode': 'no-cors',
+          'sec-fetch-dest': 'image',
+        });
+      }
+    });
+
+    it('is not followed when its answer keeps other sites out', async () => {
+      for (const policy of ['same-origin', 'same-site']) {
+        const site = await serve((request, response) => {
+          if (request.url === '/a') {
+            response.writeHead(302, {
+              location: '/a.png',
+              'cross-origin-resource-policy': policy,
+            });
+            response.end();
+          } else {
+            picture()(request, response);
+          }
+        });
+        const got = await createPictureFetch(deps())(`${site.origin}/a`, null, live());
+        expect(got, policy).toEqual(refused('status'));
+        expect(site.seen.map(({ url }) => url)).toEqual(['/a']);
+      }
     });
 
     it('is not followed a sixth time', async () => {

@@ -9,7 +9,11 @@
  *
  * Each hop has an agent of its own (`agent: false`): no connection and no TLS session is shared between hops,
  * pictures or sites. No cookie is sent and none is kept, no user name of the address is sent, and a `Referer`
- * only when one is given. A body is read only for a 200 without any `content-encoding`, cut at the limit
+ * only when one is given. Every hop says what it is, as a browser says it for a picture that a page of another
+ * site embeds (`Sec-Fetch-Site: cross-site`, `Sec-Fetch-Mode: no-cors`, `Sec-Fetch-Dest: image`), and every
+ * answer is taken as a browser would take it for such a page: one whose `Cross-Origin-Resource-Policy` is not
+ * `cross-origin` is refused (`status`), a redirect's too, so a server cannot send main where the page's own
+ * `<img>` would be kept out. A body is read only for a 200 without any `content-encoding`, cut at the limit
  * whatever its `content-length` said, and is a picture only if its first bytes say what kind and how large,
  * within the reader's limits. One deadline lies over every look-up, connection, header and byte of all hops;
  * it and the caller's signal end a request by `destroy()`.
@@ -37,6 +41,7 @@ import { GLOBAL_TIMERS, type Timers } from '../../ipc/throttle';
 import {
   addressesAllowed,
   allowedPicture,
+  FETCH_METADATA,
   judgeAnswer,
   PICTURE_FETCH_MS,
   pictureKind,
@@ -195,6 +200,7 @@ export function createPictureFetch(deps: PictureFetchDeps): PictureFetch {
         'User-Agent': deps.userAgent,
         Accept: 'image/*',
         'Accept-Encoding': 'identity',
+        ...FETCH_METADATA,
       };
       if (referer !== null) headers['Referer'] = referer;
       const outgoing = request({
