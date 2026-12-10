@@ -1534,6 +1534,32 @@ describe('the other operations', () => {
     expect(rig.window.commands).toEqual(['find.open']);
   });
 
+  it('command: what the runner refuses in a seeded run is said not to have run, and Stop runs there', async () => {
+    const seeded = automationRig((deps) => createAutomation(deps), {
+      granted: { claude: ['automation', 'interface'] },
+      seeded: true,
+    });
+    // The real runner refuses what leaves the browser in a seeded run (`run-command.spec.ts`): the call says so.
+    seeded.window.state.outcome = 'refused';
+    for (const id of ['page.print', 'view.fullscreen']) {
+      expect(await seeded.call('command', { window: 'w1', id })).toMatchObject({
+        detail: 'not-allowed',
+      });
+    }
+    // Stop is free, by `reachOfCommand` alone, in a seeded run too.
+    seeded.window.state.outcome = 'ran';
+    expect(value(await seeded.call('command', { window: 'w1', id: 'control.stop' }))).toEqual({
+      ran: true,
+    });
+    expect(seeded.window.commands).toEqual(['page.print', 'view.fullscreen', 'control.stop']);
+    // In a person's run the runner asks the person: the command goes on to it, and runs on a yes.
+    const person = rigged({ granted: { claude: ['automation', 'interface'] } });
+    expect(value(await person.call('command', { window: 'w1', id: 'page.print' }))).toEqual({
+      ran: true,
+    });
+    expect(person.window.commands).toEqual(['page.print']);
+  });
+
   it("lets go of the page it attached for a window's input when the window's control goes idle", async () => {
     const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
     const page = rig.addTab('person', { url: `${SITE}/` });

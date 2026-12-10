@@ -460,6 +460,11 @@ describe('the view door: input', () => {
       { kind: 'char', keyCode: 'a', ...base },
       { type: 'char', keyCode: 'a', modifiers: [] },
     ],
+    [
+      // Enter's own character, as `chordInputs` makes it: a form is sent by it.
+      { kind: 'char', keyCode: '\r', ...base },
+      { type: 'char', keyCode: '\r', modifiers: [] },
+    ],
   ])('sends %j as %j', (event, sent) => {
     const { door, contents } = setUp();
     expect(door.input(event)).toBe(true);
