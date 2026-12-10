@@ -53,9 +53,10 @@ export interface EngineFile {
 
 /**
  * The file an `oriel://<host>/…` address names among `names`, or `null` for anything else: another scheme or
- * host, a port, a user, a query, or a path that is not exactly one of the names. `root` must be absolute.
+ * host, a port, a user, a query, or a path that is not exactly one of the names. `root` must be absolute. The
+ * extension host's files are named by the same rules (`extension-files.ts`).
  */
-function resolveServedFile(
+export function resolveServedFile(
   host: string,
   names: ReadonlyMap<string, string>,
   root: string,
@@ -97,18 +98,20 @@ export function resolveReaderFile(root: string, requestUrl: string): EngineFile 
   return resolveServedFile(READER_HOST, READER_FILES, root, requestUrl);
 }
 
-function refused(status: number): Response {
+/** A refusal: no body, `nosniff`, nothing else. */
+export function refused(status: number): Response {
   return new Response(null, { status, headers: { 'x-content-type-options': 'nosniff' } });
 }
 
 /**
  * Serves what `resolve` names under `root`, each with its type, `nosniff`, no caching, prefetching of names off
- * and the engine's policy.
+ * and `policy` (the engine's, unless another is given).
  */
-function createHandler(
+export function createHandler(
   resolve: (root: string, requestUrl: string) => EngineFile | null,
   enginesRoot: string,
   read: (file: string) => Promise<Uint8Array>,
+  policy: () => string = engineContentSecurityPolicy,
 ): (request: Request) => Promise<Response> {
   const root = path.resolve(enginesRoot);
   return async (request) => {
@@ -129,7 +132,7 @@ function createHandler(
       headers: {
         'content-type': found.type,
         'x-content-type-options': 'nosniff',
-        'content-security-policy': engineContentSecurityPolicy(),
+        'content-security-policy': policy(),
         'cache-control': 'no-store',
         // Prefetching for the page's links stays off, and the page cannot turn it on. Chromium still looks up
         // the host of a `<link rel="dns-prefetch">` whatever this says: no header or directive governs that.

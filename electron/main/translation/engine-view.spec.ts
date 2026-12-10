@@ -73,7 +73,7 @@ vi.mock('../sessions/sessions', () => ({
 }));
 
 const { WebContentsView } = await import('electron');
-const { heldEngineViews, heldReaderViews, openEngineView, openReaderView } =
+const { heldEngineViews, heldReaderViews, openEngineView, openHiddenView, openReaderView } =
   await import('./engine-view');
 const { ENGINE_PRELOAD_PATH } = await import('../paths');
 
@@ -284,10 +284,62 @@ describe('the two kinds of view', () => {
     reader.listen(heard);
     reader.listen(vi.fn());
     expect(port?.start).toHaveBeenCalledTimes(1);
-    port?.emit('message', { data: { type: 'ready' } });
-    expect(heard).toHaveBeenCalledWith({ type: 'ready' });
+    port?.emit('message', { data: { type: 'ready' }, ports: [] });
+    expect(heard).toHaveBeenCalledWith({ type: 'ready' }, 0);
     reader.end();
     expect(port?.close).toHaveBeenCalled();
     expect(lastContents().close).toHaveBeenCalled();
+  });
+});
+
+describe('listen', () => {
+  it("hands on each message's data with the number of ports it carried, and closes every one of them", async () => {
+    const engine = await openEngineView();
+    const port = electron.ports.at(-1);
+    const heard = vi.fn();
+    engine.listen(heard);
+    const sent = [fakePort(), fakePort()];
+    port?.emit('message', { data: { type: 'ready' }, ports: sent });
+    expect(heard).toHaveBeenCalledWith({ type: 'ready' }, 2);
+    for (const one of sent) {
+      expect(one.close).toHaveBeenCalledTimes(1);
+    }
+    expect(vi.mocked(sent[0]?.close).mock.invocationCallOrder[0]).toBeLessThan(
+      heard.mock.invocationCallOrder[0] ?? 0,
+    );
+    port?.emit('message', { data: 'plain', ports: [] });
+    expect(heard).toHaveBeenLastCalledWith('plain', 0);
+    engine.end();
+  });
+});
+
+describe('openHiddenView', () => {
+  beforeEach(() => {
+    electron.load = () => Promise.resolve();
+  });
+
+  it('makes a view of any kind: its session, its page, and its own count of held views', async () => {
+    const own = { kind: 'own' };
+    const held = new Set<never>();
+    const engines = heldEngineViews();
+    const readers = heldReaderViews();
+    const link = await openHiddenView<{ type: 'x' }>({
+      session: () => own as never,
+      url: 'oriel://ext-host/host.html',
+      held,
+    });
+    const options = vi.mocked(WebContentsView).mock.calls.at(-1)?.[0];
+    expect(options?.webPreferences?.session).toBe(own);
+    expect(options?.webPreferences?.preload).toBe(ENGINE_PRELOAD_PATH);
+    const contents = lastContents();
+    expect(contents.loadURL).toHaveBeenCalledWith('oriel://ext-host/host.html');
+    expect(contents.setWebRTCIPHandlingPolicy.mock.invocationCallOrder[0]).toBeLessThan(
+      contents.loadURL.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(held.size).toBe(1);
+    expect(heldEngineViews()).toBe(engines);
+    expect(heldReaderViews()).toBe(readers);
+    link.end();
+    expect(held.size).toBe(0);
   });
 });
