@@ -1,0 +1,16 @@
+:host {
+  display: block;
+}
+
+// Why this window changes no extension: above every row, in the page's own words, with a rule beside it so that
+// it reads as a note and not as one more line of the lead. No colour carries it: the words do.
+.extensions__locked {
+  margin: 0 0 32px;
+  padding: 12px 16px;
+  border-inline-start: 4px solid var(--mat-sys-outline);
+  border-radius: var(--mat-sys-corner-small, 8px);
+  background: var(--mat-sys-surface-container-low);
+  font: var(--mat-sys-body-large);
+  color: var(--mat-sys-on-surface);
+  overflow-wrap: anywhere;
+}

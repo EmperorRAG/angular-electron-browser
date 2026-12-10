@@ -1,0 +1,18 @@
+<h1 #title class="page-title" [oriPageHeading]="tab()">Extensions</h1>
+<p class="page-lead">{{ intro }}</p>
+<!-- Part C puts "Load from folder…" here. -->
+
+@if (lockedWords(); as words) {
+  <p class="extensions__locked" [id]="lockedId">{{ words }}</p>
+}
+
+<div [oriListFocus]="ids()" listControl="h2" [listOtherwise]="title">
+  @for (item of items(); track item.id) {
+    <ori-extension-row
+      [attr.data-ori-entry]="item.id"
+      [item]="item"
+      [locked]="lockedWords() !== null"
+      [lockedBy]="lockedWords() === null ? null : lockedId"
+    />
+  }
+</div>
