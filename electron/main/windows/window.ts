@@ -32,7 +32,13 @@ import { CANCEL_BUTTON, OPEN_BUTTON, openQuestion } from '../downloads/open-ques
 import { withBookmarkIcons } from '../favicons/bookmark-icons';
 import { createPublisher } from '../ipc/publisher';
 import { type InvokeGate, registerInvokeHandlers } from '../ipc/register';
-import { UI_METHODS, type ViewDoor, type UiMethod, type WindowDoor } from '../automation/doors';
+import {
+  type CommandOutcome,
+  UI_METHODS,
+  type ViewDoor,
+  type UiMethod,
+  type WindowDoor,
+} from '../automation/doors';
 import { createViewDoor } from '../automation/view-door';
 import { PRELOAD_PATH } from '../paths';
 import type { AddAsk, Profile, Services } from '../services';
@@ -111,7 +117,11 @@ export interface WindowDeps {
   readonly platform: OrielPlatform;
   /** The window's icon, where the system has none for it (`app-icon.ts`). */
   readonly icon: NativeImage | null;
-  readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
+  readonly runCommand: (
+    id: CommandId,
+    window: OrielWindow,
+    from: 'page' | 'ui',
+  ) => CommandOutcome;
   /** Opens another window, for an address a page's menu sends there. */
   readonly openWindow: (options: WindowOptions & { readonly private: boolean }) => void;
   readonly onFocused: (window: OrielWindow) => void;

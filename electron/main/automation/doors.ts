@@ -150,6 +150,13 @@ export interface OfferedMenu {
   choose(index: number): boolean;
 }
 
+/**
+ * What became of a command the runner was given, at once: carried out (`ran`); a question put to the person in a
+ * box of the system's, after which it runs only on a yes (`asked`); or refused, by its class or because a box is
+ * open already (`refused`).
+ */
+export type CommandOutcome = 'ran' | 'asked' | 'refused';
+
 export interface WindowDoor {
   readonly windowId: string;
   readonly ui: ViewDoor<UiMethod>;
@@ -158,7 +165,8 @@ export interface WindowDoor {
   keyboard(): 'ui' | 'page';
   isModal(): boolean;
   asking(): boolean;
-  runCommand(id: CommandId): void;
+  /** Runs a command through the command runner, which asks for a vouched one: what became of it at once. */
+  runCommand(id: CommandId): CommandOutcome;
   contentSize(): Size;
   resize(size: Size): Size;
   ask: Ask;

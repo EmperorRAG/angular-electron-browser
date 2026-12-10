@@ -6,7 +6,13 @@
  */
 import { type CommandId, type ControlState, NO_CONTROL } from '@oriel/contract';
 import type { Automation } from '../automation/automation';
-import type { AreaAccount, UiMethod, ViewDoor, WindowDoor } from '../automation/doors';
+import type {
+  AreaAccount,
+  CommandOutcome,
+  UiMethod,
+  ViewDoor,
+  WindowDoor,
+} from '../automation/doors';
 import { AUTOMATION_LIMITS } from '../../extension-host/api-automation';
 import type { KeyInput } from '../commands/key-match';
 import type { Ask, Question } from '../extensions/types';
@@ -141,7 +147,7 @@ export interface WindowDoorDeps {
   /** A box of the system's is open on the window. */
   asking(): boolean;
   /** The command runner, with who holds the keyboard as where it came from. */
-  runCommand(id: CommandId, from: KeyboardHolder): void;
+  runCommand(id: CommandId, from: KeyboardHolder): CommandOutcome;
   /** The window's content size, in DIP. */
   contentSize(): Size;
   /** The work area of the display the window is on, in DIP. */

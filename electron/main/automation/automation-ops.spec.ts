@@ -1457,6 +1457,36 @@ describe('the other operations', () => {
     expect(rig.window.commands).toEqual(['find.open']);
   });
 
+  it('command: a vouched command is not said to have run before the person said yes (final review, F6)', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    // The runner put the question to the person: it runs only on a yes, which no call waits for.
+    rig.window.state.outcome = 'asked';
+    expect(await rig.call('command', { window: 'w1', id: 'window.close' })).toEqual({
+      ok: false,
+      error: 'busy',
+      detail: 'asking',
+    });
+    // Refused by its class (a seeded run's `leaves`), or because a box is open already.
+    rig.window.state.outcome = 'refused';
+    expect(await rig.call('command', { window: 'w1', id: 'page.print' })).toEqual({
+      ok: false,
+      error: 'permission',
+      detail: 'not-allowed',
+    });
+    expect(rig.window.commands).toEqual(['window.close', 'page.print']);
+  });
+
+  it('keys: a chord whose command the runner did not carry out is said not to have run (final review, F6)', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    rig.window.state.keyboard = 'ui';
+    rig.window.state.outcome = 'asked';
+    expect(value(await rig.call('keys', { target: WINDOW, chords: ['Mod+F'] }))).toEqual({
+      sent: 1,
+      commands: [{ chord: 'Mod+F', id: 'find.open', ran: false }],
+    });
+    expect(rig.window.commands).toEqual(['find.open']);
+  });
+
   it("lets go of the page it attached for a window's input when the window's control goes idle", async () => {
     const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
     const page = rig.addTab('person', { url: `${SITE}/` });

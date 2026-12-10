@@ -1,5 +1,6 @@
 import type { NativeImage, WebContents } from 'electron';
 import type { CommandId, NoticeEvent, OrielPlatform } from '@oriel/contract';
+import type { CommandOutcome } from '../automation/doors';
 import type { Services, TabOwner } from '../services';
 import {
   cascadedBounds,
@@ -32,7 +33,11 @@ export interface WindowManagerDeps {
   readonly icon: NativeImage | null;
   /** The services need the windows (which tab asked?) and the windows need the services: this is read late. */
   readonly services: () => Services;
-  readonly runCommand: (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
+  readonly runCommand: (
+    id: CommandId,
+    window: OrielWindow,
+    from: 'page' | 'ui',
+  ) => CommandOutcome;
   readonly onUiReady?: () => void;
   /**
    * The saved session, which is told what happens to the windows it keeps and knows where the last one was.

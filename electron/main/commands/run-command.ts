@@ -7,6 +7,7 @@ import {
 } from '@oriel/contract';
 import { askPerson, verdictOf } from '../ipc/register';
 import { commandWords } from '../ipc/vouch-words';
+import type { CommandOutcome } from '../automation/doors';
 import type { Services } from '../services';
 import type { OrielWindow } from '../windows/window';
 import { closesWindow } from '../windows/window-door';
@@ -19,7 +20,14 @@ export interface CommandRunnerDeps {
   readonly quit: () => void;
 }
 
-export type CommandRunner = (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
+export type CommandRunner = (
+  id: CommandId,
+  window: OrielWindow,
+  from: 'page' | 'ui',
+) => CommandOutcome;
+
+/** The command itself, once its class has let it by. */
+type CarryOut = (id: CommandId, window: OrielWindow, from: 'page' | 'ui') => void;
 
 /** Commands that act on the page alone: a page that has the whole screen keeps it. */
 const KEEPS_PAGE_FULLSCREEN: ReadonlySet<CommandId> = new Set([
@@ -51,7 +59,7 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
     const reach = id === 'control.stop' ? 'free' : reachOfCommand(classed);
     if (reach === 'free') {
       carryOut(id, window, from);
-      return;
+      return 'ran';
     }
     const verdict = verdictOf(
       reach,
@@ -62,9 +70,9 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
     switch (verdict.kind) {
       case 'go':
         carryOut(id, window, from);
-        return;
+        return 'ran';
       case 'refused':
-        return;
+        return 'refused';
       case 'ask':
         void askPerson(window.gate, verdict.holder, commandWords(classed))
           .then((yes) => {
@@ -75,13 +83,12 @@ export function createCommandRunner(deps: CommandRunnerDeps): CommandRunner {
           .catch((error: unknown) => {
             console.error(`Oriel: the command "${id}" did not run.`, error);
           });
-        return;
+        return 'asked';
     }
   };
 }
 
-/** The command itself, once its class has let it by. */
-function createCarryOut(deps: CommandRunnerDeps): CommandRunner {
+function createCarryOut(deps: CommandRunnerDeps): CarryOut {
   const { services, windows } = deps;
 
   return (id, window, from) => {

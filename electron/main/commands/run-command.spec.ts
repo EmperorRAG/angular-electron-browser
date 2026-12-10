@@ -301,3 +301,28 @@ describe('closing the last tab of a window an extension controls (final review, 
     expect(free.fake.tabs.close).toHaveBeenCalledWith('tab-1');
   });
 });
+
+describe('what the runner says became of a command (final review, F6)', () => {
+  it('ran, for a free command and for a vouched one where nobody controls the window', () => {
+    const { run, window } = setUp('tab-1');
+    expect(run('page.showOriginal', window, 'page')).toBe('ran');
+    expect(run('window.close', window, 'ui')).toBe('ran');
+  });
+
+  it('asked, for a vouched command an extension pressed: it runs only on a yes', async () => {
+    const { run, window, fake } = setUp('tab-1', {
+      holder: CLAUDE,
+      answer: { yes: false, checked: false },
+    });
+    expect(run('window.close', window, 'ui')).toBe('asked');
+    await settle();
+    expect(fake.base.close).not.toHaveBeenCalled();
+  });
+
+  it('refused, while a box is open, and for what leaves Oriel in a seeded run', () => {
+    const asking = setUp('tab-1', { holder: CLAUDE, asking: true });
+    expect(asking.run('window.close', asking.window, 'ui')).toBe('refused');
+    const seeded = setUp('tab-1', { holder: CLAUDE, seeded: true });
+    expect(seeded.run('page.print', seeded.window, 'ui')).toBe('refused');
+  });
+});

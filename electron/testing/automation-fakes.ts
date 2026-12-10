@@ -15,6 +15,7 @@ import type { Automation, AutomationDeps } from '../main/automation/automation';
 import type { ImageKit } from '../main/automation/capture';
 import {
   type AreaAccount,
+  type CommandOutcome,
   type OfferedMenu,
   PAGE_METHODS,
   type PageMethod,
@@ -334,6 +335,8 @@ export interface FakeWindowDoor extends WindowDoor {
     modal: boolean;
     size: Size;
     picture: Picture | null;
+    /** What the command runner says of each command it is given (`ran` unless a test says otherwise). */
+    outcome: CommandOutcome;
   };
 }
 
@@ -384,6 +387,7 @@ export function fakeWindowDoor(options: {
       modal: false,
       size: { width: 1000, height: 700 },
       picture: fakePicture(1000, 700),
+      outcome: 'ran',
     },
     account: () => door.state.account,
     activeTab: () => door.state.activeTab,
@@ -393,6 +397,7 @@ export function fakeWindowDoor(options: {
     runCommand(id) {
       door.commands.push(id);
       log?.push(`command:${options.windowId}:${id}`);
+      return door.state.outcome;
     },
     contentSize: () => door.state.size,
     resize(size) {
