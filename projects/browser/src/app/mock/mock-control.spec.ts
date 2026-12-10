@@ -149,8 +149,12 @@ describe('the mock’s control of extensions', () => {
     bridge.set('ai', { ...bridge.slice('ai'), canAdd: true });
     // A tab under control is not the window: the window's own interface is still the person's alone.
     withControl(bridge, { tabs: { 'mock-1': { holder: CLAUDE, how: 'opened', acting: false } } });
+    // The mock's Claude is off, and the person says yes to the question (`answerGrant`'s first answer).
     await expect(bridge.invoke('extensions:enable', { id: 'claude', on: true })).resolves.toBe(
-      'cancelled',
+      'done',
+    );
+    expect(bridge.slice('extensions').items.find((each) => each.id === 'claude')?.enabled).toBe(
+      true,
     );
     await expect(bridge.invoke('ai:add-file', undefined)).resolves.toEqual({ kind: 'cancelled' });
   });

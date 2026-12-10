@@ -448,11 +448,10 @@ describe('ExtensionsAction, when its rows change under the keyboard', () => {
     });
     await openPopup(fixture);
     expect(headings()).toEqual(['Claude', 'Other']);
-    const stop = overlayButton('Stop');
-    stop.focus();
-    stop.click();
-    await settle(fixture);
+    overlayButton('Stop').focus();
 
+    // Main's answer: Claude's tab went back to the person elsewhere, so Claude's whole section goes. (Stop
+    // itself keeps a section, as the extension's stopped one: the next test.)
     await withControl(fixture, {
       tabs: { t3: { holder: other, how: 'opened', acting: false } },
       window: null,
@@ -465,5 +464,24 @@ describe('ExtensionsAction, when its rows change under the keyboard', () => {
     await withControl(fixture, NO_CONTROL);
     expect(headings()).toEqual([]);
     expect(document.activeElement).toBe(overlayButton('Manage extensions'));
+  });
+
+  it('keeps a stopped extension’s section, after the others, and moves focus to its heading', async () => {
+    const other = { extensionId: 'other', name: 'Other' };
+    const fixture = await render([], {
+      tabs: { t2: held, t3: { holder: other, how: 'opened', acting: false } },
+      window: null,
+      stopped: [],
+    });
+    await openPopup(fixture);
+    const stop = overlayButton('Stop');
+    stop.focus();
+    stop.click();
+    await settle(fixture);
+
+    // The mock answers as main does: Claude is stopped, and leaves its tab.
+    expect(mockBridge().slice('window').control.stopped).toEqual([CLAUDE]);
+    expect(headings()).toEqual(['Other', 'Claude']);
+    expect(document.activeElement).toBe(heading('Claude'));
   });
 });
