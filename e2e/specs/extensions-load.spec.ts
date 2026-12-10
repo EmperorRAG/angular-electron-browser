@@ -8,7 +8,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
-import { expect, invoke, slice, UI } from '../support/app';
+import { expect, invoke, slice, UI, uiOf } from '../support/app';
+import { connect, controlOf, launchSeeded, shotWhenReady, windowIdIn } from '../support/automation';
 import {
   answerBox,
   answerFolder,
@@ -31,6 +32,7 @@ import {
   press,
   sha256Of,
   sourcesIn,
+  standIn,
   startOn,
   stop,
   test,
@@ -47,9 +49,8 @@ import {
  * plain files in `e2e/fixtures/loadable/`, copied into a folder of the test's own before each load; the hostile
  * forms are made there at test time, from a copy of `notes`.
  *
- * Not here: a window an extension controls (`person-only`). That needs the end-to-end support for control
- * (`e2e/support/automation.ts`), which this branch does not hold yet; main's refusal is held by unit tests
- * (`contract/person-only.ts`, `electron/main/ipc/register.spec.ts`).
+ * A window an extension controls (`person-only`) is taken by the built-in Claude extension in a seeded run, as a
+ * program takes it through the endpoint (`e2e/support/automation.ts`).
  */
 
 /** The Extensions page in the tab on show. */
@@ -604,5 +605,48 @@ test.describe('Loading an extension from a folder', () => {
     expect(await askedSoFar(app)).toEqual([]);
     expect(await itemOf(ui, 'notes')).toMatchObject({ version: '1.0.0' });
     expect(namesIn(copyOf(profile, 'notes'))).toEqual([...NOTES_FILES].sort());
+  });
+
+  test('a window an extension controls loads and removes nothing, and opens no dialog', async ({
+    profile,
+  }) => {
+    // A seeded run keeps no copy, so its service answers a load `disk` before any dialog: what is proven here is
+    // that the window's requests reach the service until an extension controls the window, and none after.
+    const app = await launchSeeded(profile);
+    try {
+      await standIn(app);
+      const ui = await uiOf(app);
+      expect((await slice(ui, 'extensions')).locked).toBeNull();
+      expect(await invoke(ui, 'extensions:load')).toEqual({ kind: 'refused', reason: 'disk' });
+      expect(await askedSoFar(app)).toEqual([]);
+
+      // Claude takes the window as a program takes it: it looks at the window through the endpoint.
+      const agent = await connect(profile);
+      try {
+        const windowId = windowIdIn(await agent.call('oriel_windows', {}));
+        await shotWhenReady(agent, { windowId });
+        await expect.poll(async () => (await controlOf(ui)).window?.name).toBe('Claude');
+        await expect.poll(async () => (await slice(ui, 'extensions')).locked).toBe('controlled');
+        const before = await slice(ui, 'extensions');
+
+        await answerFolder(app, copyLoadable(sourcesIn(profile), 'notes'));
+        await answerBox(app, YES, YES);
+        await expect(invoke(ui, 'extensions:load')).rejects.toThrow(
+          /refused, an extension controls this window/,
+        );
+        await expect(invoke(ui, 'extensions:remove', { id: 'notes' })).rejects.toThrow(
+          /refused, an extension controls this window/,
+        );
+
+        expect(await askedSoFar(app)).toEqual([]);
+        expect(await slice(ui, 'extensions')).toEqual(before);
+        expect(existsSync(copiesIn(profile))).toBe(false);
+        expect(keptRecords(profile)).toEqual([]);
+      } finally {
+        agent.close();
+      }
+    } finally {
+      await app.close();
+    }
   });
 });
