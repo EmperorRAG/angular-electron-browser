@@ -12,12 +12,31 @@ describe('orielUserAgent', () => {
     expect(orielUserAgent('0.0.0')).toBe('Oriel/0.0.0');
     expect(orielUserAgent('1.2.3')).toBe('Oriel/1.2.3');
     expect(orielUserAgent('10.20.30-beta.1')).toBe('Oriel/10.20.30-beta.1');
+    expect(orielUserAgent('1.0.0-alpha')).toBe('Oriel/1.0.0-alpha');
+    expect(orielUserAgent('1.0.0-rc.2')).toBe('Oriel/1.0.0-rc.2');
+    expect(orielUserAgent('1.0.0-3.1')).toBe('Oriel/1.0.0-3.1');
     expect(orielUserAgent(' 4.5.6 ')).toBe('Oriel/4.5.6');
   });
 
   it('says nothing of who built it or where: build metadata is dropped', () => {
     expect(orielUserAgent('1.2.3+mjb.laptop')).toBe('Oriel/1.2.3');
     expect(orielUserAgent('1.2.3-rc.1+sha.0123abcd')).toBe('Oriel/1.2.3-rc.1');
+  });
+
+  it('drops a pre-release of other words, which could say who built it, where, or name another browser', () => {
+    for (const [text, name] of [
+      ['1.2.3-mjb.laptop', 'Oriel/1.2.3'],
+      ['1.2.3-Chrome', 'Oriel/1.2.3'],
+      ['1.2.3-beta.mjb', 'Oriel/1.2.3'],
+      ['1.2.3-Beta.1', 'Oriel/1.2.3'],
+      ['1.2.3-alpha-1', 'Oriel/1.2.3'],
+      ['1.2.3-01', 'Oriel/1.2.3'],
+      ['1.2.3-rc.01', 'Oriel/1.2.3'],
+      ['1.2.3-x.7.z.92', 'Oriel/1.2.3'],
+      ['1.2.3-Electron+build', 'Oriel/1.2.3'],
+    ]) {
+      expect(orielUserAgent(text), text).toBe(name);
+    }
   });
 
   it('is Oriel/0.0.0 for a text that is no version, or is too long', () => {
@@ -48,14 +67,17 @@ describe('orielUserAgent', () => {
       '0.0.0',
       '1.2.3',
       '1.2.3-Chrome',
+      '1.2.3-Safari.1',
+      '1.2.3-Firefox',
+      '1.2.3-Electron',
+      '1.2.3-gecko',
       'Chrome/156',
       'Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/156.0.0.0 Electron/45.6.1 Safari/537.36',
       '1.0.0 Firefox/140.0',
     ]) {
       const name = orielUserAgent(text);
       expect(name, text).toMatch(OWN_NAME);
-      // A pre-release may hold any letters; the product token's own part never holds another's.
-      expect(name.replace(/-.*$/, ''), text).not.toMatch(OTHERS);
+      expect(name.slice('Oriel/'.length), text).not.toMatch(OTHERS);
     }
   });
 });

@@ -51,6 +51,8 @@ interface FakeRequest {
 
 const electron = vi.hoisted(() => ({
   sessions: [] as FakeSession[],
+  /** How many times `session.fromPartition` was asked for a session, whether or not it made one. */
+  asked: 0,
   requests: [] as FakeRequest[],
   /** What the server answers every request with. */
   answer: { status: 200, headers: {} as Record<string, string>, body: [] as Uint8Array[] },
@@ -59,6 +61,7 @@ const electron = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   session: {
     fromPartition: vi.fn((partition: string, options: unknown) => {
+      electron.asked += 1;
       const known = electron.sessions.find((one) => one.partition === partition);
       if (known) {
         return known;
@@ -114,6 +117,7 @@ async function bodyOf(answer: HopAnswer): Promise<number[]> {
 
 beforeEach(() => {
   electron.sessions.length = 0;
+  electron.asked = 0;
   electron.requests.length = 0;
   electron.answer = { status: 200, headers: {}, body: [] };
 });
@@ -159,8 +163,15 @@ describe('createNetHop', () => {
     const hop = createNetHop(languageHop('0.0.0'));
     await ask(hop);
     await ask(hop);
+    await ask(hop);
+    // Electron hands back the session it made for a partition, so the stand-in does too: count the asking.
+    expect(electron.asked).toBe(1);
     expect(electron.sessions).toHaveLength(1);
-    expect(electron.requests.map((one) => one.userAgent)).toEqual(['Oriel/0.0.0', 'Oriel/0.0.0']);
+    expect(electron.requests.map((one) => one.userAgent)).toEqual([
+      'Oriel/0.0.0',
+      'Oriel/0.0.0',
+      'Oriel/0.0.0',
+    ]);
   });
 
   it('grants the session nothing', async () => {
