@@ -1943,6 +1943,10 @@ const command: Operation<CommandArgs> = async (w, ctx, args) => {
   if (!isCommandId(args.id)) {
     return failure('invalid');
   }
+  if (win.door.isModal()) {
+    // The window UI's overlay is open: a command runs no more than its chord would (`keys`).
+    return failure('asking');
+  }
   // The command runner checks `reachOfCommand` as for any press.
   win.door.runCommand(args.id);
   return Promise.resolve(done({ ran: true }));

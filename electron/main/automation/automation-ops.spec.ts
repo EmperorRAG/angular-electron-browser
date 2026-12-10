@@ -158,15 +158,59 @@ describe('keys', () => {
     expect(rig.window.commands).toEqual(['find.open']);
   });
 
-  it('does not run a command while the window is modal: the call answers asking', async () => {
+  it("does not run a command while the window UI's overlay is open, by its chord or by command", async () => {
     const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    rig.window.state.keyboard = 'ui';
     rig.window.state.modal = true;
-    expect(await rig.call('keys', { target: WINDOW, chords: ['Mod+F'] })).toEqual({
+    expect(value(await rig.call('keys', { target: WINDOW, chords: ['Mod+F'] }))).toEqual({
+      sent: 1,
+      commands: [{ chord: 'Mod+F', id: 'find.open', ran: false }],
+    });
+    expect(await rig.call('command', { window: 'w1', id: 'find.open' })).toEqual({
       ok: false,
       error: 'busy',
       detail: 'asking',
     });
     expect(rig.window.commands).toEqual([]);
+    expect(rig.window.ui.inputs).toEqual([]);
+  });
+
+  it("goes on in the window while the window UI's overlay is open, and refuses its tabs (the first journey)", async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    const door = await handed(rig);
+    rig.window.state.keyboard = 'ui';
+    // The extension opened Oriel's menu: the overlay holds the keyboard, and the window is modal.
+    rig.window.state.modal = true;
+    // It can see the window, press in it and close the menu with Escape.
+    expect(
+      await rig.call('capture', {
+        target: WINDOW,
+        fit: { maxEdge: 1_568, maxTokens: 1_568 },
+        format: 'jpeg',
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      await rig.call('pointer', { target: WINDOW, action: 'click', at: { x: 5, y: 5 } }),
+    ).toMatchObject({ ok: true });
+    expect(value(await rig.call('keys', { target: WINDOW, chords: ['Escape'] }))).toEqual({
+      sent: 1,
+      commands: [],
+    });
+    expect(rig.window.ui.inputs.some((event) => event.kind === 'keyDown')).toBe(true);
+    // A tab of that window waits for the overlay to close.
+    expect(await rig.call('keys', { target: { tab: 't1' }, chords: ['a'] })).toEqual({
+      ok: false,
+      error: 'busy',
+      detail: 'asking',
+    });
+    expect(door.inputs).toEqual([]);
+    // A box of the system's still refuses the window itself.
+    rig.window.state.asking = true;
+    expect(await rig.call('keys', { target: WINDOW, chords: ['Escape'] })).toEqual({
+      ok: false,
+      error: 'busy',
+      detail: 'asking',
+    });
   });
 
   it('refuses all input with asking while a box of the system is open on the window', async () => {

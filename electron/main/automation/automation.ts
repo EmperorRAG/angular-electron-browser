@@ -865,7 +865,12 @@ export function createAutomation(deps: AutomationDeps): Automation {
       win ??
       (tab ? windows.get(tab.door.windowId) : undefined) ??
       (opensIn === null ? undefined : windows.get(opensIn));
-    if (boxWindow && (boxWindow.door.asking() || boxWindow.door.isModal())) {
+    // A box of the system's refuses every call to its window. The window UI's own overlay (a menu, a popup, one of
+    // its dialogs: `isModal()`) refuses a call to a tab of the window, but not to the window itself: that overlay
+    // is the window's interface, which the window switch lets the extension see, press and close (a menu it
+    // opened would otherwise stay open until the person closed it). A command does not run by its chord while
+    // the overlay is open (`keys`).
+    if (boxWindow && (boxWindow.door.asking() || (win === undefined && boxWindow.door.isModal()))) {
       return 'asking';
     }
     if (tab?.dialogOpen && !DIALOG_FREE_OPS.has(op)) {
