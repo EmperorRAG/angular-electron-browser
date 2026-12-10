@@ -18,11 +18,14 @@ import type { ExtensionsService } from '../extensions/types';
 import type { Timers } from '../ipc/throttle';
 import {
   answerOf,
+  callProtocol,
   type CallContext,
   type Code,
   createRateLimit,
   DIALOG_FREE_OPS,
   failure,
+  firstSettle,
+  type FromPage,
   isOpName,
   noteRequestEvent,
   type OpName,
@@ -49,6 +52,7 @@ import {
   readSiteAnswer,
   type RunAnswer,
   shownSite,
+  siteOf,
   siteQuestionFor,
   siteStateOf,
   siteVerdict,
@@ -82,9 +86,10 @@ export interface Automation {
 
 /** What the service is made from (the seam: `electron/main/app/services.ts`). */
 export interface AutomationDeps {
+  /** `get` lists every extension, so that a Stop of every one also stops one that holds nothing yet. */
   readonly extensions: Pick<
     ExtensionsService,
-    'name' | 'holds' | 'site' | 'keepSite' | 'deliver' | 'hold'
+    'name' | 'holds' | 'site' | 'keepSite' | 'deliver' | 'hold' | 'get'
   >;
   /** Opens a tab in a normal window (the given one, or the one the person used last) and answers its id. */
   readonly openTab: (windowId: string | null, url: string, background: boolean) => string | null;
@@ -93,7 +98,10 @@ export interface AutomationDeps {
   /** Main's own picture tools behind a plain shape (U4's `ImageKit`). */
   readonly image: ImageKit;
   readonly platform: OrielPlatform;
-  /** A development Oriel the bridge started (`ORIEL_AUTOMATION_SEED`): every site is allowed, nothing is asked. */
+  /**
+   * A development Oriel the bridge started (`ORIEL_AUTOMATION_SEED`). The site check does not read it: the
+   * extensions service answers `allow` for the seeded extension's sites (`every-site`), and nothing else does.
+   */
   readonly seeded: boolean;
   /** The service's monotonic clock and its timers. */
   readonly timers: Timers;
@@ -107,6 +115,8 @@ const OPENER_MS = 1_000;
 const ATTACH_MS = 1_000;
 /** Each best-effort call of a release (focus emulation, the metrics override). */
 const LET_GO_MS = 100;
+/** How long a holder's arrival waits for the tab's first settle before it attaches (`open`'s own limit). */
+const ARRIVAL_MS = AUTOMATION.open.ms;
 
 interface CallRecord {
   readonly ext: string;
@@ -164,6 +174,8 @@ function createService(deps: AutomationDeps): Automation {
   const windows = new Map<string, WindowEntry>();
   const unlisten = new Map<string, (() => void)[]>();
   const stopped: string[] = [];
+  /** Every extension that has called in this run: a Stop of every one stops them too. */
+  const callers = new Set<string>();
   const calls = new Map<string, Set<CallRecord>>();
   const runAnswers = new Map<string, Map<string, RunAnswer>>();
   const asking = new Map<string, Map<string, AbortController>>();
@@ -286,9 +298,6 @@ function createService(deps: AutomationDeps): Automation {
   // Sites
 
   function site(ext: string, origin: string, windowId: string | null): 'allow' | Code {
-    if (deps.seeded) {
-      return 'allow';
-    }
     const verdict = siteVerdict(
       extensions.site(ext, origin),
       runAnswers.get(ext)?.get(origin),
@@ -301,9 +310,6 @@ function createService(deps: AutomationDeps): Automation {
   }
 
   function siteState(ext: string, origin: string): 'allow' | 'block' | 'ask' {
-    if (deps.seeded) {
-      return 'allow';
-    }
     return siteStateOf(
       siteVerdict(
         extensions.site(ext, origin),
@@ -358,7 +364,11 @@ function createService(deps: AutomationDeps): Automation {
   // Attaching, and the events that come back
 
   async function attach(tab: TabEntry, ctx: CallContext): Promise<Code | null> {
-    const protocol = tab.door.protocol;
+    if (ctx.signal.aborted) {
+      // The call has answered (Stop may have detached the page meanwhile): never attach again for it.
+      return 'stopped';
+    }
+    const protocol = callProtocol(tab.door.protocol, ctx.signal);
     if (!protocol.attached) {
       enabled.delete(tab);
       const result = protocol.attach();
@@ -384,6 +394,9 @@ function createService(deps: AutomationDeps): Automation {
       const tree = await protocol.send('Page.getFrameTree', {}, ATTACH_MS);
       tab.mainFrame = mainFrameOf(tree);
     } catch {
+      if (ctx.signal.aborted) {
+        return 'stopped';
+      }
       if (tab.devtools) {
         return 'devtools';
       }
@@ -394,7 +407,10 @@ function createService(deps: AutomationDeps): Automation {
   }
 
   async function attachUi(win: WindowEntry, ctx: CallContext): Promise<Code | null> {
-    const protocol = win.door.ui.protocol;
+    if (ctx.signal.aborted) {
+      return 'stopped';
+    }
+    const protocol = callProtocol(win.door.ui.protocol, ctx.signal);
     if (!protocol.attached) {
       const result = protocol.attach();
       if (result === 'busy') {
@@ -415,11 +431,25 @@ function createService(deps: AutomationDeps): Automation {
     return null;
   }
 
+  /**
+   * The site the tab shows now when its holder may use it, else `null`. What a page says is kept with it, and
+   * answered only while that site is allowed for the reader: a page of a site that is not, which the tab went to
+   * by a press, a redirect or its own script, keeps its words, its requests and its dialogs.
+   */
+  function hearing(tab: TabEntry): string | null {
+    const origin = shownSite(tab.door.shows(), tab.door.url());
+    return origin !== null && tab.holder !== null && siteState(tab.holder, origin) === 'allow'
+      ? origin
+      : null;
+  }
+
   function onTabEvent(tab: TabEntry, method: string, params: unknown): void {
     switch (method) {
       case 'Page.javascriptDialogOpening': {
-        const dialog = readDialogEvent(params);
-        if (dialog) {
+        const read = readDialogEvent(params);
+        if (read) {
+          // Always kept as open (calls answer `dialog` meanwhile); its words only for a site allowed.
+          const dialog: FromPage<typeof read> = { ...read, origin: hearing(tab) };
           tab.dialogOpen = dialog;
           tab.dialogLast = dialog;
           if (controlled(tab.door.tabId)) {
@@ -449,19 +479,21 @@ function createService(deps: AutomationDeps): Automation {
       case 'Runtime.consoleAPICalled':
       case 'Runtime.exceptionThrown':
       case 'Log.entryAdded': {
-        const entry = readConsoleEvent(method, params, deps.now());
+        const origin = hearing(tab);
+        const entry = origin === null ? null : readConsoleEvent(method, params, deps.now());
         if (entry) {
-          pushCapped(tab.console, entry, AUTOMATION_LIMITS.logEntries);
+          pushCapped(tab.console, { ...entry, origin }, AUTOMATION_LIMITS.logEntries);
         }
         return;
       }
       case 'Network.requestWillBeSent':
       case 'Network.responseReceived':
-      case 'Network.loadingFailed':
+      case 'Network.loadingFailed': {
         if (tab.network) {
-          noteRequestEvent(tab, method, params);
+          noteRequestEvent(tab, method, params, hearing(tab));
         }
         return;
+      }
       default:
         // Every other event, the network's `…ExtraInfo` among them, is left unread.
         return;
@@ -562,9 +594,22 @@ function createService(deps: AutomationDeps): Automation {
     }
   }
 
+  /** What the page said while one holder had it is not the next holder's to read. */
+  function forgetPage(tab: TabEntry): void {
+    tab.pendingAttach?.abort();
+    tab.pendingAttach = null;
+    tab.console = [];
+    tab.requests = [];
+    tab.requestIds.clear();
+    tab.dialogLast = null;
+    tab.takesMenuFor = null;
+  }
+
   /** An opened tab becomes the person's, a handed one goes back: the input let go, the protocol let go of. */
   async function releaseTab(tab: TabEntry): Promise<void> {
     const holder = tab.holder;
+    tab.pendingAttach?.abort();
+    tab.pendingAttach = null;
     letGoOfInput(tab, undefined);
     if (holder !== null) {
       tab.attachedFor.delete(holder);
@@ -577,6 +622,7 @@ function createService(deps: AutomationDeps): Automation {
     tab.how = null;
     tab.offer = null;
     tab.takesMenuUntil = 0;
+    forgetPage(tab);
     publish();
     if (holder !== null) {
       changed(holder, true);
@@ -633,8 +679,14 @@ function createService(deps: AutomationDeps): Automation {
   }
 
   async function steps(set: ReadonlySet<string>, code: Code): Promise<void> {
-    // 2. Every operation in flight answers.
+    // 2. Every operation in flight answers (an attach waiting for a tab's first settle among them).
     abortCalls((call) => set.has(call.ext), code);
+    for (const tab of tabs.values()) {
+      if (tab.holder !== null && set.has(tab.holder)) {
+        tab.pendingAttach?.abort();
+        tab.pendingAttach = null;
+      }
+    }
     const ownTabs = [...tabs.values()].filter(
       (tab) =>
         (tab.holder !== null && set.has(tab.holder)) ||
@@ -684,6 +736,7 @@ function createService(deps: AutomationDeps): Automation {
       if (tab.holder !== null && set.has(tab.holder)) {
         tab.holder = null;
         tab.how = null;
+        forgetPage(tab);
       }
     }
     for (const win of ownWindows) {
@@ -694,6 +747,20 @@ function createService(deps: AutomationDeps): Automation {
         win.attachedFor.delete(ext);
       }
     }
+  }
+
+  /**
+   * Every extension a Stop of every one reaches: each that holds `automation` now, each that has called in this
+   * run, and each that holds, asks or has a call open, so that none goes on at its next call.
+   */
+  function everyExtension(): string[] {
+    const exts = new Set<string>([...knownExtensions(), ...callers]);
+    for (const item of extensions.get()) {
+      if (extensions.holds(item.id, 'automation')) {
+        exts.add(item.id);
+      }
+    }
+    return [...exts];
   }
 
   function knownExtensions(): string[] {
@@ -731,6 +798,7 @@ function createService(deps: AutomationDeps): Automation {
     isStopped: (ext) => stopped.includes(ext),
     site,
     siteState,
+    tabSite,
     attach,
     attachUi,
     claimOpened(tabId, ext) {
@@ -815,16 +883,24 @@ function createService(deps: AutomationDeps): Automation {
       if (!win) {
         return 'gone';
       }
-      if (interfaceOp && win.controller !== null && win.controller !== ext) {
+      // One extension controls a window at a time: a resize of a window another controls is refused too.
+      if ((interfaceOp || op === 'resize') && win.controller !== null && win.controller !== ext) {
         return 'busy';
       }
     }
+    // A question of this extension's about the site the call needs is open: that is the box on the window, and
+    // the call answers what it is waiting for (the person's answer), not `asking`.
+    const needed = neededSite(op, args, tab);
+    if (needed !== null && asking.get(ext)?.has(needed) === true) {
+      return 'site-asked';
+    }
+    // `open` without a window opens in, and asks in, the window the person used last.
+    const opensIn =
+      op === 'open' ? ((args as { readonly window?: string }).window ?? deps.lastWindow()) : null;
     const boxWindow =
       win ??
       (tab ? windows.get(tab.door.windowId) : undefined) ??
-      (op === 'open'
-        ? windows.get(String((args as { window?: unknown }).window ?? ''))
-        : undefined);
+      (opensIn === null ? undefined : windows.get(opensIn));
     if (boxWindow && (boxWindow.door.asking() || boxWindow.door.isModal())) {
       return 'asking';
     }
@@ -838,6 +914,15 @@ function createService(deps: AutomationDeps): Automation {
       }
     }
     return { ...(tab ? { tab } : {}), ...(win ? { win } : {}) };
+  }
+
+  /** The site a call's check before is about: its tab's, or the destination of `open` and `navigate`. */
+  function neededSite(op: OpName, args: unknown, tab: TabEntry | undefined): string | null {
+    if (op === 'open' || op === 'navigate') {
+      const url = (args as { readonly url?: string }).url;
+      return url === undefined ? null : siteOf(url);
+    }
+    return tab && SHOWN_SITE_OPS.has(op) ? shownSite(tab.door.shows(), tab.door.url()) : null;
   }
 
   /** Step 11: the site again after a read; a failure answers the code and no data. */
@@ -884,14 +969,32 @@ function createService(deps: AutomationDeps): Automation {
     if (win && interfaceOp) {
       win.controller = ext;
       win.last = timers.now();
-      const timer = idleTimers.get(win.door.windowId);
-      if (timer !== undefined) {
-        timers.clearTimeout(timer);
-        idleTimers.delete(win.door.windowId);
-      }
+      win.running += 1;
+      clearIdle(win);
     }
     syncHold(ext);
     publish();
+  }
+
+  function clearIdle(win: WindowEntry): void {
+    const timer = idleTimers.get(win.door.windowId);
+    if (timer !== undefined) {
+      timers.clearTimeout(timer);
+      idleTimers.delete(win.door.windowId);
+    }
+  }
+
+  /** The window's idle end, `ms` from now: one timer a window, never two. */
+  function idleIn(win: WindowEntry, ms: number): void {
+    clearIdle(win);
+    const windowId = win.door.windowId;
+    idleTimers.set(
+      windowId,
+      timers.setTimeout(() => {
+        idleTimers.delete(windowId);
+        void idle(win);
+      }, ms),
+    );
   }
 
   function callEnded(
@@ -914,25 +1017,29 @@ function createService(deps: AutomationDeps): Automation {
         );
       }
     }
-    if (win && interfaceOp && win.controller === ext && windows.get(win.door.windowId) === win) {
-      win.last = timers.now();
-      const windowId = win.door.windowId;
-      idleTimers.set(
-        windowId,
-        timers.setTimeout(() => {
-          idleTimers.delete(windowId);
-          void idle(win);
-        }, AUTOMATION_LIMITS.windowIdleMs),
-      );
+    if (win && interfaceOp) {
+      win.running = Math.max(0, win.running - 1);
+      if (win.controller === ext && windows.get(win.door.windowId) === win) {
+        win.last = timers.now();
+        // The five minutes run from the end of the last call, once none runs.
+        if (win.running === 0) {
+          idleIn(win, AUTOMATION_LIMITS.windowIdleMs);
+        }
+      }
     }
     syncHold(ext);
     publish();
   }
 
-  /** Five minutes without an operation end a window's control. */
+  /** Five minutes without an operation end a window's control: never while a call on it runs. */
   async function idle(win: WindowEntry): Promise<void> {
     const holder = win.controller;
-    if (holder === null) {
+    if (holder === null || win.running > 0 || windows.get(win.door.windowId) !== win) {
+      return;
+    }
+    const quiet = timers.now() - win.last;
+    if (quiet < AUTOMATION_LIMITS.windowIdleMs) {
+      idleIn(win, AUTOMATION_LIMITS.windowIdleMs - quiet);
       return;
     }
     letGoOfInput(undefined, win);
@@ -1003,10 +1110,18 @@ function createService(deps: AutomationDeps): Automation {
     try {
       const work = (async (): Promise<OpResult> => {
         if (tab && !WITHOUT_PROTOCOL.has(op)) {
+          // Never attached before the tab's first load has stopped: a tab still loading waits, within the limit.
+          if (!tab.door.protocol.attached && !(await firstSettle(world, tab, ctx))) {
+            return failure('timeout');
+          }
           const attached = await attach(tab, ctx);
           if (attached !== null) {
             return failure(attached);
           }
+        }
+        if (controller.signal.aborted) {
+          // The call has answered meanwhile (its deadline, Stop, its caller): the operation never starts.
+          return failure('stopped');
         }
         return OPERATIONS[op](world, ctx, args as never);
       })().catch((): OpResult => {
@@ -1052,6 +1167,7 @@ function createService(deps: AutomationDeps): Automation {
     if (!AUTOMATION[op].args(args)) {
       return answerOf(failure('invalid'));
     }
+    callers.add(ext);
     // 3. Stopped.
     if (closed || stopped.includes(ext)) {
       return answerOf(failure('stopped'));
@@ -1115,10 +1231,13 @@ function createService(deps: AutomationDeps): Automation {
       attachedFor: new Set(),
       mainFrame: null,
       loads: 0,
+      settled: false,
+      pendingAttach: null,
       inputDepth: 0,
       lastInputAt: Number.NEGATIVE_INFINITY,
       inputs: 0,
       takesMenuUntil: 0,
+      takesMenuFor: null,
       offer: null,
       offerWaiters: new Set(),
       refs: createRefTable({ ui: () => 0, page: () => door.document() }),
@@ -1126,6 +1245,33 @@ function createService(deps: AutomationDeps): Automation {
       held: createHeld(),
     };
     return entry;
+  }
+
+  /**
+   * A holder's arrival: the page is attached once its first load has stopped (never before; the door has no
+   * loading flag, so a quiet `QUIET_MS` of its document stands for that), so that what it asks from then on is
+   * heard. Aborted when the holder goes; a call meanwhile waits for the same settle itself.
+   */
+  function attachOnArrival(tab: TabEntry, ext: string): void {
+    tab.pendingAttach?.abort();
+    const controller = new AbortController();
+    tab.pendingAttach = controller;
+    const ctx: CallContext = {
+      ext,
+      signal: controller.signal,
+      deadline: timers.now() + ARRIVAL_MS,
+      reads: [],
+    };
+    void (async () => {
+      if (await firstSettle(world, tab, ctx)) {
+        if (!controller.signal.aborted && tab.holder === ext && tabs.get(tab.door.tabId) === tab) {
+          await attach(tab, ctx);
+        }
+      }
+      if (tab.pendingAttach === controller) {
+        tab.pendingAttach = null;
+      }
+    })().catch(() => undefined);
   }
 
   function pageDocument(win: WindowEntry): number {
@@ -1168,6 +1314,10 @@ function createService(deps: AutomationDeps): Automation {
         publish();
         changed(holder);
         syncHold(holder);
+        if (pending === undefined) {
+          // A window its page opened: attached once its first load has stopped, as a handed tab is.
+          attachOnArrival(tab, holder);
+        }
       }
     },
     tabGone(tabId) {
@@ -1177,6 +1327,8 @@ function createService(deps: AutomationDeps): Automation {
         return;
       }
       abortCalls((call) => call.tabId === tabId, 'gone');
+      tab.pendingAttach?.abort();
+      tab.pendingAttach = null;
       for (const stop of unlisten.get(`tab:${tabId}`) ?? []) {
         stop();
       }
@@ -1202,6 +1354,7 @@ function createService(deps: AutomationDeps): Automation {
         door,
         controller: null,
         last: 0,
+        running: 0,
         attachedFor: new Set(),
         uiDocuments: 0,
         console: [],
@@ -1259,7 +1412,13 @@ function createService(deps: AutomationDeps): Automation {
       if (!tab) {
         return;
       }
-      tab.offer = { menu, at: timers.now(), document: tab.door.document(), input: tab.inputs };
+      tab.offer = {
+        menu,
+        ext: tab.takesMenuFor,
+        at: timers.now(),
+        document: tab.door.document(),
+        input: tab.inputs,
+      };
       for (const waiter of [...tab.offerWaiters]) {
         waiter();
       }
@@ -1267,7 +1426,7 @@ function createService(deps: AutomationDeps): Automation {
     },
     call,
     stop(extensionId) {
-      const exts = extensionId === undefined ? knownExtensions() : [extensionId];
+      const exts = extensionId === undefined ? everyExtension() : [extensionId];
       // 1. Synchronously: from this instant no new operation of it runs.
       for (const ext of exts) {
         if (!stopped.includes(ext)) {
@@ -1293,13 +1452,7 @@ function createService(deps: AutomationDeps): Automation {
       publish();
       changed(extensionId);
       syncHold(extensionId);
-      // Attached at once, so that what the page asks from now on is heard.
-      void attach(tab, {
-        ext: extensionId,
-        signal: new AbortController().signal,
-        deadline: timers.now(),
-        reads: [],
-      });
+      attachOnArrival(tab, extensionId);
     },
     takeBack(tabId) {
       const tab = tabs.get(tabId);

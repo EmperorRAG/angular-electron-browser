@@ -42,6 +42,8 @@ vi.mock(
 );
 
 const SITE = 'https://example.com';
+/** A tab's first settle, with a poll to spare. */
+const QUIET = 600;
 const TREE = { nodes: [{ role: 'button', name: 'Go', backendNodeId: 5 }] };
 
 function rigged(options: Parameters<typeof automationRig>[1] = {}): Rig {
@@ -64,7 +66,8 @@ async function handed(
   answerPage(door);
   rig.extensions.sites.set(`${ext} ${new URL(url).origin}`, 'allow');
   rig.automation.handOver(tabId, ext);
-  await settleMicrotasks();
+  // Attached once its first load has stopped: a quiet half second of its document.
+  await rig.clock.advance(QUIET);
   return door;
 }
 
@@ -184,7 +187,7 @@ describe('the site question', () => {
     const door = rig.addTab('t1', { url: 'https://asked.test/page' });
     answerPage(door);
     rig.automation.handOver('t1', 'claude');
-    await settleMicrotasks();
+    await rig.clock.advance(QUIET);
     return door;
   }
 
@@ -260,16 +263,46 @@ describe('the site question', () => {
     expect(rig.window.asks).toHaveLength(2);
   });
 
-  it('asks nothing while every-site is on, nor in a seeded run', async () => {
+  it('asks nothing while every-site is on (and so in a seeded run, where the record says allow)', async () => {
     const rig = rigged();
     await asked(rig);
     rig.extensions.sites.set('claude https://asked.test', 'allow');
     expect(await rig.call('tree', tree({ tab: 't1' }))).toMatchObject({ ok: true });
+    expect(rig.window.asks).toEqual([]);
+    // A seeded run asks the extension's record as any run does: `extensions.site` answers allow for the seeded
+    // extension, and the service allows nothing beyond the record (a kept block stays a block).
     const seeded = rigged({ seeded: true });
     await asked(seeded);
+    seeded.extensions.sites.set('claude https://asked.test', 'allow');
     expect(await seeded.call('tree', tree({ tab: 't1' }))).toMatchObject({ ok: true });
-    expect(rig.window.asks).toEqual([]);
+    seeded.extensions.sites.set('claude https://asked.test', 'block');
+    expect(await seeded.call('tree', tree({ tab: 't1' }))).toMatchObject({
+      detail: 'site-refused',
+    });
     expect(seeded.window.asks).toEqual([]);
+  });
+
+  it('answers site-asked, not asking, while its own question about that site is the box on the window', async () => {
+    const rig = rigged();
+    await asked(rig);
+    rig.addTab('t2', { url: 'https://example.com/' });
+    rig.extensions.sites.set('claude https://example.com', 'allow');
+    rig.automation.handOver('t2', 'claude');
+    await rig.clock.advance(QUIET);
+    expect(await rig.call('tree', tree({ tab: 't1' }))).toMatchObject({ detail: 'site-asked' });
+    expect(rig.window.asking()).toBe(true);
+    // The same site again: what it waits for.
+    expect(await rig.call('tree', tree({ tab: 't1' }))).toMatchObject({ detail: 'site-asked' });
+    expect(await rig.call('open', { url: 'https://asked.test/other' })).toMatchObject({
+      detail: 'site-asked',
+    });
+    // Another site in that window: the box is open, and the window takes nothing.
+    expect(await rig.call('tree', tree({ tab: 't2' }))).toEqual({
+      ok: false,
+      error: 'busy',
+      detail: 'asking',
+    });
+    expect(rig.window.asks).toHaveLength(1);
   });
 });
 
@@ -286,6 +319,9 @@ describe('the site check before and after', () => {
       error: 'permission',
       detail: 'site-asked',
     });
+    // The question is a box of the system's on the window: while it is open the window takes nothing.
+    rig.window.asks[0]?.answer(null);
+    await settleMicrotasks();
     rig.extensions.sites.set('claude https://blocked.test', 'block');
     door.state.url = `${SITE}/`;
     door.protocol.answers.set('Accessibility.getFullAXTree', () => {
@@ -365,13 +401,14 @@ describe("Stop's order", () => {
     expect(await rig.call('keys', { target: { tab: 't1' }, chords: ['Hold'] })).toMatchObject({
       ok: true,
     });
-    // An open site question.
-    const t3 = rig.addTab('t3', { url: 'https://asked.test/' });
+    // An open site question, in a window of its own (the box keeps every call out of its window).
+    const w2 = rig.addWindow('w2');
+    const t3 = rig.addTab('t3', { url: 'https://asked.test/', windowId: 'w2' });
     answerPage(t3);
     rig.automation.handOver('t3', 'claude');
-    await settleMicrotasks();
+    await rig.clock.advance(QUIET);
     expect(await rig.call('tree', tree({ tab: 't3' }))).toMatchObject({ detail: 'site-asked' });
-    const question = rig.window.asks[0];
+    const question = w2.asks[0];
     // A press in flight.
     standIn.nodeAt = 'hang';
     const press = rig.call('pointer', {
@@ -398,14 +435,18 @@ describe("Stop's order", () => {
     const focus = at('send:t1:Emulation.setFocusEmulationEnabled');
     const metrics = at('send:t1:Emulation.clearDeviceMetricsOverride');
     const detached = at('detach:t1');
-    const dismissed = at('dismiss:w1');
+    const dismissed = at('dismiss:w2');
     const published = at('publish:w1');
     expect(released).toBeLessThan(focus);
     expect(focus).toBeLessThan(metrics);
     expect(metrics).toBeLessThan(detached);
     expect(detached).toBeLessThan(dismissed);
     expect(dismissed).toBeLessThan(published);
-    expect(rig.log.filter((entry) => entry.startsWith('publish:'))).toEqual(['publish:w1']);
+    // One publish a window, at the end.
+    expect(rig.log.filter((entry) => entry.startsWith('publish:'))).toEqual([
+      'publish:w1',
+      'publish:w2',
+    ]);
     expect(
       t1.protocol.sent.filter((call) => call.method === 'Emulation.setFocusEmulationEnabled').at(-1)
         ?.params,
@@ -773,5 +814,159 @@ describe('opening, handing over, taking back', () => {
     await rig.clock.advance(0);
     expect(await rig.call('targets', {})).toMatchObject({ detail: 'stopped' });
     expect(rig.clock.pending()).toBe(0);
+  });
+});
+
+describe('after the review of U7', () => {
+  it.each(['caller', 'deadline', 'stop'] as const)(
+    'sends nothing once the %s has ended a call whose hidden tab was being fitted',
+    async (end) => {
+      const rig = rigged();
+      const door = await handed(rig);
+      door.state.onShow = false;
+      let fitted: () => void = () => undefined;
+      door.fit = () =>
+        new Promise<void>((resolve) => {
+          fitted = resolve;
+        });
+      const caller = new AbortController();
+      const typing = rig.call(
+        'text',
+        { target: { tab: 't1' }, text: 'typed late' },
+        { signal: caller.signal },
+      );
+      await settleMicrotasks();
+      if (end === 'caller') {
+        caller.abort();
+      } else if (end === 'deadline') {
+        await rig.clock.advance(10_000);
+      } else {
+        rig.automation.stop('claude');
+      }
+      expect(await typing).toMatchObject({
+        ok: false,
+        detail: end === 'stop' ? 'stopped' : 'timeout',
+      });
+      const attaches = door.protocol.attaches;
+      fitted();
+      await rig.clock.advance(1_000);
+      expect(door.protocol.sent.map((call) => call.method)).not.toContain('Input.insertText');
+      expect(door.protocol.attaches).toBe(attaches);
+    },
+  );
+
+  it('neither attaches again nor runs the operation when Stop comes while the attach is under way', async () => {
+    const rig = rigged();
+    const door = rig.addTab('t1', { url: `${SITE}/` });
+    answerPage(door);
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    door.protocol.hanging.add('Page.enable');
+    rig.automation.handOver('t1', 'claude');
+    await rig.clock.advance(QUIET);
+    const typing = rig.call('text', { target: { tab: 't1' }, text: 'typed late' });
+    await settleMicrotasks();
+    rig.automation.stop('claude');
+    expect(await typing).toEqual({ ok: false, error: 'stopped', detail: 'stopped' });
+    await rig.clock.advance(2_000);
+    expect(door.protocol.attached).toBe(false);
+    expect(door.protocol.attaches).toBe(1);
+    expect(door.protocol.sent.map((call) => call.method)).not.toContain('Input.insertText');
+  });
+
+  it('attaches a handed tab only once its first load has stopped, and a call meanwhile waits for it', async () => {
+    const rig = rigged();
+    const door = rig.addTab('t1', { url: `${SITE}/` });
+    answerPage(door);
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    rig.automation.handOver('t1', 'claude');
+    await settleMicrotasks();
+    expect(door.protocol.attaches).toBe(0);
+    for (let step = 0; step < 5; step += 1) {
+      door.moveDocument();
+      await rig.clock.advance(300);
+    }
+    expect(door.protocol.attaches).toBe(0);
+    const reading = rig.call('tree', tree({ tab: 't1' }));
+    await rig.clock.advance(QUIET);
+    expect(await reading).toMatchObject({ ok: true });
+    expect(door.protocol.attaches).toBe(1);
+  });
+
+  it('answers an opened tab that never settles unattached, settled false', async () => {
+    const rig = rigged();
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    const opening = rig.call('open', { url: `${SITE}/slow` });
+    await settleMicrotasks();
+    const door = rig.tabs.get('new1');
+    for (let time = 0; time < 30_000; time += 300) {
+      door?.moveDocument();
+      await rig.clock.advance(300);
+    }
+    expect(await opening).toMatchObject({ ok: true, value: { tab: 'new1', settled: false } });
+    expect(door?.protocol.attaches).toBe(0);
+  });
+
+  it('keeps the window while calls on it overlap and an operation comes every minute', async () => {
+    const rig = rigged({ granted: { claude: ['automation', 'interface'] } });
+    rig.window.ui.protocol.answers.set('Accessibility.getFullAXTree', TREE);
+    rig.window.ui.protocol.hanging.add('Accessibility.getFullAXTree');
+    const slow = rig.call('tree', tree({ window: 'w1' }));
+    await settleMicrotasks();
+    expect(await rig.call('capture', shot({ window: 'w1' }))).toMatchObject({ ok: true });
+    await rig.clock.advance(15_000);
+    await slow;
+    rig.window.ui.protocol.hanging.delete('Accessibility.getFullAXTree');
+    for (let minute = 1; minute <= 7; minute += 1) {
+      await rig.clock.advance(60_000);
+      expect(await rig.call('tree', tree({ window: 'w1' }))).toMatchObject({ ok: true });
+      expect(rig.automation.control('w1').window?.extensionId).toBe('claude');
+    }
+    expect(rig.log).not.toContain('detach:ui:w1');
+    await rig.clock.advance(300_000);
+    expect(rig.automation.control('w1').window).toBeNull();
+  });
+
+  it('stops every extension with no id: one between calls, and one that has not called yet', async () => {
+    const rig = rigged({ granted: { claude: ['automation'], other: ['automation'], none: [] } });
+    expect(await rig.call('targets', {})).toMatchObject({ ok: true });
+    rig.automation.stop();
+    await rig.clock.advance(0);
+    expect(await rig.call('targets', {})).toMatchObject({ detail: 'stopped' });
+    expect(await rig.call('open', { url: `${SITE}/` })).toMatchObject({ detail: 'stopped' });
+    expect(await rig.call('targets', {}, { ext: 'other' })).toMatchObject({ detail: 'stopped' });
+    expect(rig.opened).toEqual([]);
+    expect(rig.automation.control('w1').stopped.map((holder) => holder.extensionId)).toEqual([
+      'claude',
+      'other',
+    ]);
+  });
+
+  it('answers open without a window asking while a box is open on the window the person used last', async () => {
+    const rig = rigged();
+    rig.window.state.asking = true;
+    expect(await rig.call('open', { url: 'https://new.test/' })).toEqual({
+      ok: false,
+      error: 'busy',
+      detail: 'asking',
+    });
+    expect(rig.window.asks).toEqual([]);
+    expect(rig.opened).toEqual([]);
+  });
+
+  it('answers a resize busy while another extension controls the window, though it shows its tab', async () => {
+    const rig = rigged({
+      granted: { claude: ['automation'], other: ['automation', 'interface'] },
+    });
+    await handed(rig);
+    rig.window.state.activeTab = 't1';
+    rig.window.ui.protocol.answers.set('Accessibility.getFullAXTree', TREE);
+    expect(await rig.call('tree', tree({ window: 'w1' }), { ext: 'other' })).toMatchObject({
+      ok: true,
+    });
+    expect(await rig.call('resize', { window: 'w1', width: 800, height: 600 })).toEqual({
+      ok: false,
+      error: 'busy',
+      detail: 'busy',
+    });
   });
 });

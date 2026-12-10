@@ -53,6 +53,8 @@ vi.mock(
 );
 
 const SITE = 'https://example.com';
+/** A tab's first settle, with a poll to spare. */
+const QUIET = 600;
 const TREE = {
   nodes: [
     { role: 'button', name: 'Go', backendNodeId: 5 },
@@ -70,7 +72,8 @@ async function handed(rig: Rig, tabId = 't1', url = `${SITE}/`): Promise<FakeTab
   door.protocol.answers.set('Accessibility.getFullAXTree', TREE);
   rig.extensions.sites.set(`claude ${new URL(url).origin}`, 'allow');
   rig.automation.handOver(tabId, 'claude');
-  await settleMicrotasks();
+  // Attached once its first load has stopped: a quiet half second of its document.
+  await rig.clock.advance(QUIET);
   return door;
 }
 
@@ -862,6 +865,116 @@ describe('the other operations', () => {
       error: 'busy',
       detail: 'busy',
     });
+  });
+});
+
+describe('after the review of U7', () => {
+  it('navigate: a redirect, or a step back, onto a site not allowed answers the code and no data', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    rig.extensions.sites.set('claude https://blocked.test', 'block');
+    door.navigate = (url) => {
+      door.calls.push(`navigate ${url}`);
+      door.state.title = 'SECRET TITLE';
+      door.moveDocument('https://blocked.test/secret');
+    };
+    const going = rig.call('navigate', { tab: 't1', url: `${SITE}/go` });
+    await rig.clock.advance(1_000);
+    expect(await going).toEqual({ ok: false, error: 'permission', detail: 'site-refused' });
+    door.state.url = `${SITE}/`;
+    door.back = () => {
+      door.calls.push('back');
+      door.moveDocument('https://blocked.test/secret');
+    };
+    const back = rig.call('navigate', { tab: 't1', step: 'back' });
+    await rig.clock.advance(1_000);
+    expect(await back).toEqual({ ok: false, error: 'permission', detail: 'site-refused' });
+  });
+
+  it('open: a redirect onto a site not allowed answers the code and no data', async () => {
+    const rig = rigged();
+    rig.extensions.sites.set(`claude ${SITE}`, 'allow');
+    rig.extensions.sites.set('claude https://blocked.test', 'block');
+    const opening = rig.call('open', { url: `${SITE}/r` });
+    await settleMicrotasks();
+    const door = rig.tabs.get('new1');
+    expect(door).toBeDefined();
+    if (door) {
+      door.state.title = 'SECRET TITLE';
+      door.moveDocument('https://blocked.test/secret');
+    }
+    await rig.clock.advance(1_000);
+    expect(await opening).toEqual({ ok: false, error: 'permission', detail: 'site-refused' });
+  });
+
+  it('console, requests and dialog: what a page of a site not allowed said is never answered, back on an allowed one either', async () => {
+    const rig = rigged();
+    const door = await handed(rig);
+    rig.extensions.sites.set('claude https://blocked.test', 'block');
+    expect(value(await rig.call('requests', { tab: 't1', clear: false }))).toEqual({ entries: [] });
+    door.moveDocument('https://blocked.test/secret');
+    door.protocol.emit('Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [{ type: 'string', value: 'blocked-site secret' }],
+    });
+    door.protocol.emit('Network.requestWillBeSent', {
+      requestId: 'r1',
+      request: { url: 'https://blocked.test/api?token=secret', method: 'GET' },
+      type: 'XHR',
+    });
+    door.protocol.emit('Page.javascriptDialogOpening', {
+      type: 'alert',
+      message: 'blocked secret',
+    });
+    door.protocol.emit('Page.javascriptDialogClosed', {});
+    door.moveDocument(`${SITE}/back`);
+    expect(value(await rig.call('console', { tab: 't1', clear: false }))).toEqual({ entries: [] });
+    expect(value(await rig.call('requests', { tab: 't1', clear: false }))).toEqual({ entries: [] });
+    expect(value(await rig.call('dialog', { tab: 't1' })) as unknown).toBeNull();
+    // The person still hears that the page asked: the refused list names the dialog, without its words.
+    expect(await rig.call('targets', {})).toMatchObject({
+      value: { tabs: [{ refused: [{ what: 'dialog' }] }] },
+    });
+    // What the allowed page says is answered.
+    door.protocol.emit('Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [{ type: 'string', value: 'allowed line' }],
+    });
+    expect(value(await rig.call('console', { tab: 't1', clear: false }))).toMatchObject({
+      entries: [{ level: 'log', text: 'allowed line' }],
+    });
+  });
+
+  it("menu: a window's menu without a point is only its own offer, and only on a site allowed for it", async () => {
+    const rig = rigged({
+      granted: { claude: ['automation', 'interface'], other: ['automation'] },
+    });
+    const door = rig.addTab('t9', { url: 'https://other.test/' });
+    door.protocol.answers.set('Page.getFrameTree', { frameTree: { frame: { id: 'main' } } });
+    rig.extensions.sites.set('other https://other.test', 'allow');
+    rig.automation.handOver('t9', 'other');
+    await rig.clock.advance(QUIET);
+    rig.window.state.activeTab = 't9';
+    expect(
+      await rig.call(
+        'pointer',
+        { target: { tab: 't9' }, action: 'click', at: { x: 5, y: 5 }, button: 'right' },
+        { ext: 'other' },
+      ),
+    ).toMatchObject({ ok: true });
+    const offered = fakeMenu(['Search for the selected words']);
+    rig.automation.offerMenu('t9', offered);
+    rig.extensions.sites.set('claude https://other.test', 'allow');
+    expect(value(await rig.call('menu', { target: WINDOW }))).toEqual({ items: [] });
+    expect(await rig.call('menu', { target: WINDOW, choose: 0 })).toMatchObject({
+      detail: 'gone',
+    });
+    expect(offered.chosen).toEqual([]);
+    expect(
+      value(await rig.call('menu', { target: { tab: 't9' } }, { ext: 'other' }))['items'],
+    ).toHaveLength(1);
+    rig.extensions.sites.set('claude https://other.test', 'block');
+    expect(await rig.call('menu', { target: WINDOW })).toMatchObject({ detail: 'site-refused' });
   });
 });
 

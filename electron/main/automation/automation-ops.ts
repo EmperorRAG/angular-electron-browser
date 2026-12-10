@@ -58,7 +58,7 @@ import { type AxNode, buildOutline, type OutlineSource, quoted, readAxTree } fro
 import { pageTextScript, readPageText } from './page-text';
 import { fitSize } from './picture';
 import { nodeAt, pointOf, type RefEntry, type RefTable, reveal } from './refs';
-import { siteOf } from './site-grants';
+import { shownSite, siteOf } from './site-grants';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Codes and answers
@@ -185,6 +185,12 @@ export interface RequestEntry {
   status: number | null;
   readonly kind: string;
 }
+/**
+ * What a page said, with the site the tab showed when it said it (`null`: none, or one its holder may not use).
+ * Only what a site allowed for the reader said is ever answered: a page of another site the tab went to
+ * meanwhile keeps its words.
+ */
+export type FromPage<T> = T & { readonly origin: string | null };
 export type DialogKind = 'alert' | 'confirm' | 'prompt' | 'beforeunload';
 export interface PageDialog {
   readonly type: DialogKind;
@@ -194,6 +200,8 @@ export interface PageDialog {
 /** The menu a page offered after automation's right-click, good until its next input, document or `menuMs`. */
 export interface Offer {
   readonly menu: OfferedMenu;
+  /** The extension whose right-click it answers: no other may read or choose it. */
+  readonly ext: string | null;
   readonly at: number;
   readonly document: number;
   readonly input: number;
@@ -207,22 +215,31 @@ export interface TabEntry {
   running: number;
   lastEnd: number | null;
   refused: Refused[];
-  console: LogEntry[];
-  requests: RequestEntry[];
+  console: FromPage<LogEntry>[];
+  requests: FromPage<RequestEntry>[];
   readonly requestIds: Map<string, RequestEntry>;
   network: boolean;
-  dialogOpen: PageDialog | null;
-  dialogLast: PageDialog | null;
+  dialogOpen: FromPage<PageDialog> | null;
+  dialogLast: FromPage<PageDialog> | null;
   /** The person's developer tools hold the page: calls answer `devtools` until an attach succeeds. */
   devtools: boolean;
   /** The extensions that attached the page's protocol (its holder, or the controller of its window). */
   readonly attachedFor: Set<string>;
   mainFrame: string | null;
   loads: number;
+  /**
+   * The tab's first load is taken to have stopped (a quiet `QUIET_MS` of its document, or a load event): its
+   * protocol is never attached before (the door has no loading flag; the report names the gap).
+   */
+  settled: boolean;
+  /** The attach a holder's arrival started, waiting for the first settle: aborted when the holder goes. */
+  pendingAttach: AbortController | null;
   inputDepth: number;
   lastInputAt: number;
   inputs: number;
   takesMenuUntil: number;
+  /** The extension whose right-click the tab's next menu answers. */
+  takesMenuFor: string | null;
   offer: Offer | null;
   readonly offerWaiters: Set<() => void>;
   readonly refs: RefTable;
@@ -235,6 +252,8 @@ export interface WindowEntry {
   readonly door: WindowDoor;
   controller: string | null;
   last: number;
+  /** Calls on the window's interface running now: its idle end waits for none. */
+  running: number;
   /** The extensions that attached the window's own interface. */
   readonly attachedFor: Set<string>;
   uiDocuments: number;
@@ -275,6 +294,8 @@ export interface World {
   site(ext: string, origin: string, windowId: string | null): 'allow' | Code;
   /** What `targets` says of a site, without asking. */
   siteState(ext: string, origin: string): 'allow' | 'block' | 'ask';
+  /** The site check of a tab as it is now: a web page of a site allowed for `ext`, asking once when nothing says. */
+  tabSite(ext: string, tab: TabEntry): 'allow' | Code;
   /** Attaches the tab's page for `ext` and turns its events on; a code when it cannot. */
   attach(tab: TabEntry, ctx: CallContext): Promise<Code | null>;
   /** Attaches the window's own interface for `ext`. */
@@ -347,6 +368,30 @@ function failed(tab: TabEntry | null): OpResult {
     return failure('crashed');
   }
   return failure('gone');
+}
+
+/**
+ * A protocol door for one call: every send is refused once the call has answered (its deadline, Stop, its
+ * caller, a tab that went), so nothing of it reaches a page or the window after its answer, also through the
+ * modules it hands the door to (U5's `pointOf`, `reveal`, `setFormValue`). The rest is the door's own.
+ */
+export function callProtocol<M extends PageMethod>(
+  protocol: ProtocolDoor<M>,
+  signal: AbortSignal,
+): ProtocolDoor<M> {
+  return {
+    attach: () => protocol.attach(),
+    detach: () => protocol.detach(),
+    get attached() {
+      return protocol.attached;
+    },
+    send: (method, params, ms) =>
+      signal.aborted
+        ? Promise.reject(new Error('The call has ended.'))
+        : protocol.send(method, params, ms),
+    onEvent: (listener) => protocol.onEvent(listener),
+    onDetached: (listener) => protocol.onDetached(listener),
+  };
 }
 
 /**
@@ -436,26 +481,36 @@ export function readConsoleEvent(method: string, params: unknown, at: number): L
 /**
  * Reads `Network.requestWillBeSent`, `Network.responseReceived` and `Network.loadingFailed` alone: an address, a
  * method, a status and a kind, never a header, a cookie or a body. Every other event, the `…ExtraInfo` ones among
- * them, is left unread.
+ * them, is left unread. A request is kept only while the tab shows a site its holder may use (`origin`), and with
+ * that site.
  */
-export function noteRequestEvent(tab: TabEntry, method: string, params: unknown): void {
+export function noteRequestEvent(
+  tab: TabEntry,
+  method: string,
+  params: unknown,
+  origin: string | null,
+): void {
   const read = record(params);
   const id = text(read?.['requestId']);
   if (read === null || id === null || id.length > 128) {
     return;
   }
   if (method === 'Network.requestWillBeSent') {
+    if (origin === null) {
+      return;
+    }
     const request = record(read['request']);
     const url = text(request?.['url']);
     const verb = text(request?.['method']);
     if (url === null || verb === null) {
       return;
     }
-    const entry: RequestEntry = {
+    const entry: FromPage<RequestEntry> = {
       url: cap(url, AUTOMATION_LIMITS.url),
       method: cap(verb, 16),
       status: null,
       kind: cap(text(read['type']) ?? 'Other', 32),
+      origin,
     };
     pushCapped(tab.requests, entry, AUTOMATION_LIMITS.logEntries);
     tab.requestIds.set(id, entry);
@@ -514,6 +569,34 @@ export async function settle(
   return false;
 }
 
+/**
+ * The first settle of a tab whose holder just came (A.7: its protocol is never attached before its first load has
+ * stopped). The door has no loading flag: its arrival counts as a change, and a quiet `QUIET_MS` of its document
+ * (or a load event) settles it. True once it has, and then for good.
+ */
+export async function firstSettle(w: World, tab: TabEntry, ctx: CallContext): Promise<boolean> {
+  if (
+    !tab.settled &&
+    (await settle(w, tab, ctx, { document: tab.door.document(), loads: tab.loads, fresh: true }))
+  ) {
+    // Once settled, for good: a wait of another call that ended first never takes it back.
+    tab.settled = true;
+  }
+  return tab.settled;
+}
+
+/** The site check after a navigation: `crashed` for a page that crashed, else the tab's own check. */
+function siteAfter(w: World, ctx: CallContext, tab: TabEntry): Code | null {
+  if (w.tab(tab.door.tabId) !== tab) {
+    return 'gone';
+  }
+  if (tab.door.shows() === 'crashed') {
+    return 'crashed';
+  }
+  const verdict = w.tabSite(ctx.ext, tab);
+  return verdict === 'allow' ? null : verdict;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Where a point lands
 
@@ -527,8 +610,8 @@ type Spot = {
 type Landing = Spot | { readonly covered: string; readonly view: 'ui' | 'page' } | Code;
 
 /** A tab not on show is first given the page area's size (AM-3). */
-async function fitIfHidden(tab: TabEntry): Promise<void> {
-  if (!tab.door.onShow()) {
+async function fitIfHidden(tab: TabEntry, ctx: CallContext): Promise<void> {
+  if (!ctx.signal.aborted && !tab.door.onShow()) {
     await tab.door.fit();
   }
 }
@@ -599,8 +682,8 @@ async function land(w: World, ctx: CallContext, target: Target, at: At): Promise
     if (!tab) {
       return 'gone';
     }
-    await fitIfHidden(tab);
-    const protocol = tab.door.protocol;
+    await fitIfHidden(tab, ctx);
+    const protocol = callProtocol(tab.door.protocol, ctx.signal);
     if ('ref' in at) {
       const entry = refEntry(tab.refs, at.ref);
       if (typeof entry === 'string') {
@@ -638,7 +721,7 @@ async function land(w: World, ctx: CallContext, target: Target, at: At): Promise
     let spot: Spot;
     if (entry.view === 'ui') {
       const reached = await pointOf(
-        win.door.ui.protocol,
+        callProtocol(win.door.ui.protocol, ctx.signal),
         entry,
         win.door.ui.zoom(),
         ms,
@@ -653,7 +736,7 @@ async function land(w: World, ctx: CallContext, target: Target, at: At): Promise
       spot = {
         view: 'ui',
         door: win.door.ui,
-        protocol: win.door.ui.protocol,
+        protocol: callProtocol(win.door.ui.protocol, ctx.signal),
         tab: null,
         point: reached,
       };
@@ -662,9 +745,9 @@ async function land(w: World, ctx: CallContext, target: Target, at: At): Promise
       if (typeof tab === 'string') {
         return tab;
       }
-      await fitIfHidden(tab);
+      await fitIfHidden(tab, ctx);
       const reached = await pointOf(
-        tab.door.protocol,
+        callProtocol(tab.door.protocol, ctx.signal),
         entry,
         tab.door.zoom(),
         ms,
@@ -676,7 +759,13 @@ async function land(w: World, ctx: CallContext, target: Target, at: At): Promise
       if ('covered' in reached) {
         return { covered: reached.covered, view: 'page' };
       }
-      spot = { view: 'page', door: tab.door, protocol: tab.door.protocol, tab, point: reached };
+      spot = {
+        view: 'page',
+        door: tab.door,
+        protocol: callProtocol(tab.door.protocol, ctx.signal),
+        tab,
+        point: reached,
+      };
     }
     // The view's place in the window added: the press must land in the same view there.
     const origin = spot.view === 'ui' ? account.ui : account.page;
@@ -703,7 +792,13 @@ async function land(w: World, ctx: CallContext, target: Target, at: At): Promise
     if (attached !== null) {
       return attached;
     }
-    return { view: 'ui', door: win.door.ui, protocol: win.door.ui.protocol, tab: null, point };
+    return {
+      view: 'ui',
+      door: win.door.ui,
+      protocol: callProtocol(win.door.ui.protocol, ctx.signal),
+      tab: null,
+      point,
+    };
   }
   if (account.page === null) {
     return 'out-of-reach';
@@ -717,7 +812,13 @@ async function land(w: World, ctx: CallContext, target: Target, at: At): Promise
   if (size === null || !inside(point, size)) {
     return 'out-of-reach';
   }
-  return { view: 'page', door: tab.door, protocol: tab.door.protocol, tab, point };
+  return {
+    view: 'page',
+    door: tab.door,
+    protocol: callProtocol(tab.door.protocol, ctx.signal),
+    tab,
+    point,
+  };
 }
 
 /** The input function of a spot: refused while a box of the system's is open on its window, marked as automation's. */
@@ -833,15 +934,19 @@ const open: Operation<OpenArgs> = async (w, ctx, args) => {
   if (!tab) {
     return failure('gone');
   }
-  // Never attached before the tab's first load has stopped (U3's `attach()` leaves that to its caller).
-  const settled = await settle(w, tab, ctx, {
-    document: tab.door.document(),
-    loads: tab.loads,
-    fresh: true,
-  });
-  const attached = await w.attach(tab, ctx);
-  if (attached !== null) {
-    return failure(attached);
+  // Never attached before the tab's first load has stopped (U3's `attach()` leaves that to its caller): a tab
+  // that has not settled is answered unattached, and its next call waits for the settle again.
+  const settled = await firstSettle(w, tab, ctx);
+  if (settled) {
+    const attached = await w.attach(tab, ctx);
+    if (attached !== null) {
+      return failure(attached);
+    }
+  }
+  // The site check after: a redirect may have taken the tab to a site the extension may not use.
+  const after = siteAfter(w, ctx, tab);
+  if (after !== null) {
+    return failure(after);
   }
   return done({
     tab: tabId,
@@ -860,6 +965,9 @@ const close: Operation<TabArgs> = async (w, ctx, args) => {
     return failure('not-yours');
   }
   await w.release(tab);
+  if (ctx.signal.aborted) {
+    return failure('stopped');
+  }
   tab.door.close();
   return done({ closed: true });
 };
@@ -900,9 +1008,18 @@ const navigate: Operation<NavigateArgs> = async (w, ctx, args) => {
   }
   tab.dialogOpen = null;
   const settled = await settle(w, tab, ctx, from);
-  if (!tab.door.protocol.attached) {
+  if (settled) {
+    tab.settled = true;
+  }
+  if (!tab.door.protocol.attached && tab.settled) {
     // A crashed page's protocol went with its renderer: attach again to the new one.
     await w.attach(tab, ctx);
+  }
+  // The site check after: a redirect, or a step back or forward, may have taken the tab to a site the extension
+  // may not use (the destination of a step is not known before it moves).
+  const after = siteAfter(w, ctx, tab);
+  if (after !== null) {
+    return failure(after);
   }
   return done({
     url: cap(tab.door.url(), AUTOMATION_LIMITS.url),
@@ -964,7 +1081,7 @@ async function windowPicture(
       }
     }
     if (page !== null) {
-      await fitIfHidden(page);
+      await fitIfHidden(page, ctx);
     }
     const [ui, pagePicture] = await Promise.all([
       win.door.ui.capture(),
@@ -1003,9 +1120,9 @@ const capture: Operation<CaptureArgs> = async (w, ctx, args) => {
     if (!tab) {
       return failure('gone');
     }
-    await fitIfHidden(tab);
+    await fitIfHidden(tab, ctx);
     let shot = await tab.door.capture();
-    if (shot === null) {
+    if (shot === null && !ctx.signal.aborted) {
       await tab.door.fit();
       shot = await tab.door.capture();
     }
@@ -1107,6 +1224,7 @@ const pointer: Operation<PointerArgs> = async (w, ctx, args) => {
   });
   if (landing.tab && args.action === 'click' && button === 'right') {
     landing.tab.takesMenuUntil = w.timers.now() + TAKES_MENU_MS;
+    landing.tab.takesMenuFor = ctx.ext;
   }
   const boxed = { value: false };
   const held = heldOf(w, landing, args.target);
@@ -1148,8 +1266,14 @@ async function keySpot(w: World, ctx: CallContext, target: Target): Promise<Spot
     if (!tab) {
       return 'gone';
     }
-    await fitIfHidden(tab);
-    return { view: 'page', door: tab.door, protocol: tab.door.protocol, tab, point: origin };
+    await fitIfHidden(tab, ctx);
+    return {
+      view: 'page',
+      door: tab.door,
+      protocol: callProtocol(tab.door.protocol, ctx.signal),
+      tab,
+      point: origin,
+    };
   }
   const win = w.window(target.window);
   if (!win) {
@@ -1161,7 +1285,7 @@ async function keySpot(w: World, ctx: CallContext, target: Target): Promise<Spot
       attached ?? {
         view: 'ui',
         door: win.door.ui,
-        protocol: win.door.ui.protocol,
+        protocol: callProtocol(win.door.ui.protocol, ctx.signal),
         tab: null,
         point: origin,
       }
@@ -1171,8 +1295,14 @@ async function keySpot(w: World, ctx: CallContext, target: Target): Promise<Spot
   if (typeof tab === 'string') {
     return tab;
   }
-  await fitIfHidden(tab);
-  return { view: 'page', door: tab.door, protocol: tab.door.protocol, tab, point: origin };
+  await fitIfHidden(tab, ctx);
+  return {
+    view: 'page',
+    door: tab.door,
+    protocol: callProtocol(tab.door.protocol, ctx.signal),
+    tab,
+    point: origin,
+  };
 }
 
 const keys: Operation<KeysArgs> = async (w, ctx, args) => {
@@ -1196,6 +1326,10 @@ const keys: Operation<KeysArgs> = async (w, ctx, args) => {
   const held = heldOf(w, spot, args.target) ?? noHeld();
   let sent = 0;
   for (const chord of read.chords) {
+    if (ctx.signal.aborted) {
+      // The call has answered: nothing more of it is sent or run.
+      return failure('stopped');
+    }
     const id = commandOf(chord);
     const label = args.chords[sent] ?? '';
     if (win && id !== undefined && commandSpec(id).reserved !== true && spot.view === 'ui') {
@@ -1277,8 +1411,8 @@ async function refProtocol(
     if (typeof entry === 'string') {
       return entry;
     }
-    await fitIfHidden(tab);
-    return { entry, protocol: tab.door.protocol, tab };
+    await fitIfHidden(tab, ctx);
+    return { entry, protocol: callProtocol(tab.door.protocol, ctx.signal), tab };
   }
   const win = w.window(target.window);
   if (!win) {
@@ -1290,14 +1424,16 @@ async function refProtocol(
   }
   if (entry.view === 'ui') {
     const attached = await w.attachUi(win, ctx);
-    return attached ?? { entry, protocol: win.door.ui.protocol, tab: null };
+    return (
+      attached ?? { entry, protocol: callProtocol(win.door.ui.protocol, ctx.signal), tab: null }
+    );
   }
   const tab = await activePage(w, win, ctx);
   if (typeof tab === 'string') {
     return tab;
   }
-  await fitIfHidden(tab);
-  return { entry, protocol: tab.door.protocol, tab };
+  await fitIfHidden(tab, ctx);
+  return { entry, protocol: callProtocol(tab.door.protocol, ctx.signal), tab };
 }
 
 const revealOp: Operation<RevealArgs> = async (w, ctx, args) => {
@@ -1343,7 +1479,7 @@ async function pageNodes(
   tab: TabEntry,
 ): Promise<readonly AxNode[] | 'too-large' | Code> {
   const ms = (): number => remaining(ctx, w.timers);
-  const protocol = tab.door.protocol;
+  const protocol = callProtocol(tab.door.protocol, ctx.signal);
   try {
     const frames = childFrames(await protocol.send('Page.getFrameTree', {}, ms()));
     const main = readAxTree(
@@ -1406,7 +1542,7 @@ const tree: Operation<TreeArgs> = async (w, ctx, args) => {
       }
       from = entry;
     }
-    await fitIfHidden(tab);
+    await fitIfHidden(tab, ctx);
     const nodes = await pageNodes(w, ctx, tab);
     if (nodes === 'too-large') {
       return failure('invalid', 'failed');
@@ -1441,7 +1577,11 @@ const tree: Operation<TreeArgs> = async (w, ctx, args) => {
   let uiNodes: readonly AxNode[] | 'too-large' | null;
   try {
     uiNodes = readAxTree(
-      await win.door.ui.protocol.send('Accessibility.getFullAXTree', {}, remaining(ctx, w.timers)),
+      await callProtocol(win.door.ui.protocol, ctx.signal).send(
+        'Accessibility.getFullAXTree',
+        {},
+        remaining(ctx, w.timers),
+      ),
       AUTOMATION_LIMITS.treeNodes,
     );
   } catch {
@@ -1461,7 +1601,7 @@ const tree: Operation<TreeArgs> = async (w, ctx, args) => {
   const origin = tab && tab.door.shows() === 'web' ? siteOf(tab.door.url()) : null;
   if (tab && origin !== null && w.siteState(ctx.ext, origin) === 'allow' && !tab.dialogOpen) {
     if ((await w.attach(tab, ctx)) === null) {
-      await fitIfHidden(tab);
+      await fitIfHidden(tab, ctx);
       const nodes = await pageNodes(w, ctx, tab);
       if (nodes === 'too-large') {
         return failure('invalid', 'failed');
@@ -1577,7 +1717,7 @@ const evaluate: Operation<EvaluateArgs> = async (w, ctx, args) => {
   }
   let answer: unknown;
   try {
-    answer = await tab.door.protocol.send(
+    answer = await callProtocol(tab.door.protocol, ctx.signal).send(
       'Runtime.evaluate',
       evaluateParams(args.code, args.timeoutMs),
       Math.max(1, ctx.deadline - w.timers.now()),
@@ -1589,18 +1729,33 @@ const evaluate: Operation<EvaluateArgs> = async (w, ctx, args) => {
   return value === null ? failure('gone') : done(value);
 };
 
-function logOf(w: World, args: LogArgs): { list: LogEntry[]; clear: () => void } | null {
+/** What a page of `origin` said may be answered to `ext` only while that site is allowed for it. */
+function mayHear(w: World, ext: string, origin: string | null): boolean {
+  return origin !== null && w.siteState(ext, origin) === 'allow';
+}
+
+function logOf(
+  w: World,
+  ctx: CallContext,
+  args: LogArgs,
+): { list: readonly LogEntry[]; clear: () => void } | null {
   const target: Target = 'target' in args ? args.target : { tab: args.tab };
   if ('tab' in target) {
     const tab = w.tab(target.tab);
-    return tab ? { list: tab.console, clear: () => (tab.console = []) } : null;
+    return tab
+      ? {
+          list: tab.console.filter((entry) => mayHear(w, ctx.ext, entry.origin)),
+          clear: () => (tab.console = []),
+        }
+      : null;
   }
+  // The window's own interface: Oriel's, no site's.
   const win = w.window(target.window);
   return win ? { list: win.console, clear: () => (win.console = []) } : null;
 }
 
 const consoleOp: Operation<LogArgs> = async (w, ctx, args) => {
-  const log = logOf(w, args);
+  const log = logOf(w, ctx, args);
   if (log === null) {
     return failure('gone');
   }
@@ -1631,18 +1786,24 @@ const requests: Operation<LogArgs> = async (w, ctx, args) => {
   }
   if (!tab.network) {
     try {
-      await tab.door.protocol.send('Network.enable', {}, remaining(ctx, w.timers));
+      await callProtocol(tab.door.protocol, ctx.signal).send(
+        'Network.enable',
+        {},
+        remaining(ctx, w.timers),
+      );
     } catch {
       return failed(tab);
     }
     tab.network = true;
   }
-  const entries = tab.requests.map((entry) => ({
-    url: entry.url,
-    method: entry.method,
-    status: entry.status,
-    kind: entry.kind,
-  }));
+  const entries = tab.requests
+    .filter((entry) => mayHear(w, ctx.ext, entry.origin))
+    .map((entry) => ({
+      url: entry.url,
+      method: entry.method,
+      status: entry.status,
+      kind: entry.kind,
+    }));
   if (args.clear) {
     tab.requests = [];
     tab.requestIds.clear();
@@ -1655,8 +1816,11 @@ const dialog: Operation<DialogArgs> = async (w, ctx, args) => {
   if (!tab) {
     return failure('gone');
   }
-  const shown = tab.dialogOpen ?? tab.dialogLast;
-  const open = tab.dialogOpen !== null;
+  // A dialog of a page whose site the extension may not use is never told (its refused list still says one came).
+  const now = tab.dialogOpen !== null && mayHear(w, ctx.ext, tab.dialogOpen.origin);
+  const last = tab.dialogLast !== null && mayHear(w, ctx.ext, tab.dialogLast.origin);
+  const shown = now ? tab.dialogOpen : last ? tab.dialogLast : null;
+  const open = now;
   tab.dialogLast = null;
   return Promise.resolve(
     done(shown === null ? null : { type: shown.type, message: shown.message, open }),
@@ -1698,7 +1862,21 @@ const menu: Operation<MenuArgs> = async (w, ctx, args) => {
   };
   if (args.at === undefined) {
     const tab = tabOf();
-    const offer = tab ? liveOffer(w, tab) : null;
+    if (tab && 'window' in args.target) {
+      // The active tab's menu, through the window: its site must be allowed for the window's controller too.
+      const origin = shownSite(tab.door.shows(), tab.door.url());
+      if (origin === null) {
+        return failure('not-allowed');
+      }
+      const verdict = w.site(ctx.ext, origin, args.target.window);
+      if (verdict !== 'allow') {
+        return failure(verdict);
+      }
+      ctx.reads.push({ tabId: tab.door.tabId, origin });
+    }
+    const live = tab ? liveOffer(w, tab) : null;
+    // Only the extension whose right-click the page answered reads or chooses its menu.
+    const offer = live !== null && live.ext === ctx.ext ? live : null;
     if (args.choose === undefined) {
       return done({ items: itemsOf(offer) });
     }
@@ -1728,6 +1906,7 @@ const menu: Operation<MenuArgs> = async (w, ctx, args) => {
   if (tab) {
     tab.offer = null;
     tab.takesMenuUntil = w.timers.now() + TAKES_MENU_MS;
+    tab.takesMenuFor = ctx.ext;
   }
   const sent = sendAll(
     inputOf(w, landing, windowOf(w, args.target), boxed),
@@ -1752,7 +1931,7 @@ const menu: Operation<MenuArgs> = async (w, ctx, args) => {
       void w.sleep(POLL_MS, ctx.signal).then(resolve);
     });
   }
-  return done({ items: itemsOf(tab.offer) });
+  return done({ items: itemsOf(tab.offer?.ext === ctx.ext ? tab.offer : null) });
 };
 
 const command: Operation<CommandArgs> = async (w, ctx, args) => {

@@ -3,7 +3,13 @@
  * and timers that run when told. For tests only: nothing that ships imports this file, and it imports nothing
  * from Vitest, so `electron/tsconfig.json` checks it.
  */
-import type { CommandId, TabContent } from '@oriel/contract';
+import {
+  type CommandId,
+  EXTENSION_PERMISSIONS,
+  type ExtensionItem,
+  type ExtensionPermission,
+  type TabContent,
+} from '@oriel/contract';
 import type { Answer } from '../extension-host/ext-protocol';
 import type { Automation, AutomationDeps } from '../main/automation/automation';
 import type { ImageKit } from '../main/automation/capture';
@@ -309,6 +315,8 @@ export interface FakeAsk {
   readonly question: Question;
   readonly signal: AbortSignal | undefined;
   answer(value: { readonly yes: boolean; readonly checked: boolean } | null): void;
+  /** Not yet answered nor dismissed. */
+  open(): boolean;
 }
 
 export interface FakeWindowDoor extends WindowDoor {
@@ -391,13 +399,26 @@ export function fakeWindowDoor(options: {
       door.state.size = size;
       return size;
     },
+    // As U2's door: while a box of the system's is open on the window, `asking()` says so.
     ask(question, signal) {
       return new Promise((resolve) => {
-        const entry: FakeAsk = { question, signal, answer: resolve };
+        let open = true;
+        door.state.asking = true;
+        const settle = (
+          value: { readonly yes: boolean; readonly checked: boolean } | null,
+        ): void => {
+          if (!open) {
+            return;
+          }
+          open = false;
+          door.state.asking = door.asks.some((other) => other !== entry && other.open());
+          resolve(value);
+        };
+        const entry: FakeAsk = { question, signal, answer: settle, open: () => open };
         door.asks.push(entry);
         signal?.addEventListener('abort', () => {
           log?.push(`dismiss:${options.windowId}`);
-          resolve(null);
+          settle(null);
         });
       });
     },
@@ -407,7 +428,7 @@ export function fakeWindowDoor(options: {
 
 export interface FakeExtensions extends Pick<
   ExtensionsService,
-  'name' | 'holds' | 'site' | 'keepSite' | 'deliver' | 'hold'
+  'name' | 'holds' | 'site' | 'keepSite' | 'deliver' | 'hold' | 'get'
 > {
   readonly kept: {
     readonly id: string;
@@ -436,6 +457,24 @@ export function fakeExtensions(
     granted,
     sites: new Map(),
     name: (id) => `Name of ${id}`,
+    get: () =>
+      [...granted.keys()].map((id): ExtensionItem => ({
+        id,
+        name: `Name of ${id}`,
+        version: '1.0.0',
+        author: 'Tests',
+        description: '',
+        origin: 'built-in',
+        permissions: [...(granted.get(id) ?? [])].filter(
+          (permission): permission is ExtensionPermission =>
+            (EXTENSION_PERMISSIONS as readonly string[]).includes(permission),
+        ),
+        enabled: true,
+        switches: [],
+        sites: 0,
+        status: { kind: 'idle' },
+        action: null,
+      })),
     holds: (id, permission) => granted.get(id)?.has(permission) === true,
     site: (id, origin) => extensions.sites.get(`${id} ${origin}`) ?? 'ask',
     keepSite(id, origin, setting) {
